@@ -209,6 +209,8 @@ The factories `Command`, `PluginUi`, `PluginTui`, `Prompt`, `AgentTool`, `Resour
 
 `OnAgentEventAsync` receives the events of every session, including a delta for each streamed fragment. A plugin that reads only finished content returns `false` from `ObservesContentDeltas` and is spared those calls. A plugin that does not override `OnAgentEventAsync` gets no events.
 
+The events of a session arrive in order and one at a time: the next waits for your callback to return, so return quickly and do slow work in the background. After five seconds the next event stops waiting, and order is no longer guaranteed. Events of different sessions can arrive at the same time.
+
 ### A private network
 
 A plugin brings a VPN or a tunnel that CodeAlta does not know, beside Tailscale and Dev Tunnels: its plugin class implements `IPrivateNetworkSource` and gives an `IPrivateNetworkProvider`. Its `Capabilities` say what it does:

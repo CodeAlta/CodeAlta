@@ -72,6 +72,7 @@ public sealed class RuntimePluginAgentEventEnvelope
 /// <remarks>
 /// Borrows the manager and each activation's existing services. It neither starts nor disposes them.
 /// This helper creates no event reader and promises no publication, replay, ordering, durability or exactly-once semantics.
+/// The runtime gives it the events of a session in their order (<see cref="PluginEventOrder"/>).
 /// Its returned operation includes the awaited failure-policy tail, which is not a new activation lease.
 /// The caller must retain that operation and its dependencies through actual completion.
 /// </remarks>

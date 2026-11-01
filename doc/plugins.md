@@ -126,6 +126,11 @@ Two rules protect the host from a plugin:
 - **Synchronous callbacks read fields.** Status items and button states are read whenever the window draws: they
   must not touch files or the network. Anything slower is asynchronous with a limit (landing cards: 5 seconds).
 
+The events of a session reach the observers in the order the session published them, each after the one before it has
+returned (`PluginEventOrder`; a turn is taken on the session's actor). The wait is bounded: an observer that takes longer
+than five seconds no longer holds the later events, which then go on as they come, so a stuck plugin cannot hold the queue
+of a session. Different sessions never wait for each other.
+
 Instruction processors run after the whole prompt is composed and before it is hashed and sent; the host records what
 each changed in the prompt manifest, without the text. They are an audit and extensibility hook for trusted code, not a
 security boundary.
