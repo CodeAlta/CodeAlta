@@ -101,6 +101,9 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
     /// </summary>
     public bool OpenedByUser => _openedByUser;
 
+    /// <summary>Records that the user opened this browser, where it is theirs without <see cref="ShowAsync"/>: shown in the window.</summary>
+    internal void MarkOpenedByUser() => _openedByUser = true;
+
     /// <summary>Gets or sets the address of the start page CodeAlta made for this browser, once the user opened it.</summary>
     internal Uri? StartPage { get; set; }
 
@@ -228,9 +231,12 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
         return true;
     }
 
-    /// <summary>Closes the tabs of the session now; the next call opens them again.</summary>
+    /// <summary>Closes the tabs of the session now, as the user or the agent asked; the next call opens them again.</summary>
     /// <returns>Whether they were open.</returns>
-    public async Task<bool> CloseTabsAsync()
+    public Task<bool> CloseTabsAsync() => CloseTabsAsync(closeShared: true);
+
+    // closeShared: the tabs of the browser built into the window close too; they stay when the session only ends.
+    private async Task<bool> CloseTabsAsync(bool closeShared)
     {
         BrowserSession? session;
         lock (_gate)
@@ -241,13 +247,14 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
 
         if (session is null) return false;
         var open = session.Browser is not null;
-        await CloseAsync(session).ConfigureAwait(false);
+        await CloseAsync(session, closeShared).ConfigureAwait(false);
         return open;
     }
 
-    private async Task CloseAsync(BrowserSession session)
+    private async Task CloseAsync(BrowserSession session, bool closeShared = false)
     {
-        await session.DisposeAsync().ConfigureAwait(false);
+        if (closeShared) await session.CloseAsync().ConfigureAwait(false);
+        else await session.DisposeAsync().ConfigureAwait(false);
         BrowserSandboxProxy? proxy;
         lock (_gate)
         {
@@ -315,6 +322,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
             GatesLoopback = true,
             // The user sees where the agent acts in a browser with a window; the user's own browser always has its windows.
             ShowAgent = !Target.Headless || IsUserProfile,
+            SessionId = SessionId,
         };
         return await _pool.OpenContextAsync(Target, options, cancellationToken).ConfigureAwait(false);
     }
@@ -548,7 +556,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await _lifetime.CancelAsync().ConfigureAwait(false);
         if (Annotations is { } annotations) await annotations.DisposeAsync().ConfigureAwait(false);
-        await CloseTabsAsync().ConfigureAwait(false);
+        await CloseTabsAsync(closeShared: false).ConfigureAwait(false);
         BrowserSandboxProxy? proxy;
         lock (_gate)
         {

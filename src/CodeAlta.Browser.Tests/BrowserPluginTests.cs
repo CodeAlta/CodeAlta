@@ -151,6 +151,63 @@ public sealed class BrowserPluginTests
     }
 
     [TestMethod]
+    public async Task ASandboxedSession_NeverBrowsesInTheBuiltInBrowser()
+    {
+        using var folder = new TempFolder();
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
+        host.Embedded = _ => throw new InvalidOperationException("A sandboxed session never opens it.");
+        host.Sandbox = (_, _) => ValueTask.FromResult<BrowserSandbox?>(new BrowserSandbox("strict", [folder.Path], [folder.Path], null));
+        await using var plugin = await StartAsync(host, new BrowserSettings { Browser = BrowserPluginHost.EmbeddedId });
+
+        var (exit, records) = await RunAsync(plugin, folder, "s1", ["browser", "activate", "--browser", BrowserPluginHost.EmbeddedId]);
+
+        Assert.AreEqual(5, exit);
+        StringAssert.Contains(records[^1].GetProperty("message").GetString(), "cannot keep to the network of its sandbox");
+        Assert.IsFalse(plugin.IsActive("s1"));
+        // Preferred in Settings, it is passed over: the session browses in a browser of this computer, or in none.
+        (_, records) = await RunAsync(plugin, folder, "s1", ["browser", "activate"]);
+        Assert.IsFalse(records[^1].ToString().Contains("built-in", StringComparison.Ordinal), records[^1].ToString());
+    }
+
+    [TestMethod]
+    public async Task TheBuiltInBrowser_KeepsSignIns_OnlyAsTheSettingsSay_WhereTheSystemCan()
+    {
+        using var folder = new TempFolder();
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
+        await using (var plugin = await StartAsync(host, new BrowserSettings()))
+        {
+            Assert.IsFalse(host.EmbeddedKeepsSignIns!(), "off by default: each start begins without sign-ins");
+        }
+
+        await using (var plugin = await StartAsync(host, new BrowserSettings { EmbeddedKeepsSignIns = true }))
+        {
+            Assert.AreEqual(BrowserPluginHost.EmbeddedCanKeepSignIns, host.EmbeddedKeepsSignIns!(), "on, where the system keeps the data of each session apart");
+        }
+    }
+
+    [TestMethod]
+    public async Task TheBuiltInBrowserShownBesideASession_IsTheOneItsAgentTakes_UnlessItNamesAnother()
+    {
+        using var folder = new TempFolder();
+        var shown = true;
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
+        host.Embedded = _ => throw new InvalidOperationException("Not opened in this test.");
+        host.EmbeddedShown = _ => shown;
+        await using var plugin = await StartAsync(host, new BrowserSettings { Browser = "custom-chrome" });
+
+        await RunAsync(plugin, folder, "s1", ["browser", "activate"]);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, plugin.SessionOf("s1")?.Target.Browser.Id, "the browser the user sees beside the session");
+        Assert.IsTrue(plugin.SessionOf("s1")!.OpenedByUser, "it is the user's: every page has the toolbar");
+
+        await RunAsync(plugin, folder, "s2", ["browser", "activate", "--profile", "persistent"]);
+        Assert.AreNotEqual(BrowserPluginHost.EmbeddedId, plugin.SessionOf("s2")?.Target.Browser.Id, "a profile named is a browser asked for");
+
+        shown = false;
+        await RunAsync(plugin, folder, "s3", ["browser", "activate"]);
+        Assert.AreNotEqual(BrowserPluginHost.EmbeddedId, plugin.SessionOf("s3")?.Target.Browser.Id, "not shown, it is not chosen");
+    }
+
+    [TestMethod]
     public async Task ASessionClosedWhileItsBrowserStarts_ClosesWhatTheStartOpens()
     {
         var started = new TaskCompletionSource<IBrowserContext>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -966,6 +1023,8 @@ public sealed class BrowserPluginTests
             HasUser = true, StartTimeout = BrowserStart, UserBrowserHeadless = true, PortOwners = new FakePortOwners(new() { [site.Port] = project, [other.Port] = folder.Path }),
         };
         host.WorkFolder = (_, _) => ValueTask.FromResult<string?>(project);
+        // A window with a browser built in: the item of a session that browses offers it among the others.
+        host.Embedded = _ => throw new InvalidOperationException("Not opened in this test.");
         await using var plugin = await StartAsync(host, new BrowserSettings { Browser = browser.Id, Headless = true });
 
         // Before: nothing under the prompt; the menu of the session opens the browser.
@@ -978,6 +1037,10 @@ public sealed class BrowserPluginTests
         var start = session.Tabs.Single();
         Assert.IsTrue(start.Selected);
         Assert.AreEqual(BrowserPlugin.OpenCommand, plugin.StatusOf("s1")!.Command, "the item brings the browser to the front");
+        // Its menu offers the other browsers of this computer, the built-in one included, but the one it shows.
+        var alternatives = plugin.StatusOf("s1")!.Alternatives.ToList();
+        Assert.IsFalse(alternatives.Any(alternative => alternative.Argument == browser.Id), "the browser the item shows is not in its menu");
+        CollectionAssert.Contains(alternatives, new PluginStatusAlternative("CodeAlta (built-in)", BrowserPlugin.OpenCommand, BrowserPluginHost.EmbeddedId));
         using var http = new HttpClient();
         var startPage = await http.GetStringAsync(new Uri(start.Url));
         StringAssert.Contains(startPage, $"http://localhost:{site.Port}/", "the server of the project");

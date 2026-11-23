@@ -83,7 +83,7 @@ import { useProjectDeleteQuestion } from "./explorer/ProjectDeleteQuestion";
 import { browserActivation } from "./sessionBrowser";
 import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionTabsKey, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs as SessionTabsState } from "./sessionTabs";
-import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab,bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab } from "./fileTabs";
+import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab, bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, browserTab, isBrowserTab } from "./fileTabs";
 import { closeSessionTabs, shownAfterClosing, type DockTab, type DockTabs } from "./sessionTabClosing";
 import { createFileEditors } from "./editor/fileEditors";
 import { adoptLegacyFiles, editorStorageKey } from "./editor/editorWorkbench";
@@ -284,7 +284,10 @@ import { DiskUsagePanel } from "./diskUsage/DiskUsagePanel";
 import { createDiskUsageHub } from "./diskUsage/diskUsageHub";
 import "./diskUsage/diskUsage.css";
 import { useStorageMaintenance } from "./storage/useStorageMaintenance";
-import { diskUsage as diskUsageApi, storage } from "#neoastra";
+import { browser as browserApi, diskUsage as diskUsageApi, storage } from "#neoastra";
+import { BrowserTab } from "./browser/BrowserTab";
+import { createBrowserHub } from "./browser/browserHub";
+import { createNativeViewOcclusion } from "./browser/nativeViewOcclusion";
 import { machines as machinesApi } from "#neoastra";
 import { speech as speechApi } from "#neoastra";
 import { mcpApps as mcpAppsApi } from "#neoastra";
@@ -429,6 +432,7 @@ import "./windows/windows.css";
 import "./explorer/explorer.css";
 import "./labels/labels.css";
 import "./terminal/terminal.css";
+import "./browser/browser.css";
 import "./automations/automations.css";
 import "./workflows/workflows.css";
 import "./workItems/workItems.css";
@@ -2424,6 +2428,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const showHostProject = useRef(async (_projectId: string, _spaceId: string | null) => {});
   // The session whose notification the user opened (a session that is done or waits for them).
   const showHostSession = useRef((_sessionId: string) => {});
+  const showBrowser = useRef((_sessionId: string) => {});
   const nativeCloseTab = useRef<() => void>(() => {});
   requestExit.current = exitApplication;
   async function saveAllAndExit(unsaved: FileTab[]) {
@@ -2595,6 +2600,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           else if (notice.kind === "sessions-changed") readSessionList.current();
           else if (notice.kind === "show-project" && notice.projectId) void showHostProject.current(notice.projectId, notice.spaceId ?? null);
           else if (notice.kind === "show-session" && notice.sessionId) showHostSession.current(notice.sessionId);
+          // The built-in browser of a session opened: its tab beside the session, or the window that holds it.
+          else if (notice.kind === "show-browser" && notice.sessionId) showBrowser.current(notice.sessionId);
           // The user chose another external editor, in this window or another one.
           else if (notice.kind === "external-editor") void externalOpener.reload();
           // The width changed: the user's setting, or the width of one session (an alta command, or a drag that released it).
@@ -3107,6 +3114,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   const terminalEpoch = owned ? status?.hostEpoch ?? null : null;
   useEffect(() => terminalEpoch ? terminalWorkspace.hub.connect(terminalEpoch) : undefined, [terminalWorkspace, terminalEpoch]);
+  // The built-in browser of the sessions: one link to the host for this window, and what is drawn above its views.
+  const [browserHub] = useState(() => createBrowserHub(browserApi));
+  const [viewOcclusion] = useState(() => createNativeViewOcclusion());
+  const browserSupported = useSyncExternalStore(browserHub.subscribe, browserHub.supported);
+  useEffect(() => terminalEpoch ? browserHub.connect(terminalEpoch) : undefined, [browserHub, terminalEpoch]);
   useEffect(() => { setFileTabs(state => reconcileTerminalTabs(state, new Set(terminalList.map(terminal => terminal.id)))); }, [terminalList]);
   // The automations belong to the application too: this window lists them and is told when they change.
   const [automationsHub] = useState(() => createAutomationsHub(automations));
@@ -3181,6 +3193,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     }, () => creationAlive.current);
   }
   showHostSession.current = id => void openAutomationSession(id);
+  // The built-in browser of a session, beside it: the same tab when it is open, in this window or another one.
+  showBrowser.current = id => openFile(browserTab({ id, title: snapshot?.sessions.find(session => session.id === id)?.title }));
   // The bookmarks: the sessions and the messages the user marked to find them again. This window lists them and is told
   // when they change. It does not follow them itself: the tab, the rail of a timeline and the mark of a row do.
   const bookmarkActions = useRef<Pick<SessionBookmarkHost, "toggleMessage" | "go" | "unshown">>({ toggleMessage: () => { }, go: () => { }, unshown: () => { } });
@@ -3981,7 +3995,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const unavailable = () => showToast({ message: t("The command /{name} is not available here.", { name: command.name }), intent: "warning", icon: "warning-sign", timeout: 6000 });
     if (!pluginCommandAvailable(command, target)) { unavailable(); return; }
     void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId, projectId: target.projectId, sessionId: target.sessionId,
-      sessionBusy: target.busy, draftText: target.draftText, spaceId: shownSpace.current }, { timeoutMilliseconds: 8000 })
+      sessionBusy: target.busy, draftText: target.draftText, spaceId: shownSpace.current, argument: pane?.argument ?? null }, { timeoutMilliseconds: 8000 })
       .then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
   }
   const pluginKeys = useMemo(() => pluginKeymap(pluginContributed.commands), [pluginContributed]);
@@ -4013,7 +4027,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       return;
     }
     const composer = context.sessionId ? askPluginComposer("state", context.sessionId).state : null;
-    void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId: button.commandId!, projectId: context.projectId, sessionId: context.sessionId,
+    void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId: button.commandId!, projectId: context.projectId, sessionId: context.sessionId, argument: null,
       sessionBusy: composer?.busy ?? false, draftText: composer?.draftText ?? null, spaceId: shownSpace.current }, { timeoutMilliseconds: 8000 })
       .then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
   }
@@ -4059,6 +4073,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "moveTabToNewWindow": return !!windowsState.current && (!!fileTabs.active || !!tabs.active);
       case "editFile": case "projectEditor": case "worktrees": return view === "workspace" && !!editedProject();
       case "newTerminal": return view === "workspace" && !!terminalOrigin();
+      case "builtInBrowser": return ownedSession && !!selectedSession && browserSupported === true;
       case "externalEditor": case "fileExplorer": { const origin = view === "workspace" ? terminalOrigin() : null; return !!origin && !!(origin.projectId || origin.sessionId); }
       case "automations": case "workflows": case "workItems": case "reviews": case "issues": case "canvases": case "documentation": case "bookmarks": return owned;
       case "spaces": case "newSpace": return owned && spacesState.available;
@@ -4148,6 +4163,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "projectEditor": openProjectEditor(); break;
       case "worktrees": openWorktrees(); break;
       case "newTerminal": { const origin = terminalOrigin(); if (origin) void createTerminal(origin.projectId, origin.sessionId); break; }
+      case "builtInBrowser": if (selectedSession) openFile(browserTab({ id: selectedSession.id, title: selectedSession.title })); break;
       // The folder a terminal would start in: the one the session works in, else the folder of the project.
       case "externalEditor": case "fileExplorer": {
         const origin = terminalOrigin();
@@ -4239,7 +4255,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   function runLandingCardCommand(commandId: string, cardProjectId: string | null, label: string) {
     if (!pluginEpoch) return;
     const unavailable = () => landingUnavailable(label);
-    void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId, projectId: cardProjectId, sessionId: null, sessionBusy: false, draftText: null, spaceId: shownSpace.current },
+    void pluginUi.invokeCommand({ expectedEpoch: pluginEpoch, commandId, projectId: cardProjectId, sessionId: null, sessionBusy: false, draftText: null, spaceId: shownSpace.current, argument: null },
       { timeoutMilliseconds: 8000 }).then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
   }
   const landingCommand = pluginContributed.commands.find(command => command.pluginKey === landingPluginKey && command.name === "landing");
@@ -6879,6 +6895,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 sessionId={selectedSession && !selectedSession.archived ? selectedSession.id : null}
                 sessionsOf={projectId => !snapshot ? [] : projectId ? reviewSessions(snapshot.sessions, projectId, null, selectedSession?.id ?? null)
                   : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : []} />
+              : isBrowserTab(tab)
+              ? <BrowserTab key={fileTabKey(tab)} hub={browserHub} occlusion={viewOcclusion} sessionId={tab.sessionId ?? ""}
+                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} />
               : isTerminalTab(tab)
               ? <TerminalPanel key={fileTabKey(tab)} workspace={terminalWorkspace} id={tab.terminalId ?? ""} terminal={terminalList.find(terminal => terminal.id === tab.terminalId)}
                 visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} look={terminalLook} onLook={changeTerminalLook}

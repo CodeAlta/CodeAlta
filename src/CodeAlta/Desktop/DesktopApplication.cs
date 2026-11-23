@@ -393,6 +393,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         IDisposable? fileDropsLifetime = null;
         IAsyncDisposable? environmentLifetime = null, rpcLifetime = null, viewLifetime = null, bindingLifetime = null, chromeLifetime = null, instanceLifetime = null;
         IAsyncDisposable? uiLifetime = null;
+        // The built-in browser of the sessions: native views above the pages of the windows (macOS).
+        Browser.DesktopBrowsers? browsers = null;
+        IAsyncDisposable? browserViewsLifetime = null;
         IAsyncDisposable? sessionTaskbarProgress = null;
         IAsyncDisposable? sessionTurnAlerts = null;
         var bodyFailed = false;
@@ -422,6 +425,17 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             window = application.CreateWindow(DesktopWindowChrome.WindowOptions(options.Developer, appearance));
             application.MainWindow = window;
             var windows = desktopWindows = new Windows.DesktopWindows(application, options.DataRoot, options.Developer);
+            // The built-in browser: its views are placed over the page of the window that shows the browser of their
+            // session; its own browser data, no scheme and no bridge of the application.
+            var browserViews = new Browser.NeoBrowserViews(application, window, Path.Combine(options.DataRoot, "webview-browser"),
+                () => browserHost.ReservedPorts?.Invoke() ?? DesktopBrowser.ReservedPorts(Mcp.DesktopMcpEndpoint.For(options).Port, null, mcpPorts.Current()),
+                () => browserHost.EmbeddedKeepsSignIns?.Invoke() == true);
+            browserViewsLifetime = browserViews;
+            var sessionBrowsers = new Browser.DesktopBrowsers(browserViews, new Browser.BrowserFileStore(Path.Combine(options.StateRoot ?? options.CatalogRoot!, "browser-tabs")));
+            browsers = sessionBrowsers;
+            // The agents of the sessions drive the same tabs, when the built-in browser is the one chosen.
+            CodeAlta.Browser.Drivers.IBrowserConnection embedded = new Browser.Embedded.EmbeddedBrowserConnection(sessionBrowsers);
+            browserHost.Embedded = _ => ValueTask.FromResult(embedded);
             window.Closed += (_, _) => { retention?.ProtectionRpc.InvalidatePage(); closed.TrySetResult(); };
             var shutdownWindow = window;
             // The application's shutdown starts once, from the window being closed without a tray to stay in,
@@ -481,6 +495,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
                 return new Ui.DesktopUiFiles(ui.FilesDirectory, folders, $"the folder of a project of CodeAlta, or {ui.FilesDirectory}");
             });
+            // The browser built into the window shows its tab beside the session it belongs to, when it opens.
+            if (browsers is not null)
+            {
+                browserHost.ShowEmbedded = shell.ShowBrowser;
+                browserHost.EmbeddedShown = sessionId => browsers.Peek(sessionId) is { Window: not null, Pages.Count: > 0 };
+            }
             IReadOnlyList<Mcp.DesktopMcpTool> McpTools() => Volatile.Read(ref altaTool) is { } alta ? [.. windowTools, alta] : windowTools;
             // The Tailscale network is a choice of Settings, unless the start named the address.
             var tailnet = options.McpHost is null ? new Mcp.DesktopTailnetChoice(shell.McpTailnet, shell.SetMcpTailnet, Mcp.DesktopTailnet.FindAsync) : null;
@@ -868,6 +888,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             if (DesktopPlugins.DescribeStartupFailures(host.PluginRuntime.Diagnostics) is { } pluginFailures) pluginUi.NotifyProblem(pluginFailures);
             // A session whose background job runs is at work too: exiting ends the command.
             shell.RunningSessions = host.RuntimeService.CountSessionsAtWork;
+            // A session that is deleted takes its browser tabs with it.
+            host.RuntimeService.SessionDeleted += sessionId => _ = sessionBrowsers.ForgetAsync(sessionId);
             sessionTaskbarProgress = DesktopWindowsTaskbarProgress.StartIfAvailable(window, chrome.Services.WindowPolish, host.RuntimeService);
             // A question a session asked, a command to review, a form to fill, a conversation open elsewhere.
             // A send of the fleet a budget holds until its owner continues it waits for a person too.
@@ -1183,6 +1205,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // reaches the ports of CodeAlta.
                 browserHost.WorkFolder = (sessionId, token) => SessionFolderAsync(host, sessionId, token);
                 browserHost.Sandbox = async (sessionId, token) => DesktopBrowser.Sandbox(await host.RuntimeService.GetSandboxReachAsync(sessionId, token).ConfigureAwait(false));
+                // The built-in browser has no way to keep to the network of a sandbox: a sandboxed session gets no view of it.
+                if (browsers is not null) browsers.Sandboxed = async (sessionId, token) => (await host.RuntimeService.GetSessionSandboxAsync(sessionId, token).ConfigureAwait(false)).IsSandboxed;
                 browserHost.RequestPermission = async (sessionId, request, token) => await host.RuntimeService.Permissions.RequestForSessionAsync(sessionId, request, token).ConfigureAwait(false);
                 // fill_login types a sign-in the user shared for the site of the tab, after the card of the session.
                 browserHost.SignIn = (sessionId, origin, signInId, token) =>
@@ -1506,7 +1530,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     // A link of the Markdown that the window shows: an address of the web for the system browser, a
                     // file for the code editor. A relative path starts from the folder the session works in.
                     // An address opens in the browser and the profile the space of the session or the window sets, or the project over it.
-                    var linkBrowsers = new Browser.Links.LinkBrowsers();
+                    var linkBrowsers = new CodeAlta.Browser.Links.LinkBrowsers();
                     var linkConfig = new CodeAltaConfigStore(host.CatalogOptions);
                     var linkOpener = new DesktopLinkOpener(host.SpaceCatalog, (folder, _) => Task.FromResult(linkConfig.LoadProjectLinks(folder)),
                         (sessionId, projectId, originLabel, token) => LinkOriginAsync(host, spaceView, sessionId, projectId, originLabel, token), linkBrowsers.Plan);
@@ -1536,6 +1560,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     // while that folder is there, the folder of its project otherwise.
                     builder.AddTerminalsService(new TerminalsService(terminals, host.ProjectCatalog, epoch,
                         async (sessionId, token) => await SessionFolderAsync(host, sessionId, token).ConfigureAwait(false)));
+                    // The built-in browser of the sessions, where this system has one.
+                    builder.AddBrowserService(browsers is not null ? new BrowserService(browsers, epoch) : new BrowserService());
                     // The cloud sessions of Claude Code: started in a terminal of the window, which is shown when Claude Code asks.
                     builder.AddCloudSessionsService(new CloudSessionsService(host.Commands, host.ProjectCatalog, host.ModelProviderRegistry,
                         () => host.ModelProviderInitializationService.CurrentStates, terminals, worktrees, epoch));
@@ -1715,7 +1741,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The placement of the window for the next start, written while the window is still there.
         if (windowState is not null) await windowState.DisposeAsync();
         var nativeFailed = false;
-        foreach (var resource in new[] { uiLifetime, bindingLifetime, viewLifetime, rpcLifetime, instanceLifetime, sessionTaskbarProgress, sessionTurnAlerts, chromeLifetime, environmentLifetime })
+        // The browser tabs of the sessions end before the views of the windows they lie over.
+        if (browsers is not null)
+        {
+            try { await browsers.DisposeAsync(); }
+            catch (Exception) { bodyFailed = true; }
+        }
+
+        foreach (var resource in new[] { uiLifetime, browserViewsLifetime, bindingLifetime, viewLifetime, rpcLifetime, instanceLifetime, sessionTaskbarProgress, sessionTurnAlerts, chromeLifetime, environmentLifetime })
         {
             if (resource is null) continue;
             try

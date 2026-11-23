@@ -50,6 +50,7 @@ public sealed class DesktopArchitectureTests
                     // The vaults of Settings > Secrets, the verification of the user and the sign-ins of websites.
                     or "CodeAlta.Credentials"
                     // What the desktop answers the fill_login tool of a session's browser: the values of a sign-in, or why not.
+                    // The driver of the built-in browser: the desktop drives its own views through the interfaces of the browser library.
                     or "CodeAlta.Browser", reference.Name);
             Assert.AreNotEqual("altatui", reference.Name);
         }

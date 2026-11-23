@@ -101,6 +101,7 @@ public sealed class BrowserPlugin : PluginBase
     public override async ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
     {
         _settings = await ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+        _host.EmbeddedKeepsSignIns = () => _settings.EmbeddedKeepsSignIns && BrowserPluginHost.EmbeddedCanKeepSignIns;
         _host.Attach(this);
         _pool.DeleteLeftovers();
         BrowserAnnotations.DeleteLeftovers(Path.Combine(_host.Root, "annotations"), TimeSpan.FromHours(1));
@@ -223,6 +224,8 @@ public sealed class BrowserPlugin : PluginBase
     private async Task RetireAsync(BrowserAgentSession session)
     {
         if (session.StartPage is { } start) _files.RemovePage(start);
+        // The tabs of the built-in browser close too: ending the session alone leaves them, since they are the user's.
+        await session.CloseTabsAsync().ConfigureAwait(false);
         await session.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -232,17 +235,42 @@ public sealed class BrowserPlugin : PluginBase
     /// </summary>
     /// <returns>Null when the browser shows, else what kept it from opening.</returns>
     /// <exception cref="OperationCanceledException">The call was canceled.</exception>
-    internal async Task<string?> OpenForUserAsync(string sessionId, string? projectPath, CancellationToken cancellationToken)
+    internal Task<string?> OpenForUserAsync(string sessionId, string? projectPath, CancellationToken cancellationToken)
+        => OpenForUserAsync(sessionId, projectPath, null, null, cancellationToken);
+
+    /// <summary>
+    /// Opens the browser of a session for the user, with a browser of their choice: another one than the browser the
+    /// session has open is taken only after the user agrees, since its tabs close.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="projectPath">The folder of its project.</param>
+    /// <param name="browser">The id of the browser, or null for the one of Settings (or the one the session has).</param>
+    /// <param name="ui">What asks the user, or null to ask nothing.</param>
+    /// <param name="cancellationToken">Cancels the opening.</param>
+    /// <returns>Null when it opened, else what went wrong, for the user.</returns>
+    internal async Task<string?> OpenForUserAsync(string sessionId, string? projectPath, string? browser, IPluginUiService? ui, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (!_host.HasUser) return "This application has no user to open a browser for.";
-        var activation = await ActivateSessionAsync(sessionId, projectPath, null, null, _host.UserBrowserHeadless, null, userAsked: true, cancellationToken).ConfigureAwait(false);
+        if (browser is not null && SessionOf(sessionId) is { IsOpen: true } open && !string.Equals(open.Target.Browser.Id, browser, StringComparison.OrdinalIgnoreCase))
+        {
+            var name = Usages(_settings).FirstOrDefault(usage => string.Equals(usage.Browser.Id, browser, StringComparison.OrdinalIgnoreCase))?.Browser.Name ?? browser;
+            if (ui is null || !await ui.ConfirmAsync("Switch the browser?",
+                    $"This session browses in {open.Target.Browser.Name}. Open {name} instead? The tabs of {open.Target.Browser.Name} for this session close.", cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+        }
+
+        var activation = await ActivateSessionAsync(sessionId, projectPath, browser, null, _host.UserBrowserHeadless, null, userAsked: true, cancellationToken).ConfigureAwait(false);
         if (activation.Message is { } message) return message;
         if (activation.Session is not { } session)
         {
             return "Safari is driven by its own MCP server, so CodeAlta cannot open it for a session: choose Chrome, Edge or Firefox in Settings > Extensions > Browser.";
         }
 
+        // The browser built into the window shows its tabs in a tab of the window, beside the session.
+        if (session.Target.Browser.Engine == BrowserEngine.Embedded) _host.ShowEmbedded?.Invoke(sessionId);
         try
         {
             var result = await session.ShowAsync(() => session.StartPage ??= _files.PageAddress(async token =>
@@ -610,6 +638,9 @@ public sealed class BrowserPlugin : PluginBase
     {
         var environment = _host.Environment;
         var usages = BrowserChoice.ReadUsage(environment, BrowserCatalog.Find(environment)).ToList();
+        // The browser built into the application, where it has one: chosen in Settings or by a session, never by itself.
+        if (_host.Embedded is not null)
+            usages.Insert(0, new BrowserUsage(new InstalledBrowser(BrowserPluginHost.EmbeddedId, "CodeAlta (built-in)", BrowserEngine.Embedded, string.Empty, null, null, []), null, false, Measurable: false));
         if (Path.IsPathRooted(settings.Browser) && File.Exists(settings.Browser)
             && !usages.Any(usage => string.Equals(usage.Browser.ExecutablePath, settings.Browser, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)))
         {
@@ -807,13 +838,29 @@ public sealed class BrowserPlugin : PluginBase
 
         if (profile.Kind == BrowserProfileKind.User && UserProfileRefusal(settings, askUser is not null || userAsked) is { } refusal) return Activation.Refusal(refusal);
         var usages = Usages(settings);
-        if (BrowserChoice.Choose(usages, browserText, settings.Browser, profile.Kind, DateTimeOffset.UtcNow, out var notChosen) is not { } choice)
+        // The browser built into the window has one network for every session: it cannot keep to the one of a sandbox.
+        if (sandbox is not null)
         {
-            return Activation.Failed("browser.notFound", notChosen ?? "No browser fits.");
+            if (string.Equals(browserText, BrowserPluginHost.EmbeddedId, StringComparison.OrdinalIgnoreCase))
+            {
+                return Activation.Refusal($"This session is sandboxed (profile '{sandbox.Profile}'): the built-in browser cannot keep to the network of its sandbox. Use Chrome, Edge or Firefox.");
+            }
+
+            usages = [.. usages.Where(static usage => usage.Browser.Engine != BrowserEngine.Embedded)];
         }
 
+        // The browser built into the window that the user shows beside the session is the one of the session, as a
+        // browser the user opened is: an agent that names no other browser nor profile takes it.
+        var shown = browserText is null && profileText is null && _host.EmbeddedShown?.Invoke(sessionId) == true
+            ? usages.FirstOrDefault(usage => usage.Browser.Engine == BrowserEngine.Embedded && usage.Browser.Refusal(profile.Kind) is null) : null;
+        string? notChosen = null;
+        var choice = shown is not null ? new BrowserChoiceResult(shown.Browser, BrowserChoiceSource.User, "shown beside the session")
+            : BrowserChoice.Choose(usages, browserText, settings.Browser, profile.Kind, DateTimeOffset.UtcNow, out notChosen);
+        if (choice is null) return Activation.Failed("browser.notFound", notChosen ?? "No browser fits.");
+
         if (choice.Browser.Engine == BrowserEngine.Safari) return new Activation(null, choice, sandbox, null, null, false);
-        var target = new BrowserTarget(choice.Browser, profile, headless || !_host.HasUser);
+        // The built-in browser has one kind of profile: a private one of the session, which keeps nothing.
+        var target = new BrowserTarget(choice.Browser, choice.Browser.Engine == BrowserEngine.Embedded ? BrowserProfileSpec.Isolated : profile, headless || !_host.HasUser);
         var existing = SessionOf(sessionId);
         BrowserAgentSession session;
         if (existing is not null && existing.Target == target && BrowserSandbox.SameReach(existing.Sandbox, sandbox))
@@ -856,8 +903,12 @@ public sealed class BrowserPlugin : PluginBase
             if (replaced is not null) await RetireAsync(replaced).ConfigureAwait(false);
         }
 
+        // The browser the user shows beside the session is theirs: every page has the toolbar, and the agent is told its tabs.
+        if (shown is not null) session.MarkOpenedByUser();
         // The UI tools of the window have the same names: the window takes them back.
         _host.Activated?.Invoke(sessionId);
+        // What an agent does in the browser built into the window is seen where it happens: its tab beside the session.
+        if (choice.Browser.Engine == BrowserEngine.Embedded) _host.ShowEmbedded?.Invoke(sessionId);
         return new Activation(session, choice, sandbox, null, null, false);
     }
 
@@ -1124,10 +1175,38 @@ public sealed class BrowserPlugin : PluginBase
 
     /// <summary>
     /// The Browser item of a session in the status line, only while it has the browser tools: its browser, profile and
-    /// tabs, which <see cref="OpenCommand"/> brings to the front. Not every session browses: the menu of the session
-    /// opens the browser, not an item under every prompt.
+    /// tabs, which <see cref="OpenCommand"/> brings to the front, and in its menu the other browsers to open it with. Not
+    /// every session browses: the menu of the session opens the browser, not an item under every prompt.
     /// </summary>
-    internal PluginStatusItem? StatusOf(string? sessionId) => SessionOf(sessionId) is { } session ? StatusItem(session) : null;
+    internal PluginStatusItem? StatusOf(string? sessionId)
+        => SessionOf(sessionId) is { } session ? StatusItem(session) with { Alternatives = _host.HasUser ? Alternatives(session.Target.Browser.Id) : [] } : null;
+
+    // The other browsers the user can open the browser of a session with, from the menu of its Browser item: those of
+    // this computer that a user can browse in, but the one the item shows. Read again at most every half minute.
+    private IReadOnlyList<PluginStatusAlternative> Alternatives(string? current)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var known = _alternatives;
+        if (known is null || now - known.Read > TimeSpan.FromSeconds(30))
+        {
+            var settings = _settings;
+            BrowserProfileSpec.TryParse(settings.Profile, out var profile);
+            var usages = Usages(settings);
+            var chosen = BrowserChoice.Choose(usages, null, settings.Browser, profile.Kind, now, out _)?.Browser.Id;
+            var browsers = usages.Select(static usage => usage.Browser)
+                .Where(browser => browser.Engine != BrowserEngine.Safari && browser.Refusal(profile.Kind) is null && browser.Id != "custom")
+                .Select(static browser => (browser.Id, browser.Name)).ToArray();
+            _alternatives = known = new BrowserAlternatives(now, chosen, browsers);
+        }
+
+        var opens = current ?? known.Chosen;
+        return [.. known.Browsers.Where(browser => !string.Equals(browser.Id, opens, StringComparison.OrdinalIgnoreCase))
+            .Select(static browser => new PluginStatusAlternative(browser.Name, OpenCommand, browser.Id))];
+    }
+
+    private sealed record BrowserAlternatives(DateTimeOffset Read, string? Chosen, IReadOnlyList<(string Id, string Name)> Browsers);
+
+    private volatile BrowserAlternatives? _alternatives;
 
     /// <summary>The status item of a session that has the browser tools: its browser, its profile and its tabs.</summary>
     internal static PluginStatusItem StatusItem(BrowserAgentSession session)
@@ -1151,7 +1230,8 @@ public sealed class BrowserPlugin : PluginBase
         yield return CodeAlta.Plugins.Abstractions.Command.Session(OpenCommand, "Opens the browser of this session, to browse and annotate pages the agent sees, or brings it to the front.", async (context, cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(context.SessionId)) return PluginCommandResult.Message("Open a session first: its browser belongs to it.");
-            var problem = await OpenForUserAsync(context.SessionId, context.ProjectPath, cancellationToken).ConfigureAwait(false);
+            // The argument names another browser than the one of Settings, for this session: an alternative of the Browser item.
+            var problem = await OpenForUserAsync(context.SessionId, context.ProjectPath, context.Argument, context.Ui, cancellationToken).ConfigureAwait(false);
             return problem is null ? PluginCommandResult.Handled : PluginCommandResult.Message(problem);
         });
         yield return CodeAlta.Plugins.Abstractions.Command.Session(StopCommand, "Closes the tabs this session opened in its browser.", async (context, _) =>
@@ -1196,6 +1276,8 @@ public sealed class BrowserPlugin : PluginBase
             // The change applies to the settings now, not to those it was written from: a choice the toolbar made in
             // memory meanwhile stays, and is written by its own save, which waits for this one.
             lock (_settingsGate) _settings = change(_settings).Normalized();
+            // The Browser item offers the other browsers again, from the new choice.
+            _alternatives = null;
         }
         finally
         {
@@ -1272,6 +1354,7 @@ public sealed class BrowserPlugin : PluginBase
             [.. usages.Select(static usage => new BrowserSettingsBrowser(usage.Browser.Id, usage.Browser.Name, usage.Browser.Version, usage.Browser.Engine.ToString().ToLowerInvariant(),
                 usage.Browser.ExecutablePath, usage.IsDefault, usage.LastUsed, usage.Measurable, usage.Browser.Refusal(BrowserProfileKind.User) is null))],
             settings.Browser, settings.Engine, settings.Profile, settings.Headless, settings.EvaluateScript,
+            _host.Embedded is null ? null : settings.EmbeddedKeepsSignIns, !BrowserPluginHost.EmbeddedCanKeepSignIns,
             new BrowserSettingsUser(settings.UserProfile.Enabled, settings.UserProfile.AllowedSites, settings.UserProfile.BlockedSites),
             choice is null ? null : new BrowserSettingsChoice(choice.Browser.Id, choice.Browser.Name, choice.Source.ToString().ToLowerInvariant(), choice.Reason),
             automatic is null ? null : new BrowserSettingsChoice(automatic.Browser.Id, automatic.Browser.Name, automatic.Source.ToString().ToLowerInvariant(), automatic.Reason),
@@ -1311,6 +1394,7 @@ public sealed class BrowserPlugin : PluginBase
             Profile = request.Profile ?? settings.Profile,
             Headless = request.Headless ?? settings.Headless,
             EvaluateScript = request.EvaluateScript ?? settings.EvaluateScript,
+            EmbeddedKeepsSignIns = request.EmbeddedKeepsSignIns ?? settings.EmbeddedKeepsSignIns,
             UserProfile = settings.UserProfile with
             {
                 Enabled = request.UserProfileEnabled ?? settings.UserProfile.Enabled,
@@ -1396,7 +1480,7 @@ internal sealed record BrowserSettingsEmpty;
 
 /// <summary>A change of the settings page: each value that is not null replaces the setting.</summary>
 internal sealed record BrowserSettingsChange(string? Browser, string? Engine, string? Profile, bool? Headless, bool? EvaluateScript, bool? UserProfileEnabled,
-    IReadOnlyList<string>? AllowedSites, IReadOnlyList<string>? BlockedSites);
+    IReadOnlyList<string>? AllowedSites, IReadOnlyList<string>? BlockedSites, bool? EmbeddedKeepsSignIns = null);
 
 /// <summary>A persistent profile the settings page opens or deletes, in a browser or the one a session would get.</summary>
 internal sealed record BrowserProfileRequest(string? Name, string? Browser);
@@ -1410,9 +1494,13 @@ internal sealed record BrowserSettingsUser(bool Enabled, IReadOnlyList<string> A
 /// <summary>A browser a session would get, and why.</summary>
 internal sealed record BrowserSettingsChoice(string Id, string Name, string Source, string Reason);
 
-/// <summary>What the settings page shows.</summary>
+/// <summary>
+/// What the settings page shows. <paramref name="EmbeddedKeepsSignIns"/> is null where there is no built-in browser;
+/// <paramref name="EmbeddedPrivateOnly"/> says that this system keeps nothing of it.
+/// </summary>
 internal sealed record BrowserSettingsView(
-    IReadOnlyList<BrowserSettingsBrowser> Browsers, string Browser, string? Engine, string Profile, bool Headless, bool EvaluateScript, BrowserSettingsUser User,
+    IReadOnlyList<BrowserSettingsBrowser> Browsers, string Browser, string? Engine, string Profile, bool Headless, bool EvaluateScript,
+    bool? EmbeddedKeepsSignIns, bool EmbeddedPrivateOnly, BrowserSettingsUser User,
     BrowserSettingsChoice? Choice, BrowserSettingsChoice? Automatic, string? Refusal, IReadOnlyList<string> PersistentProfiles, string? Error, string? Notice);
 
 /// <summary>The JSON of the settings page.</summary>

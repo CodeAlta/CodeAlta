@@ -251,6 +251,17 @@ internal interface IBrowserContext : IAsyncDisposable
 }
 
 /// <summary>
+/// A context whose tabs stay when it is disposed, since they are the user's too, as the tabs of the browser built into
+/// CodeAlta Desktop: they close only when the user or the agent asks to close them.
+/// </summary>
+internal interface ISharedTabsContext
+{
+    /// <summary>Closes the tabs of the session.</summary>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    Task CloseTabsAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>
 /// Decides whether a request of a tab of a session may go: the document of a site the user did not allow in their
 /// own browser, a request to a port of CodeAlta. Called by the driver while the request waits.
 /// </summary>
@@ -312,6 +323,12 @@ internal sealed record BrowserContextOptions
     /// with a window, never for a headless one, where nobody looks. Chromium browsers only.
     /// </summary>
     public bool ShowAgent { get; init; }
+
+    /// <summary>
+    /// Gets the session whose tabs these are, or null. The browser built into the application shows the tabs of a
+    /// session in its window, so it needs to know whose they are; the other browsers do not.
+    /// </summary>
+    public string? SessionId { get; init; }
 }
 
 /// <summary>A browser CodeAlta drives: one it started, or the user's own it attached to.</summary>
