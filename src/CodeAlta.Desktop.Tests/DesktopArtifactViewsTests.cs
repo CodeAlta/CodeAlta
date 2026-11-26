@@ -1,0 +1,154 @@
+using System.Text;
+using CodeAlta.Artifacts;
+using CodeAlta.Desktop.Artifacts;
+using NeoAstra;
+
+namespace CodeAlta.Desktop.Tests;
+
+/// <summary>What the window serves of an artifact to the frame that shows it.</summary>
+[TestClass]
+public sealed class DesktopArtifactViewsTests
+{
+    private static readonly byte[] Secret = [.. Enumerable.Range(1, ArtifactOriginSecret.Length).Select(static value => (byte)value)];
+    private string _root = null!;
+    private string _folder = null!;
+    private DesktopArtifactViews _views = null!;
+
+    [TestInitialize]
+    public void CreateArtifact()
+    {
+        _root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-artifact-views-" + Guid.NewGuid().ToString("N"))).FullName;
+        _folder = Path.Combine(_root, "report");
+        Write(_folder, "artifact.json", """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "card": { "title": "Report" } }""");
+        Write(_folder, "index.html", "<h1>Report</h1>");
+        Write(_folder, "pages/two words.html", "<h1>Two</h1>");
+        Write(_folder, "assets/style.css", "h1 { color: red }");
+        Write(_folder, "plugin/plugin.cs", "// code");
+        Write(_folder, "vendor/charts@2/charts.js", "// carried");
+        Write(_root, "host-vendor/charts@2/charts.js", "// of the host");
+        Write(_root, "host-vendor/charts@2/extra.js", "// of the host only");
+        Write(_root, "outside.txt", "outside");
+        _views = new DesktopArtifactViews(static () => Secret, "/* helper */"u8.ToArray(), Path.Combine(_root, "host-vendor"));
+    }
+
+    [TestCleanup]
+    public void DeleteArtifact() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    public void AView_ServesTheFilesOfItsArtifact_UnderItsTokenAndItsOrigin_WithThePolicyOfAPage()
+    {
+        var view = _views.Open(_folder, []);
+
+        Assert.AreEqual(ArtifactOrigin.Compute(Secret, _folder), view.Origin);
+        Assert.AreEqual($"artifact://{view.Origin}/v/{view.Token}/", view.Prefix);
+        Assert.AreEqual(view.Prefix + "pages/two%20words.html", view.UrlOf("pages/two words.html"));
+        var index = Get(view.UrlOf(string.Empty));
+        Assert.AreEqual((200, "text/html; charset=utf-8"), (index.StatusCode, index.MimeType));
+        // The helper of the host is added to the document as it is served, and the file is left as it is.
+        Assert.AreEqual("<h1>Report</h1>\n<script src=\"_codealta/helper.js\"></script>\n", Text(index));
+        Assert.AreEqual("<h1>Report</h1>", File.ReadAllText(Path.Combine(_folder, "index.html")));
+        StringAssert.Contains(index.Headers["Content-Security-Policy"], "frame-ancestors app://codealta");
+        StringAssert.Contains(index.Headers["Content-Security-Policy"], "connect-src 'self';");
+        Assert.AreEqual("no-store", index.Headers["Cache-Control"]);
+        Assert.AreEqual("<h1>Two</h1>\n<script src=\"_codealta/helper.js\"></script>\n", Text(Get(view.UrlOf("pages/two words.html"))));
+        var style = Get(view.UrlOf("assets/style.css"));
+        Assert.AreEqual(("text/css; charset=utf-8", "h1 { color: red }"), (style.MimeType, Text(style)));
+        Assert.AreEqual("/* helper */", Text(Get(view.Prefix + "_codealta/helper.js")));
+        // A HEAD says what a GET would give, without it.
+        var head = _views.GetResponse(Request(view.UrlOf("assets/style.css"), "HEAD"))!;
+        Assert.AreEqual((200, "text/css; charset=utf-8", 0), (head.StatusCode, head.MimeType, head.Bytes.Length));
+
+        // A network origin a person trusted is in the policy of the view, and of no other.
+        var trusted = _views.Open(_folder, ["https://cdn.example.com"]);
+        StringAssert.Contains(Get(trusted.UrlOf(string.Empty)).Headers["Content-Security-Policy"], "connect-src 'self' https://cdn.example.com;");
+        Assert.ThrowsExactly<ArgumentException>(() => _views.Open(_folder, ["https://cdn.example.com; script-src *"]));
+    }
+
+    [TestMethod]
+    public void AView_ServesNothingElse()
+    {
+        var view = _views.Open(_folder, []);
+        var other = _views.Open(Path.Combine(_root, "other"), []);
+        Assert.AreNotEqual(view.Origin, other.Origin, "Each copy has an origin of its own.");
+
+        foreach (var url in new[]
+                 {
+                     view.Prefix + "plugin/plugin.cs", view.Prefix + "none.html", view.Prefix + "../outside.txt", view.Prefix + "%2e%2e/outside.txt", view.Prefix + "..%2Foutside.txt",
+                     view.Prefix + "%ZZ", view.Prefix + "_codealta/other.js", view.Prefix + "_codealta/lib/charts@2/../../outside.txt", view.Prefix + "_codealta/lib/charts/charts.js",
+                     // Another token, another origin, no token.
+                     $"artifact://{view.Origin}/v/{new string('0', 32)}/index.html", $"artifact://{other.Origin}/v/{view.Token}/index.html", $"artifact://{view.Origin}/index.html",
+                     $"artifact://{view.Origin}/v/{view.Token}",
+                 })
+        {
+            Assert.AreEqual(404, _views.GetResponse(Request(url, "GET"))!.StatusCode, url);
+        }
+
+        foreach (var method in new[] { "POST", "PUT", "DELETE", "OPTIONS" })
+        {
+            Assert.AreEqual(404, _views.GetResponse(Request(view.UrlOf(string.Empty), method))!.StatusCode, method);
+        }
+    }
+
+    [TestMethod]
+    public void ALibrary_IsTheOneTheArtifactCarries_ElseTheOneOfTheHost()
+    {
+        var view = _views.Open(_folder, []);
+
+        Assert.AreEqual("// carried", Text(Get(view.Prefix + "_codealta/lib/charts@2/charts.js")));
+        var extra = Get(view.Prefix + "_codealta/lib/charts@2/extra.js");
+        Assert.AreEqual(("// of the host only", "text/javascript; charset=utf-8"), (Text(extra), extra.MimeType));
+        Assert.IsTrue(extra.Headers.ContainsKey("Content-Security-Policy"));
+        Assert.AreEqual(404, _views.GetResponse(Request(view.Prefix + "_codealta/lib/charts@3/charts.js", "GET"))!.StatusCode);
+        // A host without a set gives what the artifact carries, and nothing more.
+        var bare = new DesktopArtifactViews(static () => Secret);
+        var plain = bare.Open(_folder, []);
+        Assert.AreEqual("// carried", Text(bare.GetResponse(Request(plain.Prefix + "_codealta/lib/charts@2/charts.js", "GET"))!));
+        Assert.AreEqual(404, bare.GetResponse(Request(plain.Prefix + "_codealta/lib/charts@2/extra.js", "GET"))!.StatusCode);
+        // And adds no helper it does not have.
+        Assert.AreEqual("<h1>Report</h1>", Text(bare.GetResponse(Request(plain.UrlOf(string.Empty), "GET"))!));
+        Assert.AreEqual(404, bare.GetResponse(Request(plain.Prefix + "_codealta/helper.js", "GET"))!.StatusCode);
+    }
+
+    [TestMethod]
+    public void AReload_GivesTheViewANewToken_AndAClosedViewServesNothing()
+    {
+        var view = _views.Open(_folder, []);
+
+        var reloaded = _views.Reload(view.Token)!;
+
+        Assert.AreNotEqual(view.Token, reloaded.Token);
+        Assert.AreEqual((view.Origin, view.Folder), (reloaded.Origin, reloaded.Folder), "The same copy keeps its origin, and what its page stored.");
+        Assert.AreEqual(404, _views.GetResponse(Request(view.UrlOf(string.Empty), "GET"))!.StatusCode, "The page of the token before gets nothing.");
+        Assert.AreEqual(200, Get(reloaded.UrlOf(string.Empty)).StatusCode);
+        Assert.IsNull(_views.Reload(view.Token));
+        Assert.IsTrue(_views.Close(reloaded.Token));
+        Assert.IsFalse(_views.Close(reloaded.Token));
+        Assert.AreEqual(404, _views.GetResponse(Request(reloaded.UrlOf(string.Empty), "GET"))!.StatusCode);
+        Assert.AreEqual(0, _views.Count);
+
+        // More views than the window keeps: the oldest ones are closed.
+        var first = _views.Open(_folder, []);
+        for (var index = 0; index < DesktopArtifactViews.MaximumViews; index++) _views.Open(_folder, []);
+        Assert.AreEqual(DesktopArtifactViews.MaximumViews, _views.Count);
+        Assert.IsNull(_views.Find(first.Token));
+    }
+
+    private NeoResourceResponse Get(string url)
+    {
+        var response = _views.GetResponse(Request(url, "GET"))!;
+        Assert.AreEqual(200, response.StatusCode, url);
+        return response;
+    }
+
+    private static NeoResourceRequest Request(string url, string method)
+        => new(new Uri(url), method, new Dictionary<string, string>(), null, NeoResourceKind.Document, false, ReadOnlyMemory<byte>.Empty);
+
+    private static string Text(NeoResourceResponse response) => Encoding.UTF8.GetString(response.Bytes.Span);
+
+    private static void Write(string folder, string path, string content)
+    {
+        var full = Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content);
+    }
+}
