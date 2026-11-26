@@ -9,7 +9,7 @@ public sealed partial class AltaSpaceCommandsTests
 {
     private static readonly string[][] ArtifactLeaves =
     [
-        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
+        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
     ];
 
@@ -433,8 +433,35 @@ public sealed partial class AltaSpaceCommandsTests
         var findings = fixture.Single(blocked, "alta.artifact.secrets");
         Assert.AreEqual(("notes.md", 1), (findings.GetProperty("findings")[0].GetProperty("path").GetString(), findings.GetProperty("findings")[0].GetProperty("line").GetInt32()));
         Assert.IsFalse(blocked.Stdout.Contains("correct-horse-battery-staple", StringComparison.Ordinal), "The answer never shows the secret.");
+        // An export to any format is held by the same gate.
+        var text = Path.Combine(fixture.Root, "out", "q4-metrics.txt");
+        var heldBack = await fixture.RunAsync("artifact", "export", "q4-metrics", "--format", "fixture.text", "--out", text);
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "artifact.secretsDetected"), (heldBack.ExitCode, fixture.Single(heldBack, "alta.error").GetProperty("code").GetString()));
+        Assert.AreEqual("notes.md", fixture.Single(heldBack, "alta.artifact.secrets").GetProperty("findings")[0].GetProperty("path").GetString());
         Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(zip)) && Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(zip)!).Any(), "Nothing is left of a zip that did not leave.");
         File.Delete(Path.Combine(folder, "notes.md"));
+
+        // Exported: a plugin's format receives a copy without the review unless it travels, and says what it loses.
+        var exporters = fixture.Single(await fixture.OkAsync("artifact", "types"), "alta.artifact.type").GetProperty("exporters").EnumerateArray().Select(static exporter => exporter.GetProperty("id").GetString()).ToArray();
+        CollectionAssert.AreEqual(new[] { "zip", "fixture.text" }, exporters);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingFormat", "artifact", "export", "q4-metrics", "--out", text);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingOutput", "artifact", "export", "q4-metrics", "--format", "fixture.text");
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "export", "q4-metrics", "--format", "pdf", "--out", Path.Combine(fixture.Root, "out", "q4.pdf"));
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "export", "q4-metrics", "--format", "fixture.text", "--out", Path.Combine(fixture.Root, "out", "q4.html"));
+        var exported = fixture.Single(await fixture.OkAsync("artifact", "export", "q4-metrics", "--format", "fixture.text", "--out", text), "alta.artifact.exported");
+        Assert.AreEqual((text, "fixture.text", "export.styles"), (exported.GetProperty("out").GetString(), exported.GetProperty("format").GetString(), exported.GetProperty("losses")[0].GetProperty("code").GetString()));
+        StringAssert.StartsWith(await File.ReadAllTextAsync(text), "Q4 metrics (without its review)\n<!doctype html>");
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.io", "artifact", "export", "q4-metrics", "--format", "fixture.text", "--out", text);
+        File.Delete(text);
+        await fixture.OkAsync("artifact", "export", "q4-metrics", "--format", "fixture.text", "--out", text, "--include-review");
+        StringAssert.StartsWith(await File.ReadAllTextAsync(text), "Q4 metrics (with its review)");
+        File.Delete(text);
+        // The built-in format is the zip another CodeAlta installs.
+        var exportedZip = Path.Combine(fixture.Root, "out", "exported.alta-artifact.zip");
+        await fixture.OkAsync("artifact", "export", "q4-metrics", "--format", "zip", "--out", exportedZip);
+        Assert.AreEqual(id, fixture.Single(await fixture.OkAsync("artifact", "unpack", exportedZip, "--project", contoso.Slug), "alta.artifact.unpacked").GetProperty("id").GetString());
+        Directory.Delete(Path.Combine(contoso.ProjectPath, ".alta", "artifacts"), recursive: true);
+        File.Delete(exportedZip);
 
         // Packed: the files of the artifact, without its review unless it is asked for.
         var packed = fixture.Single(await fixture.OkAsync("artifact", "pack", "q4-metrics", "--out", zip), "alta.artifact.packed");

@@ -10,11 +10,20 @@ namespace CodeAlta.Artifacts;
 /// <param name="ProjectPath">The folder of the project of a plugin of a project, whose artifacts alone use the type; null for a type every project uses.</param>
 public sealed record ArtifactTypeRegistration(ArtifactTypeContribution Contribution, string PluginId, string? ProjectPath = null);
 
+/// <summary>A format the running plugins export artifacts to, with where it comes from.</summary>
+/// <param name="Contribution">The exporter.</param>
+/// <param name="PluginId">The id of the plugin that brings it.</param>
+/// <param name="ProjectPath">The folder of the project of a plugin of a project, whose artifacts alone use the format; null for a format every project uses.</param>
+public sealed record ArtifactExporterRegistration(ArtifactExporterContribution Contribution, string PluginId, string? ProjectPath = null);
+
 /// <summary>What the service of artifacts is given by its host.</summary>
 public sealed class ArtifactServiceOptions
 {
     /// <summary>Gets what gives the types of artifact the running plugins bring, in their registration order.</summary>
     public required Func<IReadOnlyList<ArtifactTypeRegistration>> Types { get; init; }
+
+    /// <summary>Gets what gives the formats the running plugins export artifacts to, in their registration order.</summary>
+    public Func<IReadOnlyList<ArtifactExporterRegistration>> Exporters { get; init; } = static () => [];
 
     /// <summary>Gets the locks that order, in this process, whoever changes one artifact.</summary>
     public FilePathLocks Locks { get; init; } = new();
@@ -52,6 +61,13 @@ public delegate ValueTask<bool> ArtifactSecretConsent(IReadOnlyList<ArtifactSecr
 /// <param name="Bytes">Their size.</param>
 /// <param name="Findings">The secrets that were found, without the secrets themselves.</param>
 public sealed record ArtifactPackResult(string? Path, int Files, long Bytes, IReadOnlyList<ArtifactSecretFinding> Findings);
+
+/// <summary>What exporting an artifact to a format gave.</summary>
+/// <param name="Path">The file that was written; null when secrets were found and nobody let them leave: nothing was written.</param>
+/// <param name="Bytes">The size of the file.</param>
+/// <param name="Findings">The secrets that were found, without the secrets themselves.</param>
+/// <param name="Losses">What the format could not keep of the artifact, for the user to know.</param>
+public sealed record ArtifactExportResult(string? Path, long Bytes, IReadOnlyList<ArtifactSecretFinding> Findings, IReadOnlyList<ArtifactProblem> Losses);
 
 /// <summary>How far a copy of an artifact is trusted, and what a trust of it covers.</summary>
 /// <param name="State">How far it is trusted.</param>
@@ -645,6 +661,116 @@ public sealed class ArtifactService
         finally
         {
             File.Delete(staged);
+        }
+    }
+
+    /// <summary>Gets the formats an artifact of a project can be exported to.</summary>
+    /// <param name="projectPath">The folder of the project; null for the formats every project uses.</param>
+    /// <param name="typeId">The id of the type of the artifact; null for the formats of every type.</param>
+    /// <returns>The formats, one per id: for an id two plugins bring, the first one, a format every project uses before one of the project.</returns>
+    public IReadOnlyList<ArtifactExporterRegistration> GetExporters(string? projectPath, string? typeId = null)
+    {
+        var exporters = new List<ArtifactExporterRegistration>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var exporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
+        {
+            if (exporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, exporter.ProjectPath))) continue;
+            if (typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
+            if (ids.Add(exporter.Contribution.Id)) exporters.Add(exporter);
+        }
+
+        return exporters;
+    }
+
+    /// <summary>
+    /// Exports an artifact to a format, for the people who do not have CodeAlta. The exporter is given a copy of the
+    /// artifact that holds what the export may hold (its review only when it travels); that copy and the file the
+    /// exporter wrote are scanned for secrets, and the file is put in its place only when none was found, or when a
+    /// person let them leave.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="format">The id of the format.</param>
+    /// <param name="outputPath">The file to write, which has the extension of the format and does not exist.</param>
+    /// <param name="includeReview">Whether the review record is part of the export.</param>
+    /// <param name="exportOptions">The options of the export, as the format defines them; null for none.</param>
+    /// <param name="consent">What asks a person when secrets are found; null where no person can answer, and the answer is no.</param>
+    /// <param name="projectPath">The folder of the project of the artifact; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the export.</param>
+    /// <returns>The file that was written and what the format lost, or the secrets that kept it from being written.</returns>
+    /// <exception cref="ArgumentException">No such format takes this artifact, or the output is not a file of that format, or is inside the artifact.</exception>
+    /// <exception cref="InvalidOperationException">The artifact cannot be read by this version.</exception>
+    /// <exception cref="IOException">The output exists, or cannot be written.</exception>
+    /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
+    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+        string? projectPath, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(format);
+        ArgumentException.ThrowIfNullOrEmpty(outputPath);
+        var full = FullPath(folder);
+        var output = Path.GetFullPath(outputPath);
+        if (IsWithin(output, full)) throw new ArgumentException("The export of an artifact is not written inside the artifact.", nameof(outputPath));
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Read(full, projectPath);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        var exporter = GetExporters(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == format)?.Contribution
+            ?? throw new ArgumentException($"No format `{format}` is available here.", nameof(format));
+        if (exporter.Types is { Count: > 0 } types && !types.Contains(manifest.Type, StringComparer.Ordinal))
+            throw new ArgumentException($"The format `{format}` does not take an artifact of the type `{manifest.Type}`.", nameof(format));
+        if (!output.EndsWith(exporter.FileExtension, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(output).Length == exporter.FileExtension.Length)
+            throw new ArgumentException($"A file of the format `{format}` is named `<name>{exporter.FileExtension}`.", nameof(outputPath));
+        if (File.Exists(output) || Directory.Exists(output)) throw new IOException($"'{outputPath}' exists: an export is written to a new file.");
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        var copy = Path.Combine(Path.GetTempPath(), "codealta-artifact-export-" + Guid.NewGuid().ToString("N"));
+        var staged = output + ".exporting-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            // What the exporter is given is what the export may hold, and nothing else of the artifact.
+            Directory.CreateDirectory(copy);
+            CopyContent(full, copy, includeReview, cancellationToken);
+            if (!exporter.Handler.CanExport(new ArtifactTypeContext(copy, Clone(manifest)))) throw new ArgumentException($"The format `{format}` cannot export this artifact.", nameof(format));
+            var known = _options.KnownSecrets?.Invoke() ?? [];
+            var findings = new List<ArtifactSecretFinding>();
+            foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                findings.AddRange(ArtifactSecretScanner.Scan(file, await File.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
+            }
+
+            IReadOnlyList<ArtifactProblem> losses;
+            string digest;
+            long bytes;
+            await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                losses = await exporter.Handler.ExportAsync(new ArtifactExportContext(copy, Clone(manifest)) { Options = exportOptions, IncludeReview = includeReview }, stream, cancellationToken)
+                    .ConfigureAwait(false) ?? [];
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                bytes = stream.Length;
+                // The file itself too, when it is text an exporter could have written a secret into: a container
+                // (a zip, a document) holds what the copy held, which was scanned.
+                if (bytes is > 0 and <= 32 * 1024 * 1024)
+                {
+                    stream.Position = 0;
+                    var content = new byte[bytes];
+                    await stream.ReadExactlyAsync(content, cancellationToken).ConfigureAwait(false);
+                    if (content is not [(byte)'P', (byte)'K', ..]) findings.AddRange(ArtifactSecretScanner.Scan(Path.GetFileName(output), content, known));
+                }
+
+                stream.Position = 0;
+                digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            }
+
+            if (findings.Count > 0 && (consent is null || !await consent(findings, digest, output, cancellationToken).ConfigureAwait(false)))
+            {
+                return new(null, bytes, findings, losses);
+            }
+
+            File.Move(staged, output);
+            return new(output, bytes, findings, losses);
+        }
+        finally
+        {
+            File.Delete(staged);
+            if (Directory.Exists(copy)) Directory.Delete(copy, recursive: true);
         }
     }
 

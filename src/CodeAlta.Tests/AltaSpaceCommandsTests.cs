@@ -465,6 +465,27 @@ public sealed partial class AltaSpaceCommandsTests
         return values;
     }
 
+    // A format as a plugin brings one: the text of an HTML page, which says what it does not keep.
+    private sealed class TextExporter : CodeAlta.Plugins.Abstractions.IArtifactExporter
+    {
+        public static CodeAlta.Plugins.Abstractions.ArtifactExporterContribution Contribution { get; } = new()
+        {
+            Id = "fixture.text", DisplayName = "Plain text", Description = "The text of the page, without its styles.", FileExtension = ".txt", MediaType = "text/plain",
+            Types = ["page"], Handler = new TextExporter(),
+        };
+
+        public bool CanExport(CodeAlta.Plugins.Abstractions.ArtifactTypeContext context) => context.Manifest.Entry?.EndsWith(".html", StringComparison.Ordinal) == true;
+
+        public async ValueTask<IReadOnlyList<CodeAlta.Artifacts.ArtifactProblem>> ExportAsync(CodeAlta.Plugins.Abstractions.ArtifactExportContext context, Stream output,
+            CancellationToken cancellationToken)
+        {
+            var page = await File.ReadAllTextAsync(Path.Combine(context.Folder, context.Manifest.Entry!), cancellationToken);
+            var review = Directory.Exists(Path.Combine(context.Folder, "review")) ? "with its review" : "without its review";
+            await output.WriteAsync(System.Text.Encoding.UTF8.GetBytes($"{context.Manifest.Card!.Title} ({review})\n{page}"), cancellationToken);
+            return [new("export.styles", "The styles of the page are not kept.")];
+        }
+    }
+
     private sealed class KnownSessionQuery(List<SessionViewDescriptor> sessions) : IAltaSessionQueryService
     {
         public async IAsyncEnumerable<AltaSessionInfo> LoadAsync(AltaCommandContext context)
@@ -543,6 +564,7 @@ public sealed partial class AltaSpaceCommandsTests
                 services.Add(new CodeAlta.Artifacts.ArtifactService(new CodeAlta.Artifacts.ArtifactServiceOptions
                 {
                     Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+                    Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts"), new(TextExporter.Contribution, "fixture")],
                     Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
                     KnownSecrets = () => fixture.KnownSecrets,
                 }));

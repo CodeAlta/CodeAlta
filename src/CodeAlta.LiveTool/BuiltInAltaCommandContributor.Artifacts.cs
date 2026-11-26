@@ -24,6 +24,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact keep", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact pack", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact unpack", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact export", requiresRuntime: false, supportsCatalogOnlyContext: true),
         // An operation of a type that only reads changes nothing; the others do.
         Mutating("artifact op", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact update", requiresRuntime: false, supportsCatalogOnlyContext: true),
@@ -47,6 +48,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactKeepCommand(context));
         group.Add(CreateArtifactPackCommand(context));
         group.Add(CreateArtifactUnpackCommand(context));
+        group.Add(CreateArtifactExportCommand(context));
         group.Add(CreateArtifactOperationCommand(context));
         group.Add(CreateArtifactUpdateCommand(context));
         group.Add(CreateArtifactCheckCommand(context));
@@ -178,6 +180,27 @@ internal sealed partial class BuiltInAltaCommandContributor
         AddHelpText(command,
             "The zip is scanned before it is written: the secrets this computer knows, and what has the shape of a key or of a token. When one is found, nothing is written, the answer lists where (`alta.artifact.secrets`), and the command ends with `artifact.secretsDetected`: remove it from the artifact. Only the user lets a secret leave.",
             $"Example: `alta artifact pack q4-metrics --out out/q4-metrics{ArtifactArchive.FileSuffix}`.");
+        return command;
+    }
+
+    private static Command CreateArtifactExportCommand(AltaCommandContext context)
+    {
+        string? reference = null;
+        string? format = null;
+        string? output = null;
+        var includeReview = false;
+        var useStdin = false;
+        var command = Leaf("export", "Export an artifact to a format for the people who do not have CodeAlta, after looking for secrets in it.");
+        command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add("format=", "Id of the format, as `alta artifact types` lists them for the type of the artifact (`exporters`).", value => format = value);
+        command.Add("out=", "The file to write, a new file with the extension of the format.", value => output = value);
+        command.Add("include-review", "Export its review, the comments on it, with it.", value => includeReview = value is not null);
+        command.Add("stdin", "Read the options of the export from stdin, as JSON (`optionsSchema` of the format).", value => useStdin = value is not null);
+        command.Add(async (_, _) => await HandleArtifactExportAsync(context, reference, format, output, includeReview, useStdin).ConfigureAwait(false));
+        AddHelpText(command,
+            "The artifact is scanned as it is exported, as `alta artifact pack` scans it: a secret that is found keeps the file from being written (`artifact.secretsDetected`).",
+            "`losses` in the answer says what the format could not keep of the artifact: tell the user.",
+            $"Example: `alta artifact export q4-metrics --format zip --out out/q4-metrics{ArtifactArchive.FileSuffix}`.");
         return command;
     }
 
@@ -873,6 +896,15 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["projectPath"] = registration.ProjectPath,
                 ["createInputSchema"] = SchemaValue(type.CreateInputSchema),
                 ["operations"] = OperationRecords(type.Handler),
+                // The formats an artifact of this type is exported to (`alta artifact export --format`).
+                ["exporters"] = artifacts.GetExporters(scope, type.Id).Select(static exporter => new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["id"] = exporter.Contribution.Id,
+                    ["name"] = exporter.Contribution.DisplayName,
+                    ["description"] = exporter.Contribution.Description,
+                    ["extension"] = exporter.Contribution.FileExtension,
+                    ["optionsSchema"] = SchemaValue(exporter.Contribution.OptionsSchema),
+                }).ToArray(),
             });
         }
 
@@ -1324,27 +1356,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             // No person answers a command: a secret that is found keeps the zip from being written.
             var packed = await artifacts.PackAsync(target.Folder, output, includeReview, consent: null, context.CancellationToken).ConfigureAwait(false);
-            if (packed.Path is null)
-            {
-                AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    ["type"] = "alta.artifact.secrets",
-                    ["version"] = 1,
-                    ["correlationId"] = context.CorrelationId,
-                    ["path"] = target.Folder,
-                    ["count"] = packed.Findings.Count,
-                    // Where each is, and what kind: never the secret itself.
-                    ["findings"] = packed.Findings.Take(100).Select(static finding => new Dictionary<string, object?>(StringComparer.Ordinal)
-                    {
-                        ["path"] = finding.Path,
-                        ["line"] = finding.Line,
-                        ["rule"] = finding.Rule,
-                        ["preview"] = finding.Preview,
-                    }).ToArray(),
-                });
-                return PermissionDenied(context, "artifact.secretsDetected",
-                    $"{packed.Findings.Count} secret(s) were found in the artifact: nothing was written. Remove them from its files. Only the user lets a secret leave.");
-            }
+            if (packed.Path is null) return SecretsDetected(context, target, packed.Findings);
 
             AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -1357,6 +1369,85 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["files"] = packed.Files,
                 ["bytes"] = packed.Bytes,
                 ["includeReview"] = includeReview,
+            });
+            return AltaExitCodes.Success;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception))
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+    }
+
+    // The answer of a command that found secrets in what was about to leave: where each is, and what kind, never the
+    // secret itself. Nothing was written.
+    private static int SecretsDetected(AltaCommandContext context, ArtifactTarget target, IReadOnlyList<ArtifactSecretFinding> findings)
+    {
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.secrets",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["path"] = target.Folder,
+            ["count"] = findings.Count,
+            ["findings"] = findings.Take(100).Select(static finding => new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["path"] = finding.Path,
+                ["line"] = finding.Line,
+                ["rule"] = finding.Rule,
+                ["preview"] = finding.Preview,
+            }).ToArray(),
+        });
+        return PermissionDenied(context, "artifact.secretsDetected",
+            $"{findings.Count} secret(s) were found in the artifact: nothing was written. Remove them from its files. Only the user lets a secret leave.");
+    }
+
+    private static async ValueTask<int> HandleArtifactExportAsync(AltaCommandContext context, string? reference, string? formatRef, string? outputRef, bool includeReview, bool useStdin)
+    {
+        const string CommandPath = "alta artifact export";
+        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        if (NormalizeOptionalText(formatRef) is not { } format)
+        {
+            return UsageError(context, "usage.missingFormat", "A format is required: `--format <id>`. `alta artifact types` lists the formats of each type (`exporters`).", CommandPath);
+        }
+
+        if (NormalizeOptionalText(outputRef) is not { } given)
+        {
+            return UsageError(context, "usage.missingOutput", "The file to write is required: `--out <file>`.", CommandPath);
+        }
+
+        string output;
+        try
+        {
+            output = ResolvePath(context, given);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return UsageError(context, "artifact.invalidPath", $"'{given}' is not the path of a file.", CommandPath);
+        }
+
+        // A session writes the export where it writes its files.
+        if (RefuseArtifactChange(context, caller, Path.GetDirectoryName(output) ?? output, "write the export of an artifact") is { } refused) return refused;
+        var (exportOptions, optionsExit) = await ReadArtifactInputAsync(context, useStdin, CommandPath).ConfigureAwait(false);
+        if (optionsExit != AltaExitCodes.Success) return optionsExit;
+        try
+        {
+            // No person answers a command: a secret that is found keeps the file from being written.
+            var exported = await artifacts.ExportAsync(target.Folder, format, output, includeReview, exportOptions, consent: null, target.Scope, context.CancellationToken).ConfigureAwait(false);
+            if (exported.Path is null) return SecretsDetected(context, target, exported.Findings);
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.exported",
+                ["version"] = 1,
+                ["correlationId"] = context.CorrelationId,
+                ["id"] = ManifestOf(target.Folder).Manifest?.Id,
+                ["path"] = target.Folder,
+                ["format"] = format,
+                ["out"] = exported.Path,
+                ["bytes"] = exported.Bytes,
+                ["includeReview"] = includeReview,
+                ["losses"] = ProblemRecords(exported.Losses),
             });
             return AltaExitCodes.Success;
         }
