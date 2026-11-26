@@ -245,6 +245,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         AddHelpText(command,
             "The answer has the new `revision`, the files `changed` and the `output` of the operation. `artifact.conflict` means the artifact is not at --expected-revision: read it again, and make the change again.",
             "A session runs the operations of the artifacts it may change, also those that only read: `alta artifact show <ref> --detailed` reads any artifact.",
+            "An artifact that carries code (`plugin/`) may add operations of its own. They run for an artifact of a project, or one the user trusted (`trust` in `alta artifact show`); running one builds that code first.",
             "Example: `alta artifact op q4-metrics write-file --stdin` with `{\"path\":\"index.html\",\"content\":\"<h1>Q4</h1>\"}` on stdin.");
         return command;
     }
@@ -1040,7 +1041,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             var record = ArtifactDetailRecord(context, "alta.artifact.detail", target, artifact);
             // Whether its code runs and what it asks for is given: `notNeeded` for a page, `project` for a folder of a
             // project, `trusted` or `untrusted` for a copy from outside, `refused` for code no trust can cover.
-            record["trust"] = TrustName(artifacts.GetTrust(target.Folder, IsOfProject(target)).State);
+            var trust = artifacts.GetTrust(target.Folder, IsOfProject(target));
+            record["trust"] = TrustName(trust.State);
+            // Whether it carries code, which may add operations of its own. Showing an artifact builds none of it.
+            record["hasCode"] = trust.Subject is { PluginFiles.Count: > 0 } ? true : null;
             if (detailed)
             {
                 // The manifest as its file holds it: one a newer CodeAlta wrote is shown too, and none is written again to be shown.
@@ -1550,23 +1554,40 @@ internal sealed partial class BuiltInAltaCommandContributor
         try
         {
             var artifact = artifacts.Open(target.Folder, target.Scope);
-            if (artifact.Type is not { } type)
+            var ofProject = IsOfProject(target);
+            // An operation of its type, or one the code the artifact carries adds. That code is built to know its
+            // operations, which starts a program: only for an artifact whose code may run, and for a caller that may start one.
+            var operation = artifact.Type?.Contribution.Handler.Operations.FirstOrDefault(candidate => candidate.Name == name);
+            if (operation is null)
             {
-                return ArtifactFailure(context, new InvalidOperationException(
-                    $"No running plugin brings the type `{artifact.Manifest.Manifest?.Type}` of this artifact: it has no operation here."), CommandPath);
+                var trust = artifacts.GetTrust(target.Folder, ofProject);
+                if (trust.Subject is not { PluginFiles.Count: > 0 })
+                {
+                    return artifact.Type is { } type
+                        ? NotFound(context, "artifact.operationNotFound",
+                            $"The type `{type.Contribution.Id}` has no operation `{name}`. It has: {string.Join(", ", type.Contribution.Handler.Operations.Select(static candidate => $"`{candidate.Name}`"))}.")
+                        : ArtifactFailure(context, new InvalidOperationException(
+                            $"No running plugin brings the type `{artifact.Manifest.Manifest?.Type}` of this artifact: it has no operation here."), CommandPath);
+                }
+
+                if (trust.State is not (ArtifactTrustState.Project or ArtifactTrustState.Trusted))
+                {
+                    return PermissionDenied(context, "artifact.untrusted", trust.State == ArtifactTrustState.Refused
+                        ? "The code of this artifact would build more than its own folder: it does not run, and `alta artifact check` says why."
+                        : "This artifact carries code that nobody trusted: the operations it adds do not run. Only the user trusts an artifact, in the CodeAlta window.");
+                }
+
+                if (await CommandRefusalAsync(context, "build the code of an artifact").ConfigureAwait(false) is { } noBuild)
+                {
+                    return PermissionDenied(context, "artifact.buildRefused", noBuild);
+                }
             }
 
-            if (type.Contribution.Handler.Operations.FirstOrDefault(candidate => candidate.Name == name) is not { } operation)
-            {
-                return NotFound(context, "artifact.operationNotFound",
-                    $"The type `{type.Contribution.Id}` has no operation `{name}`. It has: {string.Join(", ", type.Contribution.Handler.Operations.Select(static candidate => $"`{candidate.Name}`"))}.");
-            }
-
-            // Also one that says it only reads: what it does is the code of its type, which the service checks afterwards.
-            if (RefuseArtifactChange(context, caller, target.Folder, operation.ReadOnly ? "run an operation of an artifact" : "change an artifact") is { } refused) return refused;
+            // Also one that says it only reads: what it does is code, which the service checks afterwards.
+            if (RefuseArtifactChange(context, caller, target.Folder, operation is { ReadOnly: true } ? "run an operation of an artifact" : "change an artifact") is { } refused) return refused;
             var (input, inputExit) = await ReadArtifactInputAsync(context, useStdin, CommandPath).ConfigureAwait(false);
             if (inputExit != AltaExitCodes.Success) return inputExit;
-            var outcome = await artifacts.RunOperationAsync(target.Folder, name, input, NormalizeOptionalText(expectedRevision), target.Scope, context.CancellationToken).ConfigureAwait(false);
+            var outcome = await artifacts.RunOperationAsync(target.Folder, name, input, NormalizeOptionalText(expectedRevision), target.Scope, ofProject, context.CancellationToken).ConfigureAwait(false);
             AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["type"] = "alta.artifact.operation",
@@ -1578,7 +1599,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["changed"] = outcome.Changed,
                 ["output"] = outcome.Output,
             });
-            if (!operation.ReadOnly) NotifyArtifactsChanged(context);
+            if (operation is not { ReadOnly: true }) NotifyArtifactsChanged(context);
             return AltaExitCodes.Success;
         }
         catch (Exception exception) when (IsArtifactFailure(exception))

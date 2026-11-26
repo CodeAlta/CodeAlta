@@ -262,6 +262,18 @@ public sealed partial class AltaSpaceCommandsTests
         var installed = Path.Combine(beta.ProjectPath, ".alta", "artifacts", "from-outside");
         CopyTree(coded, installed);
         Assert.AreEqual("untrusted", await TrustOf(installed));
+        // The operation its code adds runs in the project, after a build; the same code from outside is never built.
+        Assert.IsTrue(fixture.Single(await fixture.OkAsync("artifact", "show", "coded"), "alta.artifact.detail").GetProperty("hasCode").GetBoolean());
+        Assert.AreEqual(0, fixture.Code.Loads, "Showing an artifact builds none of its code.");
+        var stamped = fixture.Single(await fixture.OkAsync(["artifact", "op", "coded", "stamp"], caller: ofBeta), "alta.artifact.operation");
+        CollectionAssert.AreEqual(new[] { "stamp.txt" }, Strings(stamped.GetProperty("changed")));
+        Assert.AreEqual(1, fixture.Code.Loads);
+        await fixture.FailsAsync(AltaExitCodes.PolicyDenied, "artifact.untrusted", "artifact", "op", installed, "stamp");
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "op", "coded", "stamp"], caller: ofAlpha);
+        Assert.AreEqual(1, fixture.Code.Loads, "The code of a copy nobody trusted, or of an artifact a session may not change, is not built.");
+        Assert.IsFalse(File.Exists(Path.Combine(installed, "stamp.txt")));
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.operationNotFound", "artifact", "op", Path.Combine(alpha.ProjectPath, "artifacts", "mine"), "stamp");
+        File.Delete(Path.Combine(coded, "stamp.txt"));
         await File.WriteAllTextAsync(Path.Combine(coded, "plugin", "plugin.cs"), "#:include ../../../secrets.cs\n// code");
         Assert.AreEqual("refused", await TrustOf("coded"));
         Directory.Delete(Path.Combine(beta.ProjectPath, ".alta", "artifacts"), recursive: true);

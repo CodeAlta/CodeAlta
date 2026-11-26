@@ -253,6 +253,21 @@ public abstract class PluginBase : IAsyncDisposable
     public virtual IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => [];
 
     /// <summary>
+    /// Gets the operations the plugin an artifact carries (<c>plugin/plugin.cs</c>) adds to that artifact, beside those of
+    /// its type. It is read for such a plugin only, once the artifact is trusted: any other plugin brings operations with
+    /// a type (<see cref="GetArtifactTypes"/>).
+    /// </summary>
+    /// <returns>The operations of the artifact.</returns>
+    public virtual IEnumerable<ArtifactOperation> GetArtifactOperations() => [];
+
+    /// <summary>
+    /// Gets what the page of an artifact can ask of the plugin that artifact carries (<c>plugin/plugin.cs</c>). It is
+    /// read for such a plugin only, once the artifact is trusted.
+    /// </summary>
+    /// <returns>The handlers of the page.</returns>
+    public virtual IEnumerable<ArtifactPageHandler> GetArtifactPageHandlers() => [];
+
+    /// <summary>
     /// A hook that observes or transforms a prompt when it is submitted.
     /// </summary>
     /// <param name="context">The prompt submission context.</param>

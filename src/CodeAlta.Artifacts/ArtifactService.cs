@@ -37,6 +37,9 @@ public sealed class ArtifactServiceOptions
     /// <summary>Gets the record of the artifacts a person trusted; null for a host that keeps none, where nothing from outside a project is trusted.</summary>
     public ArtifactTrustStore? Trust { get; init; }
 
+    /// <summary>Gets what builds and runs the code an artifact carries; null for a host where no such code runs.</summary>
+    public IArtifactCodeHost? Code { get; init; }
+
     /// <summary>
     /// Gets what gives the secrets this computer knows, as their plain values: what is looked for in an artifact before
     /// it leaves. Null for a host that knows none: what has the shape of a key or of a token is still found.
@@ -404,16 +407,52 @@ public sealed class ArtifactService
     /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
     /// <exception cref="ArtifactOperationException">The operation refuses what its caller gave it, or did not do what it says it does.</exception>
     /// <exception cref="InvalidDataException">The manifest the operation gave back is not one: the artifact keeps its own.</exception>
-    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath,
+    public ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath,
+        CancellationToken cancellationToken)
+        => RunOperationAsync(folder, operation, input, expectedRevision, projectPath, ofProject: false, cancellationToken);
+
+    /// <summary>
+    /// Runs an operation of an artifact: one of its type, or one the code the artifact carries adds, when that code may
+    /// run.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="operation">The name of the operation.</param>
+    /// <param name="input">The input of the operation; null for none.</param>
+    /// <param name="expectedRevision">The revision its caller read; null to run on the artifact as it is.</param>
+    /// <param name="projectPath">The folder of the project of the artifact; null for none.</param>
+    /// <param name="ofProject">Whether the copy is a folder of a project (see <see cref="GetTrust"/>): the code of any other copy runs only once a person trusted it.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The revision of the artifact after the operation, what changed and what the operation answers.</returns>
+    /// <exception cref="ArgumentException">The artifact has no such operation.</exception>
+    /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version, or no running plugin brings its type.</exception>
+    /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
+    /// <exception cref="ArtifactOperationException">The operation refuses what its caller gave it, or did not do what it says it does.</exception>
+    /// <exception cref="InvalidDataException">The manifest the operation gave back is not one: the artifact keeps its own.</exception>
+    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(operation);
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Read(full, projectPath);
-        var (manifest, type) = Writable(artifact);
-        var declared = type.Contribution.Handler.Operations.FirstOrDefault(candidate => candidate.Name == operation)
-            ?? throw new ArgumentException($"The type `{type.Contribution.Id}` has no operation `{operation}`.", nameof(operation));
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        // An operation of its type first, which needs the plugin of the type at the version of the artifact; then one of
+        // the code the artifact carries, which is built only when that code may run.
+        var declared = artifact.Type?.Contribution.Handler.Operations.FirstOrDefault(candidate => candidate.Name == operation);
+        if (declared is not null)
+        {
+            Writable(artifact);
+        }
+        else
+        {
+            declared = (await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false)).Operations.FirstOrDefault(candidate => candidate.Name == operation);
+            if (declared is null)
+            {
+                var (_, type) = Writable(artifact);
+                throw new ArgumentException($"The type `{type.Contribution.Id}` has no operation `{operation}`, and the artifact brings none of that name.", nameof(operation));
+            }
+        }
+
         if (expectedRevision is not null && expectedRevision != artifact.Revision) throw new ArtifactConflictException(artifact.Revision);
 
         ArtifactOperationResult result;
@@ -601,9 +640,82 @@ public sealed class ArtifactService
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         if (ReadManifest(full).Manifest is not { } manifest) return new(ArtifactTrustState.Untrusted, null);
         var subject = ArtifactTrust.Describe(full, manifest);
-        if (_options.Trust is { } store) return new(store.StateOf(full, subject, ofProject), subject);
+        return new(TrustOf(full, subject, ofProject), subject);
+    }
+
+    private ArtifactTrustState TrustOf(string folder, ArtifactTrustSubject subject, bool ofProject)
+    {
+        if (_options.Trust is { } store) return store.StateOf(folder, subject, ofProject);
         // Without a record of trusts, only what a project holds is trusted.
-        return new(!subject.NeedsTrust ? ArtifactTrustState.NotNeeded : !subject.CanBeTrusted ? ArtifactTrustState.Refused : ofProject ? ArtifactTrustState.Project : ArtifactTrustState.Untrusted, subject);
+        return !subject.NeedsTrust ? ArtifactTrustState.NotNeeded : !subject.CanBeTrusted ? ArtifactTrustState.Refused : ofProject ? ArtifactTrustState.Project : ArtifactTrustState.Untrusted;
+    }
+
+    /// <summary>
+    /// Gets what the code an artifact carries brings to it: its own operations, and what its page can ask. The code is
+    /// built and loaded when it was not yet, and only for an artifact that is a folder of a project or that a person
+    /// trusted: for any other, nothing is built, and code that ran before is stopped.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="ofProject">Whether the copy is a folder of a project (see <see cref="GetTrust"/>).</param>
+    /// <param name="cancellationToken">A token to cancel the build.</param>
+    /// <returns>What the code brings; nothing for an artifact without code, whose code may not run, or in a host that runs none.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    public async ValueTask<ArtifactCode> GetCodeAsync(string folder, bool ofProject, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        return ReadManifest(full).Manifest is { } manifest ? await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false) : ArtifactCode.None;
+    }
+
+    /// <summary>Answers a call of the page of an artifact with the code the artifact carries.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="handler">The name of the handler the page calls.</param>
+    /// <param name="input">What the page sent; null for nothing.</param>
+    /// <param name="ofProject">Whether the copy is a folder of a project (see <see cref="GetTrust"/>).</param>
+    /// <param name="cancellationToken">A token to cancel the call.</param>
+    /// <returns>What the page receives; null for nothing.</returns>
+    /// <exception cref="UnauthorizedAccessException">The code of the artifact may not run: nobody trusted it.</exception>
+    /// <exception cref="KeyNotFoundException">The code of the artifact has no such handler.</exception>
+    public async ValueTask<JsonElement?> InvokePageHandlerAsync(string folder, string handler, JsonElement? input, bool ofProject, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(handler);
+        var full = FullPath(folder);
+        ArtifactManifest manifest;
+        ArtifactPageHandler found;
+        using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
+        {
+            manifest = ReadManifest(full).Manifest ?? throw new UnauthorizedAccessException("The code of this artifact does not run: its manifest cannot be read.");
+            if (TrustOf(full, ArtifactTrust.Describe(full, manifest), ofProject) is not (ArtifactTrustState.Project or ArtifactTrustState.Trusted))
+                throw new UnauthorizedAccessException("The code of this artifact does not run: nobody trusted it.");
+            var code = await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false);
+            found = code.PageHandlers.FirstOrDefault(candidate => candidate.Name == handler) ?? throw new KeyNotFoundException($"The code of the artifact has no handler `{handler}`.");
+        }
+
+        // Outside the lock: a handler may run for long, and may run an operation of its artifact.
+        return await found.Handler(new ArtifactPageCall(full, Clone(manifest), input), cancellationToken).ConfigureAwait(false);
+    }
+
+    // The code of an artifact whose lock the caller holds. Judged on the files as they are now: what is handed to the
+    // host is what was judged, with its hash.
+    private async ValueTask<ArtifactCode> CodeOfAsync(string folder, ArtifactManifest manifest, bool ofProject, CancellationToken cancellationToken)
+    {
+        if (_options.Code is not { } host) return ArtifactCode.None;
+        var subject = ArtifactTrust.Describe(folder, manifest);
+        if (subject.PluginFiles.Count == 0)
+        {
+            host.Unload(folder);
+            return ArtifactCode.None;
+        }
+
+        if (TrustOf(folder, subject, ofProject) is not (ArtifactTrustState.Project or ArtifactTrustState.Trusted))
+        {
+            // Not trusted, or no longer: nothing of it is built, and what ran stops.
+            host.Unload(folder);
+            return ArtifactCode.None;
+        }
+
+        return await host.LoadAsync(new ArtifactCodeRequest(folder, manifest, subject), cancellationToken).ConfigureAwait(false) ?? ArtifactCode.None;
     }
 
     /// <summary>
@@ -864,6 +976,7 @@ public sealed class ArtifactService
         if (!directory.Exists) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         if (!File.Exists(Path.Combine(full, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is removed.");
         Remove(directory);
+        _options.Code?.Unload(full);
         // The trust a person gave to that copy goes with it: another artifact in this folder later is not that one.
         if (_options.Trust is { } trust)
         {

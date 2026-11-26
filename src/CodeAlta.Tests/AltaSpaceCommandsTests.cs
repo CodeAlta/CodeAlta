@@ -486,6 +486,31 @@ public sealed partial class AltaSpaceCommandsTests
         }
     }
 
+    private sealed class CountingCodeHost : CodeAlta.Artifacts.IArtifactCodeHost
+    {
+        public int Loads { get; private set; }
+
+        public ValueTask<CodeAlta.Artifacts.ArtifactCode> LoadAsync(CodeAlta.Artifacts.ArtifactCodeRequest request, CancellationToken cancellationToken)
+        {
+            Loads++;
+            return new(new CodeAlta.Artifacts.ArtifactCode(
+                [new CodeAlta.Plugins.Abstractions.ArtifactOperation
+                {
+                    Name = "stamp",
+                    Description = "Writes a stamp in the artifact.",
+                    Handler = static async (context, token) =>
+                    {
+                        await File.WriteAllTextAsync(Path.Combine(context.Folder, "stamp.txt"), "stamped", token);
+                        return new CodeAlta.Plugins.Abstractions.ArtifactOperationResult { Changed = ["stamp.txt"] };
+                    },
+                }], [], []));
+        }
+
+        public void Unload(string folder)
+        {
+        }
+    }
+
     private sealed class KnownSessionQuery(List<SessionViewDescriptor> sessions) : IAltaSessionQueryService
     {
         public async IAsyncEnumerable<AltaSessionInfo> LoadAsync(AltaCommandContext context)
@@ -545,6 +570,9 @@ public sealed partial class AltaSpaceCommandsTests
 
         public List<SessionViewDescriptor> KnownSessions { get; } = [];
 
+        /// <summary>Stands for what builds the code an artifact carries: it counts the builds, and brings one operation.</summary>
+        public CountingCodeHost Code { get; } = new();
+
         /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
         public List<string> KnownSecrets { get; } = [];
 
@@ -567,6 +595,7 @@ public sealed partial class AltaSpaceCommandsTests
                     Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts"), new(TextExporter.Contribution, "fixture")],
                     Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
                     KnownSecrets = () => fixture.KnownSecrets,
+                    Code = fixture.Code,
                 }));
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
                 if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
