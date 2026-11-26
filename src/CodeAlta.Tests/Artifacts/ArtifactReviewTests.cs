@@ -1,0 +1,99 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using CodeAlta.Artifacts;
+
+namespace CodeAlta.Tests.Artifacts;
+
+[TestClass]
+public sealed class ArtifactReviewTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 26, 16, 0, 0, TimeSpan.Zero);
+
+    [TestMethod]
+    public void AThread_IsAnsweredByAnAgent_AndResolvedByAPersonOnly()
+    {
+        var anchor = new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Element, Page = "index.html", Selector = "#chart", TextSnippet = "p95 latency" };
+        var comments = ArtifactReview.Open(new ArtifactReviewComments(), anchor, "abc123", "Alex", ArtifactReviewAuthorKinds.User, "Use a log scale.", Now);
+        var id = comments.Threads.Single().Id!;
+        Assert.AreEqual(ArtifactReviewStatuses.Open, comments.Threads[0].Status);
+
+        comments = ArtifactReview.Reply(comments, id, "CodeAlta", ArtifactReviewAuthorKinds.Agent, "Done: the axis is logarithmic.", Now.AddMinutes(1));
+        Assert.AreEqual(ArtifactReviewStatuses.Open, comments.Threads[0].Status, "A reply of an agent changes no state.");
+        comments = ArtifactReview.Address(comments, id);
+        Assert.AreEqual(ArtifactReviewStatuses.Addressed, comments.Threads[0].Status);
+
+        var addressed = comments;
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.Resolve(addressed, id, ArtifactReviewAuthorKinds.Agent));
+        comments = ArtifactReview.Resolve(comments, id, ArtifactReviewAuthorKinds.User);
+        Assert.AreEqual(ArtifactReviewStatuses.Resolved, comments.Threads[0].Status);
+        Assert.AreEqual(ArtifactReviewStatuses.Resolved, ArtifactReview.Address(comments, id).Threads[0].Status, "An agent does not reopen what a person resolved.");
+
+        comments = ArtifactReview.Reply(comments, id, "Alex", ArtifactReviewAuthorKinds.User, "The labels overlap now.", Now.AddMinutes(2));
+        Assert.AreEqual(ArtifactReviewStatuses.Open, comments.Threads[0].Status, "A person who replies opens the thread again.");
+        Assert.HasCount(3, comments.Threads[0].Comments);
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.Address(addressed, "no-such-thread"));
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactReview.Reply(addressed, id, "Someone", "robot", "Hello", Now));
+    }
+
+    [TestMethod]
+    public void TheComments_AreSavedInTheReviewFolder_AndReadBackWithWhatThisVersionDoesNotKnow()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "codealta-artifact-review-" + Guid.NewGuid().ToString("N"), "review");
+        try
+        {
+            Assert.IsEmpty(ArtifactReview.Load(folder).Comments!.Threads, "A review without comments is an empty one.");
+
+            const string content = """
+                {
+                  "schemaVersion": 1,
+                  "threads": [{
+                    "id": "t1", "revision": "abc123", "status": "addressed", "priority": "high",
+                    "anchor": { "kind": "type", "typeAnchor": { "slide": 3 } },
+                    "comments": [{ "id": "c1", "author": "Alex", "authorKind": "user", "createdAt": "2026-11-26T16:00:00+00:00", "body": "Shorter title." }]
+                  }]
+                }
+                """;
+            var read = ArtifactReview.Read(Encoding.UTF8.GetBytes(content));
+            Assert.AreEqual(ArtifactManifestState.Current, read.State);
+            Assert.IsEmpty(read.Problems);
+
+            ArtifactReview.Save(folder, read.Comments!);
+            var loaded = ArtifactReview.Load(folder);
+            Assert.IsTrue(loaded.IsWritable);
+            Assert.AreEqual("addressed", loaded.Comments!.Threads.Single().Status);
+            var root = JsonNode.Parse(File.ReadAllBytes(Path.Combine(folder, ArtifactReviewComments.FileName)))!;
+            Assert.AreEqual("high", root["threads"]![0]!["priority"]!.GetValue<string>(), "A member this version does not know is written back.");
+            Assert.AreEqual(3, root["threads"]![0]!["anchor"]!["typeAnchor"]!["slide"]!.GetValue<int>(), "What the type says of the place is kept as it is.");
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(folder)!, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CommentsThatAreNotValid_AreRefusedWithEveryReason_AndNewerOnesAreNotWritten()
+    {
+        var invalid = ArtifactReview.Read("""
+            {
+              "schemaVersion": 1,
+              "threads": [
+                { "id": "t1", "status": "done", "anchor": { "kind": "document" }, "comments": [{ "id": "c1", "authorKind": "user", "body": "Fine." }] },
+                { "id": "t1", "status": "open", "anchor": { "kind": "document" }, "comments": [{ "id": "c1", "authorKind": "user", "body": "Again." }] },
+                { "id": "t2", "status": "open", "anchor": { "kind": "element", "page": "../other.html" }, "comments": [] }
+              ]
+            }
+            """u8);
+        Assert.AreEqual(ArtifactManifestState.Invalid, invalid.State);
+        CollectionAssert.AreEquivalent(
+            new[] { "review.thread.status", "review.thread.id", "review.thread.anchor", "review.thread.comments" },
+            invalid.Problems.Select(static problem => problem.Code).ToArray());
+
+        var newer = ArtifactReview.Read("""{ "schemaVersion": 2, "threads": [{ "id": "t1", "status": "snoozed" }] }"""u8);
+        Assert.AreEqual(ArtifactManifestState.Newer, newer.State);
+        Assert.IsFalse(newer.IsWritable);
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactReview.Write(newer.Comments!));
+        Assert.AreEqual("review.schemaVersion", ArtifactReview.Read("{}"u8).Problems.Single().Code);
+        Assert.AreEqual("review.json", ArtifactReview.Read("nope"u8).Problems.Single().Code);
+    }
+}
