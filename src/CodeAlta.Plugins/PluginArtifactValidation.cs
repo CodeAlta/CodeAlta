@@ -16,7 +16,7 @@ internal static class PluginArtifactValidation
     /// <returns>The types to register.</returns>
     internal static IReadOnlyList<ArtifactTypeContribution> FilterTypes(PluginDescriptor descriptor, IEnumerable<ArtifactTypeContribution> types, List<PluginRuntimeDiagnostic> diagnostics)
         => Filter(descriptor, types, diagnostics, PluginPoint.ArtifactType, "artifact type", static type => type.Id,
-            type => type.Validate() ?? (IsBuiltIn(descriptor) || type.Id.Contains('.') ? null : "has a plain id, which is kept for the types of the application: write it with a prefix of its own, such as acme.board"));
+            type => type.Validate() ?? PlainId(descriptor, type.Id, "types", "acme.board"));
 
     /// <summary>Passes the stores that are valid, one per id; the others are left out with a warning each.</summary>
     /// <param name="descriptor">The plugin.</param>
@@ -24,7 +24,7 @@ internal static class PluginArtifactValidation
     /// <param name="diagnostics">Receives a warning for each store left out.</param>
     /// <returns>The stores to register.</returns>
     internal static IReadOnlyList<ArtifactStoreContribution> FilterStores(PluginDescriptor descriptor, IEnumerable<ArtifactStoreContribution> stores, List<PluginRuntimeDiagnostic> diagnostics)
-        => Filter(descriptor, stores, diagnostics, PluginPoint.ArtifactStore, "artifact store", static store => store.Id, static store => store.Validate());
+        => Filter(descriptor, stores, diagnostics, PluginPoint.ArtifactStore, "artifact store", static store => store.Id, store => store.Validate() ?? PlainId(descriptor, store.Id, "stores", "acme.drive"));
 
     /// <summary>Passes the exporters that are valid, one per format; the others are left out with a warning each.</summary>
     /// <param name="descriptor">The plugin.</param>
@@ -32,9 +32,15 @@ internal static class PluginArtifactValidation
     /// <param name="diagnostics">Receives a warning for each exporter left out.</param>
     /// <returns>The exporters to register.</returns>
     internal static IReadOnlyList<ArtifactExporterContribution> FilterExporters(PluginDescriptor descriptor, IEnumerable<ArtifactExporterContribution> exporters, List<PluginRuntimeDiagnostic> diagnostics)
-        => Filter(descriptor, exporters, diagnostics, PluginPoint.ArtifactExporter, "artifact exporter", static exporter => exporter.Id, static exporter => exporter.Validate());
+        => Filter(descriptor, exporters, diagnostics, PluginPoint.ArtifactExporter, "artifact exporter", static exporter => exporter.Id, exporter => exporter.Validate() ?? PlainId(descriptor, exporter.Id, "formats", "acme.epub"));
 
-    private static bool IsBuiltIn(PluginDescriptor descriptor) => descriptor.RuntimeKey.StartsWith("builtin:", StringComparison.Ordinal);
+    // A plain id is kept for the plugins of the application, so that no other plugin takes the place of what an artifact,
+    // a command or a saved place names.
+    private static string? PlainId(PluginDescriptor descriptor, string id, string what, string example)
+        => IsBuiltIn(descriptor) || id.Contains('.') ? null : $"has a plain id, which is kept for the {what} of the application: write it with a prefix of its own, such as {example}";
+
+    private static bool IsBuiltIn(PluginDescriptor descriptor)
+        => descriptor.Metadata.TryGetValue("PluginKind", out var kind) && string.Equals(kind, PluginLoadUnitKind.BuiltIn.ToString(), StringComparison.Ordinal);
 
     private static List<T> Filter<T>(PluginDescriptor descriptor, IEnumerable<T> contributions, List<PluginRuntimeDiagnostic> diagnostics, PluginPoint point, string what,
         Func<T, string> idOf, Func<T, string?> validate)

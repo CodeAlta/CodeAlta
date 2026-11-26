@@ -38,7 +38,8 @@ internal sealed class ArtifactManifestMigrator
             {
                 _steps[version - 1](root);
             }
-            catch (Exception exception) when (exception is InvalidOperationException or FormatException or KeyNotFoundException)
+            // A step reads a manifest whose shape it does not control: whatever it trips on, the manifest is refused.
+            catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 return new("manifest.upgrade", $"The manifest of version {version} could not be upgraded to version {version + 1}: {exception.Message}", "schemaVersion");
             }

@@ -18,6 +18,15 @@ public sealed record ArtifactArchiveLimits
 
     /// <summary>Gets the most bytes one file holds, uncompressed.</summary>
     public long MaximumFileBytes { get; init; } = 32L * 1024 * 1024;
+
+    /// <summary>Gets the most bytes the page that opens holds.</summary>
+    public long MaximumEntryBytes { get; init; } = 16L * 1024 * 1024;
+
+    /// <summary>Gets the most bytes an image of the card holds.</summary>
+    public long MaximumCardImageBytes { get; init; } = 2L * 1024 * 1024;
+
+    /// <summary>Gets the most bytes an SVG icon of the card holds.</summary>
+    public long MaximumCardIconBytes { get; init; } = 32L * 1024;
 }
 
 /// <summary>What packing or unpacking an artifact gave.</summary>
@@ -139,20 +148,30 @@ public static class ArtifactArchive
         var paths = ListContent(folder, includeReview, problems);
         var root = Path.GetFullPath(folder);
         CheckContent(root, paths, limits, problems);
+        // What is packed is an artifact: a manifest that is refused is not sent to anyone.
+        if (problems.Count == 0) problems.AddRange(ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(root, ArtifactManifest.FileName))).Problems);
         if (problems.Count > 0) return new(problems, 0, 0);
 
         long total = 0;
+        var buffer = new byte[81920];
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         foreach (var path in paths)
         {
             using var source = new FileStream(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (SizeRefusal(path, source.Length, limits) is { } tooLarge) return new([tooLarge], 0, 0);
-            total += source.Length;
-            if (total > limits.MaximumTotalBytes) return new([TotalRefusal(limits)], 0, 0);
             var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
             entry.LastWriteTime = EntryTime;
             using var target = entry.Open();
-            source.CopyTo(target);
+            long size = 0;
+            int read;
+            // The bytes are counted as they are copied: a file that grew since it was measured does not pass the limits.
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                size += read;
+                total += read;
+                if (SizeRefusal(path, size, limits) is { } tooLarge) return new([tooLarge], 0, 0);
+                if (total > limits.MaximumTotalBytes) return new([TotalRefusal(limits)], 0, 0);
+                target.Write(buffer, 0, read);
+            }
         }
 
         return new([], paths.Count, total);
@@ -172,7 +191,8 @@ public static class ArtifactArchive
         ArgumentNullException.ThrowIfNull(zipStream);
         ArgumentException.ThrowIfNullOrEmpty(targetFolder);
         limits ??= ArtifactArchiveLimits.Default;
-        var target = Path.GetFullPath(targetFolder);
+        // Without its last separator: the folder beside it is beside it, not inside it.
+        var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetFolder));
         if (Directory.Exists(target) || File.Exists(target)) throw new IOException($"'{targetFolder}' exists: an artifact is unpacked into a new folder.");
         ZipArchive? zip = null;
         ZipArchiveEntry[] files;
@@ -180,6 +200,14 @@ public static class ArtifactArchive
         {
             // The directory of a zip is read here, and its entries with it: a damaged one is refused before anything is written.
             zip = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
+            // Counted before anything else, the entries of folders included: a zip of a million entries is not walked.
+            if (zip.Entries.Count > limits.MaximumEntries)
+            {
+                var count = zip.Entries.Count;
+                zip.Dispose();
+                return new([new("archive.entries", $"An artifact holds at most {limits.MaximumEntries} files; this zip has {count} entries.")], 0, 0);
+            }
+
             files = [.. zip.Entries.Where(static entry => !entry.FullName.EndsWith('/'))];
         }
         catch (InvalidDataException exception)
@@ -191,16 +219,17 @@ public static class ArtifactArchive
         using (zip)
         {
             var problems = new List<ArtifactProblem>();
-            if (files.Length > limits.MaximumEntries) problems.Add(new("archive.entries", $"An artifact holds at most {limits.MaximumEntries} files; this zip has {files.Length}."));
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var names = new List<string>(files.Length);
             foreach (var entry in files)
             {
                 if (IsLink(entry)) problems.Add(new("archive.link", "A link is not part of an artifact.", entry.FullName));
                 else if (Refusal(entry.FullName) is { } problem) problems.Add(problem);
-                else if (!seen.Add(entry.FullName)) problems.Add(new("archive.case", "Two files have the same path, or differ only by the case of their letters.", entry.FullName));
+                else names.Add(entry.FullName);
             }
 
-            if (!seen.Contains(ArtifactManifest.FileName)) problems.Add(new("archive.manifest", $"The zip has no `{ArtifactManifest.FileName}` at its root: it is not an artifact.", ArtifactManifest.FileName));
+            if (Collision(names) is { } collision) problems.Add(collision);
+            // Written exactly so: a manifest under another spelling is found on one system and not on another.
+            if (!names.Contains(ArtifactManifest.FileName, StringComparer.Ordinal)) problems.Add(new("archive.manifest", $"The zip has no `{ArtifactManifest.FileName}` at its root: it is not an artifact.", ArtifactManifest.FileName));
             if (problems.Count > 0) return new(problems, 0, 0);
 
             var staging = target + ".unpacking-" + Guid.NewGuid().ToString("N")[..8];
@@ -230,6 +259,7 @@ public static class ArtifactArchive
 
                 var manifest = ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(staging, ArtifactManifest.FileName)));
                 if (manifest.State == ArtifactManifestState.Invalid) return Refused(staging, [.. manifest.Problems]);
+                if (EntryRefusal(staging, manifest.Manifest, limits) is { } entryTooLarge) return Refused(staging, entryTooLarge);
                 Directory.Move(staging, target);
                 return new([], files.Length, total);
             }
@@ -246,8 +276,7 @@ public static class ArtifactArchive
     {
         if (!paths.Contains(ArtifactManifest.FileName, StringComparer.Ordinal)) problems.Add(new("archive.manifest", $"The folder has no `{ArtifactManifest.FileName}`: it is not an artifact.", ArtifactManifest.FileName));
         if (paths.Count > limits.MaximumEntries) problems.Add(new("archive.entries", $"An artifact holds at most {limits.MaximumEntries} files; this one has {paths.Count}."));
-        if (paths.GroupBy(static path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault(static group => group.Count() > 1) is { } collision)
-            problems.Add(new("archive.case", "Two files differ only by the case of their letters, which some systems cannot keep apart.", collision.Key));
+        if (Collision(paths) is { } collision) problems.Add(collision);
         long total = 0;
         foreach (var path in paths)
         {
@@ -280,11 +309,53 @@ public static class ArtifactArchive
         return ArtifactPath.ForbiddenReason(path) is { } reason ? new("archive.forbidden", reason, path) : null;
     }
 
+    // The limit of a file by what it is: the manifest, the comments of the review, the images of the card have their own.
     private static ArtifactProblem? SizeRefusal(string path, long size, ArtifactArchiveLimits limits)
     {
         if (path.Equals(ArtifactManifest.FileName, StringComparison.OrdinalIgnoreCase) && size > ArtifactManifest.MaximumBytes)
             return new("manifest.size", $"The manifest is larger than {ArtifactManifest.MaximumBytes / 1024} KiB.", path);
+        if (path.EndsWith("/" + ArtifactReviewComments.FileName, StringComparison.OrdinalIgnoreCase) && !path.AsSpan(0, path.Length - ArtifactReviewComments.FileName.Length - 1).Contains('/') && size > ArtifactReviewComments.MaximumBytes)
+            return new("review.size", $"The comments of a review are larger than {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB.", path);
+        if (ArtifactPath.IsUnder(path, "card"))
+        {
+            var icon = path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase);
+            var most = Math.Min(icon ? limits.MaximumCardIconBytes : limits.MaximumCardImageBytes, limits.MaximumFileBytes);
+            if (size > most) return new("archive.cardSize", $"{(icon ? "An SVG icon" : "An image")} of the card holds at most {most / 1024} KiB.", path);
+        }
+
         return size > limits.MaximumFileBytes ? new("archive.fileSize", $"A file of an artifact holds at most {limits.MaximumFileBytes / (1024 * 1024)} MiB.", path) : null;
+    }
+
+    // The page that opens has a limit of its own, which only the manifest tells which file it is for.
+    internal static ArtifactProblem? EntryRefusal(string root, ArtifactManifest? manifest, ArtifactArchiveLimits limits)
+    {
+        if (manifest?.Entry is not { } entry || !ArtifactPath.IsSafe(entry)) return null;
+        var file = new FileInfo(Path.Combine(root, entry.Replace('/', Path.DirectorySeparatorChar)));
+        return file.Exists && file.Length > limits.MaximumEntryBytes
+            ? new("archive.entrySize", $"The page that opens holds at most {limits.MaximumEntryBytes / (1024 * 1024)} MiB.", entry)
+            : null;
+    }
+
+    // Two paths that some system cannot keep apart: the same letters in another case, the same characters composed
+    // another way, or a file where the other has a folder. Every folder on the way counts, not the files only.
+    internal static ArtifactProblem? Collision(IReadOnlyList<string> paths)
+    {
+        var seen = new Dictionary<string, (string Spelling, bool Folder)>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            for (var slash = path.IndexOf('/'); ; slash = path.IndexOf('/', slash + 1))
+            {
+                var folder = slash >= 0;
+                var spelling = folder ? path[..slash] : path;
+                var key = spelling.Normalize(NormalizationForm.FormC).ToUpperInvariant();
+                if (!seen.TryGetValue(key, out var other)) seen[key] = (spelling, folder);
+                else if (other.Folder != folder || !string.Equals(other.Spelling, spelling, StringComparison.Ordinal) || !folder)
+                    return new("archive.case", $"`{spelling}` and `{other.Spelling}` are the same path, or differ only by the case or the composition of their letters, which some systems cannot keep apart.", path);
+                if (!folder) break;
+            }
+        }
+
+        return null;
     }
 
     private static ArtifactProblem TotalRefusal(ArtifactArchiveLimits limits)

@@ -50,6 +50,9 @@ public sealed record ArtifactTypeContribution
     /// <summary>Gets the name of the skill that teaches an agent to write an artifact of the type; null for none.</summary>
     public string? SkillName { get; init; }
 
+    /// <summary>Gets a JSON Schema, as text, of what a caller gives to start an artifact of the type (<see cref="ArtifactCreateContext.Input"/>), or <see langword="null"/> for a type that takes nothing.</summary>
+    public string? CreateInputSchema { get; init; }
+
     /// <summary>Gets the oldest version of the type whose artifacts <see cref="IArtifactType.MigrateAsync"/> upgrades.</summary>
     public int MinTypeVersion { get; init; } = 1;
 
@@ -67,9 +70,13 @@ public sealed record ArtifactTypeContribution
     public string? Validate()
     {
         if (!ArtifactManifest.IsTypeId(Id)) return "has an id that is not lowercase letters, digits and hyphens, with one dot after the id of its plugin, such as acme.board";
-        if (string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Length > MaximumDisplayNameLength) return $"has no display name, or one longer than {MaximumDisplayNameLength} characters";
-        if (string.IsNullOrWhiteSpace(Description) || Description.Length > MaximumDescriptionLength) return $"has no description, or one longer than {MaximumDescriptionLength} characters";
+        if (NameProblem(DisplayName) is { } name) return name;
+        if (string.IsNullOrWhiteSpace(Description) || Description.Length > MaximumDescriptionLength || Description.Any(char.IsControl)) return $"has no description, or one longer than {MaximumDescriptionLength} characters or not on one line";
         if (Color is not null && !ArtifactCard.IsColor(Color)) return "has a color that is not #rgb or #rrggbb";
+        if (Banner is not null && !ArtifactPath.IsSafe(Banner)) return "has a banner that is not the path of a file inside the package of its plugin";
+        if (Icon is not null && (string.IsNullOrWhiteSpace(Icon) || Icon.Length > 256 || Icon.Any(char.IsControl) || (Icon.Contains('/') && !ArtifactPath.IsSafe(Icon)))) return "has an icon that is not the name of an icon or the path of a file inside the package of its plugin";
+        if (SkillName is not null && !ArtifactName.IsValid(SkillName)) return "names a skill whose name is not lowercase letters, digits and hyphens";
+        if (SchemaProblem(CreateInputSchema) is { } schema) return "has a creation input whose schema " + schema;
         if (!ArtifactName.IsValid(Command) || Command.Length > 32) return $"has a command '{Command}' that is not 1 to 32 lowercase letters, digits and hyphens";
         if (MinTypeVersion < 1 || CurrentTypeVersion < MinTypeVersion) return "has versions that are not 1 or more, the oldest first";
         if (Handler is null) return "has no handler";
@@ -83,6 +90,48 @@ public sealed record ArtifactTypeContribution
 
         return operations.Select(static operation => operation.Name).Distinct(StringComparer.Ordinal).Count() == operations.Count ? null : "names an operation twice";
     }
+
+    // The name a contribution to artifacts is shown by: on one line, and short.
+    internal static string? NameProblem(string? displayName)
+        => string.IsNullOrWhiteSpace(displayName) || displayName.Length > MaximumDisplayNameLength || displayName.Any(char.IsControl)
+            ? $"has no display name, or one longer than {MaximumDisplayNameLength} characters or not on one line"
+            : null;
+
+    // A schema a contribution gives as text is JSON, and an object.
+    internal static string? SchemaProblem(string? schema)
+    {
+        if (schema is null) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(schema);
+            return document.RootElement.ValueKind == JsonValueKind.Object ? null : "is not a JSON object";
+        }
+        catch (JsonException)
+        {
+            return "is not JSON";
+        }
+    }
+}
+
+/// <summary>
+/// Thrown by an operation of a type of artifact, or by its creation, for what its caller got wrong: a slide that does
+/// not exist, a value out of its range. The host gives its code and its message to the caller as they are; any other
+/// exception is a fault of the type.
+/// </summary>
+public sealed class ArtifactOperationException : Exception
+{
+    /// <summary>Creates the exception.</summary>
+    /// <param name="code">A stable code the caller can test, such as <c>slide.notFound</c>.</param>
+    /// <param name="message">What is wrong, for a person or an agent.</param>
+    public ArtifactOperationException(string code, string message)
+        : base(message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        Code = code;
+    }
+
+    /// <summary>Gets the stable code of what is wrong.</summary>
+    public string Code { get; }
 }
 
 /// <summary>
@@ -90,9 +139,19 @@ public sealed record ArtifactTypeContribution
 /// version and no operation of its own is a type all the same.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A member receives the folder of the artifact and writes nowhere else. It never writes <c>artifact.json</c>: it gives
-/// back the manifest, and the host writes it. A member added to this interface later comes with what it does by
-/// default, so that a plugin written before it still compiles.
+/// back the manifest, and the host writes it. The manifest it receives is a copy: changing it changes nothing.
+/// </para>
+/// <para>
+/// A type is code the user trusts, as any plugin is: the host cannot keep it from writing elsewhere. What the host does
+/// hold is what it can see: an operation that says it only reads and leaves the artifact changed is refused, a manifest
+/// that is given back is checked before it is written, and an operation that asks for it runs on a copy of the artifact.
+/// </para>
+/// <para>
+/// A member added to this interface later comes with what it does by default, so that a plugin written before it still
+/// compiles.
+/// </para>
 /// </remarks>
 public interface IArtifactType
 {
@@ -173,11 +232,21 @@ public sealed record ArtifactOperation
     /// <summary>Gets a JSON Schema, as text, of the input of the operation, or <see langword="null"/> for an operation without input.</summary>
     public string? InputSchema { get; init; }
 
+    /// <summary>Gets a JSON Schema, as text, of what the operation answers (<see cref="ArtifactOperationResult.Output"/>), or <see langword="null"/> when it answers nothing or does not say.</summary>
+    public string? OutputSchema { get; init; }
+
     /// <summary>
     /// Gets a value indicating whether the operation only reads. The host runs such an operation for a caller that may
-    /// not change the artifact, and holds it to its word: what it gives back as changed is refused.
+    /// not change the artifact, and holds it to its word: the artifact is the same after it, or the operation is refused.
     /// </summary>
     public bool ReadOnly { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the operation changes several files that belong together, such as the order of
+    /// the slides of a deck. The host then runs it on a copy of the artifact, which takes the place of the artifact when
+    /// the operation ended: one that fails halfway leaves the artifact as it was. It costs a copy of the artifact.
+    /// </summary>
+    public bool Staged { get; init; }
 
     /// <summary>Gets the handler that runs the operation.</summary>
     public required ArtifactOperationHandler Handler { get; init; }
@@ -188,6 +257,9 @@ public sealed record ArtifactOperation
     {
         if (!ArtifactName.IsValid(Name)) return "has a name that is not 1 to 64 lowercase letters, digits and hyphens";
         if (string.IsNullOrWhiteSpace(Description)) return "has no description";
+        if (ArtifactTypeContribution.SchemaProblem(InputSchema) is { } input) return "has an input whose schema " + input;
+        if (ArtifactTypeContribution.SchemaProblem(OutputSchema) is { } output) return "has an output whose schema " + output;
+        if (ReadOnly && Staged) return "says both that it only reads and that it runs on a copy";
         return Handler is null ? "has no handler" : null;
     }
 }

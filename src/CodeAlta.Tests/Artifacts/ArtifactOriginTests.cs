@@ -33,6 +33,15 @@ public sealed class ArtifactOriginTests
                 Assert.AreEqual(origin, ArtifactOrigin.Compute(Secret, link), "A link to the folder is the folder.");
             }
 
+            // A folder has one spelling on the disk: asked by another one, where the volume takes it, it is the same copy.
+            var shouted = Path.Combine(Path.GetDirectoryName(first)!, "DECK");
+            if (Directory.Exists(shouted)) Assert.AreEqual(origin, ArtifactOrigin.Compute(Secret, shouted));
+            else
+            {
+                Directory.CreateDirectory(shouted);
+                Assert.AreNotEqual(origin, ArtifactOrigin.Compute(Secret, shouted), "Two folders a volume keeps apart are two copies.");
+            }
+
             Assert.ThrowsExactly<ArgumentException>(() => ArtifactOrigin.Compute([1, 2, 3], first));
         }
         finally

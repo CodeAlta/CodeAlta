@@ -94,6 +94,13 @@ public sealed class ArtifactReviewTests
         Assert.IsFalse(newer.IsWritable);
         Assert.ThrowsExactly<ArgumentException>(() => ArtifactReview.Write(newer.Comments!));
         Assert.AreEqual("review.schemaVersion", ArtifactReview.Read("{}"u8).Problems.Single().Code);
+        // A list written as null, and a file attached from outside the review folder.
+        Assert.AreEqual("review.threads", ArtifactReview.Read("""{ "schemaVersion": 1, "threads": null }"""u8).Problems.Single().Code);
+        Assert.AreEqual("review.thread.comments", ArtifactReview.Read("""{ "schemaVersion": 1, "threads": [{ "id": "t1", "status": "open", "anchor": { "kind": "document" }, "comments": null }] }"""u8).Problems.Single().Code);
+        Assert.AreEqual("review.thread.attachments", ArtifactReview.Read("""{ "schemaVersion": 1, "threads": [{ "id": "t1", "status": "open", "anchor": { "kind": "document" }, "comments": [{ "id": "c1", "authorKind": "user", "body": "x", "attachments": ["shot.png", "../../../etc/passwd"] }] }] }"""u8).Problems.Single().Code);
+        Assert.AreEqual("review.thread.comments", ArtifactReview.Read("""{ "schemaVersion": 1, "threads": [{ "id": "t1", "status": "open", "anchor": { "kind": "document" }, "comments": [{ "id": "c1", "authorKind": "user", "body": "x" }, { "id": "c1", "authorKind": "agent", "body": "y" }] }] }"""u8).Problems.Single().Code);
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactReview.Open(new ArtifactReviewComments(), new ArtifactReviewAnchor { Kind = "somewhere" }, null, "Alex", ArtifactReviewAuthorKinds.User, "x", Now));
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactReview.Open(new ArtifactReviewComments(), new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Element, Page = "../x.html" }, null, "Alex", ArtifactReviewAuthorKinds.User, "x", Now));
         Assert.AreEqual("review.json", ArtifactReview.Read("nope"u8).Problems.Single().Code);
     }
 }

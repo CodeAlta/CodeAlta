@@ -1,21 +1,31 @@
+using System.Globalization;
+
 namespace CodeAlta.Artifacts;
 
 /// <summary>
 /// A change of several files of an artifact folder that happens whole or not at all: an upgrade of its type, which
-/// rewrites its files together. The change is made in a copy beside the folder, which takes the place of the folder
-/// once the change ended; a change that fails, or a process that stops in the middle, leaves the artifact as it was.
+/// rewrites its files together, or a new revision read from a store. The change is made in a folder beside the folder,
+/// which takes the place of the folder once the change ended; a change that fails, or a process that stops in the
+/// middle, leaves the artifact as it was.
 /// </summary>
+/// <remarks>
+/// A change holds a file beside the folder open for as long as it runs. A recovery, in this process or in another,
+/// leaves alone what such a file says is still being written: two processes of CodeAlta never undo each other.
+/// </remarks>
 public static class ArtifactFolderChange
 {
-    // The copy a change is made in, and the folder as it was while the copy takes its place.
+    // The folder a change is made in, the folder as it was while the other takes its place, and the file a change holds.
     private const string ChangingMark = ".changing-";
     private const string ReplacedMark = ".replaced-";
+    private const string HeldMark = ".changing-held-";
 
     /// <summary>Changes an artifact folder in a copy of it, which replaces the folder when the change ended.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="change">The change. It receives the copy and writes there; an exception it throws cancels everything.</param>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="change"/> is null.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
-    /// <exception cref="IOException">The folder holds a link, which is not copied.</exception>
+    /// <exception cref="IOException">The folder holds a link, which is not copied, or the folder could not be replaced.</exception>
     public static void Apply(string folder, Action<string> change)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
@@ -34,8 +44,11 @@ public static class ArtifactFolderChange
     /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="create">What makes the new folder. It receives a path beside the folder, at which nothing exists, and creates the folder there; an exception it throws cancels everything.</param>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="create"/> is null.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="create"/> created no folder.</exception>
+    /// <exception cref="IOException">The folder could not be replaced: it is as it was.</exception>
     public static void Replace(string folder, Action<string> create)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
@@ -43,13 +56,17 @@ public static class ArtifactFolderChange
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         Recover(target);
         if (!Directory.Exists(target)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
-        var id = Guid.NewGuid().ToString("N")[..8];
+        // The time first: of two folders left behind, the one of the later change is the artifact.
+        var id = DateTime.UtcNow.Ticks.ToString("x16", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..8];
         var changing = target + ChangingMark + id;
         var replaced = target + ReplacedMark + id;
+        // Held open while the change runs, and removed when it is closed: what tells a recovery to wait.
+        using var held = new FileStream(target + HeldMark + id, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
         try
         {
             create(changing);
             if (!Directory.Exists(changing)) throw new InvalidOperationException("The new folder of the artifact was not created.");
+            Directory.Move(target, replaced);
         }
         catch
         {
@@ -57,7 +74,6 @@ public static class ArtifactFolderChange
             throw;
         }
 
-        Directory.Move(target, replaced);
         try
         {
             Directory.Move(changing, target);
@@ -75,9 +91,12 @@ public static class ArtifactFolderChange
 
     /// <summary>
     /// Puts an artifact folder back as it was when a change of it was interrupted, and removes what the change left.
-    /// It is called before a folder is read: it does nothing when no change was interrupted.
+    /// It is called before a folder is read: it does nothing when no change was interrupted, and leaves alone a change
+    /// that still runs, in this process or in another.
     /// </summary>
     /// <param name="folder">The folder of the artifact, which may be missing when the interruption came between the two renames.</param>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="IOException">The folder could not be put back.</exception>
     public static void Recover(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
@@ -85,14 +104,49 @@ public static class ArtifactFolderChange
         var parent = Path.GetDirectoryName(target);
         if (parent is null || !Directory.Exists(parent)) return;
         var name = Path.GetFileName(target);
-        // The folder as it was is the artifact when nothing is at its place: the copy never took it.
-        foreach (var replaced in Directory.GetDirectories(parent, name + ReplacedMark + "*"))
+        // Listed and compared by name: a folder may be named with the characters a search pattern gives a meaning to.
+        string[] Left(string mark) => [.. Directory.EnumerateFileSystemEntries(parent).Where(entry => Path.GetFileName(entry).StartsWith(name + mark, StringComparison.Ordinal))
+            .OrderByDescending(static entry => entry, StringComparer.Ordinal)];
+        bool Running(string entry, string mark) => IsHeld(target + HeldMark + Path.GetFileName(entry)[(name.Length + mark.Length)..]);
+
+        // The folder as it was is the artifact when nothing is at its place: the latest one, since an older one is what a
+        // change that ended could not remove.
+        foreach (var replaced in Left(ReplacedMark).Where(Directory.Exists))
         {
+            if (Running(replaced, ReplacedMark)) continue;
             if (Directory.Exists(target)) Delete(replaced);
             else Directory.Move(replaced, target);
         }
 
-        foreach (var changing in Directory.GetDirectories(parent, name + ChangingMark + "*")) Delete(changing);
+        foreach (var changing in Left(ChangingMark).Where(entry => Directory.Exists(entry) && !Path.GetFileName(entry).StartsWith(name + HeldMark, StringComparison.Ordinal)))
+        {
+            if (!Running(changing, ChangingMark)) Delete(changing);
+        }
+
+        // The file of a change that stopped without closing it.
+        foreach (var held in Left(HeldMark).Where(File.Exists))
+        {
+            if (!IsHeld(held)) TryDeleteFile(held);
+        }
+    }
+
+    // Whether a change still holds its file: it cannot be opened while it does.
+    private static bool IsHeld(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private static void Copy(string source, string destination)
@@ -111,11 +165,30 @@ public static class ArtifactFolderChange
     {
         try
         {
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            if (!Directory.Exists(folder)) return;
+            // A file marked read-only is not removed on Windows until the mark is.
+            foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None }))
+            {
+                if (file.Attributes.HasFlag(FileAttributes.ReadOnly)) file.Attributes &= ~FileAttributes.ReadOnly;
+            }
+
+            Directory.Delete(folder, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // What a system still holds open is removed by the next call of Recover.
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Another process took it meanwhile: its change runs.
         }
     }
 }

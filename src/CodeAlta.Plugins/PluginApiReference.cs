@@ -377,12 +377,14 @@ public sealed partial class PluginApiReference
         ArgumentOutOfRangeException.ThrowIfNegative(maximum);
         // The words of a name, the last one first; "Plugin" is in most names and says nothing.
         string[] words = [.. NameWord().Matches(query).Select(static match => match.Value)];
+        // What the name starts with, without the letter an interface starts with.
+        var family = words.FirstOrDefault(static word => word.Length > 1) ?? query;
         foreach (var word in words.Reverse())
         {
             if (word.Length < 3 || string.Equals(word, "Plugin", StringComparison.OrdinalIgnoreCase)) continue;
             // The sort keeps the order of the reference within each group.
             string[] near = [.. Types.Where(type => type.Name.Contains(word, StringComparison.OrdinalIgnoreCase)).Select(static type => type.Name)
-                .OrderByDescending(name => name.StartsWith(words[0], StringComparison.OrdinalIgnoreCase)).Take(maximum)];
+                .OrderByDescending(name => name.StartsWith(family, StringComparison.OrdinalIgnoreCase)).Take(maximum)];
             if (near.Length > 0) return near;
         }
 

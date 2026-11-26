@@ -118,9 +118,44 @@ public static class ArtifactManifestFile
         }
 
         if (manifest is null) return Invalid("manifest.json", "The manifest is not a JSON object.");
-        if (state == ArtifactManifestState.Newer) return new(manifest, state, []);
+        if (state == ArtifactManifestState.Newer) return new(WhatIsUnderstood(manifest), state, []);
         var problems = ArtifactManifestValidator.Validate(manifest);
         return problems.Count == 0 ? new(manifest, state, []) : new(manifest, ArtifactManifestState.Invalid, problems);
+    }
+
+    // Of a manifest of a newer version, only what reads as this version reads it: a member this version would refuse
+    // (a path that leaves the artifact, what is not an origin) is left out, so that nothing that shows the artifact
+    // meets a value no check has seen.
+    private static ArtifactManifest WhatIsUnderstood(ArtifactManifest manifest)
+    {
+        foreach (var member in ArtifactManifestValidator.Validate(manifest).Select(static problem => problem.Path))
+        {
+            manifest = member switch
+            {
+                "id" => manifest with { Id = null },
+                "type" => manifest with { Type = null },
+                "bridgeVersion" => manifest with { BridgeVersion = null },
+                "entry" => manifest with { Entry = null },
+                "labels" => manifest with { Labels = null },
+                "designSystem.name" or "designSystem.path" => manifest with { DesignSystem = null },
+                "review.path" => manifest with { Review = null },
+                "plugin.entry" or "plugin.minHostApiVersion" => manifest with { Plugin = new ArtifactPluginSettings { Entry = null } },
+                "viewport" or "viewport.mode" => manifest with { Viewport = null },
+                "tweaks" => manifest with { Tweaks = null },
+                "typeData" => manifest with { TypeData = null },
+                "card.title" when manifest.Card is { } card => manifest with { Card = card with { Title = null } },
+                "card.description" when manifest.Card is { } card => manifest with { Card = card with { Description = null } },
+                "card.icon" when manifest.Card is { } card => manifest with { Card = card with { Icon = null } },
+                "card.color" when manifest.Card is { } card => manifest with { Card = card with { Color = null } },
+                "card.banner" when manifest.Card is { } card => manifest with { Card = card with { Banner = null } },
+                "capabilities.network" when manifest.Capabilities is { } capabilities => manifest with { Capabilities = capabilities with { Network = [.. (capabilities.Network ?? []).Where(ArtifactManifestValidator.IsHttpsOrigin).Take(16)] } },
+                "capabilities.libraries" when manifest.Capabilities is { } capabilities => manifest with { Capabilities = capabilities with { Libraries = null } },
+                "capabilities.libraryLock" when manifest.Capabilities is { } capabilities => manifest with { Capabilities = capabilities with { LibraryLock = null } },
+                _ => manifest,
+            };
+        }
+
+        return manifest;
     }
 
     private static ArtifactManifestReadResult Invalid(string code, string message, string? path = null)

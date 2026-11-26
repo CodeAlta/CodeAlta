@@ -93,9 +93,14 @@ public sealed class ArtifactArchiveTests
     [DataRow("plugin/native.dll", "archive.forbidden", DisplayName = "a binary")]
     [DataRow(".source.json", "archive.forbidden", DisplayName = "the file of the host")]
     [DataRow("Index.HTML", "archive.case", DisplayName = "the same path in another case")]
+    [DataRow("Assets/b.png", "archive.case", DisplayName = "a folder in another case")]
+    [DataRow("cafe\u0301.html", "archive.case", DisplayName = "the same letters composed another way")]
+    [DataRow("index.html/part.txt", "archive.case", DisplayName = "a folder where there is a file")]
+    [DataRow(".DS_Store", "archive.forbidden", DisplayName = "a file a system adds by itself")]
+    [DataRow(".github/copilot-instructions.md", "archive.forbidden", DisplayName = "instructions for another agent")]
     public void AZipWithAFileAnArtifactCannotHold_IsRefusedWhole_AndLeavesNothing(string path, string code)
     {
-        using var zip = Zip(("artifact.json", Manifest), ("index.html", "<p>Page</p>"), (path, "x"));
+        using var zip = Zip(("artifact.json", Manifest), ("index.html", "<p>Page</p>"), ("assets/a.png", "x"), ("caf\u00E9.html", "x"), (path, "x"));
         var target = Path.Combine(_root, "unpacked");
 
         var unpacked = ArtifactArchive.Unpack(zip, target);
@@ -150,6 +155,100 @@ public sealed class ArtifactArchiveTests
         Assert.IsTrue(ArtifactArchive.Unpack(many, Path.Combine(_root, "d")).Succeeded);
         many.Position = 0;
         Assert.ThrowsExactly<IOException>(() => ArtifactArchive.Unpack(many, Path.Combine(_root, "d")));
+    }
+
+    [TestMethod]
+    public void AZip_IsUnpackedBesideItsTarget_AlsoWhenTheTargetIsWrittenWithASeparatorAtItsEnd()
+    {
+        using var zip = Zip(("artifact.json", Manifest), ("index.html", "<p>Page</p>"));
+        var target = Path.Combine(_root, "deck") + Path.DirectorySeparatorChar;
+
+        Assert.IsTrue(ArtifactArchive.Unpack(zip, target).Succeeded);
+        CollectionAssert.AreEqual(new[] { Path.Combine(_root, "deck") }, Directory.GetFileSystemEntries(_root));
+
+        using var refused = Zip(("artifact.json", Manifest), ("AGENTS.md", "x"));
+        Assert.IsFalse(ArtifactArchive.Unpack(refused, Path.Combine(_root, "other") + Path.DirectorySeparatorChar).Succeeded);
+        CollectionAssert.AreEqual(new[] { Path.Combine(_root, "deck") }, Directory.GetFileSystemEntries(_root), "A zip that is refused does not leave its target behind.");
+    }
+
+    [TestMethod]
+    public void TheEntriesOfAZip_AreCountedBeforeAnythingElse_ItsFoldersIncluded()
+    {
+        var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            Add(archive, "artifact.json", Manifest);
+            for (var index = 0; index < 50; index++) archive.CreateEntry($"d{index}/");
+        }
+
+        stream.Position = 0;
+        Assert.AreEqual("archive.entries", ArtifactArchive.Unpack(stream, Path.Combine(_root, "a"), new ArtifactArchiveLimits { MaximumEntries = 20 }).Problems.Single().Code);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(_root));
+    }
+
+    [TestMethod]
+    public void AManifestUnderAnotherSpelling_IsNoManifest_OnAnySystem()
+    {
+        using var zip = Zip(("Artifact.JSON", Manifest), ("index.html", "<p>Page</p>"));
+
+        Assert.AreEqual("archive.manifest", ArtifactArchive.Unpack(zip, Path.Combine(_root, "a")).Problems.Single().Code);
+    }
+
+    [TestMethod]
+    public void AFolderWhoseManifestIsRefused_IsNotPacked()
+    {
+        var folder = Folder("bad", ("artifact.json", """{ "schemaVersion": 1, "type": "page" }"""), ("index.html", "<p>Page</p>"));
+
+        using var zip = new MemoryStream();
+        var packed = ArtifactArchive.Pack(folder, zip, includeReview: true);
+
+        Assert.IsFalse(packed.Succeeded);
+        Assert.IsTrue(packed.Problems.Any(static problem => problem.Code == "manifest.id"));
+    }
+
+    [TestMethod]
+    public void TheSizeAZipTellsOfAnEntry_IsNotBelieved()
+    {
+        // The header of the entry is rewritten to say 5 bytes, where 4 MiB come out.
+        using var zip = Zip(("artifact.json", Manifest), ("assets/zeros.bin", new string('\0', 4 * 1024 * 1024)));
+        var bytes = zip.ToArray();
+        var name = Encoding.ASCII.GetBytes("assets/zeros.bin");
+        var patched = 0;
+        for (var index = 0; index + 46 + name.Length <= bytes.Length; index++)
+        {
+            // The entry of the central directory: its signature, then the size at 24, and its name at 46.
+            if (bytes[index] != 0x50 || bytes[index + 1] != 0x4B || bytes[index + 2] != 0x01 || bytes[index + 3] != 0x02 || !bytes.AsSpan(index + 46, name.Length).SequenceEqual(name)) continue;
+            BitConverter.TryWriteBytes(bytes.AsSpan(index + 24, 4), 5u);
+            patched++;
+        }
+
+        Assert.AreEqual(1, patched);
+        using var lying = new MemoryStream(bytes);
+        var unpacked = ArtifactArchive.Unpack(lying, Path.Combine(_root, "a"), new ArtifactArchiveLimits { MaximumFileBytes = 1024 * 1024 });
+        // The runtime gives no more than the entry says, or the zip is refused: either way, what is written is within
+        // the limit, and what is counted is what was written.
+        if (unpacked.Succeeded)
+        {
+            var written = new FileInfo(Path.Combine(_root, "a", "assets", "zeros.bin")).Length;
+            Assert.IsLessThanOrEqualTo(1024 * 1024, written);
+            Assert.AreEqual(written + Encoding.UTF8.GetByteCount(Manifest), unpacked.Bytes);
+        }
+        else Assert.IsEmpty(Directory.GetFileSystemEntries(_root));
+    }
+
+    [TestMethod]
+    public void ALinkInAFolder_IsRefusedWhenItIsPacked()
+    {
+        if (!TestLinks.CanCreateSymbolicLinks) Assert.Inconclusive("This process cannot create symbolic links.");
+        var folder = Folder("linked", ("artifact.json", Manifest), ("index.html", "<p>Page</p>"));
+        var outside = Folder("outside", ("secret.txt", "not of the artifact"));
+        Directory.CreateSymbolicLink(Path.Combine(folder, "assets"), outside);
+        File.CreateSymbolicLink(Path.Combine(folder, "notes.txt"), Path.Combine(outside, "secret.txt"));
+
+        using var zip = new MemoryStream();
+        var packed = ArtifactArchive.Pack(folder, zip, includeReview: true);
+
+        CollectionAssert.AreEquivalent(new[] { "archive.link assets", "archive.link notes.txt" }, packed.Problems.Select(static problem => problem.Code + " " + problem.Path).ToArray());
     }
 
     [TestMethod]

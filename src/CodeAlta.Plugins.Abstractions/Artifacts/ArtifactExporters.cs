@@ -12,7 +12,10 @@ namespace CodeAlta.Plugins.Abstractions;
 /// </remarks>
 public sealed record ArtifactExporterContribution
 {
-    /// <summary>Gets the id of the format, as <c>alta artifact export --format</c> takes it: 1 to 64 lowercase letters, digits and hyphens, such as <c>pdf</c>.</summary>
+    /// <summary>
+    /// Gets the id of the format, as <c>alta artifact export --format</c> takes it, written as the id of a type is: a plain
+    /// id for a format of the application (<c>pdf</c>), the id of its plugin before a dot for any other (<c>acme.epub</c>).
+    /// </summary>
     public required string Id { get; init; }
 
     /// <summary>Gets the name of the format, such as <c>PDF document</c>.</summary>
@@ -21,7 +24,7 @@ public sealed record ArtifactExporterContribution
     /// <summary>Gets what the export keeps and what it loses, in a sentence; null for none.</summary>
     public string? Description { get; init; }
 
-    /// <summary>Gets the extension of the file, with its dot, such as <c>.pdf</c>.</summary>
+    /// <summary>Gets the extension of the file, with its dot, such as <c>.pdf</c> or <c>.alta-artifact.zip</c>.</summary>
     public required string FileExtension { get; init; }
 
     /// <summary>Gets the media type of the file, such as <c>application/pdf</c>.</summary>
@@ -30,6 +33,9 @@ public sealed record ArtifactExporterContribution
     /// <summary>Gets the ids of the types of artifact the exporter takes; empty for every type.</summary>
     public IReadOnlyList<string> Types { get; init; } = [];
 
+    /// <summary>Gets a JSON Schema, as text, of the options of the export (<see cref="ArtifactExportContext.Options"/>), or <see langword="null"/> for an export without options.</summary>
+    public string? OptionsSchema { get; init; }
+
     /// <summary>Gets what writes the export.</summary>
     public required IArtifactExporter Handler { get; init; }
 
@@ -37,10 +43,12 @@ public sealed record ArtifactExporterContribution
     /// <returns>The reason, in a sentence.</returns>
     public string? Validate()
     {
-        if (!ArtifactName.IsValid(Id)) return "has an id that is not 1 to 64 lowercase letters, digits and hyphens";
-        if (string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Length > ArtifactTypeContribution.MaximumDisplayNameLength) return $"has no display name, or one longer than {ArtifactTypeContribution.MaximumDisplayNameLength} characters";
-        if (FileExtension is not { Length: >= 2 and <= 16 } || FileExtension[0] != '.' || !FileExtension.Skip(1).All(static ch => char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch)))
-            return "has a file extension that is not a dot and lowercase letters or digits, such as .pdf";
+        if (!ArtifactManifest.IsTypeId(Id)) return "has an id that is not lowercase letters, digits and hyphens, with one dot after the id of its plugin, such as acme.epub";
+        if (ArtifactTypeContribution.NameProblem(DisplayName) is { } problem) return problem;
+        // One or more parts, each a dot and lowercase letters, digits or hyphens: `.pdf`, `.alta-artifact.zip`.
+        if (FileExtension is not { Length: >= 2 and <= 32 } || !FileExtension.Split('.') .Skip(1).All(static part => part.Length > 0 && part.All(static ch => char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch) || ch == '-')) || FileExtension[0] != '.')
+            return "has a file extension that is not a dot and lowercase letters, digits or hyphens, such as .pdf";
+        if (ArtifactTypeContribution.SchemaProblem(OptionsSchema) is { } schema) return "has options whose schema " + schema;
         if (string.IsNullOrWhiteSpace(MediaType) || !MediaType.Contains('/') || MediaType.Any(static ch => char.IsWhiteSpace(ch) || char.IsControl(ch))) return "has no media type, such as application/pdf";
         if (Types is null || Types.Any(static type => !ArtifactManifest.IsTypeId(type))) return "names a type of artifact that is not the id of one";
         return Handler is null ? "has no handler" : null;
@@ -63,7 +71,7 @@ public interface IArtifactExporter
     /// <param name="context">The artifact, in a copy the exporter reads and does not change, and the options of the export.</param>
     /// <param name="output">The stream the file is written to.</param>
     /// <param name="cancellationToken">A token to cancel the export.</param>
-    /// <returns>What the export could not keep, for the user to know; empty when it kept everything.</returns>
+    /// <returns>What the export could not keep, each as a problem that is a loss and not a refusal, for the user to know; empty when it kept everything.</returns>
     ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken);
 }
 

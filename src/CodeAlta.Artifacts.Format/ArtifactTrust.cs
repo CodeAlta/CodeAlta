@@ -37,43 +37,53 @@ public static partial class ArtifactTrust
     /// <summary>The folder of the C# plugin of an artifact.</summary>
     public const string PluginFolder = "plugin";
 
+    // Every character a compiler or a reader of lines ends a line on.
+    private static readonly char[] LineBreaks = ['\n', '\r', '\u0085', '\u2028', '\u2029'];
+
     // The version of the way the hash is computed. A change of it asks every trust again.
     private const string HashVersion = "codealta.artifact.trust.v1";
 
     /// <summary>
     /// Reads what of an artifact folder needs trust, and computes the hash a trust is given to. What is hashed is what
     /// is built: every file under <c>plugin/</c>, the plugin member of the manifest, and the capabilities a trust
-    /// covers. A source of the plugin that brings in code from outside that folder is a problem, not a hash.
+    /// covers. A source of the plugin that brings in anything from outside that folder is a problem, not a hash.
     /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
-    /// <param name="manifest">Its manifest.</param>
+    /// <param name="manifest">Its manifest, of any version: code needs trust whatever the manifest says.</param>
     /// <returns>What needs trust, its hash, and why it cannot be trusted when it cannot.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="manifest"/> is null.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="IOException">A file of the plugin cannot be read.</exception>
     public static ArtifactTrustSubject Describe(string folder, ArtifactManifest manifest)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(manifest);
+        var root = Path.GetFullPath(folder);
         var problems = new List<ArtifactProblem>();
-        var files = ArtifactArchive.ListContent(folder, includeReview: true, problems).Where(static path => ArtifactPath.IsUnder(path, PluginFolder)).ToArray();
-        problems.RemoveAll(static problem => problem.Path is null || !ArtifactPath.IsUnder(problem.Path, PluginFolder));
-        var network = (manifest.Capabilities?.Network ?? []).Order(StringComparer.Ordinal).ToArray();
+        var files = ArtifactArchive.ListContent(root, includeReview: true, problems).Where(static path => ArtifactPath.IsUnder(path, PluginFolder)).ToArray();
+        // What the content tree says of the plugin folder, or of a file in it, is a problem of the trust.
+        problems.RemoveAll(static problem => problem.Path is null || !(problem.Path.Equals(PluginFolder, StringComparison.OrdinalIgnoreCase) || ArtifactPath.IsUnder(problem.Path, PluginFolder)));
+        Unlisted(root, files, problems);
+        var network = (manifest.Capabilities?.Network ?? []).Where(static origin => origin is not null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var downloads = manifest.Capabilities?.Downloads ?? false;
         var sessions = manifest.Capabilities?.Sessions ?? false;
         if (files.Length == 0 && manifest.Plugin is null && network.Length == 0 && !downloads && !sessions && problems.Count == 0)
             return new(null, [], [], [], false, false, []);
 
-        var root = Path.GetFullPath(folder);
         var packages = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Field(hash, "version", HashVersion);
+        // "No plugin member" and "a plugin member with nothing in it" are two manifests, and two hashes.
+        Field(hash, "plugin", manifest.Plugin is null ? "0" : "1");
         Field(hash, "plugin.entry", manifest.Plugin?.Entry ?? string.Empty);
         Field(hash, "plugin.minHostApiVersion", manifest.Plugin?.MinHostApiVersion ?? string.Empty);
         foreach (var path in files)
         {
-            var content = File.ReadAllBytes(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)));
+            var content = File.ReadAllBytes(ArtifactPath.Combine(root, path));
             Field(hash, "file", path);
             Field(hash, "sha256", Convert.ToHexStringLower(SHA256.HashData(content)));
-            if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) ReadDirectives(path, content, packages, problems);
+            if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) ReadDirectives(path, content, files, packages, problems);
         }
 
         foreach (var origin in network) Field(hash, "network", origin);
@@ -84,30 +94,58 @@ public static partial class ArtifactTrust
         return new(Convert.ToHexStringLower(hash.GetHashAndReset()), files, [.. packages], network, downloads, sessions, problems);
     }
 
-    // The directives of a C# source that bring something into its build. What they bring must be inside the folder
-    // the hash covers, or named with an exact version: a build then compiles what the person saw.
-    private static void ReadDirectives(string path, byte[] content, SortedSet<string> packages, List<ArtifactProblem> problems)
+    // Everything that is on the disk under `plugin/` is in the hash, or is a problem: a file the content tree leaves
+    // out (one a system adds by itself, such as `.DS_Store`) could be named by a source and built without being seen.
+    private static void Unlisted(string root, string[] files, List<ArtifactProblem> problems)
     {
-        var folder = path[..path.LastIndexOf('/')];
-        foreach (var raw in Encoding.UTF8.GetString(content).Split('\n'))
+        var plugin = new DirectoryInfo(Path.Combine(root, PluginFolder));
+        if (!plugin.Exists || plugin.LinkTarget is not null) return; // A link is a problem the content tree already told.
+        var listed = files.ToHashSet(StringComparer.Ordinal);
+        var reported = problems.Select(static problem => problem.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var entry in plugin.EnumerateFileSystemInfos("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None }))
         {
-            var line = raw.Trim().TrimStart('\uFEFF');
+            if (entry is DirectoryInfo) continue;
+            var path = PluginFolder + "/" + Path.GetRelativePath(plugin.FullName, entry.FullName).Replace('\\', '/');
+            if (!listed.Contains(path) && reported.Add(path))
+                problems.Add(new("trust.unlisted", "A file under `plugin/` is not a file an artifact carries: remove it, so that everything a build could read is what the trust covers.", path));
+        }
+    }
+
+    // The directives of a C# source: the lines that start with `#:`. Two are read, and what they bring is inside the
+    // folder the hash covers or named with an exact version. Every other directive is refused: a property, an SDK or
+    // a project changes what a build does in ways the files of the plugin do not show.
+    private static void ReadDirectives(string path, byte[] content, string[] files, SortedSet<string> packages, List<ArtifactProblem> problems)
+    {
+        // A source is UTF-8: read as another encoding, its directives would not be the ones a build reads.
+        if (content.AsSpan().StartsWith<byte>([0xFF, 0xFE]) || content.AsSpan().StartsWith<byte>([0xFE, 0xFF]) || content.AsSpan().Contains((byte)0))
+        {
+            problems.Add(new("trust.encoding", "A source of the plugin is not UTF-8 text.", path));
+            return;
+        }
+
+        var folder = path[..path.LastIndexOf('/')];
+        foreach (var raw in Encoding.UTF8.GetString(content).Split(LineBreaks))
+        {
+            var line = raw.TrimStart('\uFEFF').Trim().TrimStart('\uFEFF').TrimStart();
             if (!line.StartsWith("#:", StringComparison.Ordinal)) continue;
-            var space = line.AsSpan().IndexOfAny(' ', '\t');
-            var name = (space < 0 ? line : line[..space]).ToLowerInvariant();
-            var value = space < 0 ? string.Empty : line[(space + 1)..].Trim().Trim('"');
+            var directive = line.AsSpan(2).TrimStart();
+            var space = directive.IndexOfAny(' ', '\t');
+            var name = (space < 0 ? directive : directive[..space]).ToString().ToLowerInvariant();
+            var value = space < 0 ? string.Empty : directive[(space + 1)..].Trim().Trim('"').ToString();
             switch (name)
             {
-                case "#:include":
+                case "include":
                     if (Resolve(folder, value) is not { } included || !ArtifactPath.IsUnder(included, PluginFolder))
                         problems.Add(new("trust.include", $"`#:include {value}` brings in a file from outside `{PluginFolder}/`: the plugin of an artifact is built from its own folder only.", path));
+                    else if (!included.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || !files.Contains(included, StringComparer.Ordinal))
+                        problems.Add(new("trust.include", $"`#:include {value}` names a file that is not a C# source of the plugin.", path));
                     break;
-                case "#:package" or "#:sdk":
+                case "package":
                     if (ExactReference().IsMatch(value)) packages.Add(value);
-                    else problems.Add(new("trust.package", $"`{name} {value}` names no exact version: write it as `Name@1.2.3`, so that the build takes the package the person saw.", path));
+                    else problems.Add(new("trust.package", $"`#:package {value}` names no exact version: write it as `Name@1.2.3`, so that the build takes the package the person saw.", path));
                     break;
-                case "#:project":
-                    problems.Add(new("trust.project", $"`#:project {value}` builds a project from outside the artifact.", path));
+                default:
+                    problems.Add(new("trust.directive", $"`#:{name}` is not a directive the plugin of an artifact may use: only `#:include` and `#:package` are.", path));
                     break;
             }
         }

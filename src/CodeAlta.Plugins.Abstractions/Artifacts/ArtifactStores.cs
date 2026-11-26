@@ -13,7 +13,10 @@ namespace CodeAlta.Plugins.Abstractions;
 /// </remarks>
 public sealed record ArtifactStoreContribution
 {
-    /// <summary>Gets the id of the store: 1 to 64 lowercase letters, digits and hyphens, such as <c>google-drive</c>.</summary>
+    /// <summary>
+    /// Gets the id of the store, written as the id of a type is: a plain id for a store of the application
+    /// (<c>google-drive</c>), the id of its plugin before a dot for any other (<c>acme.drive</c>).
+    /// </summary>
     public required string Id { get; init; }
 
     /// <summary>Gets the name of the store, such as <c>Google Drive</c>.</summary>
@@ -32,8 +35,8 @@ public sealed record ArtifactStoreContribution
     /// <returns>The reason, in a sentence.</returns>
     public string? Validate()
     {
-        if (!ArtifactName.IsValid(Id)) return "has an id that is not 1 to 64 lowercase letters, digits and hyphens";
-        if (string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Length > ArtifactTypeContribution.MaximumDisplayNameLength) return $"has no display name, or one longer than {ArtifactTypeContribution.MaximumDisplayNameLength} characters";
+        if (!ArtifactManifest.IsTypeId(Id)) return "has an id that is not lowercase letters, digits and hyphens, with one dot after the id of its plugin, such as acme.drive";
+        if (ArtifactTypeContribution.NameProblem(DisplayName) is { } problem) return problem;
         return Handler is null ? "has no handler" : null;
     }
 }
@@ -62,7 +65,7 @@ public interface IArtifactStore
     /// <summary>Reads the zip of an artifact.</summary>
     /// <param name="reference">The artifact, as the store names it (<see cref="ArtifactStoreItem.Reference"/>).</param>
     /// <param name="revision">The revision to read; null for the current one.</param>
-    /// <param name="output">The stream the zip is written to.</param>
+    /// <param name="output">The stream the zip is written to. The host gives one that takes no more than an artifact may hold.</param>
     /// <param name="cancellationToken">A token to cancel the reading.</param>
     /// <returns>The artifact as it was read, with the revision that was read.</returns>
     /// <exception cref="FileNotFoundException">The store has no such artifact, or no such revision of it.</exception>
@@ -88,9 +91,30 @@ public interface IArtifactStore
 
     /// <summary>Gives the address at which a person who has access to the artifact in the store opens it there. It changes no access.</summary>
     /// <param name="reference">The artifact, as the store names it.</param>
+    /// <param name="revision">The revision the address leads to; null for the artifact as it is.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The address, or <see langword="null"/> for a store that has none.</returns>
-    ValueTask<Uri?> GetLinkAsync(string reference, CancellationToken cancellationToken) => new((Uri?)null);
+    ValueTask<Uri?> GetLinkAsync(string reference, string? revision, CancellationToken cancellationToken) => new((Uri?)null);
+
+    /// <summary>Asks the store to keep a revision for as long as the artifact, where a store forgets old revisions by itself.</summary>
+    /// <param name="reference">The artifact, as the store names it.</param>
+    /// <param name="revision">The revision to keep.</param>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>Whether the revision is kept; false for a store that keeps every revision, or none.</returns>
+    ValueTask<bool> PinRevisionAsync(string reference, string revision, CancellationToken cancellationToken) => new(false);
+
+    /// <summary>
+    /// Lets the user give the store one artifact that is already there, in the store's own way: a store that reaches only
+    /// what its user gave it cannot list what it was not given. It is started by a person and answered by a person.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the choice.</param>
+    /// <returns>The artifact the user chose, or <see langword="null"/> when the user chose none, or for a store that lists what it holds.</returns>
+    ValueTask<ArtifactStoreItem?> PickAsync(CancellationToken cancellationToken) => new((ArtifactStoreItem?)null);
+
+    /// <summary>Signs the user out of the store and forgets what the sign-in gave. Nothing in the store is removed.</summary>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>A task that ends when the user is signed out.</returns>
+    ValueTask SignOutAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
     /// <summary>
     /// Connects a place of the store: signs the user in when needed and lets the user choose the place, in the store's
@@ -141,6 +165,19 @@ public sealed record ArtifactStoreItem(string Reference, string Name)
 
     /// <summary>Gets the size of its zip, in bytes; null when the store does not tell.</summary>
     public long? Size { get; init; }
+
+    /// <summary>
+    /// Gets the identity of the artifact (<see cref="ArtifactManifest.Id"/>), when the store keeps it beside the zip: a
+    /// catalog then knows an artifact without reading it. It is what a writer said, not what the zip says: it is checked
+    /// when the zip is read.
+    /// </summary>
+    public string? ArtifactId { get; init; }
+
+    /// <summary>Gets the type of the artifact, when the store keeps it beside the zip.</summary>
+    public string? Type { get; init; }
+
+    /// <summary>Gets the title of the artifact, when the store keeps it beside the zip.</summary>
+    public string? Title { get; init; }
 }
 
 /// <summary>Where a zip is written in a store.</summary>
@@ -160,12 +197,26 @@ public sealed record ArtifactStoreWrite
     /// artifact, which is written only when the store has none of that name there.
     /// </summary>
     public string? ExpectedRevision { get; init; }
+
+    /// <summary>Gets the identity of the artifact, for a store that keeps it beside the zip (<see cref="ArtifactStoreItem.ArtifactId"/>).</summary>
+    public string? ArtifactId { get; init; }
+
+    /// <summary>Gets the type of the artifact, for a store that keeps it beside the zip.</summary>
+    public string? Type { get; init; }
+
+    /// <summary>Gets the title of the artifact, for a store that keeps it beside the zip.</summary>
+    public string? Title { get; init; }
 }
 
-/// <summary>What writing a zip in a store gave.</summary>
-/// <param name="Item">The artifact as it is in the store now; null when it was not written.</param>
-/// <param name="Conflict">Whether the store kept the artifact as it was, since it is not the revision the caller last read.</param>
-/// <param name="CurrentRevision">The revision the store has, when there is a conflict.</param>
+/// <summary>
+/// What writing a zip in a store gave. Three outcomes: written (<paramref name="Item"/>, no conflict); refused, since the
+/// store has another revision than the one the caller last read (no item, a conflict); and, for a store that cannot
+/// refuse and write in one step, written while someone else wrote too (an item and a conflict): both revisions are then
+/// in the store, and none is lost.
+/// </summary>
+/// <param name="Item">The artifact as this write left it in the store; null when nothing was written.</param>
+/// <param name="Conflict">Whether the store has a revision the caller has not seen.</param>
+/// <param name="CurrentRevision">That revision, when there is a conflict.</param>
 public sealed record ArtifactStoreWriteResult(ArtifactStoreItem? Item, bool Conflict = false, string? CurrentRevision = null)
 {
     /// <summary>Makes the result of a write that was refused.</summary>
@@ -179,6 +230,9 @@ public sealed record ArtifactStoreWriteResult(ArtifactStoreItem? Item, bool Conf
 /// <param name="ModifiedAt">When it was written; null when the store does not tell.</param>
 public sealed record ArtifactStoreRevision(string Id, DateTimeOffset? ModifiedAt)
 {
+    /// <summary>Gets a value indicating whether the store keeps it for as long as the artifact (<see cref="IArtifactStore.PinRevisionAsync"/>).</summary>
+    public bool Pinned { get; init; }
+
     /// <summary>Gets who wrote it, as the store shows it; null when the store does not tell.</summary>
     public string? Author { get; init; }
 

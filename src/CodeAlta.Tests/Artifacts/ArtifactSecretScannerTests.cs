@@ -20,6 +20,14 @@ public sealed class ArtifactSecretScannerTests
     [DataRow("AIzaSyA0123456789abcdefghijklmnopqrstuv", "google-api-key")]
     [DataRow("DefaultEndpointsProtocol=https;AccountName=a;AccountKey=abcdefghijklmnopqrstuvwxyz0123456789==", "storage-account-key")]
     [DataRow("fetch('https://admin:hunter2secret@example.com/api')", "url-credentials")]
+    [DataRow("HTTPS://admin:p:w@example.com", "url-credentials")]
+    [DataRow("-----BEGIN PGP PRIVATE KEY BLOCK-----", "private-key")]
+    [DataRow("xoxb-123456789012-abcdefghijkl", "slack-token")]
+    [DataRow("sk_live_0123456789abcdefABCDEF", "api-key")]
+    [DataRow("npm_0123456789abcdefghijABCDEFGHIJ012345", "package-token")]
+    [DataRow("glpat-0123456789abcdefghij", "gitlab-token")]
+    [DataRow("MY_AKIAIOSFODNN7EXAMPLE", "aws-access-key")]
+    [DataRow("Endpoint=sb://x;sharedaccesskey=abcdefghijklmnopqrstuvwxyz0123456789=", "storage-account-key")]
     public void WhatHasTheShapeOfAKeyOrOfAToken_IsFound_AndNeverShownWhole(string content, string rule)
     {
         var findings = Scan("<html>\n<!-- " + content + " -->\n</html>");
@@ -35,11 +43,16 @@ public sealed class ArtifactSecretScannerTests
     public void ASecretOfThisComputer_IsFoundHoweverItIsWritten()
     {
         var json = System.Text.Json.JsonSerializer.Serialize(MachineSecret);
-        var findings = Scan($"plain: {MachineSecret}\njson: {json}\nurl: https://example.com/?key={Uri.EscapeDataString(MachineSecret)}\nnothing here\n", MachineSecret);
+        // As a page writes it with JSON.stringify, which escapes the quote and nothing else: written by hand, not by the encoder the scanner uses.
+        const string stringified = "\"p4ss/w\\\"rd&for+tests\"";
+        var lower = Uri.EscapeDataString(MachineSecret).ToLowerInvariant();
+        var findings = Scan(
+            $"plain: {MachineSecret}\njson: {json}\nurl: https://example.com/?key={Uri.EscapeDataString(MachineSecret)}\nnothing here\njs: {stringified}\nhtml: p4ss/w&quot;rd&amp;for+tests\nlower: {lower}\n",
+            MachineSecret);
 
-        CollectionAssert.AreEqual(new[] { 1, 2, 3 }, findings.Select(static finding => finding.Line).ToArray());
+        CollectionAssert.AreEqual(new[] { 1, 2, 3, 5, 6, 7 }, findings.Select(static finding => finding.Line).ToArray());
         Assert.IsTrue(findings.All(static finding => finding.Rule == "known-secret"));
-        Assert.IsFalse(findings.Any(static finding => finding.Preview.Contains("w\"rd", StringComparison.Ordinal)), "The preview shows the start and the length only.");
+        Assert.IsTrue(findings.All(static finding => finding.Preview.StartsWith('(')), "Of a secret of this computer, the length only: a part of a short password is a large part of it.");
     }
 
     [TestMethod]
@@ -47,8 +60,53 @@ public sealed class ArtifactSecretScannerTests
     {
         Assert.IsEmpty(Scan("<a href=\"https://example.com/docs?id=42\">Docs</a>\n<p>The skeleton key of the plan, sk-1, eyJ in a sentence, and user@example.com.</p>"));
         Assert.IsEmpty(Scan("the word secret appears: abc123", "abc123"), "A secret too short to tell from ordinary text is not looked for.");
-        Assert.IsEmpty(ArtifactSecretScanner.Scan("assets/logo.png", [0x89, 0x50, 0x4E, 0x47, 0, 0, .. "AKIAIOSFODNN7EXAMPLE"u8], []));
         Assert.IsEmpty(ArtifactSecretScanner.Scan("empty.txt", [], []));
+    }
+
+    [TestMethod]
+    public void AFileThatIsNotPlainText_IsScannedAllTheSame()
+    {
+        // In a picture, after bytes that are no text.
+        Assert.AreEqual("aws-access-key", ArtifactSecretScanner.Scan("assets/logo.png", [0x89, 0x50, 0x4E, 0x47, 0, 0, .. "AKIAIOSFODNN7EXAMPLE"u8], []).Single().Rule);
+        // In a page that starts with a zero byte.
+        Assert.AreEqual("known-secret", ArtifactSecretScanner.Scan("index.html", [.. "<!-- \0 -->\n"u8, .. Encoding.UTF8.GetBytes(MachineSecret)], [MachineSecret]).Single().Rule);
+        // In a file written as UTF-16, with its mark and without it.
+        var wide = Encoding.Unicode.GetBytes("<p>page</p>\nconst key = 'AKIAIOSFODNN7EXAMPLE';\n" + MachineSecret);
+        foreach (var content in new byte[][] { [0xFF, 0xFE, .. wide], wide, [0xFE, 0xFF, .. Encoding.BigEndianUnicode.GetBytes("\n\n" + MachineSecret + " and more text to read as words")] })
+            Assert.IsTrue(ArtifactSecretScanner.Scan("page.html", content, [MachineSecret]).Any(static finding => finding.Rule == "known-secret"));
+        Assert.AreEqual(2, ArtifactSecretScanner.Scan("page.html", [0xFF, 0xFE, .. wide], []).Single().Line);
+    }
+
+    [TestMethod]
+    public void AFileOfManySecrets_OrOfTextMadeToBeSlow_IsScannedInBoundedTime()
+    {
+        var many = string.Concat(Enumerable.Repeat("AKIAIOSFODNN7EXAMPLE\n", 5000));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var findings = Scan(many);
+        Assert.AreEqual(ArtifactSecretScanner.MaximumFindingsPerFile + 1, findings.Count);
+        Assert.AreEqual("scan-incomplete", findings[^1].Rule, "A file with more findings than are listed says so.");
+        Assert.AreEqual(ArtifactSecretScanner.MaximumFindingsPerFile, findings[^2].Line, "The lines are counted once, not from the start for each finding.");
+
+        // Long runs of what could start a token and never ends as one.
+        Assert.IsEmpty(Scan(string.Concat(Enumerable.Repeat("a.", 200_000)) + "://"));
+        Assert.IsEmpty(Scan(new string('e', 300_000) + string.Concat(Enumerable.Repeat("eyJ", 100_000))));
+        Assert.IsLessThan(TestTime.Limit(TimeSpan.FromSeconds(20)), watch.Elapsed);
+    }
+
+    [TestMethod]
+    public void AZipThatHoldsMoreThanAnArtifactMay_IsNotReadIntoMemory()
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var entry = archive.CreateEntry("assets/zeros.bin", System.IO.Compression.CompressionLevel.Optimal).Open();
+            entry.Write(new byte[4 * 1024 * 1024]);
+        }
+
+        stream.Position = 0;
+        Assert.ThrowsExactly<InvalidDataException>(() => ArtifactSecretScanner.ScanArchive(stream, [], new ArtifactArchiveLimits { MaximumFileBytes = 1024 * 1024 }));
+        stream.Position = 0;
+        Assert.ThrowsExactly<InvalidDataException>(() => ArtifactSecretScanner.ScanArchive(stream, [], new ArtifactArchiveLimits { MaximumEntries = 0 }));
     }
 
     [TestMethod]

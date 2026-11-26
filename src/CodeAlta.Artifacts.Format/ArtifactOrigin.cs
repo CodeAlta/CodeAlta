@@ -23,14 +23,55 @@ public static class ArtifactOrigin
     /// <param name="folder">The folder of the copy. A link in its path is followed, so that two ways to the same folder give one origin.</param>
     /// <returns>The origin: <see cref="Length"/> lowercase hexadecimal digits, usable as the host of a URL.</returns>
     /// <exception cref="ArgumentException">The secret is too short, or the folder is empty.</exception>
+    /// <exception cref="IOException">The path goes through too many links, or a folder on the way could not be read.</exception>
     public static string Compute(ReadOnlySpan<byte> profileSecret, string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         if (profileSecret.Length < MinimumSecretLength) throw new ArgumentException($"The secret of the profile has at least {MinimumSecretLength} bytes.", nameof(profileSecret));
-        var physical = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(Path.GetFullPath(folder)));
-        // The systems whose paths ignore the case of letters give one folder one origin, however it is written.
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) physical = physical.ToUpperInvariant();
+        var physical = AsStored(Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(Path.GetFullPath(folder))));
         var hash = HMACSHA256.HashData(profileSecret, Encoding.UTF8.GetBytes("codealta.artifact.origin.v1\n" + physical));
         return Convert.ToHexStringLower(hash.AsSpan(0, Length / 2));
     }
+
+    // The path as the disk spells it, name by name: one folder has one spelling there, whatever the case or the
+    // composition of the letters it is asked by, and two folders a volume keeps apart stay two. A part of the path that
+    // does not exist is kept as it is written.
+    private static string AsStored(string path)
+    {
+        var root = Path.GetPathRoot(path);
+        if (string.IsNullOrEmpty(root)) return path;
+        var current = root;
+        foreach (var name in path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, Stored(current, name));
+        }
+
+        return current;
+    }
+
+    private static string Stored(string parent, string name)
+    {
+        try
+        {
+            string? folded = null;
+            var key = Fold(name);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(parent))
+            {
+                var stored = Path.GetFileName(entry);
+                if (string.Equals(stored, name, StringComparison.Ordinal)) return stored;
+                // Another spelling of the name is the entry only when a single one answers to it, and the system agrees.
+                if (Fold(stored) != key) continue;
+                if (folded is not null) return name;
+                folded = stored;
+            }
+
+            return folded is not null && Directory.Exists(Path.Combine(parent, name)) ? folded : name;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return name;
+        }
+    }
+
+    private static string Fold(string name) => name.Normalize(NormalizationForm.FormC).ToUpperInvariant();
 }

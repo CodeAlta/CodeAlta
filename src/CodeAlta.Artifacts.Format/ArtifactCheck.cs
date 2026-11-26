@@ -1,3 +1,5 @@
+using CodeAlta.Core.IO;
+
 namespace CodeAlta.Artifacts;
 
 /// <summary>What checking an artifact folder gave.</summary>
@@ -23,7 +25,9 @@ public static class ArtifactCheck
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="limits">The limits; those of CodeAlta when null.</param>
     /// <returns>What was read and everything that is wrong.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="IOException">A file of the artifact cannot be read.</exception>
     public static ArtifactCheckResult Run(string folder, ArtifactArchiveLimits? limits = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
@@ -33,14 +37,23 @@ public static class ArtifactCheck
         var paths = ArtifactArchive.ListContent(root, includeReview: true, problems);
         var bytes = ArtifactArchive.CheckContent(root, paths, limits, problems);
 
+        // Only a manifest that is a file of the content tree is read: one that is a link is a problem already told, not a file to follow.
         var manifestFile = new FileInfo(Path.Combine(root, ArtifactManifest.FileName));
-        if (!manifestFile.Exists) return new(new(null, ArtifactManifestState.Invalid, []), null, problems, paths.Count, bytes);
+        if (!paths.Contains(ArtifactManifest.FileName, StringComparer.Ordinal)) return new(new(null, ArtifactManifestState.Invalid, []), null, problems, paths.Count, bytes);
         var read = manifestFile.Length > ArtifactManifest.MaximumBytes
             ? new ArtifactManifestReadResult(null, ArtifactManifestState.Invalid, [])
-            : ArtifactManifestFile.Read(File.ReadAllBytes(manifestFile.FullName));
+            : ArtifactManifestFile.Read(SafeFile.ReadAllBytes(manifestFile.FullName) ?? []);
         problems.AddRange(read.Problems);
-        // A manifest of a newer CodeAlta, or one that is refused, says nothing this version can check further.
-        if (read.Manifest is not { } manifest || read.State is ArtifactManifestState.Newer or ArtifactManifestState.Invalid) return new(read, null, problems, paths.Count, bytes);
+        if (read.Manifest is not { } manifest || read.State is ArtifactManifestState.Invalid) return new(read, null, problems, paths.Count, bytes);
+        // Code needs trust whatever the version of the manifest: a newer one says nothing else this version can check.
+        if (read.State is ArtifactManifestState.Newer)
+        {
+            var newerTrust = ArtifactTrust.Describe(root, manifest);
+            problems.AddRange(newerTrust.Problems.Where(problem => !problems.Contains(problem)));
+            return new(read, newerTrust, problems, paths.Count, bytes);
+        }
+
+        if (ArtifactArchive.EntryRefusal(root, manifest, limits) is { } entryTooLarge) problems.Add(entryTooLarge);
 
         void Named(string member, string? path)
         {

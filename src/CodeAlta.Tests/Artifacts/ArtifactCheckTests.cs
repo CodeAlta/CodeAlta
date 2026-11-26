@@ -60,7 +60,7 @@ public sealed class ArtifactCheckTests
                 "archive.fileSize artifact.json", "archive.fileSize plugin/plugin.cs", "archive.fileSize review/comments.json",
                 "archive.forbidden AGENTS.md", "archive.forbidden plugin/Directory.Build.props",
                 "check.missing card/banner.webp", "check.missing index.html",
-                "review.thread.status t1", "trust.project plugin/plugin.cs",
+                "review.thread.status t1", "trust.directive plugin/plugin.cs",
             },
             found);
         CollectionAssert.AreEqual(before, Directory.GetFiles(_folder, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray());
@@ -78,12 +78,59 @@ public sealed class ArtifactCheckTests
         var newer = ArtifactCheck.Run(_folder);
         Assert.IsTrue(newer.IsValid, string.Join("; ", newer.Problems));
         Assert.AreEqual(ArtifactManifestState.Newer, newer.Manifest.State);
-        Assert.IsNull(newer.Trust);
+        Assert.IsFalse(newer.Trust!.NeedsTrust);
+
+        // Code needs trust whatever the version of the manifest beside it.
+        Write("plugin/plugin.cs", "#:project ../x.csproj\nclass P {}");
+        var newerWithCode = ArtifactCheck.Run(_folder);
+        Assert.IsTrue(newerWithCode.Trust!.NeedsTrust);
+        Assert.IsFalse(newerWithCode.Trust.CanBeTrusted);
+        Assert.AreEqual("trust.directive", newerWithCode.Problems.Single().Code);
+        File.Delete(Path.Combine(_folder, "plugin", "plugin.cs"));
+        Directory.Delete(Path.Combine(_folder, "plugin"));
 
         Write("artifact.json", """{ "schemaVersion": 1, "type": "page" }""");
         var invalid = ArtifactCheck.Run(_folder);
         Assert.IsTrue(invalid.Problems.Any(static problem => problem.Code == "manifest.id"));
         Assert.ThrowsExactly<DirectoryNotFoundException>(() => ArtifactCheck.Run(Path.Combine(_folder, "missing")));
+    }
+
+    [TestMethod]
+    public void AManifestThatIsALink_IsNotFollowed()
+    {
+        if (!TestLinks.CanCreateSymbolicLinks) Assert.Inconclusive("This process cannot create symbolic links.");
+        var outside = _folder + "-outside.json";
+        try
+        {
+            File.WriteAllText(outside, Manifest);
+            Write("index.html", "<p>Page</p>");
+            File.CreateSymbolicLink(Path.Combine(_folder, "artifact.json"), outside);
+
+            var check = ArtifactCheck.Run(_folder);
+
+            Assert.IsNull(check.Manifest.Manifest, "What a link leads to is not read as the manifest of the artifact.");
+            CollectionAssert.AreEquivalent(new[] { "archive.link", "archive.manifest" }, check.Problems.Select(static problem => problem.Code).ToArray());
+        }
+        finally
+        {
+            File.Delete(Path.Combine(_folder, "artifact.json"));
+            File.Delete(outside);
+        }
+    }
+
+    [TestMethod]
+    public void ThePageThatOpens_AndTheImagesOfTheCard_HaveLimitsOfTheirOwn()
+    {
+        Write("artifact.json", Manifest.Replace(", \"plugin\": {}", "", StringComparison.Ordinal));
+        Write("index.html", new string('x', 2000));
+        Write("card/icon.svg", new string('s', 600));
+        Write("card/banner.webp", new string('b', 3000));
+
+        var check = ArtifactCheck.Run(_folder, new ArtifactArchiveLimits { MaximumEntryBytes = 1000, MaximumCardIconBytes = 500, MaximumCardImageBytes = 2048 });
+
+        CollectionAssert.AreEquivalent(
+            new[] { "archive.entrySize index.html", "archive.cardSize card/icon.svg", "archive.cardSize card/banner.webp" },
+            check.Problems.Select(static problem => problem.Code + " " + problem.Path).ToArray());
     }
 
     private void Write(string path, string content)

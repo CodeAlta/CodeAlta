@@ -228,7 +228,131 @@ public sealed class ArtifactManifestTests
     [DataRow("assets/lpt1.html")]
     [DataRow("assets/a\u0000b")]
     [DataRow("assets/line\nbreak")]
+    [DataRow("assets/a<b.txt")]
+    [DataRow("assets/a>b.txt")]
+    [DataRow("assets/what?.html")]
+    [DataRow("assets/a*b")]
+    [DataRow("assets/a|b")]
+    [DataRow("assets/a\"b")]
+    [DataRow("assets/CON .txt")]
+    [DataRow("NUL   .html")]
+    [DataRow("assets/conin$")]
+    [DataRow("assets/COM\u00B9.txt")]
+    [DataRow("assets/safe\u202Egpj.cs")]
+    [DataRow("assets/zero\u200Bwidth.txt")]
     public void APathThatLeavesTheArtifactOrBreaksASystem_IsNotSafe(string? path) => Assert.IsFalse(ArtifactPath.IsSafe(path));
+
+    [TestMethod]
+    public void ANameLongerThanAFileSystemTakes_IsNotSafe()
+    {
+        Assert.IsTrue(ArtifactPath.IsSafe("assets/" + new string('a', 250) + ".html"));
+        Assert.IsFalse(ArtifactPath.IsSafe("assets/" + new string('a', 251) + ".html"));
+        Assert.IsFalse(ArtifactPath.IsSafe("assets/" + new string('\u00E9', 128)), "A name is measured in the bytes a file system stores.");
+        Assert.IsFalse(ArtifactPath.IsSafe("assets/half" + '\uD83D' + ".txt"), "Half of a character is no name.");
+        Assert.IsTrue(ArtifactPath.IsSafe("assets/whole\uD83D\uDE00.txt"));
+    }
+
+    [TestMethod]
+    [DataRow(".github/copilot-instructions.md")]
+    [DataRow(".github/instructions/all.instructions.md")]
+    [DataRow(".github/workflows/build.yml")]
+    [DataRow("docs/AGENTS.override.md")]
+    [DataRow("CLAUDE.local.md")]
+    [DataRow("gemini.md")]
+    [DataRow(".cursorrules")]
+    [DataRow("assets/.envrc")]
+    [DataRow(".ssh/config")]
+    [DataRow("keys/id_ed25519")]
+    [DataRow("config/credentials")]
+    [DataRow("store/app.keystore")]
+    [DataRow("plugin/MSBuild.rsp")]
+    [DataRow("plugin/Directory.Build.rsp")]
+    [DataRow("plugin/extra.targets")]
+    [DataRow("plugin/Plugin.csproj")]
+    [DataRow("dotnet-tools.json")]
+    [DataRow("lib/libx.so.1.2.3")]
+    [DataRow("tools/setup.msi")]
+    [DataRow("tools/run.command")]
+    [DataRow("tools/install.psm1")]
+    [DataRow("shortcut.lnk")]
+    public void WhatAToolReadsAsSettingsOrRuns_IsNeverAFileOfAnArtifact(string path)
+    {
+        Assert.IsTrue(ArtifactPath.IsSafe(path), "The path itself is one a system takes.");
+        Assert.IsNotNull(ArtifactPath.ForbiddenReason(path));
+    }
+
+    [TestMethod]
+    public void TheFilesOfAPage_AreNotForbidden()
+    {
+        foreach (var path in new[] { "index.html", "assets/app.js", "assets/styles.css", "data/q4.json", "slides/01.md", "plugin/plugin.cs", "plugin/editor.js", "fonts/inter.woff2", "docs/agents.html", "sources/notes.txt" })
+            Assert.IsNull(ArtifactPath.ForbiddenReason(path), path);
+    }
+
+    [TestMethod]
+    public void TheVersionAManifestIsWrittenWith_IsTheOneItsUpgradeStepsLeadTo()
+        => Assert.AreEqual(ArtifactManifest.CurrentSchemaVersion, ArtifactManifestMigrator.Default.CurrentVersion);
+
+    [TestMethod]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"review\": { \"path\": \"plugin\" }", "manifest.review.path")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"review\": { \"path\": \"meta/review\" }", "manifest.review.path")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"designSystem\": { \"name\": \"Acme\", \"path\": \".git\" }", "manifest.designSystem.path")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \".github/index.html\"", "manifest.entry")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"plugin\": { \"minHostApiVersion\": \"not-a-version\" }", "manifest.plugin.minHostApiVersion")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"tweaks\": [{ \"id\": \"a\", \"label\": \"A\", \"kind\": \"number\", \"min\": 100, \"max\": 10 }]", "manifest.tweaks")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"tweaks\": [{ \"id\": \"a\", \"label\": \"A\", \"kind\": \"number\", \"step\": 0 }]", "manifest.tweaks")]
+    [DataRow("https://cdn.example.com", "https://cdn.example.com:0", "manifest.capabilities.network")]
+    [DataRow("\"title\": \"API latency\"", "\"title\": \"API latency\", \"description\": \"bell\\u0007\"", "manifest.card.description")]
+    public void AMemberThatWouldBreakWhatReadsIt_IsRefused(string from, string to, string code)
+    {
+        var read = Read(Valid.Replace(from, to, StringComparison.Ordinal));
+
+        Assert.AreEqual(ArtifactManifestState.Invalid, read.State);
+        Assert.AreEqual(code, read.Problems.Single().Code);
+    }
+
+    [TestMethod]
+    public void TheListsOfAManifest_HaveAnEnd()
+    {
+        var labels = string.Join(",", Enumerable.Range(0, 33).Select(static index => $"\"l{index}\""));
+        Assert.AreEqual("manifest.labels", Read(Valid.Replace("\"entry\": \"index.html\"", $"\"entry\": \"index.html\", \"labels\": [{labels}]", StringComparison.Ordinal)).Problems.Single().Code);
+        var origins = string.Join(",", Enumerable.Range(0, 17).Select(static index => $"\"https://c{index}.example.com\""));
+        Assert.AreEqual("manifest.capabilities.network", Read(Valid.Replace("\"https://cdn.example.com\"", origins, StringComparison.Ordinal)).Problems.Single().Code);
+    }
+
+    [TestMethod]
+    public void OfANewerManifest_OnlyWhatReadsAsThisVersionReadsIt_IsGiven()
+    {
+        var read = Read("""
+            {
+              "schemaVersion": 5, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "entry": "../../outside.html",
+              "card": { "title": "Kept", "banner": "/etc/passwd", "icon": "layout-dashboard" },
+              "capabilities": { "network": ["https://cdn.example.com", "https://evil.example.com; script-src *"], "sessions": true },
+              "plugin": { "entry": "../outside.cs" }, "review": { "path": "plugin" }
+            }
+            """);
+
+        Assert.AreEqual(ArtifactManifestState.Newer, read.State);
+        var manifest = read.Manifest!;
+        Assert.IsNull(manifest.Entry, "A path that leaves the artifact is not given to what shows it.");
+        Assert.AreEqual("Kept", manifest.Card!.Title);
+        Assert.IsNull(manifest.Card.Banner);
+        Assert.AreEqual("layout-dashboard", manifest.Card.Icon);
+        CollectionAssert.AreEqual(new[] { "https://cdn.example.com" }, manifest.Capabilities!.Network!.ToArray());
+        Assert.IsTrue(manifest.Capabilities.Sessions, "What needs trust is still told.");
+        Assert.IsNotNull(manifest.Plugin, "That the artifact has a plugin is still told.");
+        Assert.IsNull(manifest.Plugin.Entry);
+        Assert.IsNull(manifest.Review);
+    }
+
+    [TestMethod]
+    public void AnUpgradeStepThatTripsOnAMissingMember_RefusesTheManifest()
+    {
+        var migrator = new ArtifactManifestMigrator([static root => root["card"] = new JsonObject { ["title"] = root["title"]!.GetValue<string>() }]);
+
+        var read = ArtifactManifestFile.Read("""{ "schemaVersion": 1 }"""u8, migrator);
+
+        Assert.AreEqual("manifest.upgrade", read.Problems.Single().Code);
+    }
 
     [TestMethod]
     public void ThePathsTheCoreKeeps_AreReserved_AndEveryOtherIsTheTypes()

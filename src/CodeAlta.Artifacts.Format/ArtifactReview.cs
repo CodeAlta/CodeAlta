@@ -236,11 +236,13 @@ public static class ArtifactReview
     /// <param name="body">The text of the first comment.</param>
     /// <param name="now">The time of the comment.</param>
     /// <returns>The comments with the new thread, which is their last.</returns>
-    /// <exception cref="ArgumentException">The author kind is not one of the two, or the text is empty.</exception>
+    /// <exception cref="ArgumentException">The author kind is not one of the two, the text is empty, or the anchor is not valid.</exception>
     public static ArtifactReviewComments Open(ArtifactReviewComments comments, ArtifactReviewAnchor anchor, string? revision, string author, string authorKind, string body, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(comments);
         ArgumentNullException.ThrowIfNull(anchor);
+        if (!ArtifactReviewAnchorKinds.IsKnown(anchor.Kind) || (anchor.Page is not null && !ArtifactPath.IsSafe(anchor.Page)))
+            throw new ArgumentException("The anchor of a thread has a kind of `element`, `area`, `document` or `type`, and a page inside the artifact.", nameof(anchor));
         var thread = new ArtifactReviewThread { Id = NewId(), Revision = revision, Anchor = anchor, Comments = [Comment(author, authorKind, body, now)] };
         return comments with { Threads = [.. comments.Threads, thread] };
     }
@@ -295,7 +297,11 @@ public static class ArtifactReview
     public static ArtifactReviewReadResult Load(string reviewFolder)
     {
         ArgumentException.ThrowIfNullOrEmpty(reviewFolder);
-        return SafeFile.ReadAllBytes(Path.Combine(reviewFolder, ArtifactReviewComments.FileName)) is { } content
+        var path = Path.Combine(reviewFolder, ArtifactReviewComments.FileName);
+        // Measured before it is read: a file of any size is not brought into memory to be refused.
+        if (new FileInfo(path) is { Exists: true, Length: > ArtifactReviewComments.MaximumBytes })
+            return new(null, ArtifactManifestState.Invalid, [new("review.size", $"The comments are larger than {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB.")]);
+        return SafeFile.ReadAllBytes(path) is { } content
             ? Read(content)
             : new(new ArtifactReviewComments(), ArtifactManifestState.Current, []);
     }
@@ -314,6 +320,8 @@ public static class ArtifactReview
     private static List<ArtifactProblem> Validate(ArtifactReviewComments comments)
     {
         var problems = new List<ArtifactProblem>();
+        // A list written as `null` is read as null, whatever its type says.
+        if (comments.Threads is null) return [new("review.threads", "`threads` must be a list.")];
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var thread in comments.Threads)
         {
@@ -326,8 +334,12 @@ public static class ArtifactReview
             if (!ArtifactReviewStatuses.IsKnown(thread.Status)) problems.Add(new("review.thread.status", "The `status` of a thread must be `open`, `addressed` or `resolved`.", thread.Id));
             if (thread.Anchor is null || !ArtifactReviewAnchorKinds.IsKnown(thread.Anchor.Kind) || (thread.Anchor.Page is not null && !ArtifactPath.IsSafe(thread.Anchor.Page)))
                 problems.Add(new("review.thread.anchor", "A thread must have an `anchor` whose `kind` is `element`, `area`, `document` or `type`, and whose `page` is a path inside the artifact.", thread.Id));
-            if (thread.Comments.Count == 0 || thread.Comments.Any(static comment => comment is null || string.IsNullOrWhiteSpace(comment.Id) || string.IsNullOrWhiteSpace(comment.Body) || !ArtifactReviewAuthorKinds.IsKnown(comment.AuthorKind)))
-                problems.Add(new("review.thread.comments", "A thread must have at least one comment, and each comment an `id`, a `body` and an `authorKind` of `user` or `agent`.", thread.Id));
+            if (thread.Comments is not { Count: > 0 } || thread.Comments.Any(static comment => comment is null || string.IsNullOrWhiteSpace(comment.Id) || string.IsNullOrWhiteSpace(comment.Body) || !ArtifactReviewAuthorKinds.IsKnown(comment.AuthorKind))
+                || thread.Comments.Select(static comment => comment.Id).Distinct(StringComparer.Ordinal).Count() != thread.Comments.Count)
+                problems.Add(new("review.thread.comments", "A thread must have at least one comment, and each comment an `id` of its own, a `body` and an `authorKind` of `user` or `agent`.", thread.Id));
+            // A file attached to a comment is a file of the review folder, named from it.
+            else if (thread.Comments.Any(static comment => comment.Attachments is { } attachments && attachments.Any(static attachment => !ArtifactPath.IsSafe(attachment) || ArtifactPath.ForbiddenReason(attachment) is not null)))
+                problems.Add(new("review.thread.attachments", "A file attached to a comment is named by its path inside the review folder.", thread.Id));
         }
 
         return problems;

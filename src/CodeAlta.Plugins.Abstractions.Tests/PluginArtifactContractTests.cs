@@ -33,6 +33,14 @@ public sealed class PluginArtifactContractTests
         Assert.Contains("id", Type("acme.board.card").Validate()!);
         Assert.Contains("display name", (valid with { DisplayName = " " }).Validate()!);
         Assert.Contains("description", (valid with { Description = new string('d', ArtifactTypeContribution.MaximumDescriptionLength + 1) }).Validate()!);
+        Assert.Contains("display name", (valid with { DisplayName = "Board\u0007" }).Validate()!);
+        Assert.Contains("description", (valid with { Description = "Two\nlines." }).Validate()!);
+        Assert.Contains("banner", (valid with { Banner = "../../outside.png" }).Validate()!);
+        Assert.IsNull((valid with { Banner = "images/board.png", Icon = "kanban", SkillName = "acme-board" }).Validate());
+        Assert.Contains("icon", (valid with { Icon = "../icon.svg" }).Validate()!);
+        Assert.Contains("skill", (valid with { SkillName = "Acme Board" }).Validate()!);
+        Assert.Contains("schema", (valid with { CreateInputSchema = "{ not json" }).Validate()!);
+        Assert.IsNull((valid with { CreateInputSchema = """{ "type": "object" }""" }).Validate());
         Assert.Contains("color", (valid with { Color = "blue" }).Validate()!);
         Assert.IsNull((valid with { Color = "#2d72d2" }).Validate());
         Assert.Contains("command", (valid with { SlashCommand = "My Board" }).Validate()!);
@@ -52,6 +60,11 @@ public sealed class PluginArtifactContractTests
         Assert.Contains("name", (add with { Name = "Add Card" }).Validate()!);
         Assert.Contains("description", (add with { Description = "" }).Validate()!);
         Assert.Contains("handler", (add with { Handler = null! }).Validate()!);
+        Assert.Contains("schema", (add with { InputSchema = "[]" }).Validate()!);
+        Assert.Contains("schema", (add with { OutputSchema = "nope" }).Validate()!);
+        Assert.IsNull((add with { Staged = true, InputSchema = """{ "type": "object" }""" }).Validate());
+        Assert.Contains("both", (add with { ReadOnly = true, Staged = true }).Validate()!);
+        Assert.AreEqual("card.notFound", new ArtifactOperationException("card.notFound", "The board has no card 7.").Code);
 
         Assert.IsNull((Type("acme.board") with { Handler = new WithOperations([add, add with { Name = "list-cards", ReadOnly = true }]) }).Validate());
         Assert.Contains("twice", (Type("acme.board") with { Handler = new WithOperations([add, add]) }).Validate()!);
@@ -63,17 +76,21 @@ public sealed class PluginArtifactContractTests
     [TestMethod]
     public async Task AStoreContribution_SaysWhyItIsNotValid_AndAStoreNeedsOnlyToReadAndWrite()
     {
-        var store = new ArtifactStoreContribution { Id = "acme-drive", DisplayName = "Acme Drive", Handler = new MinimalStore() };
+        var store = new ArtifactStoreContribution { Id = "acme.drive", DisplayName = "Acme Drive", Handler = new MinimalStore() };
 
         Assert.IsNull(store.Validate());
+        Assert.IsNull((store with { Id = "google-drive" }).Validate(), "Who may bring a plain id is decided where the plugin is known, not here.");
         Assert.Contains("id", (store with { Id = "Acme Drive" }).Validate()!);
-        Assert.Contains("id", (store with { Id = "acme.drive" }).Validate()!);
+        Assert.Contains("id", (store with { Id = "acme.drive.eu" }).Validate()!);
         Assert.Contains("display name", (store with { DisplayName = "" }).Validate()!);
         Assert.Contains("handler", (store with { Handler = null! }).Validate()!);
 
         IArtifactStore handler = store.Handler;
         Assert.IsEmpty(await handler.ListRevisionsAsync("a", 10, CancellationToken.None));
-        Assert.IsNull(await handler.GetLinkAsync("a", CancellationToken.None));
+        Assert.IsNull(await handler.GetLinkAsync("a", null, CancellationToken.None));
+        Assert.IsFalse(await handler.PinRevisionAsync("a", "rev-1", CancellationToken.None));
+        Assert.IsNull(await handler.PickAsync(CancellationToken.None));
+        await handler.SignOutAsync(CancellationToken.None);
         Assert.IsNull(await handler.ConnectAsync(null, CancellationToken.None), "A store without a place to connect connects none.");
         await handler.DisconnectAsync("anywhere", CancellationToken.None);
 
@@ -81,6 +98,10 @@ public sealed class PluginArtifactContractTests
         Assert.IsTrue(conflict.Conflict);
         Assert.IsNull(conflict.Item);
         Assert.AreEqual("rev-7", conflict.CurrentRevision);
+        // A store that cannot refuse and write in one step: written, while someone else wrote too.
+        var beside = new ArtifactStoreWriteResult(new ArtifactStoreItem("a", "a") { Revision = "rev-8", ArtifactId = "019a2f7c-3e18-7b20-9a14-8d2f41c0e112" }, Conflict: true, CurrentRevision: "rev-9");
+        Assert.IsNotNull(beside.Item);
+        Assert.IsTrue(beside.Conflict);
     }
 
     [TestMethod]
@@ -91,8 +112,11 @@ public sealed class PluginArtifactContractTests
         Assert.IsNull(exporter.Validate());
         Assert.IsTrue(exporter.Handler.CanExport(new ArtifactTypeContext(Path.GetTempPath(), new ArtifactManifest())), "An exporter takes every artifact of its types unless it says otherwise.");
         Assert.IsNull((exporter with { Types = ["page", "acme.board"] }).Validate());
+        Assert.IsNull((exporter with { Id = "zip", FileExtension = ".alta-artifact.zip" }).Validate(), "The zip of an artifact is an export like another.");
+        Assert.IsNull((exporter with { Id = "acme.epub", FileExtension = ".epub", OptionsSchema = """{ "type": "object" }""" }).Validate());
+        Assert.Contains("schema", (exporter with { OptionsSchema = "{" }).Validate()!);
         Assert.Contains("id", (exporter with { Id = "PDF" }).Validate()!);
-        foreach (var extension in new[] { "pdf", ".", ".PDF", ".p df", "../x", null })
+        foreach (var extension in new[] { "pdf", ".", ".PDF", ".p df", "../x", "..pdf", ".pdf.", new string('.', 1) + new string('a', 40), null })
             Assert.Contains("file extension", (exporter with { FileExtension = extension! }).Validate()!, extension);
         Assert.Contains("media type", (exporter with { MediaType = "pdf" }).Validate()!);
         Assert.Contains("media type", (exporter with { MediaType = "application/pdf\r\nX-Injected: 1" }).Validate()!);

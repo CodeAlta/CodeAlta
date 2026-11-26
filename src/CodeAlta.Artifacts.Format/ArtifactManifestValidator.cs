@@ -9,6 +9,12 @@ internal static partial class ArtifactManifestValidator
     private const int MaximumLabelLength = 64;
     private const int MaximumViewportSize = 16384;
 
+    // The most entries a list of a manifest holds: a manifest is read whole by everything that shows an artifact.
+    private const int MaximumLabels = 32;
+    private const int MaximumTweaks = 64;
+    private const int MaximumOrigins = 16;
+    private const int MaximumLibraries = 32;
+
     private static readonly string[] EntryExtensions = [".html", ".htm", ".md"];
     private static readonly string[] BannerExtensions = [".webp", ".png", ".jpg", ".jpeg"];
 
@@ -24,22 +30,28 @@ internal static partial class ArtifactManifestValidator
         if (manifest.TypeVersion < 1) Add("typeVersion", "`typeVersion` must be 1 or more.");
         if (manifest.BridgeVersion is null || !BridgeVersion().IsMatch(manifest.BridgeVersion))
             Add("bridgeVersion", "`bridgeVersion` must be a major and a minor number, such as `1.0`.");
-        if (!ArtifactPath.IsSafe(manifest.Entry) || ArtifactPath.IsReserved(manifest.Entry!) || !HasExtension(manifest.Entry!, EntryExtensions))
+        if (!ArtifactPath.IsSafe(manifest.Entry) || ArtifactPath.IsReserved(manifest.Entry!) || ArtifactPath.ForbiddenReason(manifest.Entry!) is not null || !HasExtension(manifest.Entry!, EntryExtensions))
             Add("entry", "`entry` must be the relative path of an .html or .md file of the artifact, outside the folders the core keeps (card, design-system, review, plugin, vendor).");
 
         ValidateCard(manifest.Card, Add);
-        if (manifest.Labels is { } labels && labels.Any(static label => string.IsNullOrWhiteSpace(label) || label.Length > MaximumLabelLength || label.Any(char.IsControl)))
-            Add("labels", $"A label must have 1 to {MaximumLabelLength} characters on one line.");
+        if (manifest.Labels is { } labels && (labels.Count > MaximumLabels || labels.Any(static label => string.IsNullOrWhiteSpace(label) || label.Length > MaximumLabelLength || label.Any(char.IsControl))))
+            Add("labels", $"An artifact has at most {MaximumLabels} labels, each of 1 to {MaximumLabelLength} characters on one line.");
         if (manifest.DesignSystem is { } designSystem)
         {
             if (string.IsNullOrWhiteSpace(designSystem.Name)) Add("designSystem.name", "`designSystem.name` is required.");
-            if (!ArtifactPath.IsSafe(designSystem.Path)) Add("designSystem.path", "`designSystem.path` must be a relative path inside the artifact.");
+            if (!IsOwnFolder(designSystem.Path, "design-system")) Add("designSystem.path", "`designSystem.path` must be the name of one folder at the root of the artifact, which is not one the core keeps for something else.");
         }
 
-        if (manifest.Review is { } review && !ArtifactPath.IsSafe(review.Path)) Add("review.path", "`review.path` must be a relative path inside the artifact.");
+        if (manifest.Review is { } review && !IsOwnFolder(review.Path, "review")) Add("review.path", "`review.path` must be the name of one folder at the root of the artifact, which is not one the core keeps for something else.");
         ValidateCapabilities(manifest.Capabilities, Add);
-        if (manifest.Plugin is { } plugin && (!ArtifactPath.IsSafe(plugin.Entry) || !ArtifactPath.IsUnder(plugin.Entry!, "plugin") || !HasExtension(plugin.Entry!, [".cs"])))
-            Add("plugin.entry", "`plugin.entry` must be a .cs file under `plugin/`.");
+        if (manifest.Plugin is { } plugin)
+        {
+            if (!ArtifactPath.IsSafe(plugin.Entry) || !ArtifactPath.IsUnder(plugin.Entry!, "plugin") || !HasExtension(plugin.Entry!, [".cs"]))
+                Add("plugin.entry", "`plugin.entry` must be a .cs file under `plugin/`.");
+            if (plugin.MinHostApiVersion is { } version && (!Version.TryParse(version, out _) || version.Length > 32))
+                Add("plugin.minHostApiVersion", "`plugin.minHostApiVersion` must be a version, such as `1.2` or `1.2.3`.");
+        }
+
         ValidateViewport(manifest.Viewport, Add);
         ValidateTweaks(manifest.Tweaks, Add);
         if (manifest.TypeData is { ValueKind: not JsonValueKind.Object }) Add("typeData", "`typeData` must be an object.");
@@ -60,8 +72,8 @@ internal static partial class ArtifactManifestValidator
 
         if (string.IsNullOrWhiteSpace(card.Title) || card.Title.Length > ArtifactCard.MaximumTitleLength || card.Title.Any(char.IsControl))
             add("card.title", $"`card.title` must have 1 to {ArtifactCard.MaximumTitleLength} characters on one line.");
-        if (card.Description is { Length: > ArtifactCard.MaximumDescriptionLength })
-            add("card.description", $"`card.description` must have at most {ArtifactCard.MaximumDescriptionLength} characters.");
+        if (card.Description is { } description && (description.Length > ArtifactCard.MaximumDescriptionLength || description.Any(static character => char.IsControl(character) && character is not ('\n' or '\r'))))
+            add("card.description", $"`card.description` must have at most {ArtifactCard.MaximumDescriptionLength} characters, without control characters.");
         if (card.Icon is { } icon && !IconName().IsMatch(icon) && !(ArtifactPath.IsSafe(icon) && ArtifactPath.IsUnder(icon, "card") && HasExtension(icon, [".svg"])))
             add("card.icon", "`card.icon` must be the name of an icon, such as `layout-dashboard`, or an .svg file under `card/`.");
         if (card.Color is { } color && !Color().IsMatch(color)) add("card.color", "`card.color` must be `#rgb` or `#rrggbb`.");
@@ -72,11 +84,11 @@ internal static partial class ArtifactManifestValidator
     private static void ValidateCapabilities(ArtifactCapabilities? capabilities, Action<string, string> add)
     {
         if (capabilities is null) return;
-        if (capabilities.Network is { } network && !network.All(IsHttpsOrigin))
-            add("capabilities.network", "An entry of `capabilities.network` must be an origin as `https://host` or `https://host:port`, in lowercase, with nothing after it.");
-        if (capabilities.Libraries is { } libraries && !libraries.All(static library => library is not null && Library().IsMatch(library)))
-            add("capabilities.libraries", "An entry of `capabilities.libraries` must be a library and its major version, such as `echarts@6`.");
-        if (capabilities.LibraryLock is { } locks && locks.Any(static entry => entry is null || string.IsNullOrWhiteSpace(entry.Name) || string.IsNullOrWhiteSpace(entry.Version) || entry.Sha256 is null || !Sha256().IsMatch(entry.Sha256)))
+        if (capabilities.Network is { } network && (network.Count > MaximumOrigins || !network.All(IsHttpsOrigin)))
+            add("capabilities.network", $"`capabilities.network` holds at most {MaximumOrigins} origins, each as `https://host` or `https://host:port`, in lowercase, with nothing after it.");
+        if (capabilities.Libraries is { } libraries && (libraries.Count > MaximumLibraries || !libraries.All(static library => library is not null && Library().IsMatch(library))))
+            add("capabilities.libraries", $"`capabilities.libraries` holds at most {MaximumLibraries} libraries, each with its major version, such as `echarts@6`.");
+        if (capabilities.LibraryLock is { } locks && (locks.Count > MaximumLibraries || locks.Any(static entry => entry is null || string.IsNullOrWhiteSpace(entry.Name) || string.IsNullOrWhiteSpace(entry.Version) || entry.Sha256 is null || !Sha256().IsMatch(entry.Sha256))))
             add("capabilities.libraryLock", "An entry of `capabilities.libraryLock` must have a `name`, a `version` and a `sha256` of 64 lowercase hexadecimal digits.");
     }
 
@@ -97,6 +109,12 @@ internal static partial class ArtifactManifestValidator
     private static void ValidateTweaks(IReadOnlyList<ArtifactTweak>? tweaks, Action<string, string> add)
     {
         if (tweaks is null) return;
+        if (tweaks.Count > MaximumTweaks)
+        {
+            add("tweaks", $"A page declares at most {MaximumTweaks} tweaks.");
+            return;
+        }
+
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tweak in tweaks)
         {
@@ -105,8 +123,22 @@ internal static partial class ArtifactManifestValidator
                 add("tweaks", "A tweak must have an `id` that no other tweak has (letters, digits, `-` and `_`), a `label` and a `kind`.");
                 return;
             }
+
+            if (tweak.Min > tweak.Max || tweak.Step <= 0 || !Finite(tweak.Min) || !Finite(tweak.Max) || !Finite(tweak.Step))
+            {
+                add("tweaks", $"The tweak `{tweak.Id}` must have a `min` that is not above its `max`, and a `step` above 0.");
+                return;
+            }
         }
     }
+
+    private static bool Finite(double? value) => value is null || double.IsFinite(value.Value);
+
+    // A folder of the artifact a member of the manifest names: one name at its root, its usual one or one of the
+    // type's own, never one the core keeps for something else and never one an artifact cannot carry.
+    private static bool IsOwnFolder(string? path, string usual)
+        => ArtifactPath.IsSafe(path) && !path!.Contains('/') && ArtifactPath.ForbiddenReason(path) is null
+            && (path.Equals(usual, StringComparison.Ordinal) || !ArtifactPath.IsReserved(path + "/x"));
 
     private static bool HasExtension(string path, string[] extensions)
         => extensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
@@ -114,7 +146,7 @@ internal static partial class ArtifactManifestValidator
     // An origin and nothing else: no path, query, fragment or user, and written as a browser compares it.
     internal static bool IsHttpsOrigin(string? value)
     {
-        if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length > 0) return false;
+        if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length > 0 || uri.Port is < 1 or > 65535) return false;
         var origin = uri.IsDefaultPort ? $"https://{uri.IdnHost}" : $"https://{uri.IdnHost}:{uri.Port}";
         return value.Equals(origin, StringComparison.Ordinal);
     }
