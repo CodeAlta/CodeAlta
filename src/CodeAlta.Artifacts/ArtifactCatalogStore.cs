@@ -115,9 +115,17 @@ public sealed record ArtifactCatalogQuery
     /// <summary>Gets the words searched in the title, the description, the type, the labels and the name of the project; the last one may be the start of a word.</summary>
     public string? Text { get; init; }
 
+    /// <summary>Gets a folder the copies are in or under, as a full path; null for anywhere.</summary>
+    public string? Folder { get; init; }
+
     /// <summary>Gets the largest number of artifacts to give.</summary>
     public int Limit { get; init; } = 200;
 }
+
+/// <summary>What a search of the catalog of artifacts found.</summary>
+/// <param name="Items">The copies that match, by title; the best matches first when words are searched.</param>
+/// <param name="Truncated">Whether more copies match than <see cref="ArtifactCatalogQuery.Limit"/> lets through.</param>
+public sealed record ArtifactCatalogResult(IReadOnlyList<ArtifactCatalogItem> Items, bool Truncated);
 
 /// <summary>
 /// The index of the artifacts in the application database of the instance: one row per copy, and a text index over
@@ -171,7 +179,8 @@ public sealed class ArtifactCatalogStore
 
             await ExecuteAsync(connection, $"""
                 CREATE TABLE IF NOT EXISTS {Items} (
-                    location_key TEXT NOT NULL PRIMARY KEY,
+                    id INTEGER PRIMARY KEY,
+                    location_key TEXT NOT NULL UNIQUE,
                     artifact_id TEXT NULL,
                     project_id TEXT NULL,
                     project_name TEXT NULL,
@@ -198,9 +207,33 @@ public sealed class ArtifactCatalogStore
                 );
                 CREATE INDEX IF NOT EXISTS {Items}_artifact ON {Items} (artifact_id);
                 CREATE INDEX IF NOT EXISTS {Items}_project ON {Items} (project_id);
-                CREATE VIRTUAL TABLE IF NOT EXISTS {Fts} USING fts5(location_key UNINDEXED, title, description, type, labels, project_name,
+                CREATE VIRTUAL TABLE IF NOT EXISTS {Fts} USING fts5(title, description, type, labels, project_name,
                     tokenize='unicode61 remove_diacritics 2', prefix='2 3');
                 """, token).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Drops the tables and makes them again, empty: for tables that do not read as this version writes them, whatever
+    /// version they say they have. The rows come back from the files.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the work.</param>
+    /// <returns>A task that ends when the empty tables are there.</returns>
+    public async ValueTask ResetAsync(CancellationToken cancellationToken = default)
+    {
+        await _database.DropTablesAsync(Owner, TablePrefix, cancellationToken).ConfigureAwait(false);
+        await MigrateAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Says whether the text index has a row for every copy, and no other: what a search needs to find them all.</summary>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>Whether the two tables agree.</returns>
+    /// <exception cref="SqliteException">A table is missing, or is not the one this version makes.</exception>
+    public ValueTask<bool> IsConsistentAsync(CancellationToken cancellationToken = default)
+        => _database.ReadAsync(Owner, static async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT (SELECT COUNT(*) FROM {Items}) = (SELECT COUNT(*) FROM {Fts}) AND NOT EXISTS (SELECT 1 FROM {Items} i WHERE NOT EXISTS (SELECT 1 FROM {Fts} WHERE rowid = i.id));";
+            return Convert.ToInt64(await command.ExecuteScalarAsync(token).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) != 0;
         }, cancellationToken);
 
     /// <summary>Reads what tells whether each row of the copies kept in one place is up to date.</summary>
@@ -234,12 +267,18 @@ public sealed class ArtifactCatalogStore
         return _database.WriteAsync(Owner, async (connection, token) =>
         {
             if (replaceAll) await ExecuteAsync(connection, $"DELETE FROM {Fts}; DELETE FROM {Items};", token).ConfigureAwait(false);
+            // The row of the text index has the id of the row of the copy: it is found by it, not by reading the whole index.
+            await using var find = connection.CreateCommand();
+            find.CommandText = $"SELECT id FROM {Items} WHERE location_key = $key;";
+            var found = find.Parameters.Add("$key", SqliteType.Text);
             await using var remove = connection.CreateCommand();
-            remove.CommandText = $"DELETE FROM {Fts} WHERE location_key = $key; DELETE FROM {Items} WHERE location_key = $key;";
-            var removed = remove.Parameters.Add("$key", SqliteType.Text);
+            remove.CommandText = $"DELETE FROM {Fts} WHERE rowid = $id; DELETE FROM {Items} WHERE id = $id;";
+            var removed = remove.Parameters.Add("$id", SqliteType.Integer);
             foreach (var key in removals.Concat(upserts.Select(static item => item.LocationKey)))
             {
-                removed.Value = key;
+                found.Value = key;
+                if (await find.ExecuteScalarAsync(token).ConfigureAwait(false) is not long id) continue;
+                removed.Value = id;
                 await remove.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
@@ -251,7 +290,7 @@ public sealed class ArtifactCatalogStore
                     INSERT INTO {Items} ({Columns})
                     VALUES ($key, $artifact, $project, $project_name, $sub_project, $map_key, $scope, $store, $path, $type, $type_version, $schema_version,
                         $title, $description, $icon, $color, $banner, $labels_json, $needs_trust, $state, $problem_code, $problem_message, $updated, $stamp);
-                    INSERT INTO {Fts} (location_key, title, description, type, labels, project_name) VALUES ($key, $title, $description, $type, $labels, $project_name);
+                    INSERT INTO {Fts} (rowid, title, description, type, labels, project_name) VALUES (last_insert_rowid(), $title, $description, $type, $labels, $project_name);
                     """;
                 Add(insert, "$key", item.LocationKey);
                 Add(insert, "$artifact", item.ArtifactId);
@@ -286,20 +325,21 @@ public sealed class ArtifactCatalogStore
     /// <summary>Finds artifacts.</summary>
     /// <param name="query">What is asked.</param>
     /// <param name="cancellationToken">A token to cancel the read.</param>
-    /// <returns>The copies that match, by title; the best matches first when words are searched.</returns>
+    /// <returns>The copies that match, and whether there are more.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="query"/> is null.</exception>
-    public ValueTask<List<ArtifactCatalogItem>> QueryAsync(ArtifactCatalogQuery query, CancellationToken cancellationToken = default)
+    public ValueTask<ArtifactCatalogResult> QueryAsync(ArtifactCatalogQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
         var match = BuildMatch(query.Text);
         // Words of which none can be searched (punctuation alone) find nothing, rather than everything.
-        if (match is null && !string.IsNullOrWhiteSpace(query.Text)) return ValueTask.FromResult(new List<ArtifactCatalogItem>());
+        if (match is null && !string.IsNullOrWhiteSpace(query.Text)) return ValueTask.FromResult(new ArtifactCatalogResult([], false));
+        var limit = Math.Clamp(query.Limit, 1, 10_000);
         return _database.ReadAsync(Owner, async (connection, token) =>
         {
             var items = new List<ArtifactCatalogItem>();
             await using var command = connection.CreateCommand();
             var sql = new StringBuilder($"SELECT {string.Join(", ", Columns.Split(", ").Select(static column => "i." + column))} FROM {Items} i");
-            if (match is not null) sql.Append($" JOIN {Fts} ON {Fts}.location_key = i.location_key");
+            if (match is not null) sql.Append($" JOIN {Fts} ON {Fts}.rowid = i.id");
             sql.Append(" WHERE 1 = 1");
             if (match is not null)
             {
@@ -325,6 +365,17 @@ public sealed class ArtifactCatalogStore
                 command.Parameters.AddWithValue("$type", query.Type);
             }
 
+            if (query.Folder is not null)
+            {
+                // The folder itself, or what is under it: compared as the paths are written, with the separator of the system.
+                var folder = Path.TrimEndingDirectorySeparator(query.Folder);
+                var under = folder + Path.DirectorySeparatorChar;
+                sql.Append(" AND (i.local_path = $folder OR substr(i.local_path, 1, $under_length) = $under)");
+                command.Parameters.AddWithValue("$folder", folder);
+                command.Parameters.AddWithValue("$under", under);
+                command.Parameters.AddWithValue("$under_length", under.Length);
+            }
+
             if (query.Label is not null)
             {
                 sql.Append(" AND EXISTS (SELECT 1 FROM json_each(i.labels_json) WHERE value = $label)");
@@ -333,11 +384,14 @@ public sealed class ArtifactCatalogStore
 
             sql.Append(match is not null ? $" ORDER BY bm25({Fts}), i.title COLLATE NOCASE" : " ORDER BY i.title COLLATE NOCASE, i.location_key");
             sql.Append(" LIMIT $limit;");
-            command.Parameters.AddWithValue("$limit", Math.Clamp(query.Limit, 1, 10_000));
+            // One more than asked, to know whether there are more.
+            command.Parameters.AddWithValue("$limit", limit + 1);
             command.CommandText = sql.ToString();
             await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
             while (await reader.ReadAsync(token).ConfigureAwait(false)) items.Add(Read(reader));
-            return items;
+            var truncated = items.Count > limit;
+            if (truncated) items.RemoveAt(items.Count - 1);
+            return new ArtifactCatalogResult(items, truncated);
         }, cancellationToken);
     }
 
@@ -346,13 +400,22 @@ public sealed class ArtifactCatalogStore
     internal static string? BuildMatch(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var terms = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            .Select(static term => term.Replace("\"", string.Empty, StringComparison.Ordinal))
-            .Where(static term => term.Any(char.IsLetterOrDigit))
-            .Take(16)
-            .Select(static term => $"\"{term}\"")
-            .ToArray();
-        return terms.Length == 0 ? null : string.Join(' ', terms) + "*";
+        // A word is a run of letters and digits, as the index reads them: nothing else of the text reaches the query.
+        var terms = new List<string>();
+        for (var index = 0; index < text.Length && terms.Count < 16;)
+        {
+            if (!char.IsLetterOrDigit(text[index]))
+            {
+                index++;
+                continue;
+            }
+
+            var start = index;
+            while (index < text.Length && char.IsLetterOrDigit(text[index])) index++;
+            terms.Add($"\"{text[start..index]}\"");
+        }
+
+        return terms.Count == 0 ? null : string.Join(' ', terms) + "*";
     }
 
     private static ArtifactCatalogItem Read(SqliteDataReader reader)

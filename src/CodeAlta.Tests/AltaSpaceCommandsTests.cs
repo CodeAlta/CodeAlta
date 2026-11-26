@@ -465,6 +465,15 @@ public sealed partial class AltaSpaceCommandsTests
         return values;
     }
 
+    private sealed class KnownSessionQuery(List<SessionViewDescriptor> sessions) : IAltaSessionQueryService
+    {
+        public async IAsyncEnumerable<AltaSessionInfo> LoadAsync(AltaCommandContext context)
+        {
+            await Task.CompletedTask;
+            foreach (var session in sessions) yield return new AltaSessionInfo(session, null, IsRunning: false, HasActiveSession: false, "idle");
+        }
+    }
+
     private sealed class FakeSpaceView : IAltaSpaceView
     {
         public string? ShownSpaceId { get; set; }
@@ -513,6 +522,8 @@ public sealed partial class AltaSpaceCommandsTests
 
         private ApplicationDatabase? Database { get; set; }
 
+        public List<SessionViewDescriptor> KnownSessions { get; } = [];
+
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
         public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false)
@@ -530,7 +541,9 @@ public sealed partial class AltaSpaceCommandsTests
                 {
                     Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
                 }));
-                // And the index a search of them reads, in the application database of the instance.
+                // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
+                if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
+                // And the index a search of the artifacts reads, in the application database of the instance.
                 fixture.Database = ApplicationDatabase.Create(fixture.Options);
                 services.Add(new CodeAlta.Artifacts.ArtifactCatalogIndex(new CodeAlta.Artifacts.ArtifactCatalogStore(fixture.Database), fixture.Projects));
             }

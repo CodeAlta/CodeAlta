@@ -19,11 +19,11 @@ alta artifact create q4-metrics --type page --title "Q4 metrics" --description "
 - The answer gives `path` (the folder), `id` and `revision`. A session that works in a git worktree creates the artifact there.
 - `--stdin` with `{"format":"markdown","content":"# Title\n..."}` starts a Markdown page (`index.md`) instead of an HTML one, or gives the first content of either.
 - To start from an artifact that exists, copy it: `alta artifact remix <ref> --name <new name> --title "..."`.
-- `--scratch` keeps the artifact apart, with your session, instead of adding it to the project: for a draft, or for a page the user did not ask to add. It goes when the session does; `alta artifact keep <name>` moves it into the project.
+- `--scratch` keeps the artifact apart, with your session, instead of adding it to the project: for a draft, or for a page the user did not ask to add. It goes when the session does; `alta artifact keep <id>`, with the `id` the creation gave, moves it into the project. Its folder is outside the project: write its files with `alta artifact op <id> write-file`, not with your file tools.
 
 ## 2. Write the page
 
-The files of the artifact are files of the project: write them in `path` with your file tools. `alta artifact op <ref> write-file --stdin` (`{"path":"index.html","content":"..."}`) does the same with the checks of the type, and `delete-file` removes one.
+The files of an artifact of the project are files of the project: write them in `path` with your file tools. `alta artifact op <ref> write-file --stdin` (`{"path":"index.html","content":"..."}`) does the same with the checks of the type, and `delete-file` removes one.
 
 - Change the card with `alta artifact update <ref> --title ... --description ... --icon ... --color "#2d72d2" --label ...`, not by editing `artifact.json`.
 - `alta artifact op <ref> set-entry --stdin` (`{"path":"overview.html"}`) makes another `.html` or `.md` file the page that opens.
@@ -39,7 +39,7 @@ The files of the artifact are files of the project: write them in `path` with yo
 
 What an artifact never holds, and `alta artifact check` refuses: a file or a folder whose name starts with a dot; a file agents read as instructions (`AGENTS.md`, `CLAUDE.md`, ...); the files of a .NET build or project (`Directory.Build.props`, `global.json`, a `.csproj`, ...); a key or a certificate (`.pem`, `.key`, `.pfx`, ...); a program or a system script (`.exe`, `.dll`, `.sh`, `.ps1`, ...). A file holds 32 MiB at most, and an artifact 2000 files and 128 MiB.
 
-Some folders have a meaning: `card/` holds the pictures of the card (an icon, a banner), `review/` the comments, which you change only with `alta artifact comment`. Leave `plugin/`, `vendor/`, `design-system/` and `_codealta/` alone.
+Some folders have a meaning: `card/` holds the pictures of the card (an icon, a banner), which you write with your file tools, not with `write-file`; `review/` holds the comments, which you change only with `alta artifact comment`. Leave `plugin/`, `vendor/`, `design-system/` and `_codealta/` alone.
 
 ## 3. Check it
 
@@ -63,6 +63,6 @@ Do what a thread asks, reply to it with what you did, then mark it addressed. On
 
 ## Finish
 
-- Tell the user the name of the artifact and its folder, and that the folder and the map `.alta/projects.toml` are files of the repository to review in Changes and commit.
+- For an artifact of the project (`scope: repo` in its record), tell the user its name and its folder, and that the folder and the map `.alta/projects.toml` are files of the repository to review in Changes and commit. For one kept apart (`scope: scratch`), nothing of the repository changed: tell the user it is a draft of this session, and offer to keep it.
 - `state: needsUpgrade` in `alta artifact show` means an older version wrote the artifact: `alta artifact upgrade <ref>` rewrites it. `state: newer` means a newer CodeAlta wrote it: it is read, not changed.
 - Delete an artifact only when the user asks: `alta artifact delete <ref>` takes it out of the map, `--delete-files` removes its folder too.

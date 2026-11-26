@@ -96,6 +96,13 @@ internal static class NodeBuiltInPlugins
         },
         new()
         {
+            Id = CodeAlta.Plugin.Artifacts.ArtifactsPlugin.Id, DisplayName = "Artifacts",
+            Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
+            PluginType = typeof(CodeAlta.Plugin.Artifacts.ArtifactsPlugin), Factory = static () => new CodeAlta.Plugin.Artifacts.ArtifactsPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
             Id = AcpPlugin.PluginId, DisplayName = "ACP",
             Description = "Runs the agents of the Agent Client Protocol (ACP) as model providers.",
             PluginType = typeof(AcpPlugin), Factory = static () => new AcpPlugin(),

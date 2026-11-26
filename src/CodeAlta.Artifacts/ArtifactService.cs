@@ -84,6 +84,19 @@ public sealed class ArtifactConflictException : Exception
 }
 
 /// <summary>
+/// Thrown when an artifact carries code, or asks for what needs the trust of a person, and would come by a copy or a
+/// move into a place where it is trusted without one.
+/// </summary>
+public sealed class ArtifactTrustRequiredException : Exception
+{
+    /// <summary>Creates the exception.</summary>
+    public ArtifactTrustRequiredException()
+        : base("This artifact carries code, or asks for what needs the trust of a person: a command does not bring it into a project.")
+    {
+    }
+}
+
+/// <summary>
 /// The service of artifacts: what the commands of <c>alta artifact</c>, the window and the scripts all go through to
 /// create an artifact and to change it. Every change of one artifact is ordered, names the revision it changes when its
 /// caller read one, and leaves an artifact whose manifest is one this version can read.
@@ -127,7 +140,16 @@ public sealed class ArtifactService
     /// <returns>The artifact.</returns>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
     /// <exception cref="IOException">A file of the artifact cannot be read.</exception>
+    /// <remarks>It waits for a change of the artifact that is under way in this process: it never reads half of one.</remarks>
     public ArtifactSnapshot Open(string folder, string? projectPath = null)
+    {
+        var full = FullPath(folder);
+        using var held = _options.Locks.Acquire(full);
+        return Read(full, projectPath);
+    }
+
+    // Reads an artifact whose lock the caller holds.
+    private ArtifactSnapshot Read(string folder, string? projectPath = null)
     {
         var full = FullPath(folder);
         ArtifactFolderChange.Recover(full);
@@ -180,7 +202,7 @@ public sealed class ArtifactService
             throw;
         }
 
-        return Open(folder, request.ProjectPath);
+        return Read(folder, request.ProjectPath);
     }
 
     /// <summary>
@@ -191,23 +213,24 @@ public sealed class ArtifactService
     /// <param name="targetFolder">The folder of the new artifact, which does not exist or is empty.</param>
     /// <param name="title">The title of the new artifact; null to keep the title of the other.</param>
     /// <param name="projectPath">The folder of the project the new artifact is created in; null for none.</param>
+    /// <param name="refuseWhatNeedsTrust">Whether an artifact that carries code, or asks for what needs trust, is refused: it is for a copy that leaves the repository that trusts it.</param>
     /// <param name="cancellationToken">A token to cancel the copy.</param>
     /// <returns>The new artifact.</returns>
     /// <exception cref="ArgumentException">One folder is inside the other, or the title is not one.</exception>
     /// <exception cref="InvalidOperationException">The artifact to copy cannot be read by this version.</exception>
+    /// <exception cref="ArtifactTrustRequiredException">The artifact needs trust, and <paramref name="refuseWhatNeedsTrust"/> is set: nothing is copied.</exception>
     /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be copied.</exception>
     /// <exception cref="InvalidDataException">The artifact to copy holds what an artifact does not: nothing is left of the copy.</exception>
-    public async ValueTask<ArtifactSnapshot> RemixAsync(string folder, string targetFolder, string? title, string? projectPath, CancellationToken cancellationToken)
+    public async ValueTask<ArtifactSnapshot> RemixAsync(string folder, string targetFolder, string? title, string? projectPath, bool refuseWhatNeedsTrust, CancellationToken cancellationToken)
     {
         var source = FullPath(folder);
         var target = FullPath(targetFolder);
         if (IsWithin(target, source) || IsWithin(source, target)) throw new ArgumentException("The copy of an artifact is made beside it, not inside it.", nameof(targetFolder));
-        // The two locks are taken in one order, whichever artifact is the copy of the other.
-        var first = string.CompareOrdinal(source, target) < 0 ? source : target;
-        using var heldFirst = await _options.Locks.AcquireAsync(first, cancellationToken).ConfigureAwait(false);
-        using var heldSecond = await _options.Locks.AcquireAsync(first == source ? target : source, cancellationToken).ConfigureAwait(false);
-        var artifact = Open(source);
+        using var held = await AcquireBothAsync(source, target, cancellationToken).ConfigureAwait(false);
+        var artifact = Read(source);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        // Judged under the lock, on the files that are copied: not on what they were when the caller looked.
+        if (refuseWhatNeedsTrust && ArtifactTrust.Describe(source, manifest).NeedsTrust) throw new ArtifactTrustRequiredException();
         var existed = Directory.Exists(target);
         if (File.Exists(target) || (existed && Directory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact is created in a new folder.");
         var now = _options.Time.GetUtcNow();
@@ -232,7 +255,7 @@ public sealed class ArtifactService
             throw;
         }
 
-        return Open(target, projectPath);
+        return Read(target, projectPath);
     }
 
     /// <summary>
@@ -242,50 +265,82 @@ public sealed class ArtifactService
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="targetFolder">The folder it moves to, which does not exist or is empty.</param>
     /// <param name="projectPath">The folder of the project it moves into; null for none.</param>
+    /// <param name="refuseWhatNeedsTrust">Whether an artifact that carries code, or asks for what needs trust, is refused: it is for a move into a project, which trusts what it holds.</param>
     /// <param name="cancellationToken">A token to cancel the move.</param>
     /// <returns>The artifact in its new folder.</returns>
     /// <exception cref="ArgumentException">One folder is inside the other.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
-    /// <exception cref="InvalidOperationException">The folder has no manifest: only the folder of an artifact is moved.</exception>
-    /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be moved.</exception>
-    /// <exception cref="InvalidDataException">The artifact holds what an artifact does not, and cannot be copied to another volume: it stays where it is.</exception>
-    public async ValueTask<ArtifactSnapshot> MoveAsync(string folder, string targetFolder, string? projectPath, CancellationToken cancellationToken)
+    /// <exception cref="InvalidOperationException">The folder holds no artifact this version reads: only an artifact is moved.</exception>
+    /// <exception cref="ArtifactTrustRequiredException">The artifact needs trust, and <paramref name="refuseWhatNeedsTrust"/> is set: it stays where it is.</exception>
+    /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be read or moved.</exception>
+    /// <exception cref="InvalidDataException">The folder holds a link, and cannot be copied to another volume: it stays where it is.</exception>
+    public async ValueTask<ArtifactSnapshot> MoveAsync(string folder, string targetFolder, string? projectPath, bool refuseWhatNeedsTrust, CancellationToken cancellationToken)
     {
         var source = FullPath(folder);
         var target = FullPath(targetFolder);
         if (IsWithin(target, source) || IsWithin(source, target)) throw new ArgumentException("An artifact moves to a folder beside it, not inside it.", nameof(targetFolder));
-        var first = string.CompareOrdinal(source, target) < 0 ? source : target;
-        using var heldFirst = await _options.Locks.AcquireAsync(first, cancellationToken).ConfigureAwait(false);
-        using var heldSecond = await _options.Locks.AcquireAsync(first == source ? target : source, cancellationToken).ConfigureAwait(false);
-        ArtifactFolderChange.Recover(source);
-        if (!Directory.Exists(source)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
-        if (!File.Exists(Path.Combine(source, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is moved.");
+        using var held = await AcquireBothAsync(source, target, cancellationToken).ConfigureAwait(false);
+        // Read whole before anything moves: an artifact that cannot be read, or that this version does not understand,
+        // stays where it is, and what would need trust is judged on the files that move.
+        var artifact = Read(source);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        if (refuseWhatNeedsTrust)
+        {
+            if (ArtifactTrust.Describe(source, manifest).NeedsTrust) throw new ArtifactTrustRequiredException();
+            // A folder moves whole: one that holds what an artifact never carries (a file agents read as instructions,
+            // a link, a program) would bring it into the project.
+            if (ArtifactCheck.Run(source) is { IsValid: false } check) throw new InvalidDataException(Reasons("The folder holds what an artifact does not", check.Problems));
+        }
+
         var existed = Directory.Exists(target);
         if (File.Exists(target) || (existed && Directory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact moves to a new folder.");
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         if (existed) Directory.Delete(target);
         try
         {
-            Directory.Move(source, target);
-        }
-        catch (IOException) when (Directory.Exists(source) && !Directory.Exists(target))
-        {
-            // Another volume: a folder is not renamed across two of them. It is copied whole, then removed.
-            Directory.CreateDirectory(target);
             try
             {
-                CopyContent(source, target, includeReview: true, cancellationToken);
+                Directory.Move(source, target);
             }
-            catch
+            catch (IOException) when (Directory.Exists(source) && !Directory.Exists(target))
             {
-                RemoveCreated(target, existed: false);
-                throw;
-            }
+                // A folder is not renamed across two volumes: it is copied whole, as a rename would have moved it. Then
+                // the original goes in two steps: put aside by a rename, which either happens or leaves it untouched, and
+                // removed. When it cannot be put aside (a file of it is open), the copy goes: there are never two.
+                Directory.CreateDirectory(target);
+                var aside = source + ".moved-" + Guid.NewGuid().ToString("N")[..8];
+                try
+                {
+                    CopyTree(new DirectoryInfo(source), target, cancellationToken);
+                    Directory.Move(source, aside);
+                }
+                catch
+                {
+                    RemoveCreated(target, existed: false);
+                    throw;
+                }
 
-            Remove(new DirectoryInfo(source));
+                try
+                {
+                    Remove(new DirectoryInfo(aside));
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // What is left of it is no artifact any more, and is in nobody's way.
+                }
+            }
+        }
+        catch when (existed && !Directory.Exists(target))
+        {
+            // The empty folder that was there is there again.
+            Directory.CreateDirectory(target);
+            throw;
         }
 
-        return Open(target, projectPath);
+        // The same files in another folder: what was read is what is there, and nothing is read again that could fail
+        // once the artifact has left its folder.
+        var type = GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == manifest.Type);
+        return artifact with { Folder = target, Type = type };
     }
 
     /// <summary>Runs an operation of the type of an artifact.</summary>
@@ -307,14 +362,14 @@ public sealed class ArtifactService
         ArgumentException.ThrowIfNullOrEmpty(operation);
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
-        var artifact = Open(full, projectPath);
+        var artifact = Read(full, projectPath);
         var (manifest, type) = Writable(artifact);
         var declared = type.Contribution.Handler.Operations.FirstOrDefault(candidate => candidate.Name == operation)
             ?? throw new ArgumentException($"The type `{type.Contribution.Id}` has no operation `{operation}`.", nameof(operation));
         if (expectedRevision is not null && expectedRevision != artifact.Revision) throw new ArtifactConflictException(artifact.Revision);
 
         ArtifactOperationResult result;
-        if (declared.Staged)
+        if (declared.Staged && !declared.ReadOnly)
         {
             // On a copy, which takes the place of the artifact when the operation ended: one that fails halfway changes nothing.
             ArtifactOperationResult? staged = null;
@@ -322,21 +377,33 @@ public sealed class ArtifactService
             {
                 staged = await declared.Handler(new ArtifactOperationContext(copy, Clone(manifest), input), token).ConfigureAwait(false) ?? ArtifactOperationResult.None;
                 if (staged.Manifest is { } changed) WriteManifest(copy, OwnedBy(manifest, changed));
+                RefuseIfChangedSince(full, artifact.Revision);
             }, cancellationToken).ConfigureAwait(false);
             result = staged!;
         }
         else
         {
+            // Everything the folder holds, and the manifest as it is written: what tells afterwards what the operation did.
+            var before = declared.ReadOnly ? TreeStamp(full) : null;
+            var manifestBefore = SafeFile.ReadAllBytes(Path.Combine(full, ArtifactManifest.FileName)) ?? [];
             result = await declared.Handler(new ArtifactOperationContext(full, Clone(manifest), input), cancellationToken).ConfigureAwait(false) ?? ArtifactOperationResult.None;
             if (declared.ReadOnly)
             {
-                // Held to its word: an operation that says it only reads leaves the artifact as it was.
-                if (result.Manifest is not null || result.Changed.Count > 0 || ArtifactArchive.ContentHash(full, includeReview: true) != artifact.Revision)
-                    throw new ArtifactOperationException("operation.readOnly", $"The operation `{operation}` says it only reads, and changed the artifact.");
+                // Held to its word: an operation that says it only reads leaves the artifact as it was, also the files a
+                // pack would leave out.
+                if (result.Manifest is not null || result.Changed.Count > 0 || TreeStamp(full) != before)
+                    throw new ArtifactOperationException("operation.readOnly", $"The operation `{operation}` says it only reads, and changed the artifact: its files are as the operation left them.");
             }
             else if (result.Manifest is { } changed)
             {
                 WriteManifest(full, OwnedBy(manifest, changed));
+            }
+            else if (!manifestBefore.AsSpan().SequenceEqual(SafeFile.ReadAllBytes(Path.Combine(full, ArtifactManifest.FileName)) ?? []))
+            {
+                // An operation changes the manifest by giving it back, which is where it is checked: one it wrote by
+                // itself is put back as it was.
+                SafeFile.WriteAllBytes(Path.Combine(full, ArtifactManifest.FileName), manifestBefore);
+                throw new ArtifactOperationException("operation.manifest", $"The operation `{operation}` wrote the manifest of the artifact itself: an operation gives the manifest back, and the service writes it.");
             }
         }
 
@@ -353,21 +420,23 @@ public sealed class ArtifactService
     /// <returns>The artifact after the change.</returns>
     /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version.</exception>
     /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
-    /// <exception cref="InvalidDataException">The new card is not one: the artifact keeps its own.</exception>
+    /// <exception cref="ArgumentException">The new card, or a label, is not one: the artifact keeps its own.</exception>
     public async ValueTask<ArtifactSnapshot> UpdateCardAsync(string folder, Func<ArtifactCard, ArtifactCard> change, IReadOnlyList<string>? labels, string? expectedRevision,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(change);
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
-        var artifact = Open(full);
+        var artifact = Read(full);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current }
             ? current
             : throw new InvalidOperationException(NotWritable(artifact));
         if (expectedRevision is not null && expectedRevision != artifact.Revision) throw new ArtifactConflictException(artifact.Revision);
-        var card = change(Clone(manifest).Card ?? new ArtifactCard()) ?? throw new InvalidDataException("An artifact has a card.");
-        WriteManifest(full, manifest with { Card = card, Labels = labels is null ? manifest.Labels : labels.Count == 0 ? null : [.. labels] });
-        return Open(full);
+        var card = change(Clone(manifest).Card ?? new ArtifactCard()) ?? throw new ArgumentException("An artifact has a card.", nameof(change));
+        var updated = manifest with { Card = card, Labels = labels is null ? manifest.Labels : labels.Count == 0 ? null : [.. labels] };
+        if (ArtifactManifestValidator.Validate(updated) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The card is refused", invalid), nameof(change));
+        WriteManifest(full, updated);
+        return Read(full);
     }
 
     /// <summary>
@@ -382,7 +451,7 @@ public sealed class ArtifactService
     {
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
-        var artifact = Open(full, projectPath);
+        var artifact = Read(full, projectPath);
         var check = ArtifactCheck.Run(full);
         if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;
         var own = await type.Contribution.Handler.ValidateAsync(new ArtifactTypeContext(full, Clone(manifest)), cancellationToken).ConfigureAwait(false);
@@ -402,7 +471,7 @@ public sealed class ArtifactService
     {
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
-        var artifact = Open(full, projectPath);
+        var artifact = Read(full, projectPath);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
         var type = artifact.Type;
         var typeUpgrade = type is not null && manifest.TypeVersion < type.Contribution.CurrentTypeVersion;
@@ -420,8 +489,9 @@ public sealed class ArtifactService
             }
 
             WriteManifest(copy, upgraded);
+            RefuseIfChangedSince(full, artifact.Revision);
         }, cancellationToken).ConfigureAwait(false);
-        return (Open(full, projectPath), true);
+        return (Read(full, projectPath), true);
     }
 
     /// <summary>Describes what an artifact holds, in Markdown, as its type tells it.</summary>
@@ -452,7 +522,7 @@ public sealed class ArtifactService
         ArgumentNullException.ThrowIfNull(change);
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
-        var artifact = Open(full);
+        var artifact = Read(full);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
         var reviewFolder = ReviewFolder(full, manifest);
         var read = ArtifactReview.Load(reviewFolder);
@@ -549,6 +619,76 @@ public sealed class ArtifactService
     // The icon of a type is the icon of its artifacts when it is the name of an icon: a file of the plugin is not a file of the artifact.
     private static string? IconName(string? icon) => icon is not null && !icon.Contains('/') && !icon.Contains('.') ? icon : null;
 
+    // Everything a folder holds, as its names, sizes and dates tell it: every file and folder, the ones a pack leaves
+    // out and the links too. It says that something changed, not what.
+    private static string TreeStamp(string folder)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None };
+        foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options).OrderBy(static entry => entry.FullName, StringComparer.Ordinal))
+        {
+            var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}|{entry.LinkTarget}\n";
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    // The copy that takes the place of an artifact was made from the artifact as it was read: a file somebody saved in
+    // the artifact meanwhile, with an editor or from another CodeAlta, would be lost with the folder it is in.
+    private static void RefuseIfChangedSince(string folder, string revision)
+    {
+        var current = ArtifactArchive.ContentHash(folder, includeReview: true);
+        if (current != revision) throw new ArtifactConflictException(current);
+    }
+
+    // The locks of two artifacts, taken in one order whichever is copied or moved to the other. The order is the one
+    // the locks tell two paths apart by: two spellings of one pair of folders never wait for each other.
+    private async ValueTask<IDisposable> AcquireBothAsync(string one, string other, CancellationToken cancellationToken)
+    {
+        var first = string.Compare(one, other, PathComparison) < 0 ? one : other;
+        var heldFirst = await _options.Locks.AcquireAsync(first, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var heldSecond = await _options.Locks.AcquireAsync(ReferenceEquals(first, one) ? other : one, cancellationToken).ConfigureAwait(false);
+            return new Held(heldSecond, heldFirst);
+        }
+        catch
+        {
+            heldFirst.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class Held(IDisposable inner, IDisposable outer) : IDisposable
+    {
+        public void Dispose()
+        {
+            inner.Dispose();
+            outer.Dispose();
+        }
+    }
+
+    // Copies a folder whole: every file and every folder, the empty ones too. A link is not followed, and not copied.
+    private static void CopyTree(DirectoryInfo source, string target, CancellationToken cancellationToken)
+    {
+        foreach (var entry in source.EnumerateFileSystemInfos())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.LinkTarget is not null || entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException($"'{entry.Name}' is a link: an artifact holds files.");
+            var to = Path.Combine(target, entry.Name);
+            if (entry is DirectoryInfo directory)
+            {
+                Directory.CreateDirectory(to);
+                CopyTree(directory, to, cancellationToken);
+            }
+            else
+            {
+                File.Copy(entry.FullName, to);
+            }
+        }
+    }
+
     // Copies the files of an artifact into an empty folder: what a pack of it would take, and nothing else.
     private static void CopyContent(string source, string target, bool includeReview, CancellationToken cancellationToken)
     {
@@ -583,12 +723,13 @@ public sealed class ArtifactService
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
     }
 
+    private static StringComparison PathComparison => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     private static bool IsWithin(string path, string root)
     {
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var full = FullPath(path);
         var parent = FullPath(root);
-        return full.Equals(parent, comparison) || full.StartsWith(parent + Path.DirectorySeparatorChar, comparison);
+        return full.Equals(parent, PathComparison) || full.StartsWith(parent + Path.DirectorySeparatorChar, PathComparison);
     }
 
     private static string Reasons(string what, IReadOnlyList<ArtifactProblem> problems)

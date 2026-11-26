@@ -336,6 +336,7 @@ public static class ArtifactReview
     /// <exception cref="ArgumentException"><paramref name="reviewFolder"/> is empty, or the comments are of another version than the one this CodeAlta writes.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="comments"/> or <paramref name="expectedRevision"/> is null.</exception>
     /// <exception cref="IOException">The file cannot be read or written.</exception>
+    /// <exception cref="InvalidDataException">The comments are larger than a review holds, or would not read as one: nothing is written.</exception>
     /// <remarks>
     /// The check and the write are two steps: whoever calls this for one artifact from several places at once orders
     /// them (a lock of the path), as the service of artifacts does.
@@ -345,6 +346,10 @@ public static class ArtifactReview
         ArgumentException.ThrowIfNullOrEmpty(reviewFolder);
         ArgumentNullException.ThrowIfNull(expectedRevision);
         var content = Write(comments);
+        // What is written is what a reader accepts: a comment never makes the review one that cannot be read any more.
+        if (content.Length > ArtifactReviewComments.MaximumBytes)
+            throw new InvalidDataException($"The comments of a review hold {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB at most: this one would not fit.");
+        if (Read(content) is not { IsWritable: true }) throw new InvalidDataException("The comments would not read as a review.");
         var path = Path.Combine(reviewFolder, ArtifactReviewComments.FileName);
         var current = SafeFile.ReadAllBytes(path);
         if ((current is null ? string.Empty : RevisionOf(current)) != expectedRevision) return false;

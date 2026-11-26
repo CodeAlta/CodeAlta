@@ -205,7 +205,7 @@ public static class ProjectManifestEditor
             foreach (var child in map.Labels.Where(label => label.Parent == key))
                 text = ConfigTableSyntax.SetText(text, ["labels", child.Key], "parent", removed.Parent);
             foreach (var entry in map.Projects.Where(entry => entry.Labels.Contains(key, StringComparer.Ordinal)))
-                text = ConfigTableSyntax.SetList(text, ["projects", entry.Key], "labels", entry.Labels.Count == 1 ? null : [.. entry.Labels.Where(label => label != key)]);
+                text = ConfigTableSyntax.SetList(text, [TableOf(entry.Kind), entry.Key], "labels", entry.Labels.Count == 1 ? null : [.. entry.Labels.Where(label => label != key)]);
             return (RemoveTable(text, ["labels", key]), new ProjectManifestChange(ProjectManifestChangeStatus.Updated, Key: key));
         });
     }

@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using Microsoft.Data.Sqlite;
 
 namespace CodeAlta.Artifacts;
 
@@ -69,9 +70,9 @@ public sealed class ArtifactCatalogIndex
     /// <summary>Finds artifacts, after bringing the index up to date when it was not for a moment.</summary>
     /// <param name="query">What is asked.</param>
     /// <param name="cancellationToken">A token to cancel the search.</param>
-    /// <returns>The copies that match; <see langword="null"/> when the tables were written by a newer build: the caller reads the files.</returns>
+    /// <returns>The copies that match, and whether there are more; <see langword="null"/> when the tables were written by a newer build: the caller reads the files.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="query"/> is null.</exception>
-    public async ValueTask<IReadOnlyList<ArtifactCatalogItem>?> QueryAsync(ArtifactCatalogQuery query, CancellationToken cancellationToken = default)
+    public async ValueTask<ArtifactCatalogResult?> QueryAsync(ArtifactCatalogQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -81,7 +82,17 @@ public sealed class ArtifactCatalogIndex
             var syncedAt = Volatile.Read(ref _syncedAt);
             var fresh = syncedAt != long.MinValue && _generation == _store.Generation && _time.GetElapsedTime(syncedAt) < MaximumAge;
             if (!fresh && await SyncCoreAsync(cancellationToken).ConfigureAwait(false) is null) return null;
-            return await _store.QueryAsync(query, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await _store.QueryAsync(query, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SqliteException) when (fresh)
+            {
+                // The tables went since the last look (dropped, or the file of the database replaced): they are made
+                // again from the files, and the search is answered from them.
+                Invalidate();
+                return await SyncCoreAsync(cancellationToken).ConfigureAwait(false) is null ? null : await _store.QueryAsync(query, cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -101,18 +112,31 @@ public sealed class ArtifactCatalogIndex
             return null;
         }
 
+        // Tables that are not what this version makes, or a text index that lost rows, would answer wrongly for as long
+        // as the stamps say that nothing changed: they are made again, and every row is read from the files.
+        try
+        {
+            if (!await _store.IsConsistentAsync(cancellationToken).ConfigureAwait(false)) await _store.ResetAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqliteException)
+        {
+            await _store.ResetAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         var generation = _store.Generation;
         var projects = await _projects.LoadAsync(cancellationToken).ConfigureAwait(false);
         var stamps = await _store.ReadStampsAsync(ArtifactCatalogScopes.Repository, cancellationToken).ConfigureAwait(false);
         var upserts = new List<ArtifactCatalogItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var byId = new Dictionary<string, ProjectDescriptor>(StringComparer.Ordinal);
+        foreach (var project in projects) byId.TryAdd(project.Id, project);
         foreach (var project in projects)
         {
             // An artifact the user did not add to the list (an optional one) is not found by a search either.
             if (project.Kind != ProjectKind.Artifact || project.Archived) continue;
             var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.ProjectPath));
             if (!seen.Add(folder)) continue;
-            var repository = project.ParentId is { } parent ? projects.FirstOrDefault(candidate => candidate.Id == parent) : null;
+            var repository = project.ParentId is { } parent ? byId.GetValueOrDefault(parent) : null;
             var stamp = StampOf(folder, project, repository);
             if (stamps.TryGetValue(folder, out var known) && known == stamp) continue;
             upserts.Add(Describe(folder, project, repository, stamp));
@@ -125,34 +149,36 @@ public sealed class ArtifactCatalogIndex
         return new(seen.Count, upserts.Count, removals.Length);
     }
 
-    // What changes when the row of an artifact is out of date: its manifest, the folder of its code (a file added or
-    // removed there changes what needs trust), and what the row says of the project that holds it.
+    // What changes when the row of an artifact is out of date: its manifest, whether it has a folder of code, and what
+    // the row says of the project that holds it. Everything the row holds is read from these alone.
     private static string StampOf(string folder, ProjectDescriptor project, ProjectDescriptor? repository)
     {
         var manifest = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
-        var plugin = new DirectoryInfo(Path.Combine(folder, ArtifactTrust.PluginFolder));
         return string.Join('|',
             manifest.Exists ? $"{manifest.LastWriteTimeUtc.Ticks}:{manifest.Length}" : "missing",
-            plugin.Exists ? plugin.LastWriteTimeUtc.Ticks : 0,
+            Directory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder)) ? "code" : "page",
             project.Id, project.DeclaredKey, repository?.Id, repository?.DisplayName);
     }
 
     private static ArtifactCatalogItem Describe(string folder, ProjectDescriptor project, ProjectDescriptor? repository, string stamp)
     {
         ArtifactManifestReadResult read;
-        var needsTrust = false;
         try
         {
             read = ArtifactService.ReadManifest(folder);
-            // The exact hash a trust is given to is computed when the trust is asked: the index only says that one is needed.
-            if (read.Manifest is { } known) needsTrust = ArtifactTrust.Describe(folder, known).NeedsTrust;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             read = new(null, ArtifactManifestState.Invalid, [new("manifest.unreadable", exception.Message)]);
+            // A stamp no artifact has: the row is read again at the next look, when the file may be readable again.
+            stamp = "unreadable";
         }
 
         var manifest = read.Manifest;
+        // That a trust may be needed, from what the stamp covers: a folder of code, or a manifest that asks for more than
+        // a page. What exactly a trust would cover, and its hash, is computed from the files when the trust is asked.
+        var needsTrust = Directory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder))
+            || manifest is { Plugin: not null } or { Capabilities.Network.Count: > 0 } or { Capabilities.Downloads: true } or { Capabilities.Sessions: true };
         var problem = read.Problems.Count > 0 ? read.Problems[0] : null;
         return new()
         {

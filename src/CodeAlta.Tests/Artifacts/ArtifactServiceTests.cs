@@ -123,8 +123,11 @@ public sealed class ArtifactServiceTests
         Assert.IsEmpty(listed.Changed);
         Assert.AreEqual(2, listed.Output!.Value.GetArrayLength());
 
+        // A type whose operation says it only reads, and writes, is found out and told so. The service does not run every
+        // read on a copy to undo it: the files are as that operation left them, and the error says it.
         var lied = await Assert.ThrowsExactlyAsync<ArtifactOperationException>(async () => await _service.RunOperationAsync(artifact.Folder, "list-and-write", null, null, null, CancellationToken.None));
         Assert.AreEqual("operation.readOnly", lied.Code);
+        StringAssert.Contains(lied.Message, "as the operation left them");
     }
 
     [TestMethod]
@@ -135,6 +138,16 @@ public sealed class ArtifactServiceTests
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await _service.RunOperationAsync(artifact.Folder, "reverse", Json("""{ "failHalfway": true }"""), null, null, CancellationToken.None));
         Assert.AreEqual(artifact.Revision, _service.Open(artifact.Folder).Revision, "An operation that fails halfway leaves the artifact as it was.");
         CollectionAssert.AreEqual(new[] { artifact.Folder }, Directory.GetFileSystemEntries(_root));
+
+        // A file somebody saves in the artifact while the operation works on its copy is not lost under the copy: the
+        // operation is refused, and the artifact is as that person left it.
+        var notes = Path.Combine(artifact.Folder, "notes.md");
+        var conflict = await Assert.ThrowsExactlyAsync<ArtifactConflictException>(async () =>
+            await _service.RunOperationAsync(artifact.Folder, "reverse", JsonSerializer.SerializeToElement(new { editOriginal = notes }), artifact.Revision, null, CancellationToken.None));
+        Assert.AreEqual("Saved by hand.", File.ReadAllText(notes));
+        Assert.AreEqual(conflict.CurrentRevision, _service.Open(artifact.Folder).Revision);
+        CollectionAssert.AreEqual(new[] { artifact.Folder }, Directory.GetFileSystemEntries(_root));
+        File.Delete(notes);
 
         var reversed = await _service.RunOperationAsync(artifact.Folder, "reverse", null, artifact.Revision, null, CancellationToken.None);
         Assert.AreNotEqual(artifact.Revision, reversed.Revision);
@@ -176,7 +189,7 @@ public sealed class ArtifactServiceTests
         Assert.AreEqual(_time.Now, manifest.Provenance!.UpdatedAt);
         Assert.AreNotEqual(manifest.Provenance.CreatedAt, manifest.Provenance.UpdatedAt);
         await Assert.ThrowsExactlyAsync<ArtifactConflictException>(async () => await _service.UpdateCardAsync(artifact.Folder, static card => card, null, artifact.Revision, CancellationToken.None));
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await _service.UpdateCardAsync(artifact.Folder, static card => card with { Color = "green" }, null, null, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await _service.UpdateCardAsync(artifact.Folder, static card => card with { Color = "green" }, null, null, CancellationToken.None));
         Assert.IsNull((await _service.UpdateCardAsync(artifact.Folder, static card => card, [], null, CancellationToken.None)).Manifest.Manifest!.Labels);
     }
 
@@ -375,6 +388,8 @@ public sealed class ArtifactServiceTests
         {
             var files = Directory.GetFiles(Path.Combine(context.Folder, "slides")).Order(StringComparer.Ordinal).ToArray();
             var contents = files.Select(File.ReadAllText).Reverse().ToArray();
+            // What a person does in the artifact while this operation works on its copy.
+            if (context.Input is { ValueKind: JsonValueKind.Object } given && given.TryGetProperty("editOriginal", out var saved)) File.WriteAllText(saved.GetString()!, "Saved by hand.");
             for (var index = 0; index < files.Length; index++)
             {
                 await File.WriteAllTextAsync(files[index], contents[index], cancellationToken);

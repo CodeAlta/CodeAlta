@@ -46,7 +46,7 @@ public sealed class ArtifactCatalogIndexTests
 
         Assert.AreEqual(new ArtifactCatalogSync(2, 2, 0), await _index.SyncAsync());
         Assert.AreEqual(new ArtifactCatalogSync(2, 0, 0), await _index.SyncAsync(), "A row whose artifact did not change is not read again.");
-        var item = (await _index.QueryAsync(new ArtifactCatalogQuery { Label = "finance" }))!.Single();
+        var item = (await _index.QueryAsync(new ArtifactCatalogQuery { Label = "finance" }))!.Items.Single();
         var manifest = ArtifactService.ReadManifest(metrics).Manifest!;
         Assert.AreEqual((manifest.Id, "Q4 metrics", "Revenue and churn of the quarter.", "page", ArtifactManifestState.Current),
             (item.ArtifactId, item.Title, item.Description, item.Type, item.State));
@@ -60,11 +60,13 @@ public sealed class ArtifactCatalogIndexTests
         await _service.UpdateCardAsync(metrics, static card => card with { Title = "Q4 metrics (final)", Color = "#2d72d2" }, null, null, CancellationToken.None);
         Assert.AreEqual(new ArtifactCatalogSync(2, 1, 0), await _index.SyncAsync());
         Assert.AreEqual(("Q4 metrics (final)", "#2d72d2"), ((await Find("final")).Title, (await Find("final")).Color));
-        Directory.CreateDirectory(Path.Combine(metrics, "plugin"));
-        await File.WriteAllTextAsync(Path.Combine(metrics, "plugin", "plugin.cs"), "// code");
+        // A folder of code says that a trust may be needed, whatever is in it yet: no file added later is missed.
+        Directory.CreateDirectory(Path.Combine(metrics, "plugin", "parts"));
+        Assert.IsTrue((await Find("final")).NeedsTrust);
+        await File.WriteAllTextAsync(Path.Combine(metrics, "plugin", "parts", "part.cs"), "// code");
         Assert.IsTrue((await Find("final")).NeedsTrust);
         await File.WriteAllTextAsync(Path.Combine(metrics, ArtifactManifest.FileName), "{ not json");
-        var broken = (await _index.QueryAsync(new ArtifactCatalogQuery()))!.Single(candidate => candidate.LocalPath == metrics);
+        var broken = (await _index.QueryAsync(new ArtifactCatalogQuery()))!.Items.Single(candidate => candidate.LocalPath == metrics);
         Assert.AreEqual(ArtifactManifestState.Invalid, broken.State);
         Assert.IsNotNull(broken.ProblemCode);
         Assert.IsNull(broken.Title);
@@ -73,9 +75,9 @@ public sealed class ArtifactCatalogIndexTests
         Assert.IsTrue(ProjectManifestEditor.RemoveProject(_contoso.ProjectPath, "q4-metrics").Succeeded);
         Assert.AreEqual(new ArtifactCatalogSync(1, 0, 1), await _index.SyncAsync());
         Assert.IsTrue(Directory.Exists(metrics));
-        CollectionAssert.AreEqual(new[] { "Roadmap" }, (await _index.QueryAsync(new ArtifactCatalogQuery()))!.Select(static candidate => candidate.Title).ToArray());
+        CollectionAssert.AreEqual(new[] { "Roadmap" }, (await _index.QueryAsync(new ArtifactCatalogQuery()))!.Items.Select(static candidate => candidate.Title).ToArray());
 
-        async Task<ArtifactCatalogItem> Find(string text) => (await _index.QueryAsync(new ArtifactCatalogQuery { Text = text }))!.Single();
+        async Task<ArtifactCatalogItem> Find(string text) => (await _index.QueryAsync(new ArtifactCatalogQuery { Text = text }))!.Items.Single();
     }
 
     [TestMethod]
@@ -86,7 +88,7 @@ public sealed class ArtifactCatalogIndexTests
         await AddArtifactAsync(_contoso, "resume", "Résumé of the année", "A summary.");
         await AddArtifactAsync(fabrikam, "metrics", "Fleet metrics", "Machines and their load.", "ops");
 
-        async Task<string?[]> Titles(ArtifactCatalogQuery query) => [.. (await _index.QueryAsync(query))!.Select(static item => item.Title)];
+        async Task<string?[]> Titles(ArtifactCatalogQuery query) => [.. (await _index.QueryAsync(query))!.Items.Select(static item => item.Title)];
         CollectionAssert.AreEqual(new[] { "Fleet metrics", "Q4 metrics", "Résumé of the année" }, await Titles(new ArtifactCatalogQuery()), "Without words, by title.");
         CollectionAssert.AreEquivalent(new[] { "Fleet metrics", "Q4 metrics" }, await Titles(new ArtifactCatalogQuery { Text = "metrics" }));
         CollectionAssert.AreEqual(new[] { "Q4 metrics" }, await Titles(new ArtifactCatalogQuery { Text = "metrics", ProjectId = _contoso.Id }));
@@ -99,10 +101,17 @@ public sealed class ArtifactCatalogIndexTests
         Assert.AreEqual(3, (await Titles(new ArtifactCatalogQuery { Type = "page" })).Length);
         Assert.AreEqual(0, (await Titles(new ArtifactCatalogQuery { Type = "slides" })).Length);
         Assert.AreEqual(0, (await Titles(new ArtifactCatalogQuery { Scope = ArtifactCatalogScopes.Scratch })).Length);
-        Assert.AreEqual(1, (await Titles(new ArtifactCatalogQuery { Limit = 1 })).Length);
+        var first = (await _index.QueryAsync(new ArtifactCatalogQuery { Limit = 1 }))!;
+        Assert.AreEqual((1, true), (first.Items.Count, first.Truncated));
+        Assert.IsFalse((await _index.QueryAsync(new ArtifactCatalogQuery { Limit = 3 }))!.Truncated);
+        // A folder is asked before the limit applies: the best match of another project does not take the place of this one's.
+        var here = (await _index.QueryAsync(new ArtifactCatalogQuery { Text = "metrics", Folder = _contoso.ProjectPath + Path.DirectorySeparatorChar, Limit = 1 }))!;
+        Assert.AreEqual(("Q4 metrics", false), (here.Items.Single().Title, here.Truncated));
+        CollectionAssert.AreEqual(new[] { "Fleet metrics" }, await Titles(new ArtifactCatalogQuery { Folder = Path.Combine(fabrikam.ProjectPath, "artifacts", "metrics") }));
+        Assert.AreEqual(0, (await Titles(new ArtifactCatalogQuery { Folder = _contoso.ProjectPath[..^1] })).Length, "A folder is no start of a name.");
 
         // What is typed is words, whatever it looks like: no operator, no column, no syntax error.
-        foreach (var text in new[] { "metrics OR summary", "title:metrics", "\"metrics", "metrics*", "NOT metrics", "(metrics", "metrics AND", "^metrics", "a\" OR \"b" })
+        foreach (var text in new[] { "metrics OR summary", "title:metrics", "\"metrics", "metrics*", "NOT metrics", "(metrics", "metrics AND", "^metrics", "a\" OR \"b", "met\0rics", "metrics\u0001", "{metrics}" })
         {
             Assert.IsTrue((await Titles(new ArtifactCatalogQuery { Text = text })).Length <= 2, text);
         }
@@ -111,18 +120,42 @@ public sealed class ArtifactCatalogIndexTests
         Assert.AreEqual(0, (await Titles(new ArtifactCatalogQuery { Text = "* - :" })).Length, "Punctuation alone finds nothing, not everything.");
         Assert.IsNull(ArtifactCatalogStore.BuildMatch("  "));
         Assert.AreEqual("\"quarter\" \"rev\"*", ArtifactCatalogStore.BuildMatch(" quarter  rev "));
+        Assert.AreEqual("\"q4\" \"metrics\" \"a\" \"b\"*", ArtifactCatalogStore.BuildMatch("q4-metrics a\0b"), "A word is letters and digits: nothing else reaches the query.");
     }
 
     [TestMethod]
     public async Task AnIndexThatIsGone_IsMadeAgainFromTheFiles_AndTheOneOfANewerBuildIsLeftAlone()
     {
         await AddArtifactAsync(_contoso, "roadmap", "Roadmap");
-        Assert.AreEqual(1, (await _index.QueryAsync(new ArtifactCatalogQuery()))!.Count);
+        Assert.AreEqual(1, (await _index.QueryAsync(new ArtifactCatalogQuery()))!.Items.Count);
 
         // The tables are derived: dropped, they come back with every row at the next search.
         CollectionAssert.Contains((await _database.DropTablesAsync(ArtifactCatalogStore.Owner, ArtifactCatalogStore.TablePrefix)).ToArray(), "artifact_catalog_items");
-        Assert.AreEqual("Roadmap", (await _index.QueryAsync(new ArtifactCatalogQuery { Text = "road" }))!.Single().Title);
+        Assert.AreEqual("Roadmap", (await _index.QueryAsync(new ArtifactCatalogQuery { Text = "road" }))!.Items.Single().Title);
         Assert.AreEqual(new ArtifactCatalogSync(1, 0, 0), await _index.SyncAsync());
+
+        // So do tables that say they are of this version and are not what it makes: a text index without its rows, or
+        // one that is gone, would find nothing for as long as no artifact changes.
+        await _database.WriteAsync(ArtifactCatalogStore.Owner, static async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM artifact_catalog_fts;";
+            await command.ExecuteNonQueryAsync(token);
+        });
+        Assert.AreEqual("Roadmap", (await _index.QueryAsync(new ArtifactCatalogQuery { Text = "road" }))!.Items.Single().Title);
+        await _database.WriteAsync(ArtifactCatalogStore.Owner, static async (connection, token) =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE artifact_catalog_fts;";
+            await command.ExecuteNonQueryAsync(token);
+        });
+        Assert.AreEqual("Roadmap", (await _index.QueryAsync(new ArtifactCatalogQuery { Text = "road" }))!.Items.Single().Title);
+
+        // Also for an index that looked a moment ago and trusts what it saw: a search that finds no table makes them again.
+        var trusting = new ArtifactCatalogIndex(new ArtifactCatalogStore(_database), _projects) { MaximumAge = TimeSpan.FromMinutes(5) };
+        Assert.AreEqual(1, (await trusting.QueryAsync(new ArtifactCatalogQuery()))!.Items.Count);
+        await _database.DropTablesAsync(ArtifactCatalogStore.Owner, ArtifactCatalogStore.TablePrefix);
+        Assert.AreEqual("Roadmap", (await trusting.QueryAsync(new ArtifactCatalogQuery { Text = "road" }))!.Items.Single().Title);
 
         // Tables a newer build wrote are not read as if they were this version's, and not dropped: the caller reads the files.
         await _database.DropTablesAsync(ArtifactCatalogStore.Owner, ArtifactCatalogStore.TablePrefix);

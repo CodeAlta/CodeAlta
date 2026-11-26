@@ -1,6 +1,8 @@
 using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 // The contracts of plugins have a `Command` of their own: only the two types of artifacts used here are named.
 using ArtifactOperationException = CodeAlta.Plugins.Abstractions.ArtifactOperationException;
@@ -179,6 +181,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add(async (_, _) => await HandleArtifactOperationAsync(context, reference, operation, expectedRevision, useStdin).ConfigureAwait(false));
         AddHelpText(command,
             "The answer has the new `revision`, the files `changed` and the `output` of the operation. `artifact.conflict` means the artifact is not at --expected-revision: read it again, and make the change again.",
+            "A session runs the operations of the artifacts it may change, also those that only read: `alta artifact show <ref> --detailed` reads any artifact.",
             "Example: `alta artifact op q4-metrics write-file --stdin` with `{\"path\":\"index.html\",\"content\":\"<h1>Q4</h1>\"}` on stdin.");
         return command;
     }
@@ -339,20 +342,66 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static StringComparison ArtifactPathComparison
         => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+    // What a session may change follows from this, so none of it comes from the caller: the working folder of a command
+    // is one its caller chooses. The project of a session is the one the host started it in, and its checkout is the
+    // worktree its session records. A caller that is no session is the user, who is where the command is run.
     private static async Task<ArtifactCaller> ArtifactCallerAsync(AltaCommandContext context)
     {
         var scratch = await ScratchRootAsync(context).ConfigureAwait(false);
-        if (await CallerProjectAsync(context).ConfigureAwait(false) is not { } project) return new(null, null, null, scratch);
+        ProjectDescriptor? project;
+        string? worktree = null;
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } sessionId)
+        {
+            project = NormalizeOptionalText(context.Caller.SourceProjectId) is { } projectId && context.Services.Get<ProjectCatalog>() is { } catalog
+                ? await ResolveProjectAsync(catalog, projectId, context, includeArchived: false).ConfigureAwait(false)
+                : null;
+            if (project is not null && NormalizeOptionalText(await SessionWorktreeAsync(context, sessionId).ConfigureAwait(false)) is { } recorded
+                && Path.IsPathFullyQualified(recorded) && Directory.Exists(recorded) && !SameArtifactFolder(recorded, project.ProjectPath)
+                && GitWorktreeService.SameRepository(project.ProjectPath, recorded))
+            {
+                worktree = NormalizePath(recorded);
+            }
+        }
+        else
+        {
+            project = await CallerProjectAsync(context).ConfigureAwait(false);
+        }
+
+        if (project is null) return new(null, null, null, scratch);
         var main = project.RepositoryPath ?? project.ProjectPath;
-        if (CallerWorktree(context, project) is not { } worktree) return new(project, main, main, scratch);
-        // The session works in a worktree, in the folder its project has there: the root of that checkout is above it
-        // by as much as the project is under its repository.
+        if (worktree is null) return new(project, main, main, scratch);
+        // The session works in a worktree: the folder its project has in that checkout, or the root of the checkout. The
+        // root is above the folder of the project by as much as the project is under its repository.
         var below = Path.GetRelativePath(main, project.ProjectPath);
         if (below == ".") return new(project, main, worktree, scratch);
         var suffix = Path.DirectorySeparatorChar + below;
-        return worktree.EndsWith(suffix, ArtifactPathComparison)
-            ? new(project, main, worktree[..^suffix.Length], scratch)
+        if (worktree.EndsWith(suffix, ArtifactPathComparison)) return new(project, main, worktree[..^suffix.Length], scratch);
+        return Directory.Exists(Path.Combine(worktree, below))
+            ? new(project, main, worktree, scratch)
             : new(project, project.ProjectPath, worktree, scratch);
+    }
+
+    // The worktree the calling session records, as the host knows it.
+    private static async Task<string?> SessionWorktreeAsync(AltaCommandContext context, string sessionId)
+    {
+        if (context.Services.Get<SessionRuntimeService>() is { } runtime
+            && await runtime.TryGetActiveSessionDescriptorAsync(sessionId, context.CancellationToken).ConfigureAwait(false) is { } active)
+        {
+            return active.WorktreeDirectory;
+        }
+
+        // A session that is not running a turn here is read from its journal, or asked of a host that lists its sessions
+        // its own way.
+        if (await TryResolveSessionInfosAsync(context, [sessionId]).ConfigureAwait(false) is [var resolved]) return resolved.Session.WorktreeDirectory;
+        if (context.Services.Get<IAltaSessionQueryService>() is { } listed)
+        {
+            await foreach (var info in listed.LoadAsync(context).ConfigureAwait(false))
+            {
+                if (string.Equals(info.Session.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)) return info.Session.WorktreeDirectory;
+            }
+        }
+
+        return null;
     }
 
     // The folder of the artifacts a session keeps apart: in the folder of its files, beside its journal, so that they
@@ -365,10 +414,12 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private const string ScratchFolderName = "artifacts";
 
-    // Whether a folder is one a session keeps apart, by where it is: `<session>.attachments/artifacts/<name>`.
-    private static bool IsScratchFolder(string folder)
-        => Path.GetDirectoryName(folder) is { } parent && Path.GetFileName(parent) == ScratchFolderName
-            && Path.GetFileName(Path.GetDirectoryName(parent))?.EndsWith(".attachments", StringComparison.OrdinalIgnoreCase) == true;
+    // Whether a folder is one a session keeps apart, by where it is: under the sessions of the instance, or in a folder
+    // named as they name it (`<session>.attachments/artifacts/<name>`).
+    private static bool IsScratchFolder(AltaCommandContext context, string folder)
+        => (context.Services.Get<CatalogOptions>() is { } options && IsInsideFolder(folder, options.SessionsRoot))
+            || (Path.GetDirectoryName(folder) is { } parent && Path.GetFileName(parent) == ScratchFolderName
+                && Path.GetFileName(Path.GetDirectoryName(parent))?.EndsWith(".attachments", StringComparison.OrdinalIgnoreCase) == true);
 
     // The artifacts the maps declare, as the caller reaches them: those of the catalog, in the checkout the caller works
     // in when they are there, then those only the map of that checkout declares.
@@ -386,29 +437,28 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         if (context.Services.Get<ProjectCatalog>() is not { } catalog) return targets;
         var projects = await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false);
+        // In a worktree, the map of the checkout says what its repository declares: a branch can rename a key, move an
+        // artifact or drop one, and the catalog, which reads the folder of the project, does not know.
+        var ownMap = caller is { InWorktree: true, CheckoutRoot: not null, MainRoot: not null };
         foreach (var project in projects.Where(static project => project.Kind == ProjectKind.Artifact))
         {
+            if (ownMap && IsInsideFolder(project.ProjectPath, caller.MainRoot!)) continue;
             var repository = projects.FirstOrDefault(candidate => candidate.Id == project.ParentId);
-            var folder = project.ProjectPath;
-            var mapRoot = repository?.ProjectPath;
-            if (caller.InCheckout(folder) is var mine && !SameArtifactFolder(mine, folder) && Directory.Exists(mine))
-            {
-                folder = mine;
-                mapRoot = mapRoot is null ? null : caller.InCheckout(mapRoot);
-            }
-
-            targets.Add(new(NormalizePath(folder), project.DeclaredKey, mapRoot, project, repository, project.ProjectPath));
+            targets.Add(new(NormalizePath(project.ProjectPath), project.DeclaredKey, repository?.ProjectPath, project, repository, project.ProjectPath));
         }
 
-        if (caller is { InWorktree: true, CheckoutRoot: { } checkout, MainRoot: { } main })
+        if (ownMap)
         {
-            var repository = projects.FirstOrDefault(candidate => SameArtifactFolder(candidate.ProjectPath, main));
+            var checkout = caller.CheckoutRoot!;
+            var repository = projects.FirstOrDefault(candidate => SameArtifactFolder(candidate.ProjectPath, caller.MainRoot!));
             var map = await catalog.ReadManifestAsync(checkout, context.CancellationToken).ConfigureAwait(false);
             foreach (var entry in map.Projects.Where(static entry => entry.Kind == ProjectKind.Artifact))
             {
                 var (folder, state) = ProjectManifest.ResolveFolder(checkout, entry.Path);
-                if (state != ProjectManifestFolderState.Ok || targets.Any(target => SameArtifactFolder(target.Folder, folder))) continue;
-                targets.Add(new(NormalizePath(folder), entry.Key, checkout, null, repository, caller.InMain(folder)));
+                if (state != ProjectManifestFolderState.Ok) continue;
+                // The same artifact in the folder of the project, when it is there, for the id the catalog gives it.
+                var known = projects.FirstOrDefault(project => project.Kind == ProjectKind.Artifact && project.DeclaredKey == entry.Key && SameArtifactFolder(project.ProjectPath, caller.InMain(folder)));
+                targets.Add(new(NormalizePath(folder), entry.Key, checkout, known, repository, caller.InMain(folder)));
             }
         }
 
@@ -438,6 +488,12 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (path is not null && File.Exists(Path.Combine(path, ArtifactManifest.FileName)))
         {
             if (targets.FirstOrDefault(target => SameArtifactFolder(target.Folder, path)) is { } declared) return (declared, caller, AltaExitCodes.Success);
+            // What another session keeps apart is that session's: a session neither reads it nor copies it.
+            if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null && IsScratchFolder(context, path))
+            {
+                return (null, caller, PermissionDenied(context, "artifact.otherSession", $"'{path}' is kept apart by another session: this session does not reach it. Ask the user."));
+            }
+
             // A folder no map declares: its project is the deepest one of the catalog that holds it.
             var scope = caller.InMain(path);
             var holder = context.Services.Get<ProjectCatalog>() is { } catalog
@@ -445,7 +501,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                     .Where(project => project.Kind == ProjectKind.Project && IsInsideFolder(scope, project.ProjectPath))
                     .MaxBy(static project => project.ProjectPath.Length)
                 : null;
-            return (new(path, null, null, null, holder, scope, IsScratchFolder(path)), caller, AltaExitCodes.Success);
+            return (new(path, null, null, null, holder, scope, IsScratchFolder(context, path)), caller, AltaExitCodes.Success);
         }
 
         var named = targets.Where(target => target.Project is { } project && (string.Equals(project.Id, text, StringComparison.OrdinalIgnoreCase) || string.Equals(project.Slug, text, StringComparison.OrdinalIgnoreCase))
@@ -490,7 +546,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         // What it keeps apart is its own.
         if (caller.ScratchRoot is { } scratch && IsInsideFolder(folder, scratch) && !SameArtifactFolder(folder, scratch))
         {
-            return LinkedFolderBelow(scratch, folder) is { } linked
+            return LinkedFolderBelow(Path.GetDirectoryName(scratch)!, folder) is { } linked
                 ? PermissionDenied(context, "artifact.linkedFolder", $"'{linked}' is a link: this session cannot {what} through it. Ask the user.")
                 : null;
         }
@@ -503,8 +559,14 @@ internal sealed partial class BuiltInAltaCommandContributor
             if (IsInsideFolder(folder, allowed))
             {
                 // A link on the way to the artifact leads where the path does not say: it is not followed.
-                return LinkedFolderBelow(allowed, folder) is { } link
-                    ? PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session cannot {what} through it. Ask the user.")
+                if (LinkedFolderBelow(allowed, folder) is { } link)
+                {
+                    return PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session cannot {what} through it. Ask the user.");
+                }
+
+                // And a folder of settings (`.alta`, `.git`, ...) is one a session does not write, with its tools or with these commands.
+                return Path.GetRelativePath(NormalizePath(allowed), NormalizePath(folder)).Split(Path.DirectorySeparatorChar).FirstOrDefault(static name => name.Length > 1 && name.StartsWith('.') && name != "..") is { } hidden
+                    ? PermissionDenied(context, "artifact.protectedFolder", $"'{folder}' is under `{hidden}`, a folder that holds the settings of a tool: this session cannot {what} there. Ask the user.")
                     : null;
             }
         }
@@ -539,6 +601,8 @@ internal sealed partial class BuiltInAltaCommandContributor
                 AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.conflict", AltaExitCodes.Failure,
                     $"{message} Its revision is `{conflict.CurrentRevision}`.", commandPath);
                 return AltaExitCodes.Failure;
+            case ArtifactTrustRequiredException:
+                return PermissionDenied(context, "artifact.trustRequired", message + " Ask the user.");
             case ArtifactOperationException operation:
                 return UsageError(context, $"artifact.{operation.Code}", message, commandPath);
             case ArgumentException:
@@ -561,7 +625,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     }
 
     private static bool IsArtifactFailure(Exception exception)
-        => exception is ArtifactConflictException or ArtifactOperationException or ArgumentException or KeyNotFoundException or InvalidOperationException
+        => exception is ArtifactConflictException or ArtifactTrustRequiredException or ArtifactOperationException or ArgumentException or KeyNotFoundException or InvalidOperationException
             or InvalidDataException or IOException or UnauthorizedAccessException;
 
     private static string StateName(ArtifactManifestState state) => state switch
@@ -732,6 +796,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         return AltaExitCodes.Success;
     }
 
+    // The most artifacts a search answers with: the best matches, and `truncated` says that there are more.
+    private const int MaximumArtifactSearchResults = 500;
+
     private static async ValueTask<int> HandleArtifactListAsync(AltaCommandContext context, string? projectRef, string? typeRef, string? labelRef, string? queryRef, bool all, bool scratch)
     {
         const string CommandPath = "alta artifact list";
@@ -768,18 +835,29 @@ internal sealed partial class BuiltInAltaCommandContributor
         var type = NormalizeOptionalText(typeRef);
         var label = NormalizeOptionalText(labelRef);
         var count = 0;
+        var truncated = false;
         if (NormalizeOptionalText(queryRef) is { } words)
         {
-            // The words are searched in the index of the application, which knows the folders of the projects.
+            // The index knows the folders of the projects, not the checkout a session works in: its answer there would
+            // name other folders, and artifacts the branch does not have.
+            if (caller.InWorktree && !all)
+            {
+                return Unsupported(context, "artifact.searchUnavailable", "The search reads the folders of the projects, and this session works in a git worktree: list the artifacts of its checkout without --query, or search every project with --all.");
+            }
+
             if (context.Services.Get<ArtifactCatalogIndex>() is not { } index
-                || await index.QueryAsync(new ArtifactCatalogQuery { Text = words, Type = type, Label = label, Limit = 10_000 }, context.CancellationToken).ConfigureAwait(false) is not { } found)
+                || await index.QueryAsync(new ArtifactCatalogQuery { Text = words, Type = type, Label = label, Folder = mainRoot, Limit = MaximumArtifactSearchResults }, context.CancellationToken)
+                    .ConfigureAwait(false) is not { } found)
             {
                 return Unsupported(context, "artifact.searchUnavailable", "This CodeAlta keeps no index of the artifacts to search: list them without --query.");
             }
 
-            foreach (var item in found)
+            truncated = found.Truncated;
+            // The folders a search names are those of the projects.
+            root = mainRoot;
+            foreach (var item in found.Items)
             {
-                if (item.LocalPath is not { } folder || (mainRoot is not null && !IsInsideFolder(folder, mainRoot))) continue;
+                if (item.LocalPath is not { } folder) continue;
                 var record = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["type"] = "alta.artifact.item",
@@ -805,7 +883,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             foreach (var target in (await ListArtifactTargetsAsync(context, caller).ConfigureAwait(false)).OrderBy(static target => target.Folder, StringComparer.OrdinalIgnoreCase))
             {
-                if (scratch ? !target.Scratch : target.Project is { Archived: true } || (root is not null && !IsInsideFolder(target.Folder, root))) continue;
+                // What a session keeps apart is listed with --scratch, and only then: a search never lists it either.
+                if (scratch ? !target.Scratch : target.Scratch || target.Project is { Archived: true } || (root is not null && !IsInsideFolder(target.Folder, root))) continue;
                 var read = ManifestOf(target.Folder);
                 if (type is not null && !string.Equals(read.Manifest?.Type, type, StringComparison.Ordinal)) continue;
                 if (label is not null && read.Manifest?.Labels?.Contains(label, StringComparer.Ordinal) != true) continue;
@@ -820,7 +899,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["version"] = 1,
             ["correlationId"] = context.CorrelationId,
             ["count"] = count,
-            ["truncated"] = false,
+            ["truncated"] = truncated,
             ["root"] = root,
         });
         return AltaExitCodes.Success;
@@ -838,10 +917,18 @@ internal sealed partial class BuiltInAltaCommandContributor
             var record = ArtifactDetailRecord(context, "alta.artifact.detail", target, artifact);
             if (detailed)
             {
-                if (artifact.Manifest.Manifest is { } manifest)
+                // The manifest as its file holds it: one a newer CodeAlta wrote is shown too, and none is written again to be shown.
+                if (artifact.Manifest.Manifest is not null)
                 {
-                    using var document = JsonDocument.Parse(ArtifactManifestFile.Write(manifest));
-                    record["manifest"] = document.RootElement.Clone();
+                    try
+                    {
+                        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(target.Folder, ArtifactManifest.FileName), context.CancellationToken).ConfigureAwait(false));
+                        record["manifest"] = document.RootElement.Clone();
+                    }
+                    catch (JsonException)
+                    {
+                        // It changed since it was read: the record has what was read.
+                    }
                 }
 
                 if (artifact.Type is { } type) record["operations"] = OperationRecords(type.Contribution.Handler);
@@ -890,7 +977,23 @@ internal sealed partial class BuiltInAltaCommandContributor
             return (null, caller, UsageError(context, "artifact.invalidPath", problem ?? "The folder of an artifact is a folder of the repository.", commandPath));
         }
 
+        // Not under `.alta`, `.git` or another folder whose name starts with a dot: those hold the settings of tools, and
+        // what is written there is read as settings, as a skill or as code, by CodeAlta or by them.
+        if (relative.Split('/').FirstOrDefault(static name => name.StartsWith('.')) is { } hidden)
+        {
+            return (null, caller, UsageError(context, "artifact.invalidPath", $"An artifact is not kept under `{hidden}`: a folder whose name starts with a dot holds the settings of a tool.", commandPath));
+        }
+
         var folder = NormalizePath(Path.Combine(root, relative));
+        // And not inside another artifact, whose files it would become.
+        for (var above = Path.GetDirectoryName(folder); above is not null && IsInsideFolder(above, root); above = Path.GetDirectoryName(above))
+        {
+            if (File.Exists(Path.Combine(above, ArtifactManifest.FileName)))
+            {
+                return (null, caller, UsageError(context, "artifact.invalidPath", $"'{above}' is an artifact: another one is not kept inside it.", commandPath));
+            }
+        }
+
         if (RefuseArtifactChange(context, caller, folder, "create an artifact") is { } refused) return (null, caller, refused);
         return (new(repository, root, relative, folder), caller, AltaExitCodes.Success);
     }
@@ -955,9 +1058,13 @@ internal sealed partial class BuiltInAltaCommandContributor
                 $"An artifact needs a name of 1 to {ArtifactName.MaximumLength} lower-case letters, digits and `-`{(NormalizeOptionalText(options.Name) is { } given ? $": use `{ArtifactName.FromTitle(given)}`, and give the title with --title" : string.Empty)}.", commandPath));
         }
 
-        return caller.ScratchRoot is { } root
-            ? (NormalizePath(Path.Combine(root, name)), caller, AltaExitCodes.Success)
-            : (null, caller, UsageError(context, "artifact.noSession", "--scratch keeps an artifact with the session that creates it: only a session uses it. Create it in a project instead.", commandPath));
+        if (caller.ScratchRoot is not { } root)
+        {
+            return (null, caller, UsageError(context, "artifact.noSession", "--scratch keeps an artifact with the session that creates it: only a session uses it. Create it in a project instead.", commandPath));
+        }
+
+        var folder = NormalizePath(Path.Combine(root, name));
+        return RefuseArtifactChange(context, caller, folder, "create an artifact") is { } refused ? (null, caller, refused) : (folder, caller, AltaExitCodes.Success);
     }
 
     private static async ValueTask<int> HandleArtifactCreateAsync(AltaCommandContext context, ArtifactCreateOptions options)
@@ -1021,14 +1128,15 @@ internal sealed partial class BuiltInAltaCommandContributor
             return AltaExitCodes.Success;
         }
 
-        return await DeclareCreatedArtifactAsync(context, place, caller, options, artifact, () => RemoveCreatedArtifactAsync(context, artifacts, place.Folder, existed), "alta.artifact.created", CommandPath)
+        return await DeclareCreatedArtifactAsync(context, place, caller, options, artifact, () => RemoveCreatedArtifactAsync(artifacts, place.Folder, existed), "alta.artifact.created", CommandPath)
             .ConfigureAwait(false);
     }
 
     // Nothing is left of an artifact a command created; a folder that was there, empty, is there again.
-    private static async ValueTask RemoveCreatedArtifactAsync(AltaCommandContext context, ArtifactService artifacts, string folder, bool existed)
+    // It is not canceled with the command: a command that is canceled after it published still cleans up.
+    private static async ValueTask RemoveCreatedArtifactAsync(ArtifactService artifacts, string folder, bool existed)
     {
-        await artifacts.DeleteAsync(folder, context.CancellationToken).ConfigureAwait(false);
+        await artifacts.DeleteAsync(folder, CancellationToken.None).ConfigureAwait(false);
         if (existed) Directory.CreateDirectory(folder);
     }
 
@@ -1052,14 +1160,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         try
         {
             // In a project, the code of an artifact is trusted as the project is: what a session wrote apart does not
-            // get that trust by a move.
-            if (ArtifactService.ReadManifest(source.Folder).Manifest is { } manifest && ArtifactTrust.Describe(source.Folder, manifest).NeedsTrust)
-            {
-                return PermissionDenied(context, "artifact.trustRequired",
-                    "This artifact carries code, or asks for what needs the trust of a person: a command does not bring it into a project. Ask the user.");
-            }
-
-            artifact = await artifacts.MoveAsync(source.Folder, place.Folder, caller.InMain(place.Folder), context.CancellationToken).ConfigureAwait(false);
+            // get that trust by a move. The service judges it on the files it moves.
+            artifact = await artifacts.MoveAsync(source.Folder, place.Folder, caller.InMain(place.Folder), refuseWhatNeedsTrust: true, context.CancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsArtifactFailure(exception))
         {
@@ -1068,7 +1170,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         return await DeclareCreatedArtifactAsync(context, place, caller, options, artifact, async () =>
         {
-            await artifacts.MoveAsync(place.Folder, source.Folder, projectPath: null, context.CancellationToken).ConfigureAwait(false);
+            await artifacts.MoveAsync(place.Folder, source.Folder, projectPath: null, refuseWhatNeedsTrust: false, CancellationToken.None).ConfigureAwait(false);
             if (existed) Directory.CreateDirectory(place.Folder);
         }, "alta.artifact.kept", CommandPath).ConfigureAwait(false);
     }
@@ -1085,22 +1187,19 @@ internal sealed partial class BuiltInAltaCommandContributor
         ArtifactSnapshot artifact;
         try
         {
-            // The code of an artifact, and what it asks for, is trusted as its project is: it does not come into another
-            // project by a copy.
-            if (!IsInsideFolder(source.Folder, place.Root) && ArtifactService.ReadManifest(source.Folder).Manifest is { } manifest && ArtifactTrust.Describe(source.Folder, manifest).NeedsTrust)
-            {
-                return PermissionDenied(context, "artifact.trustRequired",
-                    "This artifact carries code, or asks for what needs the trust of a person, and it comes from outside this repository: it is not copied into it. Ask the user.");
-            }
-
-            artifact = await artifacts.RemixAsync(source.Folder, place.Folder, NormalizeOptionalText(options.Title), caller.InMain(place.Folder), context.CancellationToken).ConfigureAwait(false);
+            // The code of an artifact, and what it asks for, is trusted as its project is: it stays in the repository
+            // whose map declares it. A copy from anywhere else, or one reached through a link, carries none.
+            var sameRepository = source is { MapRoot: { } declaredIn, Scratch: false } && SameArtifactFolder(declaredIn, place.Root)
+                && IsInsideFolder(source.Folder, place.Root) && LinkedFolderBelow(place.Root, source.Folder) is null;
+            artifact = await artifacts.RemixAsync(source.Folder, place.Folder, NormalizeOptionalText(options.Title), caller.InMain(place.Folder), refuseWhatNeedsTrust: !sameRepository,
+                context.CancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsArtifactFailure(exception))
         {
             return ArtifactFailure(context, exception, CommandPath);
         }
 
-        return await DeclareCreatedArtifactAsync(context, place, caller, options, artifact, () => RemoveCreatedArtifactAsync(context, artifacts, place.Folder, existed), "alta.artifact.remixed", CommandPath)
+        return await DeclareCreatedArtifactAsync(context, place, caller, options, artifact, () => RemoveCreatedArtifactAsync(artifacts, place.Folder, existed), "alta.artifact.remixed", CommandPath)
             .ConfigureAwait(false);
     }
 
@@ -1130,7 +1229,8 @@ internal sealed partial class BuiltInAltaCommandContributor
                     $"The type `{type.Contribution.Id}` has no operation `{name}`. It has: {string.Join(", ", type.Contribution.Handler.Operations.Select(static candidate => $"`{candidate.Name}`"))}.");
             }
 
-            if (!operation.ReadOnly && RefuseArtifactChange(context, caller, target.Folder, "change an artifact") is { } refused) return refused;
+            // Also one that says it only reads: what it does is the code of its type, which the service checks afterwards.
+            if (RefuseArtifactChange(context, caller, target.Folder, operation.ReadOnly ? "run an operation of an artifact" : "change an artifact") is { } refused) return refused;
             var (input, inputExit) = await ReadArtifactInputAsync(context, useStdin, CommandPath).ConfigureAwait(false);
             if (inputExit != AltaExitCodes.Success) return inputExit;
             var outcome = await artifacts.RunOperationAsync(target.Folder, name, input, NormalizeOptionalText(expectedRevision), target.Scope, context.CancellationToken).ConfigureAwait(false);
@@ -1145,6 +1245,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["changed"] = outcome.Changed,
                 ["output"] = outcome.Output,
             });
+            if (!operation.ReadOnly) NotifyArtifactsChanged(context);
             return AltaExitCodes.Success;
         }
         catch (Exception exception) when (IsArtifactFailure(exception))
@@ -1238,10 +1339,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         try
         {
             var artifact = artifacts.Open(target.Folder, target.Scope);
-            var needed = artifact.Manifest.State == ArtifactManifestState.NeedsUpgrade
-                || (artifact is { Type: { } type, Manifest.Manifest: { } manifest } && manifest.TypeVersion < type.Contribution.CurrentTypeVersion);
+            // Only an artifact this version reads is one it upgrades: the dry run says what the upgrade would do.
+            var needed = artifact.Manifest.IsWritable && (artifact.Manifest.State == ArtifactManifestState.NeedsUpgrade
+                || (artifact is { Type: { } type, Manifest.Manifest: { } manifest } && manifest.TypeVersion < type.Contribution.CurrentTypeVersion
+                    && manifest.TypeVersion >= type.Contribution.MinTypeVersion));
             var upgraded = false;
             if (!dryRun) (artifact, upgraded) = await artifacts.UpgradeAsync(target.Folder, target.Scope, context.CancellationToken).ConfigureAwait(false);
+            if (upgraded) NotifyArtifactsChanged(context);
             var record = ArtifactDetailRecord(context, "alta.artifact.upgrade", target, artifact);
             record["needed"] = needed;
             record["upgraded"] = upgraded;
@@ -1299,7 +1403,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         try
         {
             var read = artifacts.ReadReview(target.Folder);
-            var threads = read.Comments?.Threads ?? [];
+            // A review that does not read as one has problems to tell, and no thread to show.
+            ArtifactReviewThread[] threads = read is { State: not ArtifactManifestState.Invalid, Comments.Threads: { } all } ? [.. all.Where(static thread => thread is not null)] : [];
             var listed = threads.Where(thread => status is null || thread.Status == status).ToArray();
             foreach (var thread in listed) AltaJsonlWriter.WriteRecord(context.Stdout, ThreadRecord(context, target, thread));
             AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -1406,9 +1511,9 @@ internal sealed partial class BuiltInAltaCommandContributor
                 threadId = found.FirstOrDefault(thread => string.Equals(thread.Id, threadText, StringComparison.OrdinalIgnoreCase))?.Id ?? (found.Length == 1 ? found[0].Id : null);
                 if (threadId is null)
                 {
-                    throw new KeyNotFoundException(found.Length == 0
-                        ? $"No thread of the review has the id '{threadText}'. List them with `alta artifact comment list`."
-                        : $"Several threads have an id that starts with '{threadText}': {string.Join(", ", found.Select(static thread => thread.Id))}.");
+                    throw found.Length == 0
+                        ? new KeyNotFoundException($"No thread of the review has the id '{threadText}'. List them with `alta artifact comment list`.")
+                        : new ArgumentException($"Several threads have an id that starts with '{threadText}': {string.Join(", ", found.Select(static thread => thread.Id))}. Give more of the id.");
                 }
 
                 return body is null ? ArtifactReview.Address(current, threadId) : ArtifactReview.Reply(current, threadId, author, kind, body, now);
@@ -1439,12 +1544,21 @@ internal sealed partial class BuiltInAltaCommandContributor
             return settingsRefused;
         }
 
-        // A folder that holds a project is not an artifact to remove, whatever its manifest says.
-        if (deleteFiles && context.Services.Get<ProjectCatalog>() is { } catalog
-            && (await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false))
-                .FirstOrDefault(project => project.Kind == ProjectKind.Project && IsInsideFolder(caller.InCheckout(project.ProjectPath), target.Folder)) is { } held)
+        var catalog = context.Services.Get<ProjectCatalog>();
+        if (deleteFiles)
         {
-            return PermissionDenied(context, "artifact.holdsProject", $"The folder '{target.Folder}' holds the project '{held.Slug}': it is not removed as an artifact.");
+            // A folder that holds a project, or another artifact a map declares, is not removed whole as one artifact.
+            if (catalog is not null && (await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false))
+                    .FirstOrDefault(project => project.Kind == ProjectKind.Project && IsInsideFolder(caller.InCheckout(project.ProjectPath), target.Folder)) is { } held)
+            {
+                return PermissionDenied(context, "artifact.holdsProject", $"The folder '{target.Folder}' holds the project '{held.Slug}': it is not removed as an artifact.");
+            }
+
+            if ((await ListArtifactTargetsAsync(context, caller).ConfigureAwait(false))
+                    .FirstOrDefault(other => !SameArtifactFolder(other.Folder, target.Folder) && IsInsideFolder(other.Folder, target.Folder)) is { } inside)
+            {
+                return PermissionDenied(context, "artifact.holdsArtifact", $"The folder '{target.Folder}' holds another artifact, '{inside.Folder}': remove that one first.");
+            }
         }
 
         var id = ManifestOf(target.Folder).Manifest?.Id;
@@ -1453,8 +1567,24 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             if (target is { Key: { } key, MapRoot: { } mapRoot })
             {
+                // The entry that goes is the one of this artifact: a map that changed since, where the key names something
+                // else, is left as it is.
+                var map = catalog is null ? null : await catalog.ReadManifestAsync(mapRoot, context.CancellationToken).ConfigureAwait(false);
+                if (map?.Find(key) is not { Kind: ProjectKind.Artifact } entry || !SameArtifactFolder(ProjectManifest.ResolveFolder(mapRoot, entry.Path).FullPath, target.Folder))
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.mapChanged", AltaExitCodes.Failure,
+                        $"The map of '{mapRoot}' does not declare this artifact as `{key}` any more: nothing was removed. Read the map again (`alta project manifest show`).", CommandPath);
+                    return AltaExitCodes.Failure;
+                }
+
                 var change = ProjectManifestEditor.RemoveProject(mapRoot, key);
                 if (change.Status == ProjectManifestChangeStatus.Unsupported) return Unsupported(context, "manifest.unsupported", change.Message ?? "The map cannot be edited as it is written.");
+                if (!change.Succeeded)
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.mapChanged", AltaExitCodes.Failure, change.Message ?? "The map could not be changed: nothing was removed.", CommandPath);
+                    return AltaExitCodes.Failure;
+                }
+
                 unregistered = change.Status == ProjectManifestChangeStatus.Updated;
             }
 

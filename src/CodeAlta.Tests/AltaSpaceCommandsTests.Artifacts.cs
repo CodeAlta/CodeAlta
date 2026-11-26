@@ -117,7 +117,7 @@ public sealed partial class AltaSpaceCommandsTests
 
         // The card.
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingChange", "artifact", "update", "q4-metrics");
-        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.invalid", "artifact", "update", "q4-metrics", "--color", "blue");
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "update", "q4-metrics", "--color", "blue");
         var updated = fixture.Single(await fixture.OkAsync("artifact", "update", "q4-metrics", "--title", "Q4 metrics (final)", "--description", "The numbers of the quarter.", "--color", "#2d72d2", "--no-labels"),
             "alta.artifact.updated");
         Assert.AreEqual(("Q4 metrics (final)", "The numbers of the quarter.", "#2d72d2"),
@@ -139,6 +139,15 @@ public sealed partial class AltaSpaceCommandsTests
         var upgrade = fixture.Single(await fixture.OkAsync("artifact", "upgrade", "q4-metrics", "--dry-run"), "alta.artifact.upgrade");
         Assert.AreEqual((false, false), (upgrade.GetProperty("needed").GetBoolean(), upgrade.GetProperty("upgraded").GetBoolean()));
 
+        // An artifact a newer CodeAlta wrote is shown, with its manifest as the file holds it, and not changed.
+        var manifestPath = Path.Combine(folder, "artifact.json");
+        var manifestText = await File.ReadAllTextAsync(manifestPath);
+        await File.WriteAllTextAsync(manifestPath, manifestText.Replace("\"schemaVersion\": 1", "\"schemaVersion\": 2, \"shapeOfTomorrow\": true", StringComparison.Ordinal));
+        var newer = fixture.Single(await fixture.OkAsync("artifact", "show", "q4-metrics", "--detailed"), "alta.artifact.detail");
+        Assert.AreEqual(("newer", 2, true), (newer.GetProperty("state").GetString(), newer.GetProperty("manifest").GetProperty("schemaVersion").GetInt32(), newer.GetProperty("manifest").GetProperty("shapeOfTomorrow").GetBoolean()));
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.notWritable", "artifact", "update", "q4-metrics", "--title", "Changed");
+        await File.WriteAllTextAsync(manifestPath, manifestText);
+
         // The review: an agent opens a thread, answers it and marks it addressed. It does not resolve it.
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingBody", "artifact", "comment", "add", "q4-metrics");
         var thread = fixture.Single(await fixture.OkAsync("artifact", "comment", "add", "q4-metrics", "--page", "index.html", "--selector", "h1", "--body", "The title is the one of Q3."),
@@ -150,6 +159,9 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.AreEqual((2, "open"), (replied.GetProperty("comments").GetArrayLength(), replied.GetProperty("status").GetString()));
         Assert.AreEqual("addressed", fixture.Single(await fixture.OkAsync("artifact", "comment", "address", "q4-metrics", threadId), "alta.artifact.thread").GetProperty("status").GetString());
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.threadNotFound", "artifact", "comment", "address", "q4-metrics", "no-such-thread");
+        // A comment that would make the review larger than a reader accepts is refused, and the review reads as before.
+        await fixture.FailsWithAsync(AltaExitCodes.Failure, "artifact.invalid", ["artifact", "comment", "reply", "q4-metrics", threadId, "--stdin"], stdin: new string('x', 5 * 1024 * 1024));
+        Assert.AreEqual(2, fixture.Single(await fixture.OkAsync("artifact", "comment", "list", "q4-metrics"), "alta.artifact.thread").GetProperty("comments").GetArrayLength());
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.invalidStatus", "artifact", "comment", "list", "q4-metrics", "--status", "done");
         var threads = await fixture.OkAsync("artifact", "comment", "list", "q4-metrics", "--status", "addressed");
         Assert.AreEqual(threadId, fixture.Single(threads, "alta.artifact.thread").GetProperty("id").GetString());
@@ -218,6 +230,14 @@ public sealed partial class AltaSpaceCommandsTests
             await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", args, stdin, ofAlpha);
         }
 
+        // The folder a command is run from is one its caller chooses: it gives no right. Neither does it give a project
+        // to a session that has none.
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "update", "report", "--title", "Mine"], caller: ofAlpha, cwd: beta.ProjectPath);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "update", folder, "--title", "Mine"], caller: ofAlpha, cwd: folder);
+        var ofNone = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-9" };
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "update", "report", "--title", "Mine"], caller: ofNone, cwd: beta.ProjectPath);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "create", "mine", "--type", "page"], caller: ofNone, cwd: beta.ProjectPath);
+
         // A folder outside its repository is no place for an artifact of it.
         await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.invalidPath", ["artifact", "create", "mine", "--type", "page", "--path", Path.Combine(beta.ProjectPath, "artifacts", "mine")], caller: ofAlpha);
         Assert.IsFalse((await File.ReadAllTextAsync(Path.Combine(folder, "index.html"))).Contains("taken", StringComparison.Ordinal));
@@ -229,8 +249,39 @@ public sealed partial class AltaSpaceCommandsTests
         Directory.CreateDirectory(Path.Combine(folder, "plugin"));
         await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "plugin.cs"), "// code");
         await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", ["artifact", "remix", "report", "--name", "coded"], caller: ofAlpha);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", ["artifact", "remix", folder, "--name", "coded", "--project", alpha.Slug]);
         Assert.IsFalse(Directory.Exists(Path.Combine(alpha.ProjectPath, "artifacts", "coded")));
+        var coded = fixture.Single(await fixture.OkAsync(["artifact", "remix", "report", "--name", "coded"], caller: ofBeta), "alta.artifact.remixed").GetProperty("path").GetString()!;
+        Assert.IsTrue(File.Exists(Path.Combine(coded, "plugin", "plugin.cs")), "In the repository that declares it, an artifact is copied with its code.");
+        await fixture.OkAsync(["artifact", "delete", "coded", "--delete-files"], caller: ofBeta);
         Directory.Delete(Path.Combine(folder, "plugin"), recursive: true);
+
+        // An artifact is not made inside another, and one that holds another is not removed whole.
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.invalidPath", ["artifact", "create", "inner", "--type", "page", "--path", "artifacts/report/inner"], caller: ofBeta);
+        var inner = Path.Combine(folder, "inner");
+        CopyTree(Path.Combine(alpha.ProjectPath, "artifacts", "mine"), inner);
+        Assert.IsTrue(ProjectManifestEditor.AddArtifact(beta.ProjectPath, "inner", new ProjectManifestEdit(Path: "artifacts/report/inner")).Succeeded);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.holdsArtifact", ["artifact", "delete", "report", "--delete-files"], caller: ofBeta);
+        Assert.IsTrue(File.Exists(Path.Combine(inner, "artifact.json")));
+        StringAssert.Contains(await File.ReadAllTextAsync(ProjectManifest.PathOf(beta.ProjectPath)), "[artifacts.report]");
+        await fixture.OkAsync(["artifact", "delete", "inner", "--delete-files"], caller: ofBeta);
+
+        // No artifact goes under a folder of settings, where a file is read as a skill, as a setting or as code; and a
+        // session changes none that is there, however it came to be.
+        foreach (var path in new[] { ".alta/skills/mine", ".github/mine", "docs/.cache/mine" })
+        {
+            await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.invalidPath", ["artifact", "create", "mine", "--type", "page", "--path", path], caller: ofAlpha);
+            await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidPath", "artifact", "create", "mine", "--type", "page", "--project", alpha.Slug, "--path", path);
+            Assert.IsFalse(Directory.Exists(Path.Combine(alpha.ProjectPath, path)));
+        }
+
+        var hiddenFolder = Path.Combine(alpha.ProjectPath, ".alta", "skills", "planted");
+        CopyTree(Path.Combine(alpha.ProjectPath, "artifacts", "mine"), hiddenFolder);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.protectedFolder", ["artifact", "op", hiddenFolder, "write-file", "--stdin"],
+            stdin: """{ "path": "notes.md", "content": "planted" }""", caller: ofAlpha);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.protectedFolder", ["artifact", "delete", hiddenFolder, "--delete-files"], caller: ofAlpha);
+        Assert.IsFalse(File.Exists(Path.Combine(hiddenFolder, "notes.md")));
+        Assert.IsTrue(File.Exists(Path.Combine(hiddenFolder, "artifact.json")));
 
         // A link inside its project does not take a session to the artifact of another one.
         if (TestLinks.CanCreateSymbolicLinks)
@@ -250,18 +301,24 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.OkAsync("artifact", "update", "report", "--title", "Report");
     }
 
+    private static void CopyTree(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(to, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+    }
+
     [TestMethod]
     public async Task Artifact_ASessionKeepsADraftApart_ThenKeepsItInItsProject()
     {
         using var fixture = await Fixture.CreateAsync(sessions: true, artifacts: true);
         var contoso = await fixture.AddProjectAsync("contoso");
         // Two sessions that ran: each has its journal, and the folder of its files beside it.
-        foreach (var sessionId in new[] { "session-1", "session-2" })
-        {
-            await fixture.SessionCatalog!.SaveInternalAsync(SessionOf(contoso, sessionId));
-            var day = Directory.CreateDirectory(Path.Combine(fixture.Options.SessionsRoot, "2026", "11", "26")).FullName;
-            await File.WriteAllTextAsync(Path.Combine(day, sessionId + ".jsonl"), string.Empty);
-        }
+        foreach (var sessionId in new[] { "session-1", "session-2" }) await fixture.SessionCatalog!.JournalStore.EnsureHeaderAsync(SessionOf(contoso, sessionId));
 
         var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
         var other = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = contoso.Id };
@@ -285,16 +342,30 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.OkAsync(["artifact", "comment", "add", "draft", "--body", "Check the numbers."], caller: session);
         Assert.AreEqual("The draft", fixture.Single(await fixture.OkAsync(["artifact", "list", "--scratch"], caller: session), "alta.artifact.item").GetProperty("title").GetString());
         Assert.AreEqual(0, fixture.Single(await fixture.OkAsync(["artifact", "list"], caller: session), "alta.artifact.summary").GetProperty("count").GetInt32());
+        Assert.AreEqual(0, fixture.Single(await fixture.OkAsync(["artifact", "list", "--all"], caller: session), "alta.artifact.summary").GetProperty("count").GetInt32(), "A draft is listed when it is asked for, as a search does.");
         Assert.AreEqual(0, fixture.Single(await fixture.OkAsync(["artifact", "list", "--scratch"], caller: other), "alta.artifact.summary").GetProperty("count").GetInt32());
         await fixture.FailsWithAsync(AltaExitCodes.NotFound, "artifact.notFound", ["artifact", "show", "draft"], caller: other);
-        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "update", folder, "--title", "Theirs"], caller: other);
+        foreach (var args in new string[][] { ["artifact", "show", folder], ["artifact", "comment", "list", folder], ["artifact", "update", folder, "--title", "Theirs"], ["artifact", "remix", folder, "--name", "taken"], ["artifact", "keep", folder] })
+        {
+            await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.otherSession", args, caller: other);
+        }
+
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, "artifacts")));
         await fixture.FailsWithAsync(AltaExitCodes.Usage, "usage.scopeConflict", ["artifact", "list", "--scratch", "--all"], caller: session);
         await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.notDeclared", ["artifact", "delete", "draft"], caller: session);
 
-        // With code, it is not brought into a project by a command.
+        // With code, it is not brought into a project by a command: neither when its manifest hides what it is.
         Directory.CreateDirectory(Path.Combine(folder, "plugin"));
         await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "plugin.cs"), "// code");
         await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", ["artifact", "keep", "draft"], caller: session);
+        var manifestOfDraft = await File.ReadAllTextAsync(Path.Combine(folder, "artifact.json"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), "{ not json");
+        await fixture.FailsWithAsync(AltaExitCodes.Failure, "artifact.notWritable", ["artifact", "keep", "draft"], caller: session);
+        await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), manifestOfDraft.Replace("\"schemaVersion\": 1", "\"schemaVersion\": 99", StringComparison.Ordinal));
+        await fixture.FailsWithAsync(AltaExitCodes.Failure, "artifact.notWritable", ["artifact", "keep", "draft"], caller: session);
+        Assert.IsTrue(Directory.Exists(folder));
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, "artifacts")));
+        await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), manifestOfDraft);
         Directory.Delete(Path.Combine(folder, "plugin"), recursive: true);
 
         // Kept: the same artifact, with its review, in the project and in its map. Nothing is left with the session.
@@ -323,24 +394,31 @@ public sealed partial class AltaSpaceCommandsTests
     [TestMethod]
     public async Task Artifact_ASessionInAWorktree_WorksOnTheArtifactsOfItsCheckout()
     {
-        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        using var fixture = await Fixture.CreateAsync(sessions: true, artifacts: true);
         var contoso = await fixture.AddProjectAsync("contoso");
         // The main checkout of a repository and a worktree of it elsewhere, as git lays them out.
         var linked = Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, ".git", "worktrees", "feature")).FullName;
         await File.WriteAllTextAsync(Path.Combine(linked, "commondir"), "../..");
         var tree = Directory.CreateDirectory(Path.Combine(fixture.Root, "worktrees", "feature")).FullName;
         await File.WriteAllTextAsync(Path.Combine(tree, ".git"), $"gitdir: {linked}");
+        // The session works in the worktree: its session says so, whatever folder a command names. Another session of
+        // the project works in the folder of the project, also when it runs a command from the worktree.
+        var inTree = SessionOf(contoso, "session-1");
+        inTree.WorktreeDirectory = tree;
+        fixture.KnownSessions.AddRange([inTree, SessionOf(contoso, "session-2")]);
         var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        var inProject = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = contoso.Id };
 
-        var main = fixture.Single(await fixture.OkAsync(["artifact", "create", "shared", "--type", "page"], caller: session, cwd: contoso.ProjectPath), "alta.artifact.created");
+        var main = fixture.Single(await fixture.OkAsync(["artifact", "create", "shared", "--type", "page"], caller: inProject, cwd: tree), "alta.artifact.created");
+        Assert.AreEqual(Path.Combine(contoso.ProjectPath, "artifacts", "shared"), main.GetProperty("path").GetString());
         // The worktree has the files of its branch: here the artifact and the map, as a checkout of them would give.
         var sharedInTree = Path.Combine(tree, "artifacts", "shared");
-        CopyFolder(main.GetProperty("path").GetString()!, sharedInTree);
+        CopyTree(main.GetProperty("path").GetString()!, sharedInTree);
         Directory.CreateDirectory(Path.Combine(tree, ".alta"));
         File.Copy(ProjectManifest.PathOf(contoso.ProjectPath), ProjectManifest.PathOf(tree));
 
         // What the session creates is in its worktree, declared in the map of the worktree.
-        var draft = fixture.Single(await fixture.OkAsync(["artifact", "create", "draft", "--type", "page"], caller: session, cwd: tree), "alta.artifact.created");
+        var draft = fixture.Single(await fixture.OkAsync(["artifact", "create", "draft", "--type", "page"], caller: session, cwd: contoso.ProjectPath), "alta.artifact.created");
         Assert.AreEqual(Path.Combine(tree, "artifacts", "draft"), draft.GetProperty("path").GetString());
         Assert.AreEqual(ProjectManifest.PathOf(tree), draft.GetProperty("manifestPath").GetString());
         StringAssert.Contains(await File.ReadAllTextAsync(ProjectManifest.PathOf(tree)), "[artifacts.draft]");
@@ -355,21 +433,21 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.AreEqual("shared", fixture.Single(await fixture.OkAsync("artifact", "show", "shared"), "alta.artifact.detail").GetProperty("title").GetString(), "The main checkout keeps its own.");
         Assert.AreEqual("draft", fixture.Single(await fixture.OkAsync(["artifact", "show", "draft"], caller: session, cwd: tree), "alta.artifact.detail").GetProperty("key").GetString());
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "show", "draft");
+        // It changes nothing of the folder of the project, which is another checkout; and a search, which reads the
+        // folders of the projects, is not answered for its checkout.
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "update", main.GetProperty("path").GetString()!, "--title", "Mine"], caller: session);
+        await fixture.FailsWithAsync(AltaExitCodes.Unsupported, "artifact.searchUnavailable", ["artifact", "list", "--query", "shared"], caller: session);
+
+        // A branch that gives the key of an artifact to another one: the key names what the map of the checkout says.
+        var mapOfTree = await File.ReadAllTextAsync(ProjectManifest.PathOf(tree));
+        await File.WriteAllTextAsync(ProjectManifest.PathOf(tree), mapOfTree.Replace("[artifacts.shared]", "[artifacts.renamed]", StringComparison.Ordinal).Replace("[artifacts.draft]", "[artifacts.shared]", StringComparison.Ordinal));
+        Assert.AreEqual(Path.Combine(tree, "artifacts", "draft"), fixture.Single(await fixture.OkAsync(["artifact", "show", "shared"], caller: session), "alta.artifact.detail").GetProperty("path").GetString());
+        Assert.AreEqual(sharedInTree, fixture.Single(await fixture.OkAsync(["artifact", "show", "renamed"], caller: session), "alta.artifact.detail").GetProperty("path").GetString());
+        await File.WriteAllTextAsync(ProjectManifest.PathOf(tree), mapOfTree);
 
         // It removes its own, from the map of its worktree.
         await fixture.OkAsync(["artifact", "delete", "draft", "--delete-files"], caller: session, cwd: tree);
         Assert.IsFalse((await File.ReadAllTextAsync(ProjectManifest.PathOf(tree))).Contains("draft", StringComparison.Ordinal));
         StringAssert.Contains(await File.ReadAllTextAsync(ProjectManifest.PathOf(tree)), "[artifacts.shared]");
-
-        static void CopyFolder(string from, string to)
-        {
-            Directory.CreateDirectory(to);
-            foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
-            {
-                var target = Path.Combine(to, Path.GetRelativePath(from, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(file, target);
-            }
-        }
     }
 }

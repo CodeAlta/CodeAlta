@@ -120,7 +120,7 @@ public sealed class CodeAltaHostTests
         Assert.IsTrue(ProjectManifestEditor.AddArtifact(projectRoot, "roadmap", new ProjectManifestEdit(Path: "artifacts/roadmap")).Succeeded);
 
         // And the index, in the database of the host, finds it among the projects of the catalog.
-        var found = (await host.ArtifactCatalog.QueryAsync(new CodeAlta.Artifacts.ArtifactCatalogQuery { Text = "road" }))!.Single();
+        var found = (await host.ArtifactCatalog.QueryAsync(new CodeAlta.Artifacts.ArtifactCatalogQuery { Text = "road" }))!.Items.Single();
         Assert.AreEqual((created.Manifest.Manifest.Id, project.Id, "roadmap"), (found.ArtifactId, found.ProjectId, found.Key));
         Assert.IsTrue((await host.ApplicationDatabase.ListTablesAsync(CodeAlta.Artifacts.ArtifactCatalogStore.TablePrefix)).Contains("artifact_catalog_items"));
     }

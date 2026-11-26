@@ -88,6 +88,16 @@ public sealed class ProjectManifestEditorTests
         Assert.AreEqual(ProjectManifestChangeStatus.Invalid, ProjectManifestEditor.AddArtifact(fixture.Root, "billing", new ProjectManifestEdit("docs/decks/board")).Status);
         Assert.AreEqual(ProjectManifestChangeStatus.Invalid, ProjectManifestEditor.AddProject(fixture.Root, "onboarding", new ProjectManifestEdit("docs/decks/board")).Status);
 
+        // A label that is removed leaves the artifacts that have it, in the table they are in.
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.SetProject(fixture.Root, "onboarding", new ProjectManifestEdit(Labels: ["design", "ux"])).Status);
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.RemoveLabel(fixture.Root, "design").Status);
+        var unlabeled = ProjectManifest.Parse(fixture.Read());
+        Assert.IsEmpty(unlabeled.Problems);
+        CollectionAssert.AreEqual(new[] { "ux" }, unlabeled.Find("onboarding")!.Labels.ToArray());
+        Assert.IsFalse(fixture.Read().Contains("[projects.onboarding]", StringComparison.Ordinal));
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.RemoveLabel(fixture.Root, "ux").Status);
+        Assert.IsEmpty(ProjectManifest.Parse(fixture.Read()).Find("onboarding")!.Labels);
+
         Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.RemoveProject(fixture.Root, "onboarding").Status);
         var after = ProjectManifest.Parse(fixture.Read());
         Assert.IsEmpty(after.Problems);
