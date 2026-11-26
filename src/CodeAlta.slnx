@@ -40,6 +40,7 @@
     <Project Path="CodeAlta.Sandbox/CodeAlta.Sandbox.csproj" />
     <Project Path="CodeAlta.Pseudonymization/CodeAlta.Pseudonymization.csproj" />
     <Project Path="CodeAlta.Search/CodeAlta.Search.csproj" />
+    <Project Path="CodeAlta.Artifacts/CodeAlta.Artifacts.csproj" />
     <Project Path="CodeAlta.Agent.Copilot/CodeAlta.Agent.Copilot.csproj" />
     <Project Path="CodeAlta.Agent.Xai/CodeAlta.Agent.Xai.csproj" />
     <Project Path="CodeAlta.Agent.GoogleGenAI/CodeAlta.Agent.GoogleGenAI.csproj" />

@@ -164,6 +164,11 @@ public sealed class ArchitectureGuardrailTests
         CollectionAssert.AreEqual(new[] { "CodeAlta.Agent", "CodeAlta.NativeEngines" }, References(Path.Combine(sourceRoot, "CodeAlta.Sandbox", "CodeAlta.Sandbox.csproj")));
         // The engine of Code Mode knows no CodeAlta project: every function a script calls is bound by its host.
         Assert.IsEmpty(References(Path.Combine(sourceRoot, "CodeAlta.CodeMode", "CodeAlta.CodeMode.csproj")));
+        // The core of artifacts is headless: it knows no frontend, no window and no host, so that the desktop, the
+        // terminal and the command line read and write the same artifacts.
+        var artifacts = References(Path.Combine(sourceRoot, "CodeAlta.Artifacts", "CodeAlta.Artifacts.csproj"));
+        foreach (var reference in artifacts)
+            Assert.IsTrue(reference is "CodeAlta.Core" or "CodeAlta.Catalog" or "CodeAlta.Agent" or "CodeAlta.Plugins.Abstractions", $"CodeAlta.Artifacts references {reference}.");
     }
 
     [TestMethod]

@@ -1,0 +1,252 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using CodeAlta.Artifacts;
+
+namespace CodeAlta.Tests.Artifacts;
+
+[TestClass]
+public sealed class ArtifactManifestTests
+{
+    private const string Valid = """
+        {
+          "schemaVersion": 1,
+          "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112",
+          "type": "page",
+          "typeVersion": 1,
+          "bridgeVersion": "1.0",
+          "entry": "index.html",
+          "card": { "title": "API latency", "icon": "layout-dashboard", "color": "#2d72d2", "banner": "card/banner.webp", "badge": "new" },
+          "capabilities": { "libraries": ["echarts@6"], "network": ["https://cdn.example.com"] },
+          "typeData": { "slides": [1, 2, { "notes": "kept as written" }] },
+          "addedByALaterCodeAlta": { "keep": true }
+        }
+        """;
+
+    [TestMethod]
+    public void AManifest_IsRead_AndWrittenBackWithTheMembersThisVersionDoesNotKnow()
+    {
+        var read = Read(Valid);
+
+        Assert.AreEqual(ArtifactManifestState.Current, read.State);
+        Assert.IsEmpty(read.Problems);
+        Assert.IsTrue(read.IsWritable);
+        Assert.AreEqual("page", read.Manifest!.Type);
+        Assert.AreEqual("API latency", read.Manifest.Card!.Title);
+        Assert.IsTrue(read.Manifest.Capabilities!.Storage, "The storage of the page is on unless the manifest turns it off.");
+        Assert.IsFalse(read.Manifest.Capabilities.Sessions);
+
+        var written = ArtifactManifestFile.Write(read.Manifest);
+        Assert.AreEqual((byte)'\n', written[^1]);
+        var root = JsonNode.Parse(written)!.AsObject();
+        Assert.IsTrue(root["addedByALaterCodeAlta"]!["keep"]!.GetValue<bool>(), "A member this version does not know is written back.");
+        Assert.AreEqual("new", root["card"]!["badge"]!.GetValue<string>(), "And so is one inside a member it knows.");
+        Assert.AreEqual("kept as written", root["typeData"]!["slides"]![2]!["notes"]!.GetValue<string>(), "What the type owns is kept as it is.");
+
+        var again = ArtifactManifestFile.Read(written);
+        Assert.AreEqual(ArtifactManifestState.Current, again.State);
+        CollectionAssert.AreEqual(written, ArtifactManifestFile.Write(again.Manifest!), "Reading and writing again changes nothing.");
+    }
+
+    [TestMethod]
+    public void EveryProblemOfAManifest_IsReported_NotTheFirstOnly()
+    {
+        var read = Read("""
+            {
+              "schemaVersion": 1,
+              "id": "019A2F7C-3E18-7B20-9A14-8D2F41C0E112",
+              "type": "Page",
+              "typeVersion": 0,
+              "bridgeVersion": "1",
+              "entry": "../index.html",
+              "capabilities": { "network": ["http://cdn.example.com", "https://cdn.example.com/lib"], "libraries": ["echarts"] },
+              "plugin": { "entry": "assets/plugin.cs" },
+              "viewport": { "mode": "fixed", "width": 1280 },
+              "tweaks": [{ "id": "accent", "label": "Accent", "kind": "color" }, { "id": "accent", "label": "Again", "kind": "color" }],
+              "typeData": []
+            }
+            """);
+
+        Assert.AreEqual(ArtifactManifestState.Invalid, read.State);
+        Assert.IsFalse(read.IsWritable);
+        CollectionAssert.AreEquivalent(
+            new[]
+            {
+                "manifest.id", "manifest.type", "manifest.typeVersion", "manifest.bridgeVersion", "manifest.entry", "manifest.card",
+                "manifest.capabilities.network", "manifest.capabilities.libraries", "manifest.plugin.entry", "manifest.viewport", "manifest.tweaks", "manifest.typeData",
+            },
+            read.Problems.Select(static problem => problem.Code).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("card/banner.webp", DisplayName = "a file of the card")]
+    [DataRow("plugin/index.html", DisplayName = "a file of the plugin")]
+    [DataRow("vendor/echarts@6/index.html", DisplayName = "a vendored file")]
+    [DataRow("_codealta/helper.html", DisplayName = "a path of the host")]
+    [DataRow("artifact.json", DisplayName = "the manifest")]
+    [DataRow("index.js", DisplayName = "not a page")]
+    [DataRow("/index.html", DisplayName = "rooted")]
+    [DataRow("pages\\index.html", DisplayName = "a backslash")]
+    public void TheEntry_IsAPageOfTheType_NeverAFileTheCoreKeeps(string entry)
+    {
+        var read = Read(Valid.Replace("\"index.html\"", JsonValue.Create(entry).ToJsonString(), StringComparison.Ordinal));
+
+        Assert.AreEqual(ArtifactManifestState.Invalid, read.State);
+        Assert.AreEqual("manifest.entry", read.Problems.Single().Code);
+    }
+
+    [TestMethod]
+    public void AManifestOfANewerVersion_IsReadForWhatIsUnderstood_AndIsNeverWritten()
+    {
+        // A newer CodeAlta may have changed the rules: nothing is checked, and nothing is written over it.
+        var read = Read(Valid.Replace("\"schemaVersion\": 1", "\"schemaVersion\": 7", StringComparison.Ordinal).Replace("\"page\"", "\"Some.New/Kind\"", StringComparison.Ordinal));
+
+        Assert.AreEqual(ArtifactManifestState.Newer, read.State);
+        Assert.IsFalse(read.IsWritable);
+        Assert.IsEmpty(read.Problems);
+        Assert.AreEqual("API latency", read.Manifest!.Card!.Title);
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactManifestFile.Write(read.Manifest));
+    }
+
+    [TestMethod]
+    public void AManifestOfANewerVersionWhoseShapeChanged_IsNotGuessed()
+    {
+        var read = Read("""{ "schemaVersion": 2, "card": "now a string" }""");
+
+        Assert.AreEqual(ArtifactManifestState.Newer, read.State);
+        Assert.IsNull(read.Manifest);
+        Assert.IsFalse(read.IsWritable);
+    }
+
+    [TestMethod]
+    public void AManifestOfAnOlderVersion_IsUpgradedInMemory_OneVersionAtATime()
+    {
+        var calls = new List<string>();
+        var migrator = new ArtifactManifestMigrator(
+        [
+            root =>
+            {
+                calls.Add("1 to 2");
+                // Version 1 of this test kept the title at the root.
+                root["card"] = new JsonObject { ["title"] = root["title"]!.GetValue<string>() };
+                root.Remove("title");
+            },
+            root =>
+            {
+                calls.Add("2 to 3");
+                root["entry"] = root["page"]!.GetValue<string>();
+                root.Remove("page");
+            },
+        ]);
+        const string first = """{ "schemaVersion": 1, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "title": "Old", "page": "index.md", "unknown": 1 }""";
+
+        var read = ArtifactManifestFile.Read(Encoding.UTF8.GetBytes(first), migrator);
+
+        Assert.AreEqual(ArtifactManifestState.NeedsUpgrade, read.State);
+        Assert.IsEmpty(read.Problems);
+        Assert.IsTrue(read.IsWritable);
+        CollectionAssert.AreEqual(new[] { "1 to 2", "2 to 3" }, calls);
+        Assert.AreEqual(3, read.Manifest!.SchemaVersion);
+        Assert.AreEqual("Old", read.Manifest.Card!.Title);
+        Assert.AreEqual("index.md", read.Manifest.Entry);
+        Assert.IsTrue(read.Manifest.Extra!.ContainsKey("unknown"), "A step keeps what it does not know.");
+
+        // A manifest in between takes the steps it misses only, and one of the current version takes none.
+        calls.Clear();
+        const string second = """{ "schemaVersion": 2, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "card": { "title": "Old" }, "page": "index.md" }""";
+        Assert.AreEqual(ArtifactManifestState.NeedsUpgrade, ArtifactManifestFile.Read(Encoding.UTF8.GetBytes(second), migrator).State);
+        CollectionAssert.AreEqual(new[] { "2 to 3" }, calls);
+        calls.Clear();
+        const string third = """{ "schemaVersion": 3, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "card": { "title": "Old" }, "entry": "index.md" }""";
+        Assert.AreEqual(ArtifactManifestState.Current, ArtifactManifestFile.Read(Encoding.UTF8.GetBytes(third), migrator).State);
+        Assert.IsEmpty(calls);
+    }
+
+    [TestMethod]
+    public void AnUpgradeThatFails_RefusesTheManifest_AndSaysWhichStep()
+    {
+        var migrator = new ArtifactManifestMigrator([static root => _ = root["title"]!.GetValue<int>()]);
+
+        var read = ArtifactManifestFile.Read("""{ "schemaVersion": 1, "title": "not a number" }"""u8, migrator);
+
+        Assert.AreEqual(ArtifactManifestState.Invalid, read.State);
+        Assert.IsNull(read.Manifest);
+        Assert.AreEqual("manifest.upgrade", read.Problems.Single().Code);
+        Assert.Contains("version 1", read.Problems.Single().Message);
+    }
+
+    [TestMethod]
+    [DataRow("not json", "manifest.json")]
+    [DataRow("[1, 2]", "manifest.json")]
+    [DataRow("{ \"id\": \"x\" }", "manifest.schemaVersion")]
+    [DataRow("{ \"schemaVersion\": \"1\" }", "manifest.schemaVersion")]
+    [DataRow("{ \"schemaVersion\": 0 }", "manifest.schemaVersion")]
+    [DataRow("{ \"schemaVersion\": 1, \"card\": 3 }", "manifest.shape")]
+    public void WhatIsNotAManifest_IsRefusedWithItsReason(string content, string code)
+    {
+        var read = Read(content);
+
+        Assert.AreEqual(ArtifactManifestState.Invalid, read.State);
+        Assert.IsNull(read.Manifest);
+        Assert.AreEqual(code, read.Problems.Single().Code);
+    }
+
+    [TestMethod]
+    public void AManifestLargerThanTheLimit_IsNotParsed()
+    {
+        var content = new byte[ArtifactManifest.MaximumBytes + 1];
+        content.AsSpan().Fill((byte)' ');
+
+        Assert.AreEqual("manifest.size", ArtifactManifestFile.Read(content).Problems.Single().Code);
+    }
+
+    [TestMethod]
+    [DataRow("index.html")]
+    [DataRow("assets/img/logo.png")]
+    [DataRow("slides/01 intro.json")]
+    [DataRow("vendor/echarts@6/echarts.min.js")]
+    [DataRow(".hidden/file")]
+    public void APathInsideAnArtifact_IsSafe(string path) => Assert.IsTrue(ArtifactPath.IsSafe(path));
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("")]
+    [DataRow("/etc/passwd")]
+    [DataRow("assets/")]
+    [DataRow("../outside.txt")]
+    [DataRow("assets/../../outside.txt")]
+    [DataRow("assets/./logo.png")]
+    [DataRow("assets//logo.png")]
+    [DataRow("assets\\logo.png")]
+    [DataRow("C:/Windows/win.ini")]
+    [DataRow("assets/file.txt:stream")]
+    [DataRow("assets/name.")]
+    [DataRow("assets/name ")]
+    [DataRow("assets/con")]
+    [DataRow("NUL.txt")]
+    [DataRow("assets/lpt1.html")]
+    [DataRow("assets/a\u0000b")]
+    [DataRow("assets/line\nbreak")]
+    public void APathThatLeavesTheArtifactOrBreaksASystem_IsNotSafe(string? path) => Assert.IsFalse(ArtifactPath.IsSafe(path));
+
+    [TestMethod]
+    public void ThePathsTheCoreKeeps_AreReserved_AndEveryOtherIsTheTypes()
+    {
+        foreach (var path in new[] { "artifact.json", "Artifact.JSON", ".source.json", "card/icon.svg", "design-system/DESIGN.md", "review/comments.json", "plugin/plugin.cs", "vendor/x@1/x.js", "_codealta/helper.js" })
+            Assert.IsTrue(ArtifactPath.IsReserved(path), path);
+        foreach (var path in new[] { "index.html", "slides.json", "DESIGN.md", "assets/logo.png", "cards/one.html", "card" })
+            Assert.IsFalse(ArtifactPath.IsReserved(path), path);
+        Assert.IsTrue(ArtifactPath.IsUnder("plugin/plugin.cs", "plugin"));
+        Assert.IsFalse(ArtifactPath.IsUnder("plugins/plugin.cs", "plugin"));
+        Assert.IsFalse(ArtifactPath.IsUnder("plugin", "plugin"));
+    }
+
+    [TestMethod]
+    public void AManifestTooLongALine_IsStillOneTitle()
+    {
+        var read = Read(Valid.Replace("API latency", new string('t', ArtifactCard.MaximumTitleLength + 1), StringComparison.Ordinal));
+
+        Assert.AreEqual("manifest.card.title", read.Problems.Single().Code);
+    }
+
+    private static ArtifactManifestReadResult Read(string json) => ArtifactManifestFile.Read(Encoding.UTF8.GetBytes(json));
+}
