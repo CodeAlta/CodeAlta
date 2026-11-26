@@ -106,13 +106,10 @@ public static class ArtifactArchive
         limits ??= ArtifactArchiveLimits.Default;
         var problems = new List<ArtifactProblem>();
         var paths = ListContent(folder, includeReview, problems);
-        if (!paths.Contains(ArtifactManifest.FileName, StringComparer.Ordinal)) problems.Add(new("archive.manifest", $"The folder has no `{ArtifactManifest.FileName}`: it is not an artifact.", ArtifactManifest.FileName));
-        if (paths.Count > limits.MaximumEntries) problems.Add(new("archive.entries", $"An artifact holds at most {limits.MaximumEntries} files; this one has {paths.Count}."));
-        if (paths.GroupBy(static path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault(static group => group.Count() > 1) is { } collision)
-            problems.Add(new("archive.case", "Two files differ only by the case of their letters, which some systems cannot keep apart.", collision.Key));
+        var root = Path.GetFullPath(folder);
+        CheckContent(root, paths, limits, problems);
         if (problems.Count > 0) return new(problems, 0, 0);
 
-        var root = Path.GetFullPath(folder);
         long total = 0;
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         foreach (var path in paths)
@@ -210,6 +207,26 @@ public static class ArtifactArchive
                 return Refused(staging, new ArtifactProblem("archive.read", $"The zip could not be unpacked: {exception.Message}"));
             }
         }
+    }
+
+    // What a content tree must be to be the zip of an artifact, beside what each of its paths must be: it has the
+    // manifest, and it is within the limits. Returns the size of its files together.
+    internal static long CheckContent(string root, IReadOnlyList<string> paths, ArtifactArchiveLimits limits, List<ArtifactProblem> problems)
+    {
+        if (!paths.Contains(ArtifactManifest.FileName, StringComparer.Ordinal)) problems.Add(new("archive.manifest", $"The folder has no `{ArtifactManifest.FileName}`: it is not an artifact.", ArtifactManifest.FileName));
+        if (paths.Count > limits.MaximumEntries) problems.Add(new("archive.entries", $"An artifact holds at most {limits.MaximumEntries} files; this one has {paths.Count}."));
+        if (paths.GroupBy(static path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault(static group => group.Count() > 1) is { } collision)
+            problems.Add(new("archive.case", "Two files differ only by the case of their letters, which some systems cannot keep apart.", collision.Key));
+        long total = 0;
+        foreach (var path in paths)
+        {
+            var size = new FileInfo(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))).Length;
+            total += size;
+            if (SizeRefusal(path, size, limits) is { } tooLarge) problems.Add(tooLarge);
+        }
+
+        if (total > limits.MaximumTotalBytes) problems.Add(TotalRefusal(limits));
+        return total;
     }
 
     private static ArtifactArchiveResult Refused(string staging, params ArtifactProblem[] problems)
