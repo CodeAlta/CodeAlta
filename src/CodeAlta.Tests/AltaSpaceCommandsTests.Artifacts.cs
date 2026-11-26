@@ -9,7 +9,7 @@ public sealed partial class AltaSpaceCommandsTests
 {
     private static readonly string[][] ArtifactLeaves =
     [
-        ["types"], ["list"], ["show"], ["create"], ["remix"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
+        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
     ];
 
@@ -248,6 +248,76 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "create", "sibling", "--type", "page"], caller: ofReport);
         // And the user, who calls from no session, changes any of them.
         await fixture.OkAsync("artifact", "update", "report", "--title", "Report");
+    }
+
+    [TestMethod]
+    public async Task Artifact_ASessionKeepsADraftApart_ThenKeepsItInItsProject()
+    {
+        using var fixture = await Fixture.CreateAsync(sessions: true, artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        // Two sessions that ran: each has its journal, and the folder of its files beside it.
+        foreach (var sessionId in new[] { "session-1", "session-2" })
+        {
+            await fixture.SessionCatalog!.SaveInternalAsync(SessionOf(contoso, sessionId));
+            var day = Directory.CreateDirectory(Path.Combine(fixture.Options.SessionsRoot, "2026", "11", "26")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(day, sessionId + ".jsonl"), string.Empty);
+        }
+
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        var other = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = contoso.Id };
+
+        // Kept apart: in the folder of the files of the session, declared by no map, and no file of the project.
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.noSession", "artifact", "create", "draft", "--type", "page", "--scratch");
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "usage.scopeConflict", ["artifact", "create", "draft", "--type", "page", "--scratch", "--path", "docs/draft"], caller: session);
+        var draft = fixture.Single(await fixture.OkAsync(["artifact", "create", "draft", "--type", "page", "--title", "A draft", "--scratch", "--stdin"], stdin: PageInput, caller: session),
+            "alta.artifact.created");
+        var id = draft.GetProperty("id").GetString()!;
+        var folder = draft.GetProperty("path").GetString()!;
+        Assert.AreEqual(("draft", "scratch"), (draft.GetProperty("key").GetString(), draft.GetProperty("scope").GetString()));
+        StringAssert.Contains(folder.Replace('\\', '/'), "session-1.attachments/artifacts/draft");
+        Assert.IsFalse(folder.StartsWith(contoso.ProjectPath, StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(File.Exists(ProjectManifest.PathOf(contoso.ProjectPath)));
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, "artifacts")));
+
+        // The session names it, changes it and lists it; it is no artifact of the project, and another session does not see it.
+        Assert.AreEqual(id, fixture.Single(await fixture.OkAsync(["artifact", "show", "draft"], caller: session), "alta.artifact.detail").GetProperty("id").GetString());
+        await fixture.OkAsync(["artifact", "update", "draft", "--title", "The draft"], caller: session);
+        await fixture.OkAsync(["artifact", "comment", "add", "draft", "--body", "Check the numbers."], caller: session);
+        Assert.AreEqual("The draft", fixture.Single(await fixture.OkAsync(["artifact", "list", "--scratch"], caller: session), "alta.artifact.item").GetProperty("title").GetString());
+        Assert.AreEqual(0, fixture.Single(await fixture.OkAsync(["artifact", "list"], caller: session), "alta.artifact.summary").GetProperty("count").GetInt32());
+        Assert.AreEqual(0, fixture.Single(await fixture.OkAsync(["artifact", "list", "--scratch"], caller: other), "alta.artifact.summary").GetProperty("count").GetInt32());
+        await fixture.FailsWithAsync(AltaExitCodes.NotFound, "artifact.notFound", ["artifact", "show", "draft"], caller: other);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "update", folder, "--title", "Theirs"], caller: other);
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "usage.scopeConflict", ["artifact", "list", "--scratch", "--all"], caller: session);
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.notDeclared", ["artifact", "delete", "draft"], caller: session);
+
+        // With code, it is not brought into a project by a command.
+        Directory.CreateDirectory(Path.Combine(folder, "plugin"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "plugin.cs"), "// code");
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", ["artifact", "keep", "draft"], caller: session);
+        Directory.Delete(Path.Combine(folder, "plugin"), recursive: true);
+
+        // Kept: the same artifact, with its review, in the project and in its map. Nothing is left with the session.
+        var kept = fixture.Single(await fixture.OkAsync(["artifact", "keep", "draft", "--name", "q4-metrics"], caller: session), "alta.artifact.kept");
+        var home = Path.Combine(contoso.ProjectPath, "artifacts", "q4-metrics");
+        Assert.AreEqual((id, "q4-metrics", home, "repo", "The draft"),
+            (kept.GetProperty("id").GetString(), kept.GetProperty("key").GetString(), kept.GetProperty("path").GetString(), kept.GetProperty("scope").GetString(), kept.GetProperty("title").GetString()));
+        Assert.IsFalse(Directory.Exists(folder));
+        StringAssert.Contains(await File.ReadAllTextAsync(ProjectManifest.PathOf(contoso.ProjectPath)), "[artifacts.q4-metrics]");
+        Assert.AreEqual(1, fixture.Single(await fixture.OkAsync(["artifact", "comment", "list", "q4-metrics"], caller: other), "alta.artifact.thread.summary").GetProperty("count").GetInt32());
+        Assert.AreEqual(0, fixture.Single(await fixture.OkAsync(["artifact", "list", "--scratch"], caller: session), "alta.artifact.summary").GetProperty("count").GetInt32());
+        Assert.AreEqual(1, fixture.Single(await fixture.OkAsync(["artifact", "list"], caller: other), "alta.artifact.summary").GetProperty("count").GetInt32());
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.notScratch", ["artifact", "keep", "q4-metrics", "--name", "again"], caller: session);
+
+        // A draft the map refuses stays with the session, whole; one that is not wanted is removed.
+        var second = fixture.Single(await fixture.OkAsync(["artifact", "create", "second", "--type", "page", "--scratch"], caller: session), "alta.artifact.created").GetProperty("path").GetString()!;
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "manifest.invalid", ["artifact", "keep", "second", "--key", "q4-metrics"], caller: session);
+        Assert.IsTrue(File.Exists(Path.Combine(second, "artifact.json")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, "artifacts", "second")));
+        await fixture.FailsWithAsync(AltaExitCodes.Failure, "artifact.io", ["artifact", "keep", "second", "--name", "q4-metrics"], caller: session);
+        Assert.IsTrue(File.Exists(Path.Combine(second, "artifact.json")));
+        await fixture.OkAsync(["artifact", "delete", "second", "--delete-files"], caller: session);
+        Assert.IsFalse(Directory.Exists(second));
     }
 
     [TestMethod]

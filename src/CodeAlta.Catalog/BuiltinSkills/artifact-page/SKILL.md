@@ -19,6 +19,7 @@ alta artifact create q4-metrics --type page --title "Q4 metrics" --description "
 - The answer gives `path` (the folder), `id` and `revision`. A session that works in a git worktree creates the artifact there.
 - `--stdin` with `{"format":"markdown","content":"# Title\n..."}` starts a Markdown page (`index.md`) instead of an HTML one, or gives the first content of either.
 - To start from an artifact that exists, copy it: `alta artifact remix <ref> --name <new name> --title "..."`.
+- `--scratch` keeps the artifact apart, with your session, instead of adding it to the project: for a draft, or for a page the user did not ask to add. It goes when the session does; `alta artifact keep <name>` moves it into the project.
 
 ## 2. Write the page
 

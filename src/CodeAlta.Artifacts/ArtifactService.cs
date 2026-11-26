@@ -218,20 +218,10 @@ public sealed class ArtifactService
             Provenance = new ArtifactProvenance { CreatedAt = now, UpdatedAt = now, AppVersion = _options.ApplicationVersion, RemixedFrom = manifest.Id },
         };
         if (ArtifactManifestValidator.Validate(copy) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The artifact cannot be copied", invalid), nameof(title));
-        var problems = new List<ArtifactProblem>();
-        var files = ArtifactArchive.ListContent(source, includeReview: false, problems);
-        if (problems.Count > 0) throw new InvalidDataException(Reasons("The artifact holds what an artifact does not", problems));
         Directory.CreateDirectory(target);
         try
         {
-            foreach (var file in files)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var to = ArtifactPath.Combine(target, file);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(ArtifactPath.Combine(source, file), to);
-            }
-
+            CopyContent(source, target, includeReview: false, cancellationToken);
             WriteManifest(target, copy);
             var check = ArtifactCheck.Run(target);
             if (!check.IsValid) throw new InvalidDataException(Reasons("The copy is not an artifact", check.Problems));
@@ -240,6 +230,59 @@ public sealed class ArtifactService
         {
             RemoveCreated(target, existed);
             throw;
+        }
+
+        return Open(target, projectPath);
+    }
+
+    /// <summary>
+    /// Moves an artifact to another folder: the same artifact, with its identity and its review, in a new place. It is
+    /// how the work of a session that was kept apart becomes an artifact of a project.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="targetFolder">The folder it moves to, which does not exist or is empty.</param>
+    /// <param name="projectPath">The folder of the project it moves into; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the move.</param>
+    /// <returns>The artifact in its new folder.</returns>
+    /// <exception cref="ArgumentException">One folder is inside the other.</exception>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="InvalidOperationException">The folder has no manifest: only the folder of an artifact is moved.</exception>
+    /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be moved.</exception>
+    /// <exception cref="InvalidDataException">The artifact holds what an artifact does not, and cannot be copied to another volume: it stays where it is.</exception>
+    public async ValueTask<ArtifactSnapshot> MoveAsync(string folder, string targetFolder, string? projectPath, CancellationToken cancellationToken)
+    {
+        var source = FullPath(folder);
+        var target = FullPath(targetFolder);
+        if (IsWithin(target, source) || IsWithin(source, target)) throw new ArgumentException("An artifact moves to a folder beside it, not inside it.", nameof(targetFolder));
+        var first = string.CompareOrdinal(source, target) < 0 ? source : target;
+        using var heldFirst = await _options.Locks.AcquireAsync(first, cancellationToken).ConfigureAwait(false);
+        using var heldSecond = await _options.Locks.AcquireAsync(first == source ? target : source, cancellationToken).ConfigureAwait(false);
+        ArtifactFolderChange.Recover(source);
+        if (!Directory.Exists(source)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!File.Exists(Path.Combine(source, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is moved.");
+        var existed = Directory.Exists(target);
+        if (File.Exists(target) || (existed && Directory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact moves to a new folder.");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        if (existed) Directory.Delete(target);
+        try
+        {
+            Directory.Move(source, target);
+        }
+        catch (IOException) when (Directory.Exists(source) && !Directory.Exists(target))
+        {
+            // Another volume: a folder is not renamed across two of them. It is copied whole, then removed.
+            Directory.CreateDirectory(target);
+            try
+            {
+                CopyContent(source, target, includeReview: true, cancellationToken);
+            }
+            catch
+            {
+                RemoveCreated(target, existed: false);
+                throw;
+            }
+
+            Remove(new DirectoryInfo(source));
         }
 
         return Open(target, projectPath);
@@ -505,6 +548,21 @@ public sealed class ArtifactService
 
     // The icon of a type is the icon of its artifacts when it is the name of an icon: a file of the plugin is not a file of the artifact.
     private static string? IconName(string? icon) => icon is not null && !icon.Contains('/') && !icon.Contains('.') ? icon : null;
+
+    // Copies the files of an artifact into an empty folder: what a pack of it would take, and nothing else.
+    private static void CopyContent(string source, string target, bool includeReview, CancellationToken cancellationToken)
+    {
+        var problems = new List<ArtifactProblem>();
+        var files = ArtifactArchive.ListContent(source, includeReview, problems);
+        if (problems.Count > 0) throw new InvalidDataException(Reasons("The artifact holds what an artifact does not", problems));
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var to = ArtifactPath.Combine(target, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(ArtifactPath.Combine(source, file), to);
+        }
+    }
 
     // Nothing is left of an artifact that was not created: the folder goes when it was made here, its content otherwise.
     private static void RemoveCreated(string folder, bool existed)
