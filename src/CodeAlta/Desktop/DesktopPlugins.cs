@@ -2,6 +2,7 @@ using CodeAlta.Agent;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugin.Acp;
+using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.Git;
@@ -45,6 +46,13 @@ internal static class DesktopPlugins
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         },
         McpDefinition(codeAltaRoot: null),
+        new()
+        {
+            Id = ArtifactsPlugin.Id, DisplayName = "Artifacts",
+            Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
+            PluginType = typeof(ArtifactsPlugin), Factory = static () => new ArtifactsPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
         new()
         {
             Id = "statistics", DisplayName = "Statistics",

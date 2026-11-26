@@ -8,6 +8,7 @@ using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugin.Acp;
+using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.Git;
@@ -303,6 +304,13 @@ internal sealed class CliHost : IAsyncDisposable
                 Id = "jira", DisplayName = "Jira",
                 Description = "The issues of a Jira project, for the projects whose configuration names one.",
                 PluginType = typeof(JiraPlugin), Factory = static () => new JiraPlugin(),
+                Frontends = PluginFrontends.All | PluginFrontends.Cli,
+            },
+            new()
+            {
+                Id = ArtifactsPlugin.Id, DisplayName = "Artifacts",
+                Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
+                PluginType = typeof(ArtifactsPlugin), Factory = static () => new ArtifactsPlugin(),
                 Frontends = PluginFrontends.All | PluginFrontends.Cli,
             },
         };

@@ -1,5 +1,6 @@
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Acp;
+using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Mcp;
@@ -45,6 +46,16 @@ internal static class CodeAltaBuiltInPlugins
             EnabledByDefault = true,
             PluginType = typeof(JiraPlugin),
             Factory = static () => new JiraPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = ArtifactsPlugin.Id,
+            DisplayName = SR.T("Artifacts"),
+            Description = SR.T("Brings the page, the plain type of artifact: an HTML or Markdown page with its files."),
+            EnabledByDefault = true,
+            PluginType = typeof(ArtifactsPlugin),
+            Factory = static () => new ArtifactsPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         registry.Add(new BuiltInPluginDefinition

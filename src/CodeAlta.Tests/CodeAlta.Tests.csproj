@@ -31,6 +31,7 @@
     <ProjectReference Include="..\CodeAlta.Search\CodeAlta.Search.csproj" />
     <ProjectReference Include="..\CodeAlta.Artifacts.Format\CodeAlta.Artifacts.Format.csproj" />
     <ProjectReference Include="..\CodeAlta.Artifacts\CodeAlta.Artifacts.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.Artifacts\CodeAlta.Plugin.Artifacts.csproj" />
     <ProjectReference Include="..\CodeAlta.ModelServers\CodeAlta.ModelServers.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Acp\CodeAlta.Plugin.Acp.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.CodexCli\CodeAlta.Plugin.CodexCli.csproj" />
