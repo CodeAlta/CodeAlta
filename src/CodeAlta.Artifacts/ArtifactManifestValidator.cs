@@ -108,7 +108,7 @@ internal static partial class ArtifactManifestValidator
         => extensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
 
     // An origin and nothing else: no path, query, fragment or user, and written as a browser compares it.
-    private static bool IsHttpsOrigin(string? value)
+    internal static bool IsHttpsOrigin(string? value)
     {
         if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length > 0) return false;
         var origin = uri.IsDefaultPort ? $"https://{uri.IdnHost}" : $"https://{uri.IdnHost}:{uri.Port}";
