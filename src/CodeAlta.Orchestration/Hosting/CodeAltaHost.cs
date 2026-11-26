@@ -73,13 +73,15 @@ public sealed class CodeAltaHost : IAsyncDisposable
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {
             Trust = ArtifactTrust,
+            // The secrets of this computer, looked for in an artifact before it leaves.
+            KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
             ApplicationVersion = ApplicationVersion(),
         });
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;
         ApplicationDatabase = applicationDatabase;
-        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog);
+        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog) { GlobalArtifactsRoot = Path.Combine(catalogOptions.GlobalRoot, "artifacts") };
         CurrentProject = currentProject;
         Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput)
         {

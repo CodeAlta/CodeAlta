@@ -9,7 +9,7 @@ public sealed partial class AltaSpaceCommandsTests
 {
     private static readonly string[][] ArtifactLeaves =
     [
-        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
+        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
     ];
 
@@ -403,6 +403,97 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.IsTrue(File.Exists(Path.Combine(second, "artifact.json")));
         await fixture.OkAsync(["artifact", "delete", "second", "--delete-files"], caller: session);
         Assert.IsFalse(Directory.Exists(second));
+    }
+
+    [TestMethod]
+    public async Task Artifact_APackedArtifact_LeavesWithoutSecrets_AndArrivesAsACopyFromOutside()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var fabrikam = await fixture.AddProjectAsync("fabrikam");
+        var created = fixture.Single(await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 metrics", "--stdin"], stdin: PageInput),
+            "alta.artifact.created");
+        var id = created.GetProperty("id").GetString()!;
+        var folder = created.GetProperty("path").GetString()!;
+        await fixture.OkAsync("artifact", "comment", "add", "q4-metrics", "--body", "Check the legend.");
+        var zip = Path.Combine(fixture.Root, "out", "q4-metrics.alta-artifact.zip");
+
+        // What is not the zip of an artifact is not written.
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingOutput", "artifact", "pack", "q4-metrics");
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "pack", "q4-metrics", "--out", Path.Combine(fixture.Root, "out", "q4.zip"));
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "pack", "q4-metrics", "--out", Path.Combine(folder, "inside.alta-artifact.zip"));
+
+        // A secret this computer knows, or what has the shape of a token, keeps it from leaving: nothing is written, and
+        // the answer says where it is without showing it.
+        fixture.KnownSecrets.Add("correct-horse-battery-staple");
+        await File.WriteAllTextAsync(Path.Combine(folder, "notes.md"), "The password is correct-horse-battery-staple.\n");
+        var blocked = await fixture.RunAsync("artifact", "pack", "q4-metrics", "--out", zip);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, blocked.ExitCode, blocked.Stdout);
+        Assert.AreEqual("artifact.secretsDetected", fixture.Single(blocked, "alta.error").GetProperty("code").GetString());
+        var findings = fixture.Single(blocked, "alta.artifact.secrets");
+        Assert.AreEqual(("notes.md", 1), (findings.GetProperty("findings")[0].GetProperty("path").GetString(), findings.GetProperty("findings")[0].GetProperty("line").GetInt32()));
+        Assert.IsFalse(blocked.Stdout.Contains("correct-horse-battery-staple", StringComparison.Ordinal), "The answer never shows the secret.");
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(zip)) && Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(zip)!).Any(), "Nothing is left of a zip that did not leave.");
+        File.Delete(Path.Combine(folder, "notes.md"));
+
+        // Packed: the files of the artifact, without its review unless it is asked for.
+        var packed = fixture.Single(await fixture.OkAsync("artifact", "pack", "q4-metrics", "--out", zip), "alta.artifact.packed");
+        Assert.AreEqual((id, zip, false), (packed.GetProperty("id").GetString(), packed.GetProperty("out").GetString(), packed.GetProperty("includeReview").GetBoolean()));
+        Assert.IsTrue(File.Exists(zip));
+        CollectionAssert.AreEqual(new[] { zip }, Directory.GetFileSystemEntries(Path.GetDirectoryName(zip)!));
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.io", "artifact", "pack", "q4-metrics", "--out", zip);
+        var withReview = Path.Combine(fixture.Root, "out", "reviewed.alta-artifact.zip");
+        Assert.IsTrue(fixture.Single(await fixture.OkAsync("artifact", "pack", "q4-metrics", "--out", withReview, "--include-review"), "alta.artifact.packed").GetProperty("files").GetInt32()
+            > packed.GetProperty("files").GetInt32());
+
+        // Unpacked in another project: a copy from outside, under `.alta/artifacts`, which git ignores and no map declares.
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.zipNotFound", "artifact", "unpack", Path.Combine(fixture.Root, "none.alta-artifact.zip"), "--project", fabrikam.Slug);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.scopeConflict", "artifact", "unpack", zip, "--project", fabrikam.Slug, "--global");
+        var unpacked = fixture.Single(await fixture.OkAsync("artifact", "unpack", zip, "--project", fabrikam.Slug), "alta.artifact.unpacked");
+        var installed = Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "q4-metrics");
+        Assert.AreEqual((id, "q4-metrics", installed, "installed", "notNeeded"), (unpacked.GetProperty("id").GetString(), unpacked.GetProperty("key").GetString(),
+            unpacked.GetProperty("path").GetString(), unpacked.GetProperty("scope").GetString(), unpacked.GetProperty("trust").GetString()));
+        Assert.AreEqual("*\n", await File.ReadAllTextAsync(Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", ".gitignore")));
+        Assert.IsFalse(File.Exists(ProjectManifest.PathOf(fabrikam.ProjectPath)));
+        StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(installed, ".source.json")), "q4-metrics.alta-artifact.zip");
+        Assert.IsFalse(Directory.Exists(Path.Combine(installed, "review")));
+        Assert.IsTrue(fixture.Single(await fixture.OkAsync("artifact", "check", installed), "alta.artifact.check").GetProperty("valid").GetBoolean(), "The note of where it came from is no file of the artifact.");
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.nameTaken", "artifact", "unpack", zip, "--project", fabrikam.Slug);
+        await fixture.OkAsync("artifact", "unpack", withReview, "--project", fabrikam.Slug, "--name", "reviewed-copy");
+        Assert.IsTrue(File.Exists(Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "reviewed-copy", "review", "comments.json")));
+
+        // It is listed with the artifacts of its project, named by the name it was installed under, and found by a search.
+        var items = Records(await fixture.OkAsync("artifact", "list", "--project", fabrikam.Slug)).Where(static line => Type(line) == "alta.artifact.item").ToArray();
+        CollectionAssert.AreEquivalent(new[] { "q4-metrics", "reviewed-copy" }, items.Select(static item => item.GetProperty("key").GetString()).ToArray());
+        Assert.IsTrue(items.All(static item => item.GetProperty("scope").GetString() == "installed"));
+        Assert.AreEqual(id, fixture.Single(await fixture.OkAsync(["artifact", "show", "reviewed-copy"], cwd: fabrikam.ProjectPath), "alta.artifact.detail").GetProperty("id").GetString());
+        var found = Records(await fixture.OkAsync("artifact", "list", "--all", "--query", "metrics")).Where(static line => Type(line) == "alta.artifact.item").ToArray();
+        CollectionAssert.AreEquivalent(new[] { "repo", "installed", "installed" }, found.Select(static item => item.GetProperty("scope").GetString()).ToArray());
+
+        // What a zip holds is checked as it is unpacked: one that is no artifact leaves nothing.
+        var notOne = Path.Combine(fixture.Root, "out", "not-one.alta-artifact.zip");
+        await File.WriteAllTextAsync(notOne, "not a zip");
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.invalid", "artifact", "unpack", notOne, "--project", fabrikam.Slug);
+        Assert.IsFalse(Directory.Exists(Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "not-one")));
+
+        // A session installs in its own project only, changes nothing of what came from outside, and copies it as a page.
+        var ofFabrikam = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = fabrikam.Id };
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "unpack", zip, "--project", contoso.Slug, "--name", "theirs"], caller: ofFabrikam);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "unpack", zip, "--global"], caller: ofFabrikam);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.protectedFolder", ["artifact", "update", "q4-metrics", "--title", "Mine"], caller: ofFabrikam);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "pack", "q4-metrics", "--out", Path.Combine(fixture.Root, "out", "theirs.alta-artifact.zip")], caller: ofFabrikam);
+        await fixture.OkAsync(["artifact", "unpack", zip, "--name", "again"], caller: ofFabrikam);
+        var copy = fixture.Single(await fixture.OkAsync(["artifact", "remix", "again", "--name", "ours"], caller: ofFabrikam), "alta.artifact.remixed");
+        Assert.AreEqual((Path.Combine(fabrikam.ProjectPath, "artifacts", "ours"), "repo", id),
+            (copy.GetProperty("path").GetString(), copy.GetProperty("scope").GetString(), copy.GetProperty("remixedFrom").GetString()));
+
+        // Installed for the user: outside every project. Removed with its folder, by the user.
+        var global = fixture.Single(await fixture.OkAsync("artifact", "unpack", zip, "--global", "--name", "shared"), "alta.artifact.unpacked");
+        Assert.AreEqual((Path.Combine(fixture.Options.GlobalRoot, "artifacts", "shared"), "global"), (global.GetProperty("path").GetString(), global.GetProperty("scope").GetString()));
+        Assert.IsFalse(File.Exists(Path.Combine(fixture.Options.GlobalRoot, "artifacts", ".gitignore")));
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.notDeclared", "artifact", "delete", global.GetProperty("path").GetString()!);
+        await fixture.OkAsync("artifact", "delete", global.GetProperty("path").GetString()!, "--delete-files");
+        Assert.IsFalse(Directory.Exists(global.GetProperty("path").GetString()));
     }
 
     [TestMethod]

@@ -65,4 +65,5 @@ Do what a thread asks, reply to it with what you did, then mark it addressed. On
 
 - For an artifact of the project (`scope: repo` in its record), tell the user its name and its folder, and that the folder and the map `.alta/projects.toml` are files of the repository to review in Changes and commit. For one kept apart (`scope: scratch`), nothing of the repository changed: tell the user it is a draft of this session, and offer to keep it.
 - `state: needsUpgrade` in `alta artifact show` means an older version wrote the artifact: `alta artifact upgrade <ref>` rewrites it. `state: newer` means a newer CodeAlta wrote it: it is read, not changed.
+- To give an artifact to somebody else, pack it: `alta artifact pack <ref> --out <name>.alta-artifact.zip`. The zip is scanned first; when a secret is found, nothing is written and the answer says where it is: remove it. `alta artifact unpack <zip>` installs a zip somebody gave, as a copy from outside that you read and copy (`alta artifact remix`), and do not change.
 - Delete an artifact only when the user asks: `alta artifact delete <ref>` takes it out of the map, `--delete-files` removes its folder too.

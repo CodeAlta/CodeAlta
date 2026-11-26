@@ -16,8 +16,9 @@ public sealed record ArtifactCatalogSync(int Total, int Updated, int Removed);
 /// the same way, from the project maps and the folders.
 /// </summary>
 /// <remarks>
-/// Bringing it up to date reads the project maps and asks the system for the date of one file per artifact: no folder
-/// is walked. The artifacts are those the project maps declare.
+/// Bringing it up to date reads the project maps, lists the folders where copies from outside are installed, and asks
+/// the system for the date of one file per artifact: no artifact is walked. The artifacts are those the project maps
+/// declare, those installed in a project (<c>.alta/artifacts</c>) and those installed for the user.
 /// </remarks>
 public sealed class ArtifactCatalogIndex
 {
@@ -41,6 +42,13 @@ public sealed class ArtifactCatalogIndex
         _projects = projects;
         _time = time ?? TimeProvider.System;
     }
+
+    /// <summary>Gets the folder where the artifacts installed for the user are (<c>artifacts</c> under the folder of the user); null for none.</summary>
+    public string? GlobalArtifactsRoot { get; init; }
+
+    // The copies this index reads from the files: the rows of the others (what a session keeps apart, what is only in a
+    // store) are written by who knows them.
+    private static readonly string[] OwnScopes = [ArtifactCatalogScopes.Repository, ArtifactCatalogScopes.Installed, ArtifactCatalogScopes.Global];
 
     /// <summary>Gets or sets for how long a search trusts the index without looking at the files again.</summary>
     public TimeSpan MaximumAge { get; set; } = TimeSpan.FromSeconds(2);
@@ -125,21 +133,49 @@ public sealed class ArtifactCatalogIndex
 
         var generation = _store.Generation;
         var projects = await _projects.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var stamps = await _store.ReadStampsAsync(ArtifactCatalogScopes.Repository, cancellationToken).ConfigureAwait(false);
+        var stamps = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var scope in OwnScopes)
+        {
+            foreach (var (key, stamp) in await _store.ReadStampsAsync(scope, cancellationToken).ConfigureAwait(false)) stamps[key] = stamp;
+        }
+
         var upserts = new List<ArtifactCatalogItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var byId = new Dictionary<string, ProjectDescriptor>(StringComparer.Ordinal);
         foreach (var project in projects) byId.TryAdd(project.Id, project);
         foreach (var project in projects)
         {
-            // An artifact the user did not add to the list (an optional one) is not found by a search either.
-            if (project.Kind != ProjectKind.Artifact || project.Archived) continue;
-            var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.ProjectPath));
-            if (!seen.Add(folder)) continue;
-            var repository = project.ParentId is { } parent ? byId.GetValueOrDefault(parent) : null;
-            var stamp = StampOf(folder, project, repository);
-            if (stamps.TryGetValue(folder, out var known) && known == stamp) continue;
-            upserts.Add(Describe(folder, project, repository, stamp));
+            // What the user did not add to the list (an optional sub-project, an archived project) is not found by a search either.
+            if (project.Archived) continue;
+            if (project.Kind == ProjectKind.Artifact)
+            {
+                Look(project.ProjectPath, ArtifactCatalogScopes.Repository, project.Id, project.DeclaredKey, project.ParentId is { } parent ? byId.GetValueOrDefault(parent) : null);
+            }
+            else
+            {
+                LookInstalled(Path.Combine(project.ProjectPath, ".alta", "artifacts"), ArtifactCatalogScopes.Installed, project);
+            }
+        }
+
+        if (GlobalArtifactsRoot is { } global) LookInstalled(global, ArtifactCatalogScopes.Global, null);
+
+        // The copies that came from outside are the folders of one folder, each named as it was installed.
+        void LookInstalled(string installed, string scope, ProjectDescriptor? holder)
+        {
+            if (!Directory.Exists(installed)) return;
+            foreach (var folder in Directory.EnumerateDirectories(installed))
+            {
+                if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) Look(folder, scope, null, Path.GetFileName(folder), holder);
+            }
+        }
+
+        void Look(string path, string scope, string? subProjectId, string? key, ProjectDescriptor? repository)
+        {
+            var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            if (!seen.Add(folder)) return;
+            var stamp = StampOf(folder, scope, subProjectId, key, repository);
+            if (stamps.TryGetValue(folder, out var known) && known == stamp) return;
+            upserts.Add(Describe(folder, scope, subProjectId, key, repository, stamp));
         }
 
         string[] removals = [.. stamps.Keys.Where(key => !seen.Contains(key))];
@@ -151,16 +187,16 @@ public sealed class ArtifactCatalogIndex
 
     // What changes when the row of an artifact is out of date: its manifest, whether it has a folder of code, and what
     // the row says of the project that holds it. Everything the row holds is read from these alone.
-    private static string StampOf(string folder, ProjectDescriptor project, ProjectDescriptor? repository)
+    private static string StampOf(string folder, string scope, string? subProjectId, string? key, ProjectDescriptor? repository)
     {
         var manifest = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
         return string.Join('|',
             manifest.Exists ? $"{manifest.LastWriteTimeUtc.Ticks}:{manifest.Length}" : "missing",
             Directory.Exists(Path.Combine(folder, ArtifactTrust.PluginFolder)) ? "code" : "page",
-            project.Id, project.DeclaredKey, repository?.Id, repository?.DisplayName);
+            scope, subProjectId, key, repository?.Id, repository?.DisplayName);
     }
 
-    private static ArtifactCatalogItem Describe(string folder, ProjectDescriptor project, ProjectDescriptor? repository, string stamp)
+    private static ArtifactCatalogItem Describe(string folder, string scope, string? subProjectId, string? key, ProjectDescriptor? repository, string stamp)
     {
         ArtifactManifestReadResult read;
         try
@@ -186,9 +222,9 @@ public sealed class ArtifactCatalogIndex
             ArtifactId = manifest?.Id,
             ProjectId = repository?.Id,
             ProjectName = repository?.DisplayName,
-            SubProjectId = project.Id,
-            Key = project.DeclaredKey,
-            Scope = ArtifactCatalogScopes.Repository,
+            SubProjectId = subProjectId,
+            Key = key,
+            Scope = scope,
             LocalPath = folder,
             Type = manifest?.Type,
             TypeVersion = manifest?.TypeVersion ?? 0,

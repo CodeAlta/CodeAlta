@@ -27,7 +27,31 @@ public sealed class ArtifactServiceOptions
 
     /// <summary>Gets the record of the artifacts a person trusted; null for a host that keeps none, where nothing from outside a project is trusted.</summary>
     public ArtifactTrustStore? Trust { get; init; }
+
+    /// <summary>
+    /// Gets what gives the secrets this computer knows, as their plain values: what is looked for in an artifact before
+    /// it leaves. Null for a host that knows none: what has the shape of a key or of a token is still found.
+    /// </summary>
+    public Func<IReadOnlyCollection<string>>? KnownSecrets { get; init; }
 }
+
+/// <summary>
+/// Asks a person whether an artifact in which secrets were found leaves all the same. It is the one decision of a save
+/// that no agent takes: whoever implements it asks in a way the tools of a session neither see nor answer.
+/// </summary>
+/// <param name="findings">What was found, without the secrets themselves.</param>
+/// <param name="digest">The SHA-256 of the bytes that would leave: the answer is for these bytes, and no others.</param>
+/// <param name="destination">Where they would go.</param>
+/// <param name="cancellationToken">A token to cancel the question.</param>
+/// <returns>Whether the person lets them leave.</returns>
+public delegate ValueTask<bool> ArtifactSecretConsent(IReadOnlyList<ArtifactSecretFinding> findings, string digest, string destination, CancellationToken cancellationToken);
+
+/// <summary>What packing an artifact into a zip gave.</summary>
+/// <param name="Path">The zip that was written; null when secrets were found and nobody let them leave: nothing was written.</param>
+/// <param name="Files">The files of the artifact that were packed.</param>
+/// <param name="Bytes">Their size.</param>
+/// <param name="Findings">The secrets that were found, without the secrets themselves.</param>
+public sealed record ArtifactPackResult(string? Path, int Files, long Bytes, IReadOnlyList<ArtifactSecretFinding> Findings);
 
 /// <summary>How far a copy of an artifact is trusted, and what a trust of it covers.</summary>
 /// <param name="State">How far it is trusted.</param>
@@ -566,6 +590,128 @@ public sealed class ArtifactService
         return new(!subject.NeedsTrust ? ArtifactTrustState.NotNeeded : !subject.CanBeTrusted ? ArtifactTrustState.Refused : ofProject ? ArtifactTrustState.Project : ArtifactTrustState.Untrusted, subject);
     }
 
+    /// <summary>
+    /// Packs an artifact into a zip that can be given to somebody else. The zip is written beside its place, scanned for
+    /// secrets, and put in its place only when none was found or a person let them leave: the bytes that were scanned are
+    /// the bytes that leave.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="outputPath">The zip to write, whose name ends with <see cref="ArtifactArchive.FileSuffix"/> and which does not exist.</param>
+    /// <param name="includeReview">Whether the review record travels with the artifact.</param>
+    /// <param name="consent">What asks a person when secrets are found; null where no person can answer, and the answer is no.</param>
+    /// <param name="cancellationToken">A token to cancel the work.</param>
+    /// <returns>The zip that was written, or the secrets that kept it from being written.</returns>
+    /// <exception cref="ArgumentException">The output is not such a zip, or is inside the artifact.</exception>
+    /// <exception cref="IOException">The output exists, or cannot be written.</exception>
+    /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
+    public async ValueTask<ArtifactPackResult> PackAsync(string folder, string outputPath, bool includeReview, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        ArgumentException.ThrowIfNullOrEmpty(outputPath);
+        var output = Path.GetFullPath(outputPath);
+        if (!ArtifactName.TryFromZipFileName(Path.GetFileName(output), out _)) throw new ArgumentException($"The zip of an artifact is named `<name>{ArtifactArchive.FileSuffix}`, with a name of lower-case letters, digits and `-`.", nameof(outputPath));
+        if (IsWithin(output, full)) throw new ArgumentException("The zip of an artifact is not written inside the artifact.", nameof(outputPath));
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        ArtifactFolderChange.Recover(full);
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (File.Exists(output) || Directory.Exists(output)) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        var staged = output + ".packing-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            ArtifactArchiveResult packed;
+            IReadOnlyList<ArtifactSecretFinding> findings;
+            string digest;
+            await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                packed = ArtifactArchive.Pack(full, stream, includeReview);
+                if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                stream.Position = 0;
+                findings = ArtifactSecretScanner.ScanArchive(stream, _options.KnownSecrets?.Invoke() ?? []);
+                stream.Position = 0;
+                digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            }
+
+            // Only a person lets a secret leave, and for these bytes and this place alone.
+            if (findings.Count > 0 && (consent is null || !await consent(findings, digest, output, cancellationToken).ConfigureAwait(false)))
+            {
+                return new(null, packed.Files, packed.Bytes, findings);
+            }
+
+            File.Move(staged, output);
+            return new(output, packed.Files, packed.Bytes, findings);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
+    }
+
+    /// <summary>
+    /// Installs an artifact from its zip into a folder of its own: a copy that came from outside, which is shown as a
+    /// page and whose code runs only once a person trusted it. Beside its files, the folder gets the note of where it
+    /// came from (<see cref="ArtifactPath.SourceFileName"/>), which is no part of the artifact.
+    /// </summary>
+    /// <param name="zipPath">The zip of the artifact.</param>
+    /// <param name="targetFolder">The folder to create.</param>
+    /// <param name="cancellationToken">A token to cancel the work.</param>
+    /// <returns>The installed artifact.</returns>
+    /// <exception cref="FileNotFoundException">The zip does not exist.</exception>
+    /// <exception cref="IOException">The target folder exists, or a file cannot be written.</exception>
+    /// <exception cref="InvalidDataException">The zip is not one of an artifact, or holds what an artifact does not: nothing is left of it.</exception>
+    public async ValueTask<ArtifactSnapshot> InstallAsync(string zipPath, string targetFolder, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(zipPath);
+        var zip = Path.GetFullPath(zipPath);
+        var target = FullPath(targetFolder);
+        using var held = await _options.Locks.AcquireAsync(target, cancellationToken).ConfigureAwait(false);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        string digest;
+        await using (var stream = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            ArtifactArchiveResult unpacked;
+            try
+            {
+                unpacked = ArtifactArchive.Unpack(stream, target);
+            }
+            catch (InvalidDataException)
+            {
+                throw new InvalidDataException($"'{zipPath}' is not the zip of an artifact.");
+            }
+
+            if (!unpacked.Succeeded) throw new InvalidDataException(Reasons("The zip is refused", unpacked.Problems));
+            stream.Position = 0;
+            digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        }
+
+        try
+        {
+            var check = ArtifactCheck.Run(target);
+            if (!check.IsValid) throw new InvalidDataException(Reasons("What the zip holds is not an artifact", check.Problems));
+            using var source = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(source, new JsonWriterOptions { Indented = true }))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("schemaVersion", 1);
+                writer.WriteString("kind", "zip");
+                writer.WriteString("file", Path.GetFileName(zip));
+                writer.WriteString("sha256", digest);
+                writer.WriteString("installedAt", _options.Time.GetUtcNow());
+                writer.WriteEndObject();
+            }
+
+            SafeFile.WriteAllBytes(Path.Combine(target, ArtifactPath.SourceFileName), source.ToArray());
+        }
+        catch
+        {
+            RemoveCreated(target, existed: false);
+            throw;
+        }
+
+        return Read(target);
+    }
+
     /// <summary>Reads the comments of the review of an artifact, without changing anything.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <returns>What reading gave; no comment when the artifact has no review yet.</returns>
@@ -592,6 +738,18 @@ public sealed class ArtifactService
         if (!directory.Exists) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         if (!File.Exists(Path.Combine(full, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is removed.");
         Remove(directory);
+        // The trust a person gave to that copy goes with it: another artifact in this folder later is not that one.
+        if (_options.Trust is { } trust)
+        {
+            try
+            {
+                await trust.RevokeAsync(full, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                // The record cannot be changed now: a trust is for one hash, and what is trusted is that code alone.
+            }
+        }
     }
 
     // The folder of the review record: the one the manifest names, inside the artifact.

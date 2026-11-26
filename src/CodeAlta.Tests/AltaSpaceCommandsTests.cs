@@ -524,6 +524,9 @@ public sealed partial class AltaSpaceCommandsTests
 
         public List<SessionViewDescriptor> KnownSessions { get; } = [];
 
+        /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
+        public List<string> KnownSecrets { get; } = [];
+
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
         public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false)
@@ -540,12 +543,17 @@ public sealed partial class AltaSpaceCommandsTests
                 services.Add(new CodeAlta.Artifacts.ArtifactService(new CodeAlta.Artifacts.ArtifactServiceOptions
                 {
                     Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+                    Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
+                    KnownSecrets = () => fixture.KnownSecrets,
                 }));
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
                 if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
                 // And the index a search of the artifacts reads, in the application database of the instance.
                 fixture.Database = ApplicationDatabase.Create(fixture.Options);
-                services.Add(new CodeAlta.Artifacts.ArtifactCatalogIndex(new CodeAlta.Artifacts.ArtifactCatalogStore(fixture.Database), fixture.Projects));
+                services.Add(new CodeAlta.Artifacts.ArtifactCatalogIndex(new CodeAlta.Artifacts.ArtifactCatalogStore(fixture.Database), fixture.Projects)
+                {
+                    GlobalArtifactsRoot = Path.Combine(fixture.Options.GlobalRoot, "artifacts"),
+                });
             }
             if (sessions)
             {
