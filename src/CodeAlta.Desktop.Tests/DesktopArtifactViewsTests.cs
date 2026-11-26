@@ -133,6 +133,36 @@ public sealed class DesktopArtifactViewsTests
         Assert.IsNull(_views.Find(first.Token));
     }
 
+    [TestMethod]
+    public void AFrame_GoesToTheDocumentsOfAnOpenView_AndTheWindowItselfNeverDoes()
+    {
+        var view = _views.Open(_folder, []);
+        NeoDecisionAction Decide(string url, bool mainFrame = false)
+            => DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(url), mainFrame), _views).Action;
+
+        // The first document of the frame, and a link of the page to another document of its artifact.
+        Assert.AreEqual(NeoDecisionAction.Allow, Decide(view.UrlOf(string.Empty)));
+        Assert.AreEqual(NeoDecisionAction.Allow, Decide(view.UrlOf("pages/two words.html") + "#part"));
+        // The window is the application: it does not become an artifact.
+        Assert.AreEqual(NeoDecisionAction.Cancel, Decide(view.UrlOf(string.Empty), mainFrame: true));
+        // A frame goes nowhere else: another origin, a token that is not open, the web, the application.
+        foreach (var url in new[]
+                 {
+                     $"artifact://{new string('a', 32)}/v/{view.Token}/index.html", $"artifact://{view.Origin}/v/{new string('0', 32)}/index.html", $"artifact://{view.Origin}/index.html",
+                     $"artifact://user@{view.Origin}/v/{view.Token}/index.html", "https://example.com/", "mcpapp://abc/view/" + new string('0', 32), "file:///etc/hosts",
+                 })
+        {
+            Assert.AreEqual(NeoDecisionAction.Cancel, Decide(url), url);
+        }
+
+        Assert.AreEqual(NeoDecisionAction.Allow, Decide(DesktopApplication.ApplicationDocument.AbsoluteUri), "A document of the application is allowed as before.");
+        // Once the view is closed, nothing of it is a place to go.
+        _views.Close(view.Token);
+        Assert.AreEqual(NeoDecisionAction.Cancel, Decide(view.UrlOf(string.Empty)));
+        // Without views, the window decides as it did.
+        Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(view.UrlOf(string.Empty)), false)).Action);
+    }
+
     private NeoResourceResponse Get(string url)
     {
         var response = _views.GetResponse(Request(url, "GET"))!;

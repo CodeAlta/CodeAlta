@@ -135,16 +135,32 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         uri.IsAbsoluteUri && uri.Scheme == "app" && uri.Host == "codealta" && uri.Port == -1 &&
         string.IsNullOrEmpty(uri.UserInfo) && uri.AbsolutePath is "/index.html" or "/splash.html" && string.IsNullOrEmpty(uri.Query);
 
-    /// <summary>Allows a navigation to a document of the application, in the frame that asks, and cancels every other.</summary>
+    /// <summary>
+    /// Allows a navigation to a document of the application, in the frame that asks, and a navigation of a frame to a
+    /// document of an artifact under the token of an open view; cancels every other.
+    /// </summary>
     /// <remarks>
     /// The view does not ask about its history: <see cref="DesktopWindowChrome.ViewOptions"/> turns history
     /// navigation off, so the back button of a mouse never brings the start-up screen again.
     /// </remarks>
     /// <param name="request">The navigation the view asks for.</param>
-    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request)
+    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request) => DecideNavigation(request, null);
+
+    /// <summary>Decides a navigation as <see cref="DecideNavigation(NeoNavigationRequest)"/> does, with the views of artifacts the window shows.</summary>
+    /// <param name="request">The navigation the view asks for.</param>
+    /// <param name="artifacts">The views of artifacts; null for none.</param>
+    /// <remarks>
+    /// A frame that shows an artifact loads its first document and goes from one document of the artifact to another:
+    /// both stay under the token of its view. The window itself never goes to an artifact, and a frame goes nowhere
+    /// else. WebView2 does not ask about the navigations of a frame: there, the <c>frame-src</c> of the application
+    /// keeps a frame on the schemes of the views, and a token that is not open is answered by nothing.
+    /// </remarks>
+    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return IsApplicationDocument(request.Uri) ? NeoNavigationDecision.Allow : NeoNavigationDecision.Cancel;
+        return IsApplicationDocument(request.Uri) || (!request.IsMainFrame && artifacts?.IsOfOpenView(request.Uri) == true)
+            ? NeoNavigationDecision.Allow
+            : NeoNavigationDecision.Cancel;
     }
 
     /// <summary>
@@ -355,6 +371,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         McpServersService? mcpServers = null;
         // The views of MCP Apps the window shows, on a scheme of their own (DesktopMcpAppViews.Scheme).
         var mcpAppViews = new DesktopMcpAppViews();
+        // The views of artifacts, on a scheme of their own too (DesktopArtifactViews.Scheme). The secret their origins
+        // are made from is read, or made, when the first one opens.
+        var artifactOrigins = new Lazy<byte[]>(() => CodeAlta.Artifacts.ArtifactOriginSecret.LoadOrCreate(options.CatalogRoot));
+        var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value);
         PluginUiService? pluginCommands = null;
         DesktopCanvases? canvases = null;
         WorkspaceService? workspace = null;
@@ -684,6 +704,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     NeoCustomScheme.Application("app", new DesktopStartupResources(new NeoManifestResourceProvider(assets, manifest), startupStatus, canvases?.Modules)),
                     // Not the application: each origin of the scheme is one of its own, which the bridge does not trust.
                     NeoCustomScheme.Create(DesktopMcpAppViews.Scheme, mcpAppViews),
+                    NeoCustomScheme.Create(Artifacts.DesktopArtifactViews.Scheme, artifactViews),
                 ],
             });
             var environment = await creatingEnvironment;
@@ -718,7 +739,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             view.NavigationRequested = request =>
             {
                 if (request.IsMainFrame && IsApplicationDocument(request.Uri)) retention?.BeforeMainFrameNavigation(request.Uri);
-                return ValueTask.FromResult(DecideNavigation(request));
+                return ValueTask.FromResult(DecideNavigation(request, artifactViews));
             };
             view.ProcessFailed += (_, _) => retention?.ProtectionRpc.InvalidatePage();
             view.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
@@ -1577,7 +1598,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         void ConfigureSecondaryView(NeoWindow secondary, global::NeoAstra.NeoAstra secondaryView)
                         {
                             DesktopWindowFocus.Follow(secondary, secondaryView, application.Dispatcher);
-                            secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request));
+                            secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request, artifactViews));
                             secondaryView.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
                             secondaryView.FileChooserRequested = request => DesktopFileChooser.ChooseAsync(secondary, shell.Dialogs, request,
                                 problem => shell.NotifyDialogProblem(secondaryView.ViewLabel ?? Windows.DesktopWindows.MainLabel, "files", problem));

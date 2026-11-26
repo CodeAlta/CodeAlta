@@ -338,8 +338,8 @@ The page is trusted; what it shows often is not. Each boundary has one owner:
 - **The view.** It loads the two documents of the application and nothing else (`DesktopApplication.DecideNavigation`),
   has no history navigation, opens no new window, and grants permissions (microphone while speech is on, local
   fonts) only to `app://codealta`. Its content security policy is in `neoastra.json`: scripts only from the
-  application, `connect-src 'self'`, `frame-src mcpapp:` and nothing more, and `base-uri 'none'`, which the Markdown
-  boundary relies on.
+  application, `connect-src 'self'`, `frame-src mcpapp: artifact:` (the two schemes of the views it shows in
+  frames) and nothing more, and `base-uri 'none'`, which the Markdown boundary relies on.
 - **Markdown.** The parser (`markdown.ts`) returns HTML that is explicitly unsanitized; its only consumer is the
   instance-owned boundary of `MarkdownContent` (`markdownBoundary.ts`, DOMPurify), with an explicit list of tags and
   attributes. After sanitization the renderer may add only what it computes from text (highlighted code, the SVG

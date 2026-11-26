@@ -104,6 +104,17 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         lock (_gate) return _views.GetValueOrDefault(token);
     }
 
+    /// <summary>Tells whether an address is one of a document under the token of an open view, on the origin of that view.</summary>
+    /// <param name="uri">The address a frame goes to.</param>
+    /// <returns>Whether a frame that shows an artifact may go there: it stays in the view it shows, or in another open one.</returns>
+    internal bool IsOfOpenView(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return uri.IsAbsoluteUri && uri.Scheme == Scheme && string.IsNullOrEmpty(uri.UserInfo) && uri.IsDefaultPort
+            && ViewPath().Match(uri.AbsolutePath) is { Success: true } match
+            && Find(match.Groups[1].Value) is { } view && string.Equals(uri.Host, view.Origin, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Closes a view: its files are no longer served.</summary>
     /// <returns>Whether the view was open.</returns>
     internal bool Close(string? token)
