@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Core.IO;
 using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 // The contracts of plugins have a `Command` of their own: only the two types of artifacts used here are named.
@@ -419,11 +420,27 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static bool IsOfProject(ArtifactTarget target)
     {
         if (target.Scratch || target.Installed || (target.MapRoot ?? target.Repository?.ProjectPath) is not { } root) return false;
-        var folder = target.MapRoot is null && target.Scope is { } main ? main : target.Folder;
-        return IsInsideFolder(folder, root)
-            && !Path.GetRelativePath(NormalizePath(root), NormalizePath(folder)).Split(Path.DirectorySeparatorChar).Any(static name => name.Length > 1 && name.StartsWith('.') && name != "..")
-            && LinkedFolderBelow(root, folder) is null;
+        var folder = LongPath(target.MapRoot is null && target.Scope is { } main ? main : target.Folder);
+        if (!IsInsideFolder(folder, root)) return false;
+        var relative = Path.GetRelativePath(NormalizePath(root), NormalizePath(folder));
+        if (relative.Split(Path.DirectorySeparatorChar).Any(static name => name.Length > 1 && name.StartsWith('.') && name != "..")) return false;
+        // The links are those of the folder that is read: in a worktree, the checkout the artifact is in, not the
+        // repository its project is registered at.
+        var actual = NormalizePath(LongPath(target.Folder));
+        var checkout = relative == "." ? actual
+            : actual.EndsWith(Path.DirectorySeparatorChar + relative, ArtifactPathComparison) ? actual[..^(relative.Length + 1)]
+            : null;
+        return checkout is not null && LinkedFolderBelow(checkout, actual) is null;
     }
+
+    // A path with the short names Windows may give its folders (`ALTA~1` for `.alta`) replaced by their own: what is
+    // decided on the names of the folders of a path is decided on the names they have.
+    private static string LongPath(string path)
+        => OperatingSystem.IsWindows() && path.Contains('~') ? PhysicalPath.AsStored(Path.GetFullPath(path)) : path;
+
+    // Whether an artifact carries the source that is built: files under `plugin/` without it are no code to build.
+    private static bool HasCode(ArtifactTrustSubject? subject, ArtifactManifest? manifest)
+        => subject is not null && manifest is not null && subject.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal);
 
     private static string TrustName(ArtifactTrustState state) => state switch
     {
@@ -612,9 +629,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         string? path = null;
         try
         {
-            path = ResolvePath(context, text);
+            path = LongPath(ResolvePath(context, text));
         }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
         {
             // Not a path: a name.
         }
@@ -677,6 +694,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static int? RefuseArtifactChange(AltaCommandContext context, ArtifactCaller caller, string folder, string what)
     {
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is null) return null;
+        folder = LongPath(folder);
         // What it keeps apart is its own.
         if (caller.ScratchRoot is { } scratch && IsInsideFolder(folder, scratch) && !SameArtifactFolder(folder, scratch))
         {
@@ -1063,7 +1081,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             var trust = artifacts.GetTrust(target.Folder, IsOfProject(target));
             record["trust"] = TrustName(trust.State);
             // Whether it carries code, which may add operations of its own. Showing an artifact builds none of it.
-            record["hasCode"] = trust.Subject is { PluginFiles.Count: > 0 } ? true : null;
+            record["hasCode"] = HasCode(trust.Subject, artifact.Manifest.Manifest) ? true : null;
             // What a model said of the content it has now, when the user asked one: it informs, and is no state of trust.
             if (artifacts.GetAnalysis(target.Folder) is { } analysis) record["analysis"] = AnalysisRecord(analysis);
             if (detailed)
@@ -1340,8 +1358,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             // The code of an artifact, and what it asks for, is trusted as its project is: it stays in the repository
             // whose map declares it. A copy from anywhere else, or one reached through a link, carries none.
-            var sameRepository = source is { MapRoot: { } declaredIn, Scratch: false } && SameArtifactFolder(declaredIn, place.Root)
-                && IsInsideFolder(source.Folder, place.Root) && LinkedFolderBelow(place.Root, source.Folder) is null;
+            var sameRepository = source.MapRoot is { } declaredIn && SameArtifactFolder(declaredIn, place.Root) && IsOfProject(source);
             artifact = await artifacts.RemixAsync(source.Folder, place.Folder, NormalizeOptionalText(options.Title), caller.InMain(place.Folder), refuseWhatNeedsTrust: !sameRepository,
                 context.CancellationToken).ConfigureAwait(false);
         }
@@ -1531,7 +1548,19 @@ internal sealed partial class BuiltInAltaCommandContributor
                 return PermissionDenied(context, "artifact.outsideProject", $"This session installs an artifact in the project it works in, not in '{repository.Slug}'. Ask the user.");
             }
 
+            // And one that writes in the folder of its sub-project only writes nothing beside it.
+            if (session && caller.Project is { IsSubProject: true, WriteScope: not ProjectWriteScope.Repository })
+            {
+                return PermissionDenied(context, "artifact.outsideProject",
+                    $"This session writes in the folder of its sub-project '{caller.Project.Slug}' only: an artifact is installed for the whole repository. Ask the user.");
+            }
+
             installed = InstalledArtifactsRoot(home);
+            // A link on the way leads where the path does not say: a session installs nothing through it.
+            if (session && LinkedFolderBelow(home, installed) is { } link)
+            {
+                return PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session installs nothing through it. Ask the user.");
+            }
         }
 
         var folder = NormalizePath(Path.Combine(installed, name));
@@ -1542,11 +1571,11 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         try
         {
-            Directory.CreateDirectory(installed);
-            // What is installed in a project is no file of its repository.
+            var artifact = await artifacts.InstallAsync(zip, folder, context.CancellationToken).ConfigureAwait(false);
+            // What is installed in a project is no file of its repository. Written once something is installed: a zip
+            // that is refused leaves nothing in the project.
             var ignore = Path.Combine(installed, ".gitignore");
             if (!global && !File.Exists(ignore)) await File.WriteAllTextAsync(ignore, "*\n", context.CancellationToken).ConfigureAwait(false);
-            var artifact = await artifacts.InstallAsync(zip, folder, context.CancellationToken).ConfigureAwait(false);
             var target = new ArtifactTarget(folder, name, null, null, repository, folder, Installed: true);
             var record = ArtifactDetailRecord(context, "alta.artifact.unpacked", target, artifact);
             record["trust"] = TrustName(artifacts.GetTrust(folder, ofProject: false).State);
@@ -1582,7 +1611,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             if (operation is null)
             {
                 var trust = artifacts.GetTrust(target.Folder, ofProject);
-                if (trust.Subject is not { PluginFiles.Count: > 0 })
+                if (!HasCode(trust.Subject, artifact.Manifest.Manifest))
                 {
                     return artifact.Type is { } type
                         ? NotFound(context, "artifact.operationNotFound",
@@ -1608,7 +1637,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             if (RefuseArtifactChange(context, caller, target.Folder, operation is { ReadOnly: true } ? "run an operation of an artifact" : "change an artifact") is { } refused) return refused;
             var (input, inputExit) = await ReadArtifactInputAsync(context, useStdin, CommandPath).ConfigureAwait(false);
             if (inputExit != AltaExitCodes.Success) return inputExit;
-            var outcome = await artifacts.RunOperationAsync(target.Folder, name, input, NormalizeOptionalText(expectedRevision), target.Scope, ofProject, context.CancellationToken).ConfigureAwait(false);
+            // The code of the artifact is built only by the call that was checked for it above: whatever the artifact
+            // became since, an operation that was one of its type builds nothing.
+            var outcome = await artifacts.RunOperationAsync(target.Folder, name, input, NormalizeOptionalText(expectedRevision), target.Scope, ofProject, allowCode: operation is null,
+                context.CancellationToken).ConfigureAwait(false);
             AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["type"] = "alta.artifact.operation",
@@ -1725,8 +1757,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         try
         {
             var model = new ArtifactAnalysisModel(selection.ProviderKey, selection.ModelId, selection.ReasoningEffort?.ToString());
-            // The project whose sessions would read these files: one that sends nothing as it is gets no analysis either.
-            var analysis = await artifacts.AnalyzeAsync(target.Folder, model, (target.Repository ?? target.Project)?.ProjectPath, context.CancellationToken).ConfigureAwait(false);
+            var analysis = await artifacts.AnalyzeAsync(target.Folder, model, context.CancellationToken).ConfigureAwait(false);
             if (analysis is null)
             {
                 AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.analysisUnreadable", AltaExitCodes.Failure,

@@ -489,15 +489,15 @@ public sealed partial class AltaSpaceCommandsTests
     // Stands for the model of a safety analysis: it records what it is asked, and answers what the test says.
     private sealed class ScriptedAnalyst : CodeAlta.Artifacts.IArtifactAnalyst
     {
-        public List<(CodeAlta.Artifacts.ArtifactAnalysisModel Model, string Prompt, string? ProjectPath)> Asked { get; } = [];
+        public List<(CodeAlta.Artifacts.ArtifactAnalysisModel Model, string Prompt, string Folder)> Asked { get; } = [];
 
         public string Answer { get; set; } = string.Empty;
 
         public Exception? Failure { get; set; }
 
-        public ValueTask<string> AskAsync(CodeAlta.Artifacts.ArtifactAnalysisModel model, string prompt, string? projectPath, CancellationToken cancellationToken)
+        public ValueTask<string> AskAsync(CodeAlta.Artifacts.ArtifactAnalysisModel model, string prompt, string folder, CancellationToken cancellationToken)
         {
-            Asked.Add((model, prompt, projectPath));
+            Asked.Add((model, prompt, folder));
             return Failure is null ? new(Answer) : ValueTask.FromException<string>(Failure);
         }
     }

@@ -16,14 +16,14 @@ public interface IArtifactAnalyst
     /// <summary>Sends the prompt of an analysis to a model, and gives back what it answered.</summary>
     /// <param name="model">The model that reads it.</param>
     /// <param name="prompt">The prompt (<see cref="ArtifactAnalysisInput.Prompt"/>).</param>
-    /// <param name="projectPath">The folder of the project the artifact is in; null when it is in none.</param>
+    /// <param name="folder">The folder of the artifact: every project it is in decides whether its files may be sent as they are.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The whole answer, as the model wrote it.</returns>
     /// <exception cref="KeyNotFoundException">The provider is not configured.</exception>
     /// <exception cref="NotSupportedException">
-    /// The provider answers no request without a session and without tools; or the project sends nothing as it is (it
-    /// is pseudonymized), and an analysis would.
+    /// The provider answers no request without a session and without tools; or a project the artifact is in sends
+    /// nothing as it is (it is pseudonymized), and an analysis would.
     /// </exception>
     /// <exception cref="InvalidOperationException">Neither the request nor the provider names a model.</exception>
-    ValueTask<string> AskAsync(ArtifactAnalysisModel model, string prompt, string? projectPath, CancellationToken cancellationToken);
+    ValueTask<string> AskAsync(ArtifactAnalysisModel model, string prompt, string folder, CancellationToken cancellationToken);
 }

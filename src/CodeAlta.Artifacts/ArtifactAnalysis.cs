@@ -74,7 +74,8 @@ public static class ArtifactAnalysis
         var files = 0;
         var redacted = 0;
         // The code first: it is what a trust is about, and what must not be the part that does not fit.
-        var paths = ArtifactArchive.ListContent(root, includeReview: false, [])
+        var unlisted = new List<ArtifactProblem>();
+        var paths = ArtifactArchive.ListContent(root, includeReview: false, unlisted)
             .OrderBy(static path => ArtifactPath.IsUnder(path, ArtifactTrust.PluginFolder) ? 0 : path.Equals(ArtifactManifest.FileName, StringComparison.Ordinal) ? 1 : 2)
             .ThenBy(static path => path, StringComparer.Ordinal);
         foreach (var path in paths)
@@ -94,8 +95,21 @@ public static class ArtifactAnalysis
                 continue;
             }
 
-            var secrets = ArtifactSecretScanner.Scan(path, content, knownSecrets).Select(static finding => finding.Line).ToHashSet();
-            var lines = Encoding.UTF8.GetString(content).ReplaceLineEndings("\n").Split('\n');
+            // The lines that are scanned are the lines that are written: every way a line ends is one way first, so
+            // that the line a secret is found on is the line that is left out.
+            var whole = Encoding.UTF8.GetString(content).ReplaceLineEndings("\n");
+            var found = ArtifactSecretScanner.Scan(path, Encoding.UTF8.GetBytes(whole), knownSecrets);
+            // A file the scan did not read to its end, or a secret that spans lines: nothing of the file is sent.
+            if (found.Any(static finding => finding.Rule == "scan-incomplete")
+                || knownSecrets.Any(secret => secret.Contains('\n') || secret.Contains('\r') ? whole.Contains(secret.ReplaceLineEndings("\n"), StringComparison.Ordinal) : false))
+            {
+                leftOut.Add(path + " (not read: it holds what looks like secrets)");
+                redacted++;
+                continue;
+            }
+
+            var secrets = found.Select(static finding => finding.Line).ToHashSet();
+            var lines = whole.Split('\n');
             var text = new StringBuilder();
             for (var index = 0; index < lines.Length && text.Length < MaximumFileCharacters; index++)
             {
@@ -114,10 +128,16 @@ public static class ArtifactAnalysis
             // The name of a file is data too.
             data.Append("--- file: ").Append(Name(path, knownSecrets)).Append(cut ? " (cut: the file is longer)" : string.Empty).Append('\n').Append(text).Append('\n');
             files++;
-            if (cut) leftOut.Add(path + " (its end)");
+            // Cut by its own length, or by what the prompt holds as a whole.
+            if (cut || data.Length > MaximumCharacters) leftOut.Add(path + " (its end)");
+            if (data.Length > MaximumCharacters) data.Length = MaximumCharacters;
         }
 
-        if (data.Length > MaximumCharacters) data.Length = MaximumCharacters;
+        // What is in the folder and is no file an artifact carries (a link, a file it may not hold) is not read either.
+        foreach (var problem in unlisted)
+        {
+            if (problem.Path is { } path) leftOut.Add(path + " (not read: it is no file of an artifact)");
+        }
         if (leftOut.Count > 0)
         {
             data.Append("\n--- files that are not in this data, because they are not text or did not fit:\n");

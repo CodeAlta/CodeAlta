@@ -65,6 +65,9 @@ public sealed class DetachedPlugin : IAsyncDisposable
 
 public sealed partial class PluginRuntimeManager
 {
+    /// <summary>Gets the version of the API this application gives its plugins.</summary>
+    public static Version HostApiVersion { get; } = Version.Parse(PluginAuthoringPolicy.HostApiVersion);
+
     /// <summary>
     /// Builds one source plugin from a folder its caller prepared, loads it in a context of its own and creates its
     /// instance, with the build settings the plugins of this application get. Nothing the plugin contributes is
@@ -78,6 +81,7 @@ public sealed partial class PluginRuntimeManager
     /// <param name="entryFile">The source to build, as a path relative to the package folder, such as <c>plugin.cs</c>.</param>
     /// <param name="cancellationToken">A token to cancel the build.</param>
     /// <returns>The plugin, or why it could not be built or loaded. Its owner disposes it.</returns>
+    /// <exception cref="OperationCanceledException">The build or the start of the plugin was canceled.</exception>
     /// <remarks>
     /// It starts <c>dotnet</c>. Whoever calls it has decided that the source may be built and run: this method checks
     /// only that plugins are not turned off for this run.
@@ -134,16 +138,20 @@ public sealed partial class PluginRuntimeManager
             PackageDirectory = directory,
             LifetimeCancellationToken = lifetime.Token,
         };
+        PluginBase? instance = null;
         try
         {
-            var instance = (PluginBase)Activator.CreateInstance(discovered[0].Type)!;
+            instance = (PluginBase)Activator.CreateInstance(discovered[0].Type)!;
             instance.AttachRuntimeContext(context);
             await instance.InitializeAsync(cancellationToken).ConfigureAwait(false);
             return new DetachedPlugin(instance, context, load.LoadContext, lifetime, []);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            await new DetachedPlugin(null, context, load.LoadContext, lifetime, []).DisposeAsync().ConfigureAwait(false);
+            // What it started before it failed is stopped with it.
+            await new DetachedPlugin(instance, context, load.LoadContext, lifetime, []).DisposeAsync().ConfigureAwait(false);
+            // A start that its caller stopped is not a plugin that cannot start.
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
             return Failed($"The plugin could not be started: {exception.GetBaseException().Message}");
         }
 

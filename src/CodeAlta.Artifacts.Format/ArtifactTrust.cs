@@ -37,6 +37,19 @@ public static partial class ArtifactTrust
     /// <summary>The folder of the C# plugin of an artifact.</summary>
     public const string PluginFolder = "plugin";
 
+    /// <summary>The source of the plugin that is built when the manifest names none.</summary>
+    public const string DefaultEntry = PluginFolder + "/plugin.cs";
+
+    /// <summary>Gets the source of the plugin of an artifact that is built: the one its manifest names, or <see cref="DefaultEntry"/>.</summary>
+    /// <param name="manifest">The manifest of the artifact.</param>
+    /// <returns>The path of the source, relative to the artifact.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="manifest"/> is null.</exception>
+    public static string EntryOf(ArtifactManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        return manifest.Plugin?.Entry ?? DefaultEntry;
+    }
+
     // Every character a compiler or a reader of lines ends a line on.
     private static readonly char[] LineBreaks = ['\n', '\r', '\u0085', '\u2028', '\u2029'];
 
@@ -64,6 +77,10 @@ public static partial class ArtifactTrust
         var files = ArtifactArchive.ListContent(root, includeReview: true, problems).Where(static path => ArtifactPath.IsUnder(path, PluginFolder)).ToArray();
         // What the content tree says of the plugin folder, or of a file in it, is a problem of the trust.
         problems.RemoveAll(static problem => problem.Path is null || !(problem.Path.Equals(PluginFolder, StringComparison.OrdinalIgnoreCase) || ArtifactPath.IsUnder(problem.Path, PluginFolder)));
+        // The folder of the code has one name, written one way: `Plugin/` is the same folder on one system and
+        // another one on the next, where what is hashed would not be what is built.
+        if (files.FirstOrDefault(static path => !path.StartsWith(PluginFolder + "/", StringComparison.Ordinal)) is { } misnamed)
+            problems.Add(new("trust.folder", $"The code of an artifact is in a folder named `{PluginFolder}`, in lower case.", misnamed));
         Unlisted(root, files, problems);
         var network = (manifest.Capabilities?.Network ?? []).Where(static origin => origin is not null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var downloads = manifest.Capabilities?.Downloads ?? false;
@@ -91,6 +108,9 @@ public static partial class ArtifactTrust
         Field(hash, "sessions", sessions ? "1" : "0");
         if (manifest.Plugin is { Entry: { } entry } && !files.Contains(entry, StringComparer.Ordinal))
             problems.Add(new("trust.entry", "The manifest names a plugin source that is not in the artifact.", entry));
+        // What is built is a C# source: its directives are the ones that were read.
+        else if (manifest.Plugin is { Entry: { } named } && !named.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            problems.Add(new("trust.entry", "The manifest names a plugin source that is not a C# source.", named));
         return new(Convert.ToHexStringLower(hash.GetHashAndReset()), files, [.. packages], network, downloads, sessions, problems);
     }
 

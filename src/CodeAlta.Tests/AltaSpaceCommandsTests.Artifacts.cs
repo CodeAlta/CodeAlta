@@ -563,7 +563,7 @@ public sealed partial class AltaSpaceCommandsTests
             (analysis.GetProperty("confidence").GetInt32(), analysis.GetProperty("riskLevel").GetString(), analysis.GetProperty("provider").GetString(), analysis.GetProperty("model").GetString(), analysis.GetProperty("key").GetString()));
         Assert.AreEqual(("index.html", 1), (analysis.GetProperty("findings")[0].GetProperty("file").GetString(), analysis.GetProperty("findings")[0].GetProperty("line").GetInt32()));
         var asked = fixture.Analyst.Asked[^1];
-        Assert.AreEqual((new CodeAlta.Artifacts.ArtifactAnalysisModel("acme", "reader", "High"), contoso.ProjectPath), (asked.Model, asked.ProjectPath));
+        Assert.AreEqual((new CodeAlta.Artifacts.ArtifactAnalysisModel("acme", "reader", "High"), folder), (asked.Model, asked.Folder));
         StringAssert.Contains(asked.Prompt, "<h1>Q4</h1>");
 
         // It is shown with the artifact, to a session too, as long as the content is the one that was read; it is no state of trust.
@@ -579,6 +579,66 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.providerNotFound", "artifact", "analyze", "report", "--model", "acme:reader");
         fixture.Analyst.Failure = new TimeoutException("The provider did not answer.");
         await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.analysisFailed", "artifact", "analyze", "report", "--model", "acme:reader");
+    }
+
+    [TestMethod]
+    public async Task Artifact_CodeThatIsNotTheProjects_IsNeverMadeTheProjects_AndASessionInstallsOnlyWhereItWrites()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "apps", "web"));
+        await fixture.OkAsync("project", "manifest", "add", "apps/web", "--project", contoso.Slug, "--write", "folder");
+        var ofContoso = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        var ofWeb = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = ProjectCatalog.DeriveSubProjectId(contoso.Id, "web") };
+
+        // A map may declare an artifact in a folder of settings: it is listed, and it is not the project's.
+        // (No command creates one there: the map is written by hand, as a repository that comes from elsewhere has it.)
+        await fixture.FailsWithAsync(AltaExitCodes.Usage, "artifact.invalidPath", ["artifact", "create", "hidden", "--type", "page", "--project", contoso.Slug, "--path", ".tools/hidden"]);
+        var visible = fixture.Single(await fixture.OkAsync(["artifact", "create", "hidden", "--type", "page", "--project", contoso.Slug, "--path", "tools/hidden", "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var hidden = Path.Combine(contoso.ProjectPath, ".tools", "hidden");
+        Directory.CreateDirectory(Path.GetDirectoryName(hidden)!);
+        Directory.Move(visible, hidden);
+        var map = ProjectManifest.PathOf(contoso.ProjectPath);
+        await File.WriteAllTextAsync(map, (await File.ReadAllTextAsync(map)).Replace("tools/hidden", ".tools/hidden", StringComparison.Ordinal));
+        Directory.CreateDirectory(Path.Combine(hidden, "plugin"));
+        await File.WriteAllTextAsync(Path.Combine(hidden, "plugin", "plugin.cs"), "// code");
+        Assert.AreEqual("untrusted", fixture.Single(await fixture.OkAsync("artifact", "show", "hidden"), "alta.artifact.detail").GetProperty("trust").GetString());
+        // Copied into a folder of the project, it would be: the copy is refused for its code, for the user as for a session.
+        await fixture.FailsAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", "artifact", "remix", "hidden", "--name", "promoted", "--project", contoso.Slug);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", ["artifact", "remix", "hidden", "--name", "promoted"], caller: ofContoso);
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, "artifacts", "promoted")));
+
+        // A zip that is refused leaves nothing in the project, and one that is no artifact neither.
+        var zip = Path.Combine(fixture.Root, "out", "page.alta-artifact.zip");
+        var page = fixture.Single(await fixture.OkAsync(["artifact", "create", "page", "--type", "page", "--project", contoso.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created");
+        await fixture.OkAsync("artifact", "pack", "page", "--out", zip);
+        var notOne = Path.Combine(fixture.Root, "out", "notes.alta-artifact.zip");
+        await File.WriteAllTextAsync(notOne, "not a zip");
+        await fixture.FailsWithAsync(AltaExitCodes.Failure, "artifact.invalid", ["artifact", "unpack", notOne], caller: ofContoso);
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, ".alta", "artifacts")), "Nothing is left of an installation that is refused.");
+
+        // A session that writes in the folder of its sub-project only installs nothing for the repository.
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "unpack", zip], caller: ofWeb);
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, ".alta", "artifacts")));
+        // And no session installs through a link.
+        var elsewhere = Directory.CreateDirectory(Path.Combine(fixture.Root, "elsewhere")).FullName;
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(contoso.ProjectPath, ".alta", "artifacts"), elsewhere);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.linkedFolder", ["artifact", "unpack", zip], caller: ofContoso);
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(elsewhere).Length);
+        Directory.Delete(Path.Combine(contoso.ProjectPath, ".alta", "artifacts"));
+        var unpacked = fixture.Single(await fixture.OkAsync(["artifact", "unpack", zip], caller: ofContoso), "alta.artifact.unpacked");
+        Assert.AreEqual(Path.Combine(contoso.ProjectPath, ".alta", "artifacts", "page"), unpacked.GetProperty("path").GetString());
+        Assert.IsTrue(File.Exists(Path.Combine(contoso.ProjectPath, ".alta", "artifacts", ".gitignore")));
+        _ = page;
     }
 
     [TestMethod]
@@ -639,5 +699,25 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.OkAsync(["artifact", "delete", "draft", "--delete-files"], caller: session, cwd: tree);
         Assert.IsFalse((await File.ReadAllTextAsync(ProjectManifest.PathOf(tree))).Contains("draft", StringComparison.Ordinal));
         StringAssert.Contains(await File.ReadAllTextAsync(ProjectManifest.PathOf(tree)), "[artifacts.shared]");
+
+        // A folder of its checkout no map declares is the project's, and its code runs as the project's does; one that
+        // is a link leads where the path does not say, and what is there is not the project's.
+        var coded = Path.Combine(tree, "tools", "coded");
+        CopyTree(sharedInTree, coded);
+        Directory.CreateDirectory(Path.Combine(coded, "plugin"));
+        await File.WriteAllTextAsync(Path.Combine(coded, "plugin", "plugin.cs"), "// code");
+        Assert.AreEqual("project", fixture.Single(await fixture.OkAsync(["artifact", "show", coded], caller: session, cwd: tree), "alta.artifact.detail").GetProperty("trust").GetString());
+        var outside = Path.Combine(fixture.Root, "outside", "coded");
+        CopyTree(coded, outside);
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(tree, "linked"), outside);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        Assert.AreEqual("untrusted", fixture.Single(await fixture.OkAsync(["artifact", "show", Path.Combine(tree, "linked")], caller: session, cwd: tree), "alta.artifact.detail").GetProperty("trust").GetString());
     }
 }

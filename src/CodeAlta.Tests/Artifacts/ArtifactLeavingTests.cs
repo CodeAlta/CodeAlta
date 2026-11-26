@@ -1,0 +1,169 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using CodeAlta.Artifacts;
+using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugins.Abstractions;
+
+namespace CodeAlta.Tests.Artifacts;
+
+/// <summary>An artifact that leaves (a pack, an export) or arrives (an installation), at the level of the service.</summary>
+[TestClass]
+public sealed class ArtifactLeavingTests
+{
+    private const string Secret = "correct-horse-battery-staple";
+    private string _root = null!;
+    private EchoExporter _exporter = null!;
+    private ArtifactService _service = null!;
+
+    [TestInitialize]
+    public void CreateRoot()
+    {
+        _root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-artifact-leaving-" + Guid.NewGuid().ToString("N"))).FullName;
+        _exporter = new EchoExporter();
+        _service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [new(PageArtifactType.Contribution, "artifacts")],
+            Exporters = () => [new(new ArtifactExporterContribution
+            {
+                Id = "fixture.echo", DisplayName = "Echo", Description = "Writes what it is told.", FileExtension = ".out", MediaType = "application/octet-stream", Handler = _exporter,
+            }, "fixture")],
+            KnownSecrets = static () => [Secret],
+        });
+    }
+
+    [TestCleanup]
+    public void DeleteRoot() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    public async Task APack_PutsInItsPlaceTheBytesThatWereScanned_AndNoOthers()
+    {
+        var folder = await CreateAsync("report");
+        File.WriteAllText(Path.Combine(folder, "notes.md"), $"The password is {Secret}.\n");
+        var zip = Path.Combine(_root, "out", "report.alta-artifact.zip");
+
+        // A person says yes, and the file changed while they were asked: what would be written is not what was scanned.
+        ArtifactSecretConsent tampering = (_, _, _, _) =>
+        {
+            File.AppendAllText(Directory.GetFiles(Path.Combine(_root, "out"), "*.packing-*").Single(), "more");
+            return new(true);
+        };
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await _service.PackAsync(folder, zip, includeReview: false, tampering, CancellationToken.None));
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(Path.Combine(_root, "out")).Length, "Nothing is left of a zip that did not leave.");
+
+        // The same answer for the bytes that were scanned: they are written.
+        var packed = await _service.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None);
+        Assert.AreEqual((zip, 1), (packed.Path, packed.Findings.Count));
+        Assert.IsTrue(File.Exists(zip));
+    }
+
+    [TestMethod]
+    public async Task AnExport_IsScannedWhateverItIs_AndAnExporterGetsNothingToWriteWhenNobodyCanAnswer()
+    {
+        var folder = await CreateAsync("report");
+
+        // What the exporter writes is scanned as a file of its own: a text that starts as a zip does, a real zip, a large file.
+        var asZipStarts = await ExportAsync(folder, "a.out", Encoding.UTF8.GetBytes($"PK is how this text starts, and it holds {Secret}.\n"));
+        Assert.AreEqual((null, 1), (asZipStarts.Path, asZipStarts.Findings.Count));
+        using (var zipped = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(zipped, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                using var entry = archive.CreateEntry("word/document.xml").Open();
+                entry.Write(Encoding.UTF8.GetBytes($"<w:t>{Secret}</w:t>"));
+            }
+
+            var document = await ExportAsync(folder, "b.out", zipped.ToArray());
+            Assert.AreEqual((null, "word/document.xml"), (document.Path, document.Findings.Single().Path));
+        }
+
+        var large = new byte[33 * 1024 * 1024];
+        Array.Fill(large, (byte)'\n');
+        Encoding.UTF8.GetBytes($"key {Secret}").CopyTo(large.AsSpan(large.Length - 64));
+        var beyond = await ExportAsync(folder, "c.out", large);
+        Assert.AreEqual((null, 1), (beyond.Path, beyond.Findings.Count));
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(Path.Combine(_root, "out")).Length);
+
+        // A zip of more files than a scan reads is not taken for a file without secrets: it says it was not read.
+        using (var crowded = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(crowded, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                for (var index = 0; index <= new ArtifactArchiveLimits().MaximumEntries; index++) archive.CreateEntry($"part-{index}.txt");
+            }
+
+            var unread = await ExportAsync(folder, "f.out", crowded.ToArray());
+            Assert.AreEqual((null, "scan-incomplete"), (unread.Path, unread.Findings.Single().Rule));
+        }
+
+        // What holds no secret leaves.
+        var clean = await ExportAsync(folder, "d.out", "PK and nothing else"u8.ToArray());
+        Assert.AreEqual(Path.Combine(_root, "out", "d.out"), clean.Path);
+
+        // A secret in the artifact itself, and nobody to ask: the exporter is not even given the copy.
+        File.WriteAllText(Path.Combine(folder, "notes.md"), $"The password is {Secret}.\n");
+        var calls = _exporter.Calls;
+        var held = await ExportAsync(folder, "e.out", "nothing"u8.ToArray());
+        Assert.AreEqual((null, "notes.md", calls), (held.Path, held.Findings.Single().Path, _exporter.Calls));
+    }
+
+    [TestMethod]
+    public async Task AnInstallation_ThatIsRefused_LeavesNothing_AndOneThatSucceedsLeavesTheArtifactAlone()
+    {
+        var folder = await CreateAsync("report");
+        var good = Path.Combine(_root, "out", "report.alta-artifact.zip");
+        await _service.PackAsync(folder, good, includeReview: false, consent: null, CancellationToken.None);
+        // The zip of something that has a manifest and is no artifact: its page is missing.
+        var broken = Path.Combine(_root, "out", "broken.alta-artifact.zip");
+        using (var archive = ZipFile.Open(broken, ZipArchiveMode.Create))
+        {
+            using var entry = archive.CreateEntry("artifact.json").Open();
+            entry.Write(File.ReadAllBytes(Path.Combine(folder, "artifact.json")));
+        }
+
+        var project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        var installed = Path.Combine(project, ".alta", "artifacts");
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await _service.InstallAsync(broken, Path.Combine(installed, "broken"), CancellationToken.None));
+        Assert.IsFalse(Directory.Exists(Path.Combine(project, ".alta")), "The folders made for an installation that is refused go with it.");
+
+        var artifact = await _service.InstallAsync(good, Path.Combine(installed, "report"), CancellationToken.None);
+        Assert.AreEqual(Path.Combine(installed, "report"), artifact.Folder);
+        CollectionAssert.AreEqual(new[] { "report" }, Directory.GetFileSystemEntries(installed).Select(Path.GetFileName).ToArray(), "Nothing of the preparation is left beside it.");
+        Assert.IsTrue(File.Exists(Path.Combine(installed, "report", ArtifactPath.SourceFileName)));
+        // A second refusal beside it removes nothing that was there.
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await _service.InstallAsync(broken, Path.Combine(installed, "broken"), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await _service.InstallAsync(good, Path.Combine(installed, "report"), CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { "report" }, Directory.GetFileSystemEntries(installed).Select(Path.GetFileName).ToArray());
+    }
+
+    private async Task<string> CreateAsync(string name)
+    {
+        var folder = Path.Combine(_root, name);
+        await _service.CreateAsync(new ArtifactCreateRequest { Folder = folder, Type = "page", Title = name }, CancellationToken.None);
+        return folder;
+    }
+
+    private ValueTask<ArtifactExportResult> ExportAsync(string folder, string file, byte[] content)
+    {
+        _exporter.Content = content;
+        return _service.ExportAsync(folder, "fixture.echo", Path.Combine(_root, "out", file), includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+    }
+
+    // An exporter that writes what the test tells it, whatever the artifact holds: what an exporter adds of its own.
+    private sealed class EchoExporter : IArtifactExporter
+    {
+        public byte[] Content { get; set; } = [];
+
+        public int Calls { get; private set; }
+
+        public bool CanExport(ArtifactTypeContext context) => true;
+
+        public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+        {
+            Calls++;
+            await output.WriteAsync(Content, cancellationToken);
+            return [];
+        }
+    }
+}

@@ -1,4 +1,5 @@
 using CodeAlta.Artifacts;
+using CodeAlta.Core.IO;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 
@@ -13,7 +14,8 @@ namespace CodeAlta.Orchestration.Hosting;
 /// <para>
 /// The copy is compared with what was judged every time code is loaded, not only when it is made: a copy whose sources
 /// are no longer the judged ones is made again. The cache is the user's, as the record of what they trusted is: this
-/// check is against a copy that was damaged, not against whoever can write in the folder of the user.
+/// check is against a copy that was damaged, not against whoever can write in the folder of the user. Two CodeAlta of
+/// one user share that cache: a lock file beside a copy lets one of them prepare and build it at a time.
 /// </para>
 /// <para>
 /// The plugin of an artifact brings operations of that artifact and what its page can ask. Whatever else it declares
@@ -25,7 +27,10 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
 {
     private readonly PluginRuntimeManager _runtime;
     private readonly string _stagingRoot;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private static readonly TimeSpan BuildLockTimeout = TimeSpan.FromMinutes(5);
+    // One build at a time in this process; what is loaded is read and changed under a lock of its own, which no build holds.
+    private readonly SemaphoreSlim _building = new(1, 1);
+    private readonly Lock _sync = new();
     // Two folders that differ by the case of their letters only, where the system tells them apart, share what is
     // loaded: it is the same code, since the hash is compared, and whether it runs for a folder is decided before this
     // host is asked.
@@ -56,31 +61,66 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Subject.Hash is not { } hash || !request.Subject.CanBeTrusted) return Problem("code.refused", "The code of this artifact cannot be built: what would be built is not what a trust covers.");
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var source = ArtifactTrust.EntryOf(request.Manifest);
+        // Files beside the code without the source that is built: there is nothing to build.
+        if (!request.Subject.PluginFiles.Contains(source, StringComparer.Ordinal)) return ArtifactCode.None;
+        lock (_sync)
+        {
+            if (_loaded.TryGetValue(request.Folder, out var known) && IsCurrent(known, hash)) return known.Code;
+        }
+
+        await _building.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_loaded.TryGetValue(request.Folder, out var loaded))
+            DetachedPlugin? replaced = null;
+            lock (_sync)
             {
-                if (loaded.Hash == hash && (loaded.Plugin is not null || Environment.TickCount64 - loaded.At < RetryFailedAfter.TotalMilliseconds)) return loaded.Code;
-                // Other code than the one that runs: that one stops first.
-                _loaded.Remove(request.Folder);
-                if (loaded.Plugin is not null) await loaded.Plugin.DisposeAsync().ConfigureAwait(false);
+                if (_loaded.TryGetValue(request.Folder, out var loaded))
+                {
+                    if (IsCurrent(loaded, hash)) return loaded.Code;
+                    // Other code than the one that runs: that one stops first.
+                    _loaded.Remove(request.Folder);
+                    replaced = loaded.Plugin;
+                }
             }
 
-            var stage = Path.Combine(_stagingRoot, Segment(request.Manifest.Id), hash);
-            if (Stage(request, stage) is { } notStaged) return Problem("code.changed", notStaged);
-            var entry = request.Manifest.Plugin?.Entry is { } named && ArtifactPath.IsUnder(named, ArtifactTrust.PluginFolder) ? named[(ArtifactTrust.PluginFolder.Length + 1)..] : "plugin.cs";
-            var plugin = await _runtime.LoadDetachedAsync(stage, ArtifactTrust.PluginFolder, entry, cancellationToken).ConfigureAwait(false);
-            var code = plugin.Instance is { } instance
-                ? Read(instance)
-                : new ArtifactCode([], [], [.. plugin.Problems.Select(static problem => new ArtifactProblem("code.build", problem))]);
+            if (replaced is not null) await replaced.DisposeAsync().ConfigureAwait(false);
+            var code = await BuildAsync(request, hash, source, cancellationToken).ConfigureAwait(false);
             // Kept also when it did not build, for a while: the same code is not built again at every call.
-            _loaded[request.Folder] = new(hash, plugin.Instance is null ? null : plugin, code, Environment.TickCount64);
-            return code;
+            lock (_sync) _loaded[request.Folder] = new(hash, code.Plugin, code.Code, Environment.TickCount64);
+            return code.Code;
         }
         finally
         {
-            _gate.Release();
+            _building.Release();
+        }
+    }
+
+    private bool IsCurrent(Loaded loaded, string hash)
+        => loaded.Hash == hash && (loaded.Plugin is not null || Environment.TickCount64 - loaded.At < RetryFailedAfter.TotalMilliseconds);
+
+    private async ValueTask<(DetachedPlugin? Plugin, ArtifactCode Code)> BuildAsync(ArtifactCodeRequest request, string hash, string source, CancellationToken cancellationToken)
+    {
+        if (request.Manifest.Plugin?.MinHostApiVersion is { } asked && Version.TryParse(asked, out var needed) && needed > PluginRuntimeManager.HostApiVersion)
+        {
+            return (null, Problem("code.hostVersion", $"The code of this artifact needs the plugin API {needed} of CodeAlta, and this one has {PluginRuntimeManager.HostApiVersion}: update CodeAlta."));
+        }
+
+        var stage = Path.Combine(_stagingRoot, Segment(request.Manifest.Id), hash);
+        Directory.CreateDirectory(Path.GetDirectoryName(stage)!);
+        try
+        {
+            // Another CodeAlta of this user may prepare and build the same copy: one at a time.
+            await using var held = await LockFile.AcquireAsync(stage + ".lock", BuildLockTimeout, cancellationToken).ConfigureAwait(false);
+            if (Stage(request, stage) is { } notStaged) return (null, Problem("code.changed", notStaged));
+            var plugin = await _runtime.LoadDetachedAsync(stage, ArtifactTrust.PluginFolder, source[(ArtifactTrust.PluginFolder.Length + 1)..], cancellationToken).ConfigureAwait(false);
+            return plugin.Instance is { } instance
+                ? (plugin, Read(instance))
+                : (null, new ArtifactCode([], [], [.. plugin.Problems.Select(static problem => new ArtifactProblem("code.build", problem))]));
+        }
+        catch (TimeoutException)
+        {
+            return (null, Problem("code.build", "Another CodeAlta has been building the code of this artifact for a long time: run it again later."));
         }
     }
 
@@ -88,14 +128,9 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
     public void Unload(string folder)
     {
         Loaded? loaded;
-        _gate.Wait();
-        try
+        lock (_sync)
         {
             if (!_loaded.Remove(folder, out loaded)) return;
-        }
-        finally
-        {
-            _gate.Release();
         }
 
         // Stopped behind its caller, which holds the lock of the artifact: no handler of this code is called again.
@@ -118,15 +153,10 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Loaded[] all;
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
+        lock (_sync)
         {
             all = [.. _loaded.Values];
             _loaded.Clear();
-        }
-        finally
-        {
-            _gate.Release();
         }
 
         foreach (var loaded in all)

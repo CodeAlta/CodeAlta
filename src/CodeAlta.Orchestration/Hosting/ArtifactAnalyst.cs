@@ -30,7 +30,7 @@ public sealed class ArtifactAnalyst : IArtifactAnalyst
 
     /// <inheritdoc />
     /// <exception cref="ArgumentException">The reasoning effort is not one.</exception>
-    public async ValueTask<string> AskAsync(ArtifactAnalysisModel model, string prompt, string? projectPath, CancellationToken cancellationToken)
+    public async ValueTask<string> AskAsync(ArtifactAnalysisModel model, string prompt, string folder, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(model);
         AgentReasoningEffort? effort = null;
@@ -42,6 +42,6 @@ public sealed class ArtifactAnalyst : IArtifactAnalyst
             effort = parsed;
         }
 
-        return await _runtime.AskWithoutSessionAsync(model.Provider, model.Model, effort, "artifact-analysis", SystemMessage, prompt, projectPath, cancellationToken).ConfigureAwait(false);
+        return await _runtime.AskWithoutSessionAsync(model.Provider, model.Model, effort, "artifact-analysis", SystemMessage, prompt, folder, cancellationToken).ConfigureAwait(false);
     }
 }

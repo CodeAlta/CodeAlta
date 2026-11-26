@@ -78,6 +78,29 @@ public sealed class ArtifactAnalysisTests
     }
 
     [TestMethod]
+    public void TheLineASecretIsOn_IsTheLineThatIsLeftOut_HoweverTheLinesEnd_AndAFileThatCannotBeScannedWholeIsNotSent()
+    {
+        const string Secret = "correct-horse-battery-staple";
+        // Lines that end as an old Mac, a form feed or a Unicode separator ends them.
+        File.WriteAllText(Path.Combine(_folder, "old.txt"), $"first\rkey {Secret}\rthird\u2028key {Secret} again\u2029last\r");
+        // A secret of several lines, of which a scan names the first.
+        File.WriteAllText(Path.Combine(_folder, "key.txt"), "before\nline one of a key\r\nline two of a key\nafter\n");
+        // More findings than a scan lists: what follows them was not read.
+        File.WriteAllText(Path.Combine(_folder, "many.txt"), string.Concat(Enumerable.Repeat($"key {Secret}\n", ArtifactSecretScanner.MaximumFindingsPerFile + 20)) + "the tail\n");
+        // What an artifact does not carry is in the folder all the same: it is named as not read.
+        File.WriteAllText(Path.Combine(_folder, ".env"), "TOKEN=1\n");
+
+        var input = ArtifactAnalysis.Prepare(_folder, [Secret, "line one of a key\nline two of a key"]);
+
+        Assert.IsFalse(input.Prompt.Contains(Secret, StringComparison.Ordinal), "No line of a secret is sent, however its file ends its lines.");
+        StringAssert.Contains(input.Prompt, "first\n[a line was left out: it holds what looks like a secret]\nthird\n[a line was left out: it holds what looks like a secret]\nlast");
+        Assert.IsFalse(input.Prompt.Contains("line two of a key", StringComparison.Ordinal) || input.Prompt.Contains("the tail", StringComparison.Ordinal));
+        CollectionAssert.IsSubsetOf(
+            new[] { "key.txt (not read: it holds what looks like secrets)", "many.txt (not read: it holds what looks like secrets)", ".env (not read: it is no file of an artifact)" },
+            input.LeftOut.ToArray());
+    }
+
+    [TestMethod]
     public void AnAnswer_IsReadAsItIs_AndIsAboutOneContent()
     {
         const string Answer = """

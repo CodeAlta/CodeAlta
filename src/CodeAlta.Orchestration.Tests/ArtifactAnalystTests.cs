@@ -22,7 +22,7 @@ public sealed class ArtifactAnalystTests
         var folder = Artifact(root.ProjectRoot);
         provider.Turns.Enqueue(ScriptedTurnProvider.Reply(Verdict));
 
-        var record = await host.Artifacts.AnalyzeAsync(folder, new ArtifactAnalysisModel(provider.ProviderId.Value, null, "high"), root.ProjectRoot, CancellationToken.None);
+        var record = await host.Artifacts.AnalyzeAsync(folder, new ArtifactAnalysisModel(provider.ProviderId.Value, null, "high"), CancellationToken.None);
 
         Assert.IsNotNull(record);
         Assert.AreEqual((80, "low", provider.ProviderId.Value), (record.Confidence, record.RiskLevel, record.Provider));
@@ -47,8 +47,8 @@ public sealed class ArtifactAnalystTests
         Assert.AreEqual(0, host.ArtifactTrust.List().Count);
 
         // A number is not the name of an effort, and an unknown provider is not asked.
-        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await host.Artifacts.AnalyzeAsync(folder, new ArtifactAnalysisModel(provider.ProviderId.Value, null, "3"), null, CancellationToken.None));
-        await Assert.ThrowsExactlyAsync<KeyNotFoundException>(async () => await host.Artifacts.AnalyzeAsync(folder, new ArtifactAnalysisModel("nobody"), null, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await host.Artifacts.AnalyzeAsync(folder, new ArtifactAnalysisModel(provider.ProviderId.Value, null, "3"), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<KeyNotFoundException>(async () => await host.Artifacts.AnalyzeAsync(folder, new ArtifactAnalysisModel("nobody"), CancellationToken.None));
         Assert.AreEqual(1, provider.Requests.Count);
     }
 
@@ -63,11 +63,33 @@ public sealed class ArtifactAnalystTests
         Directory.CreateDirectory(Path.Combine(root.ProjectRoot, ".alta"));
 
         // Pseudonymized: its sessions send through a boundary, and an analysis would send its files as they are.
-        File.WriteAllText(Path.Combine(root.ProjectRoot, ".alta", "config.toml"), "[privacy]\npseudonymize = true\n");
-        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await host.Artifacts.AnalyzeAsync(folder, model, root.ProjectRoot, CancellationToken.None));
+        var configuration = Path.Combine(root.ProjectRoot, ".alta", "config.toml");
+        File.WriteAllText(configuration, "[privacy]\npseudonymize = true\n");
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await host.Artifacts.AnalyzeAsync(folder, model, CancellationToken.None));
         // A configuration that cannot be read does not say that the project sends as it is.
-        File.WriteAllText(Path.Combine(root.ProjectRoot, ".alta", "config.toml"), "[privacy\n");
-        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await host.Artifacts.AnalyzeAsync(folder, model, root.ProjectRoot, CancellationToken.None));
+        File.WriteAllText(configuration, "[privacy\n");
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await host.Artifacts.AnalyzeAsync(folder, model, CancellationToken.None));
+        File.Delete(configuration);
+
+        // A folder inside the project that asks for it itself, whatever the project says: a sub-project.
+        var inner = Artifact(Directory.CreateDirectory(Path.Combine(root.ProjectRoot, "apps", "secret")).FullName);
+        Directory.CreateDirectory(Path.Combine(root.ProjectRoot, "apps", "secret", ".alta"));
+        File.WriteAllText(Path.Combine(root.ProjectRoot, "apps", "secret", ".alta", "config.toml"), "[privacy]\npseudonymize = true\n");
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await host.Artifacts.AnalyzeAsync(inner, model, CancellationToken.None));
+
+        // A worktree of git answers for the repository it is a checkout of, whose configuration its sessions read.
+        File.WriteAllText(configuration, "[privacy]\npseudonymize = true\n");
+        var checkout = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(root.ProjectRoot)!, "worktree-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(checkout, ".git"), "gitdir: " + Path.Combine(root.ProjectRoot, ".git", "worktrees", "feature") + "\n");
+            var elsewhere = Artifact(checkout);
+            await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await host.Artifacts.AnalyzeAsync(elsewhere, model, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(checkout, recursive: true);
+        }
 
         Assert.AreEqual(0, provider.Requests.Count);
         Assert.IsNull(host.Artifacts.GetAnalysis(folder));

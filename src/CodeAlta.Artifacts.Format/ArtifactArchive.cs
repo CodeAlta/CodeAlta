@@ -268,8 +268,9 @@ public static class ArtifactArchive
                 Directory.Move(staging, target);
                 return new([], files.Length, total);
             }
-            catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
+                // Also an entry packed in a way this reader does not know: nothing of the zip is left.
                 return Refused(staging, new ArtifactProblem("archive.read", $"The zip could not be unpacked: {exception.Message}"));
             }
         }

@@ -126,6 +126,31 @@ public sealed class ArtifactTrustTests
     }
 
     [TestMethod]
+    public void TheSourceThatIsBuilt_IsACSharpSource_InAFolderNamedPluginExactly()
+    {
+        Write("index.html", "<p>Page</p>");
+        Write("plugin/plugin.cs", "class P {}");
+        Write("plugin/notes.txt", "#:project ../../other.csproj");
+        Assert.AreEqual("plugin/plugin.cs", ArtifactTrust.EntryOf(Manifest(plugin: true)));
+        Assert.IsTrue(ArtifactTrust.Describe(_folder, Manifest(plugin: true)).CanBeTrusted);
+
+        // A source that is not C# would be built with directives nobody read.
+        var named = Manifest(plugin: true) with { Plugin = new ArtifactPluginSettings { Entry = "plugin/notes.txt" } };
+        Assert.AreEqual("plugin/notes.txt", ArtifactTrust.EntryOf(named));
+        var subject = ArtifactTrust.Describe(_folder, named);
+        Assert.IsFalse(subject.CanBeTrusted);
+        Assert.AreEqual(("trust.entry", "plugin/notes.txt"), (subject.Problems.Single().Code, subject.Problems.Single().Path));
+
+        // `Plugin/` is the folder of the code on one system and another folder on the next: it is refused on all.
+        Directory.Move(Path.Combine(_folder, "plugin"), Path.Combine(_folder, "plugin-moved"));
+        Directory.Move(Path.Combine(_folder, "plugin-moved"), Path.Combine(_folder, "Plugin"));
+        var misnamed = ArtifactTrust.Describe(_folder, Manifest());
+        Assert.IsTrue(misnamed.NeedsTrust);
+        Assert.IsFalse(misnamed.CanBeTrusted);
+        CollectionAssert.Contains(misnamed.Problems.Select(static problem => problem.Code).ToArray(), "trust.folder");
+    }
+
+    [TestMethod]
     public void ASourceThatIsNotUtf8_CannotBeTrusted_SinceItsDirectivesWouldNotBeRead()
     {
         Write("index.html", "<p>Page</p>");

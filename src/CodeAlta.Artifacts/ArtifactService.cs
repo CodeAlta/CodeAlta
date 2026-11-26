@@ -431,8 +431,31 @@ public sealed class ArtifactService
     /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
     /// <exception cref="ArtifactOperationException">The operation refuses what its caller gave it, or did not do what it says it does.</exception>
     /// <exception cref="InvalidDataException">The manifest the operation gave back is not one: the artifact keeps its own.</exception>
-    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
+    public ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
         CancellationToken cancellationToken)
+        => RunOperationAsync(folder, operation, input, expectedRevision, projectPath, ofProject, allowCode: true, cancellationToken);
+
+    /// <summary>
+    /// Runs one operation on an artifact, as the overload without <paramref name="allowCode"/> does, for a caller that
+    /// may be one that starts no program: the code the artifact carries is then neither built nor run, whatever the
+    /// artifact has become since its caller looked at it.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="operation">The name of the operation.</param>
+    /// <param name="input">What the operation is given; null for nothing.</param>
+    /// <param name="expectedRevision">The revision the caller read; null to run whatever the revision.</param>
+    /// <param name="projectPath">The folder of the project of the artifact; null for none.</param>
+    /// <param name="ofProject">Whether the copy is a folder of a project (see <see cref="GetTrust"/>).</param>
+    /// <param name="allowCode">Whether an operation of the code the artifact carries may run, which builds that code. False keeps to the operations of its type.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The revision of the artifact after the operation, what changed and what the operation answers.</returns>
+    /// <exception cref="ArgumentException">The artifact has no such operation, or only its code has and <paramref name="allowCode"/> is false.</exception>
+    /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version, or no running plugin brings its type.</exception>
+    /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
+    /// <exception cref="ArtifactOperationException">The operation refuses what its caller gave it, or did not do what it says it does.</exception>
+    /// <exception cref="InvalidDataException">The manifest the operation gave back is not one: the artifact keeps its own.</exception>
+    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
+        bool allowCode, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(operation);
         var full = FullPath(folder);
@@ -448,11 +471,14 @@ public sealed class ArtifactService
         }
         else
         {
-            declared = (await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false)).Operations.FirstOrDefault(candidate => candidate.Name == operation);
+            var code = allowCode ? await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false) : ArtifactCode.None;
+            declared = code.Operations.FirstOrDefault(candidate => candidate.Name == operation);
             if (declared is null)
             {
                 var (_, type) = Writable(artifact);
-                throw new ArgumentException($"The type `{type.Contribution.Id}` has no operation `{operation}`, and the artifact brings none of that name.", nameof(operation));
+                // Code that did not build, or brought nothing, says why: it may be where the operation is.
+                var why = code.Diagnostics.Count == 0 ? string.Empty : " The code of the artifact: " + string.Join(" ", code.Diagnostics.Take(3).Select(static problem => problem.Message));
+                throw new ArgumentException($"The type `{type.Contribution.Id}` has no operation `{operation}`, and the artifact brings none of that name.{why}", nameof(operation));
             }
         }
 
@@ -643,8 +669,13 @@ public sealed class ArtifactService
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         if (ReadManifest(full).Manifest is not { } manifest) return new(ArtifactTrustState.Untrusted, null);
         var subject = ArtifactTrust.Describe(full, manifest);
-        return new(TrustOf(full, subject, ofProject), subject);
+        // What needs trust is read from the manifest: one that is not valid is not a ground to trust anything on.
+        return new(subject.NeedsTrust && Judged(full) is null ? ArtifactTrustState.Untrusted : TrustOf(full, subject, ofProject), subject);
     }
+
+    // The manifest of an artifact when a trust can be read from it: one that cannot be read, or that is not valid, gives none.
+    private static ArtifactManifest? Judged(string full)
+        => ReadManifest(full) is { State: not ArtifactManifestState.Invalid, Manifest: { } manifest } ? manifest : null;
 
     /// <summary>
     /// Asks a model what an artifact does, for the person who decides whether to trust it, and keeps what it said
@@ -653,18 +684,17 @@ public sealed class ArtifactService
     /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="model">The model that reads it. Whoever calls this has shown the person which provider receives the artifact.</param>
-    /// <param name="projectPath">The folder of the project the artifact is in; null when it is in none.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>What was kept; null when the answer of the model is not an analysis, and nothing was kept.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="model"/> is null.</exception>
     /// <exception cref="NotSupportedException">
-    /// This host asks no model, or keeps no record of trusts; the provider answers no such request; or the project is
-    /// pseudonymized, and an analysis would send its files as they are.
+    /// This host asks no model, or keeps no record of trusts; the provider answers no such request; or a project the
+    /// artifact is in is pseudonymized, and an analysis would send its files as they are.
     /// </exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
     /// <exception cref="KeyNotFoundException">The provider is not configured.</exception>
     /// <exception cref="IOException">A file of the artifact cannot be read, or the record cannot be written.</exception>
-    public async ValueTask<ArtifactAnalysisRecord?> AnalyzeAsync(string folder, ArtifactAnalysisModel model, string? projectPath, CancellationToken cancellationToken)
+    public async ValueTask<ArtifactAnalysisRecord?> AnalyzeAsync(string folder, ArtifactAnalysisModel model, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(model);
         if (_options.Analyst is not { } analyst || _options.Trust is not { } trust) throw new NotSupportedException("This run of CodeAlta asks no model for the analysis of an artifact.");
@@ -677,7 +707,7 @@ public sealed class ArtifactService
         }
 
         // Outside the lock: a model may take long. The answer is about the hash that was read, whatever changed since.
-        var answer = await analyst.AskAsync(model, input.Prompt, projectPath, cancellationToken).ConfigureAwait(false);
+        var answer = await analyst.AskAsync(model, input.Prompt, full, cancellationToken).ConfigureAwait(false);
         return ArtifactAnalysis.Parse(answer, input.Digest) is { } result
             ? await trust.RecordAnalysisAsync(full, result, input, model.Provider, model.Model, cancellationToken).ConfigureAwait(false)
             : null;
@@ -719,7 +749,7 @@ public sealed class ArtifactService
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
-        return ReadManifest(full).Manifest is { } manifest ? await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false) : ArtifactCode.None;
+        return Judged(full) is { } manifest ? await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false) : ArtifactCode.None;
     }
 
     /// <summary>Answers a call of the page of an artifact with the code the artifact carries.</summary>
@@ -739,7 +769,7 @@ public sealed class ArtifactService
         ArtifactPageHandler found;
         using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
         {
-            manifest = ReadManifest(full).Manifest ?? throw new UnauthorizedAccessException("The code of this artifact does not run: its manifest cannot be read.");
+            manifest = Judged(full) ?? throw new UnauthorizedAccessException("The code of this artifact does not run: its manifest cannot be read, or is not valid.");
             if (TrustOf(full, ArtifactTrust.Describe(full, manifest), ofProject) is not (ArtifactTrustState.Project or ArtifactTrustState.Trusted))
                 throw new UnauthorizedAccessException("The code of this artifact does not run: nobody trusted it.");
             var code = await CodeOfAsync(full, manifest, ofProject, cancellationToken).ConfigureAwait(false);
@@ -750,13 +780,77 @@ public sealed class ArtifactService
         return await found.Handler(new ArtifactPageCall(full, Clone(manifest), input), cancellationToken).ConfigureAwait(false);
     }
 
+    // Puts a file that was scanned in its place, when it still is the file that was scanned: its bytes are hashed
+    // again while nobody else can write them, since a person may have taken a while to answer.
+    private static async ValueTask PublishAsync(string staged, string output, string digest, CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
+        File.Move(staged, output);
+    }
+
+    // Scans the file an exporter wrote. A zip (a document of an office suite is one) is scanned file by file, as the
+    // zip of an artifact is; anything else as text, piece by piece when it is large, so that no size leaves unread.
+    private static async ValueTask<IReadOnlyList<ArtifactSecretFinding>> ScanExportAsync(string name, Stream stream, IReadOnlyCollection<string> known, CancellationToken cancellationToken)
+    {
+        const int Piece = 16 * 1024 * 1024;
+        const int Overlap = 64 * 1024;
+        if (stream.Length == 0) return [];
+        stream.Position = 0;
+        var start = new byte[2];
+        if (await stream.ReadAtLeastAsync(start, 2, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 2 && start is [(byte)'P', (byte)'K'])
+        {
+            try
+            {
+                stream.Position = 0;
+                return ArtifactSecretScanner.ScanArchive(stream, known);
+            }
+            catch (InvalidDataException)
+            {
+                // A zip that holds more than a scan reads is not read as text, where nothing would be found: it says
+                // that it was not read. What only starts as a zip does is read as any other file.
+                if (IsZip(stream)) return [new(name, 0, "scan-incomplete", "The file holds more than a scan reads: it may hold secrets.")];
+            }
+        }
+
+        var findings = new List<ArtifactSecretFinding>();
+        var buffer = new byte[(int)Math.Min(stream.Length, Piece)];
+        // Each piece starts a little before the end of the one before: a secret across the two is whole in one of them.
+        for (long offset = 0; offset < stream.Length; offset += buffer.Length - Overlap)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            stream.Position = offset;
+            var read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+            findings.AddRange(ArtifactSecretScanner.Scan(name, buffer.AsSpan(0, read), known));
+            if (offset + read >= stream.Length) break;
+        }
+
+        return [.. findings.DistinctBy(static finding => (finding.Rule, finding.Preview))];
+    }
+
+    private static bool IsZip(Stream stream)
+    {
+        try
+        {
+            stream.Position = 0;
+            using var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Read, leaveOpen: true);
+            return zip.Entries.Count >= 0;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     // The code of an artifact whose lock the caller holds. Judged on the files as they are now: what is handed to the
     // host is what was judged, with its hash.
     private async ValueTask<ArtifactCode> CodeOfAsync(string folder, ArtifactManifest manifest, bool ofProject, CancellationToken cancellationToken)
     {
         if (_options.Code is not { } host) return ArtifactCode.None;
         var subject = ArtifactTrust.Describe(folder, manifest);
-        if (subject.PluginFiles.Count == 0)
+        // Files under `plugin/` without the source that is built (the chrome of an editor alone) are no code to build.
+        if (!subject.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal))
         {
             host.Unload(folder);
             return ArtifactCode.None;
@@ -821,7 +915,7 @@ public sealed class ArtifactService
                 return new(null, packed.Files, packed.Bytes, findings);
             }
 
-            File.Move(staged, output);
+            await PublishAsync(staged, output, digest, cancellationToken).ConfigureAwait(false);
             return new(output, packed.Files, packed.Bytes, findings);
         }
         finally
@@ -902,6 +996,9 @@ public sealed class ArtifactService
                 findings.AddRange(ArtifactSecretScanner.Scan(file, await File.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
             }
 
+            // Nobody to ask: what holds a secret is not even handed to the exporter.
+            if (findings.Count > 0 && consent is null) return new(null, 0, findings, []);
+
             IReadOnlyList<ArtifactProblem> losses;
             string digest;
             long bytes;
@@ -911,16 +1008,8 @@ public sealed class ArtifactService
                     .ConfigureAwait(false) ?? [];
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 bytes = stream.Length;
-                // The file itself too, when it is text an exporter could have written a secret into: a container
-                // (a zip, a document) holds what the copy held, which was scanned.
-                if (bytes is > 0 and <= 32 * 1024 * 1024)
-                {
-                    stream.Position = 0;
-                    var content = new byte[bytes];
-                    await stream.ReadExactlyAsync(content, cancellationToken).ConfigureAwait(false);
-                    if (content is not [(byte)'P', (byte)'K', ..]) findings.AddRange(ArtifactSecretScanner.Scan(Path.GetFileName(output), content, known));
-                }
-
+                // The file itself too: an exporter could have written a secret into it that the copy did not hold.
+                findings.AddRange(await ScanExportAsync(Path.GetFileName(output), stream, known, cancellationToken).ConfigureAwait(false));
                 stream.Position = 0;
                 digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
             }
@@ -930,7 +1019,7 @@ public sealed class ArtifactService
                 return new(null, bytes, findings, losses);
             }
 
-            File.Move(staged, output);
+            await PublishAsync(staged, output, digest, cancellationToken).ConfigureAwait(false);
             return new(output, bytes, findings, losses);
         }
         finally
@@ -958,28 +1047,36 @@ public sealed class ArtifactService
         var zip = Path.GetFullPath(zipPath);
         var target = FullPath(targetFolder);
         using var held = await _options.Locks.AcquireAsync(target, cancellationToken).ConfigureAwait(false);
+        if (Directory.Exists(target) || File.Exists(target)) throw new IOException($"'{targetFolder}' exists: an artifact is unpacked into a new folder.");
+        // The folders made for this installation: they go with it when it fails.
+        var made = Path.GetDirectoryName(target)!;
+        while (Path.GetDirectoryName(made) is { Length: > 0 } above && !Directory.Exists(above)) made = above;
+        if (Directory.Exists(made)) made = null;
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        string digest;
-        await using (var stream = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read))
-        {
-            ArtifactArchiveResult unpacked;
-            try
-            {
-                unpacked = ArtifactArchive.Unpack(stream, target);
-            }
-            catch (InvalidDataException)
-            {
-                throw new InvalidDataException($"'{zipPath}' is not the zip of an artifact.");
-            }
-
-            if (!unpacked.Succeeded) throw new InvalidDataException(Reasons("The zip is refused", unpacked.Problems));
-            stream.Position = 0;
-            digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-        }
-
+        // Unpacked, checked and given its note beside its place, and put there last: a zip that is refused, a check that
+        // fails or an installation that is interrupted leaves no artifact at the place of one.
+        var staging = Path.Combine(Path.GetDirectoryName(target)!, ".installing-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
-            var check = ArtifactCheck.Run(target);
+            string digest;
+            await using (var stream = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+                stream.Position = 0;
+                ArtifactArchiveResult unpacked;
+                try
+                {
+                    unpacked = ArtifactArchive.Unpack(stream, staging);
+                }
+                catch (InvalidDataException)
+                {
+                    throw new InvalidDataException($"'{zipPath}' is not the zip of an artifact.");
+                }
+
+                if (!unpacked.Succeeded) throw new InvalidDataException(Reasons("The zip is refused", unpacked.Problems));
+            }
+
+            var check = ArtifactCheck.Run(staging);
             if (!check.IsValid) throw new InvalidDataException(Reasons("What the zip holds is not an artifact", check.Problems));
             using var source = new MemoryStream();
             using (var writer = new Utf8JsonWriter(source, new JsonWriterOptions { Indented = true }))
@@ -993,12 +1090,14 @@ public sealed class ArtifactService
                 writer.WriteEndObject();
             }
 
-            SafeFile.WriteAllBytes(Path.Combine(target, ArtifactPath.SourceFileName), source.ToArray());
+            SafeFile.WriteAllBytes(Path.Combine(staging, ArtifactPath.SourceFileName), source.ToArray());
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.Move(staging, target);
         }
-        catch
+        finally
         {
-            RemoveCreated(target, existed: false);
-            throw;
+            RemoveCreated(staging, existed: false);
+            if (made is not null && !Directory.Exists(target)) RemoveCreated(made, existed: false);
         }
 
         return Read(target);

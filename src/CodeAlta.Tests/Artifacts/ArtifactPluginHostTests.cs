@@ -89,6 +89,8 @@ public sealed class ArtifactPluginHostTests
         Assert.IsTrue(File.Exists(Path.Combine(stage, "plugin", "plugin.cs")) && File.Exists(Path.Combine(stage, "plugin", "helper.cs")));
         Assert.IsTrue((await host.Artifacts.CheckAsync(folder, null, CancellationToken.None)).IsValid);
 
+        // Another CodeAlta of this user waits for this copy at its lock file.
+        Assert.IsTrue(File.Exists(stage + ".lock"));
         // The same code again is the code that runs: nothing is built twice.
         Assert.AreSame(code, await host.Artifacts.GetCodeAsync(folder, ofProject: true, CancellationToken.None));
         // What the build left is beside the sources, not among them: the copy is still exactly what was judged.
@@ -109,6 +111,28 @@ public sealed class ArtifactPluginHostTests
         File.Delete(Path.Combine(folder, "stamp.txt"));
         await host.Artifacts.RunOperationAsync(folder, "stamp", null, null, null, ofProject: true, CancellationToken.None);
         Assert.AreEqual("stamped by its own code", await File.ReadAllTextAsync(Path.Combine(folder, "stamp.txt")));
+
+        // Code that fails as it starts brings nothing, says why, and what it had started is stopped.
+        var failing = Path.Combine(projectRoot, "artifacts", "failing");
+        await host.Artifacts.CreateAsync(new ArtifactCreateRequest { Folder = failing, Type = "page", Title = "Failing" }, CancellationToken.None);
+        Directory.CreateDirectory(Path.Combine(failing, "plugin"));
+        await File.WriteAllTextAsync(Path.Combine(failing, "plugin", "plugin.cs"), """
+            using CodeAlta.Plugins.Abstractions;
+
+            public sealed class FailingPlugin : PluginBase
+            {
+                public override ValueTask InitializeAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException("No start today.");
+
+                public override async ValueTask DisposeAsync()
+                {
+                    await File.WriteAllTextAsync(Path.Combine(Context.PackageDirectory, "..", "..", "disposed.txt"), "disposed");
+                    await base.DisposeAsync();
+                }
+            }
+            """);
+        var notStarted = await host.Artifacts.GetCodeAsync(failing, ofProject: true, CancellationToken.None);
+        StringAssert.Contains(notStarted.Diagnostics.Single().Message, "No start today.");
+        Assert.IsTrue(File.Exists(Path.Combine(staged, ArtifactService.ReadManifest(failing).Manifest!.Id!, "disposed.txt")), "A plugin that fails as it starts is disposed.");
 
         // Code that does not build brings nothing, and says why.
         await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "helper.cs"), "static class Helper { public const string Text = ; }\n");
@@ -134,6 +158,15 @@ public sealed class ArtifactPluginHostTests
 
         Assert.AreEqual(0, code.Operations.Count);
         StringAssert.Contains(code.Diagnostics.Single().Message, "turned off");
+        // Code that asks for a newer CodeAlta than this one is not built, and says so.
+        var newer = Path.Combine(temp.Path, "newer");
+        Directory.CreateDirectory(Path.Combine(newer, "plugin"));
+        await File.WriteAllTextAsync(Path.Combine(newer, "artifact.json"),
+            """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0f", "type": "page", "card": { "title": "Newer" }, "plugin": { "minHostApiVersion": "99.0" } }""");
+        await File.WriteAllTextAsync(Path.Combine(newer, "index.html"), "<h1>Newer</h1>");
+        await File.WriteAllTextAsync(Path.Combine(newer, "plugin", "plugin.cs"), "// code");
+        Assert.AreEqual("code.hostVersion", (await host.Artifacts.GetCodeAsync(newer, ofProject: true, CancellationToken.None)).Diagnostics.Single().Code);
+
         // What did not load is not tried again at every call, and is tried again after a while: a failure may pass.
         Assert.AreSame(code, await host.Artifacts.GetCodeAsync(folder, ofProject: true, CancellationToken.None));
         host.ArtifactCode.RetryFailedAfter = TimeSpan.Zero;

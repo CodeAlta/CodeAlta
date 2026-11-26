@@ -71,6 +71,29 @@ public sealed class ArtifactCodeTests
         Assert.AreEqual(ArtifactCode.None, await _service.GetCodeAsync(folder, ofProject: true, CancellationToken.None));
         Assert.AreEqual(loads, _host.Loads.Count);
 
+        // A call that may start no program runs an operation of the type, and never one of the code: nothing is built for it.
+        File.WriteAllText(Path.Combine(folder, "plugin", "plugin.cs"), "// code");
+        loads = _host.Loads.Count;
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await _service.RunOperationAsync(folder, "stamp", null, null, null, ofProject: true, allowCode: false, CancellationToken.None));
+        Assert.AreEqual(loads, _host.Loads.Count);
+        await _service.RunOperationAsync(folder, "write-file", JsonSerializer.SerializeToElement(new { path = "more.md", content = "# More" }), null, null, ofProject: true, allowCode: false, CancellationToken.None);
+
+        // A manifest that is not valid is no ground to trust anything on: the code does not run, even in a project.
+        var manifest = File.ReadAllText(Path.Combine(folder, "artifact.json"));
+        File.WriteAllText(Path.Combine(folder, "artifact.json"), manifest.Replace("\"type\": \"page\"", "\"type\": \"Not A Type\"", StringComparison.Ordinal));
+        Assert.AreEqual(ArtifactManifestState.Invalid, ArtifactService.ReadManifest(folder).State);
+        Assert.AreEqual(ArtifactTrustState.Untrusted, _service.GetTrust(folder, ofProject: true).State);
+        Assert.AreEqual(ArtifactCode.None, await _service.GetCodeAsync(folder, ofProject: true, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(async () => await _service.InvokePageHandlerAsync(folder, "echo", null, ofProject: true, CancellationToken.None));
+        Assert.AreEqual(loads, _host.Loads.Count);
+        File.WriteAllText(Path.Combine(folder, "artifact.json"), manifest);
+
+        // Code that did not build says why, where the operation it would bring is asked for.
+        _host.Diagnostics = [new("code.build", "plugin.cs(3): a name is missing.")];
+        var failed = await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await _service.RunOperationAsync(folder, "stamp", null, null, null, ofProject: true, CancellationToken.None));
+        StringAssert.Contains(failed.Message, "plugin.cs(3): a name is missing.");
+        _host.Diagnostics = null;
+
         // An artifact that goes takes its code with it.
         _host.Unloads.Clear();
         await _service.DeleteAsync(folder, CancellationToken.None);
@@ -82,6 +105,14 @@ public sealed class ArtifactCodeTests
     {
         var page = await CreateAsync("page", plugin: null);
         Assert.AreEqual(ArtifactCode.None, await _service.GetCodeAsync(page, ofProject: true, CancellationToken.None));
+        Assert.AreEqual(0, _host.Loads.Count);
+
+        // Files beside the code without the source that is built (the chrome of an editor alone) are nothing to build.
+        var chrome = await CreateAsync("chrome", plugin: null);
+        Directory.CreateDirectory(Path.Combine(chrome, "plugin"));
+        File.WriteAllText(Path.Combine(chrome, "plugin", "editor.js"), "// chrome");
+        Assert.AreEqual(ArtifactTrustState.Project, _service.GetTrust(chrome, ofProject: true).State);
+        Assert.AreEqual(ArtifactCode.None, await _service.GetCodeAsync(chrome, ofProject: true, CancellationToken.None));
         Assert.AreEqual(0, _host.Loads.Count);
 
         // A host without a build (a command-line run that starts no program) has the operations of the types only.
@@ -112,9 +143,13 @@ public sealed class ArtifactCodeTests
 
         public List<string> Unloads { get; } = [];
 
+        /// <summary>When set, the code did not build: it brings nothing, and says this.</summary>
+        public IReadOnlyList<ArtifactProblem>? Diagnostics { get; set; }
+
         public ValueTask<ArtifactCode> LoadAsync(ArtifactCodeRequest request, CancellationToken cancellationToken)
         {
             Loads.Add(request);
+            if (Diagnostics is { } diagnostics) return new(new ArtifactCode([], [], diagnostics));
             return new(new ArtifactCode(
                 [new ArtifactOperation
                 {

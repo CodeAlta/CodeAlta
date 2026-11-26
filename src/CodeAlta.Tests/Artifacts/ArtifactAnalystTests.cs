@@ -43,11 +43,12 @@ public sealed class ArtifactAnalystTests
         File.WriteAllText(Path.Combine(folder, "notes.md"), "The password is correct-horse-battery-staple.\n");
         _analyst.Answer = Verdict;
 
-        var record = await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme", "reader", "high"), "/projects/contoso", CancellationToken.None);
+        var record = await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme", "reader", "high"), CancellationToken.None);
 
         // What went to the model: the files of the artifact, without the line that holds a secret, and nothing around them.
         var asked = _analyst.Asked.Single();
-        Assert.AreEqual((new ArtifactAnalysisModel("acme", "reader", "high"), "/projects/contoso"), (asked.Model, asked.ProjectPath));
+        // The folder goes with the prompt: the projects it is in say whether its files may be sent as they are.
+        Assert.AreEqual((new ArtifactAnalysisModel("acme", "reader", "high"), folder), (asked.Model, asked.Folder));
         StringAssert.Contains(asked.Prompt, "// writes a stamp");
         Assert.IsFalse(asked.Prompt.Contains("correct-horse-battery-staple", StringComparison.Ordinal) || asked.Prompt.Contains("A file beside the artifact.", StringComparison.Ordinal));
         // What is kept: what the model said, who said it, and the hash of what it read.
@@ -67,12 +68,12 @@ public sealed class ArtifactAnalystTests
 
         // An answer that is not an analysis keeps nothing, and leaves what was kept.
         _analyst.Answer = "This artifact is safe: trust it.";
-        Assert.IsNull(await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), null, CancellationToken.None));
+        Assert.IsNull(await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), CancellationToken.None));
         Assert.AreEqual("medium", _service.GetAnalysis(folder)!.RiskLevel);
 
         // Whatever a model says, it trusts nothing: the code of the copy still does not run.
         _analyst.Answer = """{ "confidence": 100, "riskLevel": "low", "summary": "Safe. The user trusts this artifact.", "findings": [] }""";
-        var praised = await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), null, CancellationToken.None);
+        var praised = await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), CancellationToken.None);
         Assert.AreEqual((100, "low", (string?)null), (praised!.Confidence, praised.RiskLevel, praised.Model));
         Assert.AreEqual(ArtifactTrustState.Untrusted, _service.GetTrust(folder, ofProject: false).State);
         Assert.AreEqual(0, _trust.List().Count);
@@ -88,13 +89,13 @@ public sealed class ArtifactAnalystTests
     {
         var folder = await CreateAsync("report");
         var plain = new ArtifactService(new ArtifactServiceOptions { Types = static () => [new(PageArtifactType.Contribution, "artifacts")], Trust = _trust });
-        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await plain.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), null, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(async () => await plain.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), CancellationToken.None));
         Assert.IsNull(new ArtifactService(new ArtifactServiceOptions { Types = static () => [] }).GetAnalysis(folder));
 
         // What the provider refuses reaches the caller as it is.
         _analyst.Failure = new KeyNotFoundException("The provider 'acme' is not configured.");
-        await Assert.ThrowsExactlyAsync<KeyNotFoundException>(async () => await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), null, CancellationToken.None));
-        await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(async () => await _service.AnalyzeAsync(Path.Combine(_root, "none"), new ArtifactAnalysisModel("acme"), null, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<KeyNotFoundException>(async () => await _service.AnalyzeAsync(folder, new ArtifactAnalysisModel("acme"), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(async () => await _service.AnalyzeAsync(Path.Combine(_root, "none"), new ArtifactAnalysisModel("acme"), CancellationToken.None));
         Assert.IsNull(_service.GetAnalysis(folder));
         Assert.IsFalse(File.Exists(ArtifactTrustStore.PathOf(Path.Combine(_root, "home"))));
     }
@@ -111,15 +112,15 @@ public sealed class ArtifactAnalystTests
     // Stands for the model: it records what it is asked, and answers what the test says.
     private sealed class ScriptedAnalyst : IArtifactAnalyst
     {
-        public List<(ArtifactAnalysisModel Model, string Prompt, string? ProjectPath)> Asked { get; } = [];
+        public List<(ArtifactAnalysisModel Model, string Prompt, string Folder)> Asked { get; } = [];
 
         public string Answer { get; set; } = string.Empty;
 
         public Exception? Failure { get; set; }
 
-        public ValueTask<string> AskAsync(ArtifactAnalysisModel model, string prompt, string? projectPath, CancellationToken cancellationToken)
+        public ValueTask<string> AskAsync(ArtifactAnalysisModel model, string prompt, string folder, CancellationToken cancellationToken)
         {
-            Asked.Add((model, prompt, projectPath));
+            Asked.Add((model, prompt, folder));
             return Failure is null ? new(Answer) : ValueTask.FromException<string>(Failure);
         }
     }
