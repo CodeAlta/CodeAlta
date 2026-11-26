@@ -540,6 +540,12 @@
   fr: "Informations supplémentaires sur la réponse : {0}"
   ja: "質問への回答に関する追加情報: {0}"
   zh: "提问响应的附加反馈：{0}"
+"Artifacts":
+  de: "Artefakte"
+  es: "Artefactos"
+  fr: "Artefacts"
+  ja: "アーティファクト"
+  zh: "工件"
 "Ask canceled locally.":
   de: "Frage lokal abgebrochen."
   es: "Pregunta cancelada localmente."
@@ -678,6 +684,12 @@
   fr: "Les deux"
   ja: "両方"
   zh: "两者"
+"Brings the page, the plain type of artifact: an HTML or Markdown page with its files.":
+  de: "Bringt die Seite mit, den einfachen Artefakttyp: eine HTML- oder Markdown-Seite mit ihren Dateien."
+  es: "Aporta la página, el tipo básico de artefacto: una página HTML o Markdown con sus archivos."
+  fr: "Apporte la page, le type d’artefact de base : une page HTML ou Markdown avec ses fichiers."
+  ja: "アーティファクトの基本タイプであるページを提供します。ファイルを伴う HTML または Markdown のページです。"
+  zh: "提供页面这一基本工件类型：带有其文件的 HTML 或 Markdown 页面。"
 "Browse discovered skills, validation diagnostics, source precedence, and provenance.":
   de: "Entdeckte Skills, Validierungsdiagnosen, Quellenpriorität und Herkunft anzeigen."
   es: "Explore las skills descubiertas, los diagnósticos de validación, la precedencia de fuentes y la procedencia."
