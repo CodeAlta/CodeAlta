@@ -169,15 +169,19 @@ internal static class DesktopMcpGuard
     /// the free loopback port of an instance on another profile. Page scripts cannot remove <c>Sec-Fetch-Site</c>
     /// or <c>Sec-Fetch-Dest</c>; <c>Sec-Fetch-Mode</c> alone is not enough because Node.js sends it too. An
     /// <c>Origin</c> matching the server still identifies pages of older browsers without Fetch Metadata.
+    /// Chromium (and WebView2 with it) sends the handshake of a WebSocket without Fetch Metadata: one with an
+    /// <c>Origin</c> is a page too, since every browser names the page there and the server has no WebSocket.
     /// </summary>
     /// <param name="site">The <c>Sec-Fetch-Site</c> header, if any.</param>
     /// <param name="destination">The <c>Sec-Fetch-Dest</c> header, if any.</param>
     /// <param name="origin">The <c>Origin</c> header, if any.</param>
     /// <param name="host">The <c>Host</c> header of the request, with its port.</param>
     /// <param name="port">The port the request came in on.</param>
-    internal static bool FromPage(string? site, string? destination, string? origin, string? host, int port)
+    /// <param name="upgrade">The <c>Upgrade</c> header, if any.</param>
+    internal static bool FromPage(string? site, string? destination, string? origin, string? host, int port, string? upgrade)
     {
         if (!string.IsNullOrEmpty(site) || !string.IsNullOrEmpty(destination)) return true;
+        if (!string.IsNullOrEmpty(origin) && upgrade?.Contains("websocket", StringComparison.OrdinalIgnoreCase) == true) return true;
         if (string.IsNullOrEmpty(origin) || !Uri.TryCreate(origin, UriKind.Absolute, out var page) || page.Scheme is not ("http" or "https")) return false;
         if (page.Port == port) return true;
         return !string.IsNullOrEmpty(host) && Uri.TryCreate("http://" + host, UriKind.Absolute, out var server) && server.Port == page.Port
