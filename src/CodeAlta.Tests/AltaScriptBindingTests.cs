@@ -58,6 +58,56 @@ public sealed class AltaScriptBindingTests
     }
 
     [TestMethod]
+    public async Task AScript_AuthorsAnArtifact_FromItsCreationToItsCheck()
+    {
+        using var root = TestTempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(root.Path, "home") };
+        Directory.CreateDirectory(options.GlobalRoot);
+        var projects = new ProjectCatalog(options);
+        var contoso = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root.Path, "contoso")).FullName);
+        var registry = new AltaCommandRegistry();
+        var services = new AltaServiceCollection().Add(options).Add(projects).Add(registry)
+            .Add(new CodeAlta.Artifacts.ArtifactService(new CodeAlta.Artifacts.ArtifactServiceOptions
+            {
+                Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+            }));
+        var dispatcher = new AltaCommandDispatcher(registry, services);
+        var binding = new AltaScriptBinding(dispatcher.Describe(AltaCallerIdentity.Cli, options.GlobalRoot), runsCommandLines: true);
+
+        // Every command of an artifact is a function: a script does what an agent does one call at a time.
+        var result = await RunAsync(dispatcher, binding, $$"""
+            const project = "{{contoso.Slug}}";
+            const created = await alta.artifact.create({ name: "q4-metrics", type: "page", title: "Q4 metrics", project });
+            const page = JSON.stringify({ path: "index.html", content: "<!doctype html><title>Q4</title><h1>Q4</h1>" });
+            const written = await alta.artifact.op({ ref: created.id, operation: "write-file", expectedRevision: created.revision, stdin: page });
+            let conflict = null;
+            try { await alta.artifact.op({ ref: created.id, operation: "write-file", expectedRevision: created.revision, stdin: page }); }
+            catch (e) { conflict = e.code; }
+            await alta.artifact.update({ ref: "q4-metrics", description: "Revenue and churn." });
+            const thread = await alta.artifact.comment.add({ ref: "q4-metrics", body: "Check the legend." });
+            await alta.artifact.comment.address({ ref: "q4-metrics", thread: thread.id });
+            const check = await alta.artifact.check({ ref: created.id });
+            const listed = await alta.artifact.list({ project });
+            const shown = await alta.artifact.show({ ref: created.path });
+            return {
+              changed: written.changed, conflict, valid: check.valid, errors: check.errors.length,
+              items: listed.filter((record) => record.type === "alta.artifact.item").map((record) => record.key),
+              description: shown.description, sameArtifact: shown.id === created.id, moved: shown.revision !== created.revision,
+            };
+            """);
+
+        Assert.AreEqual(CodeModeRunStatus.Completed, result.Status, result.Error?.Message);
+        using var value = JsonDocument.Parse(result.ValueJson!);
+        var answer = value.RootElement;
+        Assert.AreEqual("index.html", answer.GetProperty("changed")[0].GetString());
+        Assert.AreEqual("artifact.conflict", answer.GetProperty("conflict").GetString(), "A change of an artifact that moved since it was read is refused, with a code a script reads.");
+        Assert.AreEqual((true, 0), (answer.GetProperty("valid").GetBoolean(), answer.GetProperty("errors").GetInt32()));
+        Assert.AreEqual("q4-metrics", answer.GetProperty("items").EnumerateArray().Single().GetString());
+        Assert.AreEqual(("Revenue and churn.", true, true), (answer.GetProperty("description").GetString(), answer.GetProperty("sameArtifact").GetBoolean(), answer.GetProperty("moved").GetBoolean()));
+        StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(contoso.ProjectPath, "artifacts", "q4-metrics", "index.html")), "<h1>Q4</h1>");
+    }
+
+    [TestMethod]
     public async Task AFailedCommand_ThrowsAnAltaErrorWithItsCode()
     {
         using var root = TestTempDirectory.Create();
