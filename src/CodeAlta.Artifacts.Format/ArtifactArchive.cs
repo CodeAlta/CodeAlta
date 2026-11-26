@@ -370,7 +370,7 @@ public static class ArtifactArchive
     private static bool IsLink(ZipArchiveEntry entry) => ((entry.ExternalAttributes >> 16) & 0xF000) == 0xA000;
 
     // The review folder the manifest names, when the manifest can be read; the default otherwise.
-    private static string ReviewFolderOf(string root)
+    internal static string ReviewFolderOf(string root)
     {
         var manifestPath = Path.Combine(root, ArtifactManifest.FileName);
         if (!File.Exists(manifestPath) || new FileInfo(manifestPath).Length > ArtifactManifest.MaximumBytes) return "review";

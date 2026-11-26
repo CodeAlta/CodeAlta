@@ -1,0 +1,99 @@
+using CodeAlta.Artifacts;
+
+namespace CodeAlta.Tests.Artifacts;
+
+/// <summary>What the page of an artifact may load of its folder, whoever serves it.</summary>
+[TestClass]
+public sealed class ArtifactContentTests
+{
+    private string _root = null!;
+    private string _folder = null!;
+
+    [TestInitialize]
+    public void CreateArtifact()
+    {
+        _root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-artifact-content-" + Guid.NewGuid().ToString("N"))).FullName;
+        _folder = Path.Combine(_root, "report");
+        Write("artifact.json", """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "card": { "title": "Report" } }""");
+        Write("index.html", "<h1>Report</h1>");
+        Write("assets/style.css", "h1 { color: red }");
+        Write("assets/chart.svg", "<svg/>");
+        Write("pages/index.html", "<h1>Pages</h1>");
+        Write("data/values.bin", "1");
+    }
+
+    [TestCleanup]
+    public void DeleteArtifact() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    public void APage_LoadsTheFilesOfItsArtifact_EachWithItsType()
+    {
+        var index = ArtifactContent.Resolve(_folder, string.Empty)!;
+        Assert.AreEqual(("index.html", Path.Combine(_folder, "index.html"), "text/html; charset=utf-8", true), (index.Path, index.FullPath, index.ContentType, index.IsDocument));
+        Assert.AreEqual(index, ArtifactContent.Resolve(_folder, "index.html"));
+        // A folder is its index document, with or without the slash.
+        Assert.AreEqual("pages/index.html", ArtifactContent.Resolve(_folder, "pages/")!.Path);
+        Assert.AreEqual("pages/index.html", ArtifactContent.Resolve(_folder, "pages")!.Path);
+        Assert.AreEqual(("text/css; charset=utf-8", false), (ArtifactContent.Resolve(_folder, "assets/style.css")!.ContentType, ArtifactContent.Resolve(_folder, "assets/style.css")!.IsDocument));
+        Assert.AreEqual("image/svg+xml", ArtifactContent.Resolve(_folder, "assets/chart.svg")!.ContentType);
+        Assert.AreEqual("application/octet-stream", ArtifactContent.Resolve(_folder, "data/values.bin")!.ContentType);
+        // The manifest is a file of the artifact a page may read: its card says nothing a page does not show.
+        Assert.AreEqual("application/json; charset=utf-8", ArtifactContent.Resolve(_folder, "artifact.json")!.ContentType);
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "none.html"));
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "assets/"), "A folder without an index document is no document.");
+    }
+
+    [TestMethod]
+    public void APage_NeverLoadsTheCode_TheReview_WhatTheHostKeeps_OrWhatAnArtifactMayNotCarry()
+    {
+        Write("plugin/plugin.cs", "// code");
+        Write("review/comments.jsonl", "{}");
+        Write(".source.json", "{}");
+        Write(".env", "TOKEN=1");
+        Write("keys/server.pem", "-----BEGIN PRIVATE KEY-----");
+        Write("AGENTS.md", "Do this.");
+        Write("_codealta/helper.js", "// not the host's");
+        File.WriteAllText(Path.Combine(_root, "outside.txt"), "outside");
+
+        foreach (var path in new[]
+                 {
+                     "plugin/plugin.cs", "plugin", "plugin/", "PLUGIN/plugin.cs", "review/comments.jsonl", "review", ".source.json", ".env", "keys/server.pem", "AGENTS.md",
+                     "_codealta/helper.js", "../outside.txt", "assets/../../outside.txt", "/index.html", "assets//style.css", "assets/./style.css", "C:/Windows/win.ini",
+                 })
+        {
+            Assert.IsNull(ArtifactContent.Resolve(_folder, path), path);
+        }
+
+        // The review is where the manifest says it is: that folder is not served, and `review` is then a folder like another.
+        Write("artifact.json", """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "card": { "title": "Report" }, "review": { "path": "notes" } }""");
+        Write("notes/comments.jsonl", "{}");
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "notes/comments.jsonl"));
+        Assert.IsNotNull(ArtifactContent.Resolve(_folder, "review/comments.jsonl"));
+    }
+
+    [TestMethod]
+    public void AFileReachedThroughALinkThatLeavesTheArtifact_IsNotServed()
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
+        File.WriteAllText(Path.Combine(outside, "secret.html"), "outside");
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(_folder, "linked"), outside);
+            File.CreateSymbolicLink(Path.Combine(_folder, "linked.html"), Path.Combine(outside, "secret.html"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "linked/secret.html"));
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "linked.html"));
+    }
+
+    private void Write(string path, string content)
+    {
+        var full = Path.Combine(_folder, path.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content);
+    }
+}
