@@ -1,0 +1,12 @@
+/* The tab of an artifact: a bar that names it, and its page in a frame that takes the rest. */
+.artifact-tab { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--bg); outline: none; }
+.artifact-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; flex: none; padding: 6px 12px;
+  border-bottom: 1px solid var(--line); background: var(--panel); }
+.artifact-emblem { display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted); }
+.artifact-title { display: grid; min-width: 0; }
+.artifact-title h2, .artifact-title p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-title h2 { font-size: 13px; font-weight: 600; }
+.artifact-title p { color: var(--muted); font-family: var(--code-font); font-size: 11px; }
+/* The page brings its own background: until it paints, the frame is the white a browser shows a page on. */
+.artifact-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; }
+.artifact-notice { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 auto; margin: 0; padding: 24px; color: var(--muted); text-align: center; }

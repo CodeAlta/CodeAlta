@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { WorkspaceSnapshot } from "#neoastra";
+import { artifactFolderLimit, artifactTab, editorTab, emptyFileTabs, fileTabKey, isArtifactTab, openFileTab, persistFileTabs, reconcileFileTabs, renameArtifactTab, restoreFileTabs,
+  sameFileTab, type FileTabs } from "../fileTabs";
+import { fileTabLook } from "../fileTabLook";
+import { messages } from "../localization";
+import { fileTabRef, readTransfer, spaceBound, tabRefKind, transferOf } from "../windows/tabRefs";
+import { openProblem, trustLook } from "./ArtifactTab";
+
+const project = { id: "p", path: "/p" };
+const report = artifactTab({ folder: "/p/artifacts/report", title: "Report", project });
+const loose = artifactTab({ folder: "/elsewhere/deck" });
+const catalog: WorkspaceSnapshot = { configured: true, projectsTruncated: false, sessionsTruncated: false, displayTextTruncated: false,
+  projects: [{ id: "p", name: "Project", path: "/p", archived: false }], sessions: [] };
+
+test("the tab of an artifact is its folder: two folders are two tabs, and one folder is one tab whatever else the tab says", () => {
+  assert.deepEqual(report, { projectId: "p", projectPath: "/p", view: "artifact", key: "/p/artifacts/report", name: "Report" });
+  assert.deepEqual(loose, { projectId: "", projectPath: "", view: "artifact", key: "/elsewhere/deck" });
+  assert.ok(isArtifactTab(report) && !isArtifactTab(editorTab(project)));
+  assert.notEqual(fileTabKey(report), fileTabKey(loose));
+  assert.notEqual(fileTabKey(report), fileTabKey(editorTab(project)));
+  // The same folder, opened once with its project and its title and once without: the same tab.
+  assert.ok(sameFileTab(report, artifactTab({ folder: "/p/artifacts/report" })));
+  assert.equal(artifactTab({ folder: "/x", title: "t".repeat(300) }).name?.length, 200);
+  assert.deepEqual(fileTabLook(report), { icon: "artifact", tone: "teal" });
+});
+
+test("a window names the tab of an artifact by its folder, and keeps one of a project in the space of that project", () => {
+  assert.equal(fileTabRef(report), "artifact:/p/artifacts/report");
+  assert.equal(tabRefKind(fileTabRef(report)), "artifact");
+  assert.notEqual(fileTabRef(report), fileTabRef(loose));
+  assert.equal(spaceBound({ file: report }), true);
+  assert.equal(spaceBound({ file: loose }), false);
+  assert.deepEqual(readTransfer(transferOf({ file: report })), { file: report });
+  // The longest folder a tab names fits the reference the host keeps (1024 characters at most).
+  assert.ok(fileTabRef(artifactTab({ folder: "/" + "a".repeat(artifactFolderLimit - 1) })).length <= 1024);
+});
+
+test("the tabs of artifacts are kept for the next start, and one that is not understood is left out", () => {
+  let stored = "";
+  const state: FileTabs = { open: [report, loose], active: loose, closed: [] };
+  assert.equal(persistFileTabs(value => { stored = value; }, state), true);
+  assert.deepEqual(restoreFileTabs(() => stored), state);
+  const read = (tab: unknown) => restoreFileTabs(() => JSON.stringify({ version: 1, open: [tab], active: null }))?.open ?? [];
+  for (const tab of [
+    { ...report, key: "" }, { ...report, key: 4 }, { ...report, key: "/" + "a".repeat(artifactFolderLimit) }, { ...report, name: "" }, { ...report, name: "t".repeat(201) },
+    // Half of a project.
+    { ...report, projectPath: "" }, { ...report, projectId: "" }, { ...report, projectId: 4 }, { view: "artifact", key: "/x" },
+  ]) assert.deepEqual(read(tab), [], JSON.stringify(tab));
+  assert.deepEqual(read({ ...report, extra: true }), [report]);
+});
+
+test("an artifact of no project lasts, and one of a project lasts as long as its project is in the space", () => {
+  const other = artifactTab({ folder: "/q/artifacts/deck", project: { id: "q", path: "/q" } });
+  const state: FileTabs = { open: [report, loose, other], active: other, closed: [] };
+  assert.deepEqual(reconcileFileTabs(state, catalog), { open: [report, loose], active: null, closed: [] });
+  const kept: FileTabs = { open: [report, loose], active: report, closed: [] };
+  assert.equal(reconcileFileTabs(kept, catalog), kept);
+});
+
+test("the title its view read is the title of the tab, where the tab is", () => {
+  const state = openFileTab(openFileTab(emptyFileTabs(), loose), report);
+  const renamed = renameArtifactTab(state, loose, "Deck");
+  assert.deepEqual(renamed.open.map(tab => tab.name), ["Deck", "Report"]);
+  assert.deepEqual(renamed.open.map(tab => tab.key), state.open.map(tab => tab.key));
+  assert.ok(sameFileTab(renamed.active, state.active));
+  assert.equal(renameArtifactTab(renamed, loose, "Deck"), renamed, "the same state when nothing changes");
+  assert.equal(renameArtifactTab(state, artifactTab({ folder: "/none" }), "None"), state);
+});
+
+test("the trust of an artifact and a view that did not open are told with messages the window has", () => {
+  for (const trust of ["project", "trusted", "untrusted", "refused"]) {
+    const look = trustLook(trust);
+    assert.ok(look && look.label in messages && look.detail in messages, trust);
+    assert.equal(look.warning, trust === "untrusted" || trust === "refused");
+  }
+  assert.equal(trustLook("notNeeded"), null);
+  assert.equal(trustLook("something else"), null);
+  for (const status of ["not_found", "invalid_artifact", "unavailable", "failed", "stale_epoch", "closed"]) assert.ok(openProblem(status) in messages, status);
+  assert.notEqual(openProblem("not_found"), openProblem("failed"));
+});

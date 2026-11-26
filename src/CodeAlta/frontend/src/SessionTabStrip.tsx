@@ -14,7 +14,7 @@ import type { ElsewhereKind } from "./sessionLeases/sessionLeases";
 import { createSessionTabModel, draftNodeId, draftTabAction, fileTabAction, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, shownDraftNodeId, tabMiddleClickAction,
   type SessionTabView as Tabs } from "./sessionTabLayout";
 import { FileTabIcon, fileTabLook } from "./fileTabLook";
-import { emptyFileTabs, fileNodeId, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs } from "./fileTabs";
+import { emptyFileTabs, fileNodeId, isArtifactTab, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs } from "./fileTabs";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { terminalTabLabel } from "./terminal/terminals";
 import { useSessionTabDrag } from "./useSessionTabDrag";
@@ -111,6 +111,8 @@ export function FileTabLabel({ tab, project, dirty, terminal, status }: {
   if (isWorkflowsTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Workflows")}>{t("Workflows")}</span></span>;
   if (isWorkflowRunTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={`${tab.name ?? tab.key ?? ""}
 ${tab.key ?? ""}`}>{tab.name ?? tab.key}</span></span>;
+  if (isArtifactTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={`${tab.name ?? t("Artifact")}
+${tab.key ?? ""}`}>{tab.name ?? t("Artifact")}</span></span>;
   if (isWorkItemsTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Work items")}>{t("Work items")}</span></span>;
   if (isIssuesTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Issues")}>{t("Issues")}</span></span>;
   if (isCanvasesTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Canvases")}>{t("Canvases")}</span></span>;
@@ -255,6 +257,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     if (isAutomationsTab(file)) return t("Automations");
     if (isWorkflowsTab(file)) return t("Workflows");
     if (isWorkflowRunTab(file)) return `${file.name ?? file.key ?? ""} · ${t("Workflows")}`;
+    if (isArtifactTab(file)) return `${file.name ?? t("Artifact")} · ${t("Artifact")}`;
     if (isWorkItemsTab(file)) return t("Work items");
     if (isIssuesTab(file)) return t("Issues");
     if (isCanvasesTab(file)) return t("Canvases");

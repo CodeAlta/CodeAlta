@@ -83,7 +83,7 @@ import { useProjectDeleteQuestion } from "./explorer/ProjectDeleteQuestion";
 import { browserActivation } from "./sessionBrowser";
 import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionTabsKey, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs as SessionTabsState } from "./sessionTabs";
-import { activateFileTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab,bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab } from "./fileTabs";
+import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab,bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab } from "./fileTabs";
 import { closeSessionTabs, shownAfterClosing, type DockTab, type DockTabs } from "./sessionTabClosing";
 import { createFileEditors } from "./editor/fileEditors";
 import { adoptLegacyFiles, editorStorageKey } from "./editor/editorWorkbench";
@@ -288,6 +288,8 @@ import { diskUsage as diskUsageApi, storage } from "#neoastra";
 import { machines as machinesApi } from "#neoastra";
 import { speech as speechApi } from "#neoastra";
 import { mcpApps as mcpAppsApi } from "#neoastra";
+import { artifacts as artifactsApi } from "#neoastra";
+import { ArtifactTab } from "./artifacts/ArtifactTab";
 import { createMcpAppsHost, McpAppsContext } from "./mcpApps/mcpAppHost";
 import type { SessionDisplayView, SessionOptionsChoice, SpaceSessionResourcesResponse } from "#neoastra";
 import { globalConfig } from "#neoastra";
@@ -452,6 +454,7 @@ import "./fleet/audit/fleetAudit.css";
 import "./fleet/policies/fleetPolicies.css";
 import "./spaces/spaces.css";
 import "./canvases/canvases.css";
+import "./artifacts/artifacts.css";
 import "./landing/landing.css";
 import "./mobile/canvas/canvas.css";
 import "./mobile/settings/settings.css";
@@ -3172,6 +3175,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           openDocumentationLatest.current(request.page, request.anchor);
         }
       } catch { /* The bridge is gone: the guide still opens from its icon. */ }
+    })();
+    return () => abort.abort();
+  }, [terminalEpoch]);
+  // An artifact a command asked to show (`alta artifact open`): its tab opens in the window the host chose.
+  useEffect(() => {
+    if (!terminalEpoch) return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        for await (const request of await artifactsApi.watch({ expectedEpoch: terminalEpoch }, { signal: abort.signal })) {
+          if (abort.signal.aborted) return;
+          if (!request.folder || request.folder.length > artifactFolderLimit) continue;
+          const project = request.projectId ? currentSnapshot.current?.projects.find(candidate => candidate.id === request.projectId) : undefined;
+          openFileLatest.current(artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null }));
+        }
+      } catch { /* The bridge is gone: an artifact is still shown by the next command that asks. */ }
     })();
     return () => abort.abort();
   }, [terminalEpoch]);
@@ -6889,6 +6908,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               : isWorkflowRunTab(tab)
               ? <RunTab key={fileTabKey(tab)} api={workflowsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} runId={tab.key ?? ""}
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} onGone={() => closeFile(tab)} />
+              : isArtifactTab(tab)
+              ? <ArtifactTab key={fileTabKey(tab)} api={artifactsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} folder={tab.key ?? ""} title={tab.name}
+                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
+                onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))} />
               : isTerminalTab(tab)
               ? <TerminalPanel key={fileTabKey(tab)} workspace={terminalWorkspace} id={tab.terminalId ?? ""} terminal={terminalList.find(terminal => terminal.id === tab.terminalId)}
                 visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} look={terminalLook} onLook={changeTerminalLook}

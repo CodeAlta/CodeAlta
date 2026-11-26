@@ -1,7 +1,7 @@
 import { AppIcon, type IconName } from "./AppIcon";
 import { CanvasIcon } from "./canvases/CanvasIcon";
 import { ProviderIcon } from "./ProviderIcon";
-import { isAutomationsTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isChangesTab, isClaudeCodeTab, isDocumentationTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkflowRunTab,
+import { isArtifactTab, isAutomationsTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isChangesTab, isClaudeCodeTab, isDocumentationTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkflowRunTab,
   isWorkflowsTab, isWorkItemsTab, type FileTab } from "./fileTabs";
 
 /** The icon of the tab of a project's view in the strip, and the tone it takes. A terminal whose shell ended is muted. */
@@ -13,6 +13,7 @@ export function fileTabLook(file: FileTab, running = true): Readonly<{ icon: Ico
     : isWorkItemsTab(file) ? { icon: "task", tone: "teal" }
     : isIssuesTab(file) ? { icon: "issueOpen", tone: "green" }
     : isCanvasesTab(file) ? { icon: "canvases", tone: "purple" }
+    : isArtifactTab(file) ? { icon: "artifact", tone: "teal" }
     : isDocumentationTab(file) ? { icon: "documentation", tone: "azure" }
     : isBookmarksTab(file) ? { icon: "bookmark", tone: "gold" }
     : isPluginTab(file) ? { icon: "plugin", tone: "purple" }

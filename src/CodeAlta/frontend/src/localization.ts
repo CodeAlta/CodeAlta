@@ -58,6 +58,7 @@ import { sessionLeasesMessages } from "./sessionLeases/messages";
 import { claudeCodeImportMessages } from "./claudeCodeImport/messages";
 import { claudeCodeOpenMessages } from "./claudeCodeOpen/messages";
 import { mcpAppMessages } from "./mcpApps/messages";
+import { artifactMessages } from "./artifacts/messages";
 import { mobileCanvasMessages } from "./mobile/canvas/messages";
 import { labelMessages } from "./labels/messages";
 import { subProjectMessages } from "./subprojects/messages";
@@ -3186,6 +3187,7 @@ export const messages = dictionary({
   ...claudeCodeImportMessages,
   ...claudeCodeOpenMessages,
   ...mcpAppMessages,
+  ...artifactMessages,
   ...mobileCanvasMessages,
   ...labelMessages,
   ...subProjectMessages,

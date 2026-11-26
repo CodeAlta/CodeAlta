@@ -15,7 +15,7 @@ import type { WorkspaceSnapshot } from "#neoastra";
  * shows before the plugin has started: the title (`name`) and the `icon`, kept up to date by the plugin, and `plugin`, the id
  * of the folder of the plugin package, which says where to rebuild it and open its source when it is not running.
  */
-export type FileTab = Readonly<{ projectId: string; projectPath: string; view: "editor" | "changes" | "terminal" | "automations" | "workflows" | "workflowRun" | "workItems" | "issues" | "canvases" | "canvas" | "documentation" | "bookmarks" | "claudeCode";
+export type FileTab = Readonly<{ projectId: string; projectPath: string; view: "artifact" | "editor" | "changes" | "terminal" | "automations" | "workflows" | "workflowRun" | "workItems" | "issues" | "canvases" | "canvas" | "documentation" | "bookmarks" | "claudeCode";
   terminalId?: string; name?: string; pluginKey?: string; canvasId?: string; sessionId?: string; key?: string; icon?: string; plugin?: string; origin?: string }>;
 export type FileTabs = Readonly<{ open: readonly FileTab[]; active: FileTab | null; closed: readonly FileTab[] }>;
 export const fileTabsKey = "codealta.desktop.fileTabs.v1";
@@ -23,6 +23,8 @@ export const fileTabLimit = 32;
 export const emptyFileTabs = (): FileTabs => ({ open: [], active: null, closed: [] });
 export const fileTabKey = (tab: FileTab) => JSON.stringify(tab.view === "terminal" ? [tab.projectId, tab.view, tab.terminalId]
   : tab.view === "claudeCode" || tab.view === "workflowRun" ? [tab.projectId, tab.view, tab.key]
+  // An artifact is its folder, whichever project the tab says it is of.
+  : tab.view === "artifact" ? ["", tab.view, tab.key]
   : tab.view === "canvas" ? [tab.sessionId ? "" : tab.projectId, tab.view, tab.pluginKey, tab.canvasId, tab.sessionId ?? "", tab.key ?? ""] : [tab.projectId, tab.view]);
 export const isChangesTab = (tab: FileTab) => tab.view === "changes";
 export const isEditorTab = (tab: FileTab) => tab.view === "editor";
@@ -38,6 +40,23 @@ export const isWorkflowRunTab = (tab: FileTab) => tab.view === "workflowRun";
 export const runIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 export const workflowRunTab = (run: Readonly<{ runId: string; title?: string | null }>): FileTab =>
   ({ projectId: "", projectPath: "", view: "workflowRun", key: run.runId, ...run.title ? { name: run.title } : {} });
+/**
+ * The tab of an artifact (`view: "artifact"`): `key` the full path of its folder, `name` its title, and the project
+ * that holds it when one does. Two tabs of the same folder are one tab.
+ */
+export const isArtifactTab = (tab: FileTab) => tab.view === "artifact";
+/** The longest folder a tab of an artifact names: the reference of the tab, which the host keeps, holds it whole. */
+export const artifactFolderLimit = 1000;
+export const artifactTab = (artifact: Readonly<{ folder: string; title?: string | null; project?: Readonly<{ id: string; path: string }> | null }>): FileTab =>
+  ({ projectId: artifact.project?.id ?? "", projectPath: artifact.project?.path ?? "", view: "artifact", key: artifact.folder, ...artifact.title ? { name: artifact.title.slice(0, 200) } : {} });
+/** Gives the tab of an artifact the title its view read, where the tab is: its place and which tab is active do not change. */
+export function renameArtifactTab(state: FileTabs, tab: FileTab, title: string): FileTabs {
+  const name = title.slice(0, 200);
+  const renamed = (value: FileTab): FileTab => sameFileTab(value, tab) && value.name !== name ? { ...value, name } : value;
+  const open = state.open.map(renamed), closed = state.closed.map(renamed);
+  if (open.every((value, index) => value === state.open[index]) && closed.every((value, index) => value === state.closed[index])) return state;
+  return { open, closed, active: state.active && renamed(state.active) };
+}
 /** The tab of the work items: there is one, whatever the project. */
 export const isWorkItemsTab = (tab: FileTab) => tab.view === "workItems";
 export const workItemsTab: FileTab = Object.freeze({ projectId: "", projectPath: "", view: "workItems" });
@@ -205,7 +224,7 @@ export function reconcileFileTabs(state: FileTabs, snapshot: WorkspaceSnapshot):
   // The folder of a plugin or of a skill is not a project of the workspace: its editor says so itself when the folder is gone.
   // A canvas of the application lasts; one of a project or of a session lasts as long as they are in the space.
   const canvas = (tab: FileTab) => (tab.projectId === "" || resolveFileTab(snapshot, tab)) && (tab.sessionId === undefined || snapshot.sessions.some(session => session.id === tab.sessionId));
-  const lasting = (tab: FileTab) => isClaudeCodeTab(tab) ? !!resolveFileTab(snapshot, tab) : isTerminalTab(tab) || isAutomationsTab(tab) || isWorkflowsTab(tab) || isWorkflowRunTab(tab) || isWorkItemsTab(tab) || isIssuesTab(tab) || isCanvasesTab(tab) || isDocumentationTab(tab) || isBookmarksTab(tab) || isFolderTab(tab) || (isCanvasTab(tab) ? canvas(tab) : resolveFileTab(snapshot, tab));
+  const lasting = (tab: FileTab) => isClaudeCodeTab(tab) ? !!resolveFileTab(snapshot, tab) : isArtifactTab(tab) ? tab.projectId === "" || !!resolveFileTab(snapshot, tab) : isTerminalTab(tab) || isAutomationsTab(tab) || isWorkflowsTab(tab) || isWorkflowRunTab(tab) || isWorkItemsTab(tab) || isIssuesTab(tab) || isCanvasesTab(tab) || isDocumentationTab(tab) || isBookmarksTab(tab) || isFolderTab(tab) || (isCanvasTab(tab) ? canvas(tab) : resolveFileTab(snapshot, tab));
   const open = state.open.filter(lasting);
   const closed = state.closed.filter(lasting);
   const active = open.find(tab => sameFileTab(tab, state.active)) ?? null;
@@ -255,6 +274,13 @@ function storedTab(value: unknown): { tab: FileTab; file: string | null } | null
   if (stored.view === "documentation") return stored.projectId === "" && stored.projectPath === "" ? { tab: documentationTab, file: null } : null;
   if (stored.view === "bookmarks") return stored.projectId === "" && stored.projectPath === "" ? { tab: bookmarksTab, file: null } : null;
   if (stored.view === "canvas") { const tab = storedCanvasTab(stored); return tab ? { tab, file: null } : null; }
+  if (stored.view === "artifact") {
+    // Of a project, with its folder, or of none: a tab that names half of a project is not understood.
+    const project = stored.projectId === "" && stored.projectPath === "" ? null
+      : text(stored.projectId, 256) && text(stored.projectPath, 4096) ? { id: stored.projectId, path: stored.projectPath } : undefined;
+    return project !== undefined && text(stored.key, artifactFolderLimit) && (stored.name === undefined || text(stored.name, 200))
+      ? { tab: artifactTab({ folder: stored.key, title: stored.name as string | undefined, project }), file: null } : null;
+  }
   if (!text(stored.projectId, 256) || !text(stored.projectPath, 4096)) return null;
   const project = { id: stored.projectId, path: stored.projectPath };
   // The host that gave the id of a folder of the disk is gone with the application that stored the tab.

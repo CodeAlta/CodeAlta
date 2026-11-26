@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createArtifactsHost, isOfView, type ArtifactsApi, type ArtifactViewOpened } from "./artifactHost";
+
+const opened = (token: string): ArtifactViewOpened => ({
+  token, url: `artifact://origin/v/${token}/index.html`, prefix: `artifact://origin/v/${token}/`, folder: "/projects/contoso/artifacts/report",
+  title: "Report", typeId: "page", revision: "r1", trust: "project", hasCode: false, network: [], stamp: "s1",
+});
+
+test("a view of an artifact opens for a folder, and what does not open says why", async () => {
+  const requests: unknown[] = [];
+  const api: ArtifactsApi = {
+    open: async request => { requests.push(request); return request.folder.endsWith("report") ? { status: "ok", view: opened("a") } : { status: "not_found", view: null }; },
+    reload: async () => ({ status: "closed" }),
+    close: async () => undefined,
+    stamp: async () => ({ status: "closed" }),
+  };
+  const host = createArtifactsHost(api, "epoch-1");
+
+  assert.deepEqual(await host.open("/projects/contoso/artifacts/report"), { view: opened("a") });
+  assert.deepEqual(await host.open("/projects/contoso/artifacts/none"), { error: "not_found" });
+  assert.deepEqual(requests, [
+    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/report" },
+    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/none" },
+  ]);
+});
+
+test("a reload gives the view of an artifact a new token, and opens from the folder a view the host no longer has", async () => {
+  const calls: string[] = [];
+  let known = true;
+  const api: ArtifactsApi = {
+    open: async request => { calls.push(`open ${request.folder}`); return { status: "ok", view: opened("c") }; },
+    reload: async request => { calls.push(`reload ${request.token}`); return known ? { status: "ok", view: opened("b") } : { status: "closed" }; },
+    close: async request => { calls.push(`close ${request.token}`); throw new Error("the host is gone"); },
+    stamp: async () => ({ status: "closed" }),
+  };
+  const host = createArtifactsHost(api, "epoch-1");
+
+  assert.deepEqual(await host.reload(opened("a")), { view: opened("b") });
+  known = false;
+  assert.deepEqual(await host.reload(opened("b")), { view: opened("c") });
+  // A close that fails is nothing to tell: the view is gone with its host.
+  host.close("c");
+  await Promise.resolve();
+  assert.deepEqual(calls, ["reload a", "reload b", "open /projects/contoso/artifacts/report", "close c"]);
+});
+
+test("the files of a view changed when their stamp is another one, and a host that cannot say says nothing", async () => {
+  let reply: { status: string; stamp?: string | null } | Error = { status: "ok", stamp: "s1" };
+  const api: ArtifactsApi = {
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined,
+    stamp: async request => { assert.deepEqual(request, { expectedEpoch: "epoch-1", token: "a" }); if (reply instanceof Error) throw reply; return reply; },
+  };
+  const host = createArtifactsHost(api, "epoch-1");
+
+  assert.equal(await host.changed(opened("a")), false);
+  reply = { status: "ok", stamp: "s2" };
+  assert.equal(await host.changed(opened("a")), true);
+  for (const unknown of [{ status: "closed" }, { status: "failed", stamp: null }, { status: "ok" }, new Error("the host is gone")]) {
+    reply = unknown;
+    assert.equal(await host.changed(opened("a")), false);
+  }
+});
+
+test("a frame of an artifact shows only the documents under the prefix of its view", () => {
+  const view = opened("a");
+  assert.equal(isOfView(view, view.url), true);
+  assert.equal(isOfView(view, view.prefix + "pages/two.html#part"), true);
+  for (const url of [
+    "artifact://origin/v/b/index.html", "artifact://other/v/a/index.html", "https://example.com/", view.prefix + "../b/index.html",
+    "artifact://user@origin/v/a/index.html", "not a url",
+  ]) assert.equal(isOfView(view, url), false, url);
+});

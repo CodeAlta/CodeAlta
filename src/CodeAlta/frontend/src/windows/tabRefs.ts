@@ -1,6 +1,6 @@
 // What the host and `alta window` call a tab: one text for each tab, whichever window holds it. The host routes the
 // requests of a tab by it (`editor:<project>`, `changes:<project>`, `documentation`), so the two sides name tabs alike.
-import { isCanvasTab, isClaudeCodeTab, isTerminalTab, type FileTab } from "../fileTabs";
+import { isArtifactTab, isCanvasTab, isClaudeCodeTab, isTerminalTab, type FileTab } from "../fileTabs";
 import type { SessionTab } from "../sessionTabs";
 
 /** The reference of the tab of a session. */
@@ -14,6 +14,7 @@ export function fileTabRef(tab: FileTab): string {
   if (isTerminalTab(tab)) return `terminal:${tab.terminalId ?? ""}`;
   if (isClaudeCodeTab(tab)) return `claudeCode:${tab.key ?? ""}`;
   if (tab.view === "workflowRun") return `workflowRun:${tab.key ?? ""}`;
+  if (isArtifactTab(tab)) return `artifact:${tab.key ?? ""}`;
   if (isCanvasTab(tab)) return `canvas:${tab.pluginKey ?? ""}/${tab.canvasId ?? ""}/${tab.sessionId ? "" : tab.projectId}/${tab.sessionId ?? ""}/${tab.key ?? ""}`;
   // The tabs of a project, or of the folder of a plugin, a skill or a file a link named: one for each.
   if (tab.view === "editor" || tab.view === "changes") return `${tab.view}:${tab.projectId}`;
@@ -33,6 +34,7 @@ export function spaceBound(tab: Readonly<{ session: SessionTab } | { file: FileT
   const file = tab.file;
   if (isTerminalTab(file)) return false;
   if (isCanvasTab(file)) return file.projectId !== "" || !!file.sessionId;
+  if (isArtifactTab(file)) return file.projectId !== "";
   return file.view === "editor" || file.view === "changes" || file.view === "claudeCode";
 }
 
