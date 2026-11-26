@@ -208,6 +208,55 @@ public sealed class BrowserPluginTests
     }
 
     [TestMethod]
+    public async Task TheUserOpensTheBuiltInBrowserWithATabOpen_ThePageStays_AndGetsTheToolbar()
+    {
+        using var folder = new TempFolder();
+        // A tab the user opened in the window before the session took its browser.
+        var page = new FakeAnnotatablePage("https://example.com/");
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
+        host.Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedConnection(new EmbeddedContext([page])));
+        host.EmbeddedShown = _ => true;
+        await using var plugin = await StartAsync(host, new BrowserSettings());
+
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, BrowserPluginHost.EmbeddedId, null, CancellationToken.None));
+        Assert.AreEqual(1, page.BroughtToFront, "the tab comes to the front, with its page: no start page replaces it");
+        Assert.IsTrue(plugin.SessionOf("s1")!.OpenedByUser);
+        await page.ReadyAsync();
+    }
+
+    private static readonly InstalledBrowser EmbeddedBrowser = new(BrowserPluginHost.EmbeddedId, "CodeAlta (built-in)", BrowserEngine.Embedded, string.Empty, null, null, []);
+
+    private sealed class EmbeddedConnection(IBrowserContext context) : IBrowserConnection
+    {
+        public InstalledBrowser Browser => EmbeddedBrowser;
+
+        public bool IsClosed => false;
+
+        public Task<IBrowserContext> CreateContextAsync(BrowserContextOptions options, CancellationToken cancellationToken) => Task.FromResult(context);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class EmbeddedContext(IReadOnlyList<IBrowserPage> pages) : IBrowserContext
+    {
+        public InstalledBrowser Browser => EmbeddedBrowser;
+
+        public BrowserCapabilities Capabilities { get; } = new(false, false, false, false);
+
+        public IReadOnlyList<IBrowserPage> Pages => pages;
+
+        public bool IsClosed => false;
+
+        public event Action<IBrowserPage>? PageOpened { add { } remove { } }
+
+        public Task<IBrowserPage> NewPageAsync(bool background, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<IBrowserPage>> FrontPagesAsync(CancellationToken cancellationToken) => Task.FromResult(pages);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [TestMethod]
     public async Task ASessionClosedWhileItsBrowserStarts_ClosesWhatTheStartOpens()
     {
         var started = new TaskCompletionSource<IBrowserContext>(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -10,7 +10,11 @@ namespace CodeAlta.Desktop.Browser;
 /// <param name="Y">The distance from the top edge of the page.</param>
 /// <param name="Width">The width; positive.</param>
 /// <param name="Height">The height; positive.</param>
-internal sealed record BrowserPlacement(string Window, double X, double Y, double Width, double Height)
+/// <param name="Parked">
+/// Whether the window covers that place with something of its own: the view is kept drawing outside the window, at its
+/// size, so that the window can show pictures of it that stay current, and takes no input.
+/// </param>
+internal sealed record BrowserPlacement(string Window, double X, double Y, double Width, double Height, bool Parked = false)
 {
     /// <summary>The largest coordinate or size that is taken, in CSS pixels.</summary>
     internal const double Maximum = 32767;

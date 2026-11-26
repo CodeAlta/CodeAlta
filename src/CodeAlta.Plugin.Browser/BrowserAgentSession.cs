@@ -137,7 +137,12 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
         try
         {
             var session = Session();
-            if (session.Browser is not null && session.PageCount != 0 && await session.SelectedPageAsync(cancellationToken).ConfigureAwait(false) is { } page)
+            // The built-in browser has the tabs the user opened in the window before the session took it: they are the
+            // session's once it opens, and the start page goes only in an empty one.
+            var embedded = Target.Browser.Engine == BrowserEngine.Embedded;
+            if ((embedded || session.Browser is not null && session.PageCount != 0)
+                && await session.SelectedPageAsync(cancellationToken).ConfigureAwait(false) is { } page
+                && !(embedded && page.Url is "" or "about:blank"))
             {
                 await page.BringToFrontAsync(cancellationToken).ConfigureAwait(false);
                 session.KeepAlive();

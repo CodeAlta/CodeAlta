@@ -35,8 +35,15 @@ internal static class EmbeddedWorldScripts
         """;
 
     // A call of the toolbar is its name and JSON arguments, such as marked("id", 2): never evaluated as script.
-    private const string ToolbarCalls = """
+    // announce says again that the toolbar of the document is ready: it said so as the document loaded, maybe before
+    // anyone listened.
+    private static string ToolbarCalls => $$"""
         globalThis.__codealtaWorldCalls = {
+          announce() {
+            if (!globalThis.__codealtaToolbar) return false;
+            globalThis.{{ToolbarScript.BindingName}}(JSON.stringify({ type: 'ready', url: location.href, title: document.title }));
+            return true;
+          },
           toolbar({ token, call }) {
             const toolbar = globalThis.__codealtaToolbar;
             if (!toolbar || globalThis.__codealtaToolbarDocument !== token) return false;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createNativeViewOcclusion, crossed, intersects, leastToastWidth, modalSelector, overlayAttributes, overlaySelectors, toastInsetProperties, toastInsets, type PageRect } from "./nativeViewOcclusion";
+import { createNativeViewOcclusion, crossed, intersects, leastToastWidth, modalSelector, narrowToastWidth, overlayAttributes, overlaySelectors, toastInsetProperties, toasterSelector, toastInsets, type PageRect } from "./nativeViewOcclusion";
 
 const rect = (left: number, top: number, width: number, height: number): PageRect => ({ left, top, right: left + width, bottom: top + height });
 
@@ -41,9 +41,13 @@ test("toasts go to the rightmost stretch of the window that no native view takes
   assert.deepEqual(toastInsets(1600, [rect(500, 80, 500, 800), rect(1200, 80, 400, 800)]), { left: 0, right: 1100 });
   // A browser that is not at the right edge leaves the right of the window free.
   assert.deepEqual(toastInsets(1600, [rect(300, 80, 500, 800)]), { left: 800, right: 0 });
-  // The stretch has the least width, and not a pixel less.
+  // The stretch has the full width, else the toasts are narrower down to the least width, and not a pixel less.
   assert.deepEqual(toastInsets(1000, [rect(leastToastWidth, 0, 1000, 800)]), { left: 0, right: 1000 - leastToastWidth });
-  assert.equal(toastInsets(1000, [rect(leastToastWidth - 1, 0, 1000, 800)]), null);
+  assert.deepEqual(toastInsets(1000, [rect(leastToastWidth - 1, 0, 1000, 800)]), { left: 0, right: 1000 - leastToastWidth + 1 });
+  assert.deepEqual(toastInsets(1000, [rect(narrowToastWidth, 0, 1000, 800)]), { left: 0, right: 1000 - narrowToastWidth });
+  assert.equal(toastInsets(1000, [rect(narrowToastWidth - 1, 0, 1000, 800)]), null);
+  // A stretch of the full width wins over a narrow one further right.
+  assert.deepEqual(toastInsets(1600, [rect(400, 80, 900, 800)]), { left: 0, right: 1200 });
   // A narrow window whose browser takes it all, parts that overlap, and parts without width.
   assert.equal(toastInsets(700, [rect(0, 80, 700, 600)]), null);
   assert.deepEqual(toastInsets(1600, [rect(900, 0, 400, 800), rect(1000, 0, 600, 800)]), { left: 0, right: 700 });
@@ -53,9 +57,11 @@ test("toasts go to the rightmost stretch of the window that no native view takes
 test("the toasters are moved beside the parts that show a native view, and back when none does", () => {
   const properties = new Map<string, string>();
   let writes = 0;
-  const root = { body: {}, documentElement: { clientWidth: 1600, style: {
+  // The properties go on the toaster: the root element has no style to write, so a write there would fail.
+  const toaster = { style: {
     setProperty: (name: string, value: string) => { properties.set(name, value); writes++; },
-    removeProperty: (name: string) => { properties.delete(name); writes++; } } } } as unknown as Document;
+    removeProperty: (name: string) => { properties.delete(name); writes++; } } };
+  const root = { body: {}, documentElement: { clientWidth: 1600 }, querySelectorAll: (selector: string) => selector === toasterSelector ? [toaster] : [] } as unknown as Document;
   const occlusion = createNativeViewOcclusion(root, { request: () => 0, cancel: () => { } });
   const first = {}, second = {};
   occlusion.reserve(first, rect(1040, 80, 560, 800));

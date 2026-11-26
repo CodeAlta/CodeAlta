@@ -286,6 +286,7 @@ import "./diskUsage/diskUsage.css";
 import { useStorageMaintenance } from "./storage/useStorageMaintenance";
 import { browser as browserApi, diskUsage as diskUsageApi, storage } from "#neoastra";
 import { BrowserTab } from "./browser/BrowserTab";
+import { OpenBrowserContext } from "./browser/openBrowser";
 import { createBrowserHub } from "./browser/browserHub";
 import { createNativeViewOcclusion } from "./browser/nativeViewOcclusion";
 import { machines as machinesApi } from "#neoastra";
@@ -3508,6 +3509,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   const createTerminalLatest = useRef(createTerminal); createTerminalLatest.current = createTerminal;
   const [openSessionTerminal] = useState(() => (terminalProjectId: string | null, terminalSessionId: string | null) => void createTerminalLatest.current(terminalProjectId, terminalSessionId));
+  // The built-in browser beside a session; an address opens in a new tab of it.
+  const [openBuiltInBrowser] = useState(() => (browserSessionId: string, address: string | null = null) => {
+    showBrowser.current(browserSessionId);
+    if (address) void browserHub.open(browserSessionId, address);
+  });
   const pasteInTerminalLatest = useRef(pasteInTerminal); pasteInTerminalLatest.current = pasteInTerminal;
   const [pasteSessionTerminal] = useState(() => (commands: string, scope: MarkdownLinkScope) => void pasteInTerminalLatest.current(commands, scope));
   // The code editor on the folder a session works in: the worktree, as git lists it, while its folder is there; the editor of the project otherwise.
@@ -3998,6 +4004,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       sessionBusy: target.busy, draftText: target.draftText, spaceId: shownSpace.current, argument: pane?.argument ?? null }, { timeoutMilliseconds: 8000 })
       .then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
   }
+  // The command of the browser plugin that opens the browser of a session for the user, with the CodeAlta toolbar on its pages.
+  const browserOpenCommand = findPluginCommand(pluginContributed.commands, "browser-open", null);
   const pluginKeys = useMemo(() => pluginKeymap(pluginContributed.commands), [pluginContributed]);
   const pluginShortcuts = useRef({ keys: pluginKeys, run: runPluginCommand });
   pluginShortcuts.current = { keys: pluginKeys, run: runPluginCommand };
@@ -6407,7 +6415,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => {
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds);
   });
-  return <ShellLanguageContext.Provider value={language}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -6897,7 +6905,18 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : []} />
               : isBrowserTab(tab)
               ? <BrowserTab key={fileTabKey(tab)} hub={browserHub} occlusion={viewOcclusion} sessionId={tab.sessionId ?? ""}
-                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} />
+                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
+                sessionTitle={snapshot?.sessions.find(session => session.id === tab.sessionId)?.title ?? tab.name}
+                onShowSession={() => {
+                  // The session comes to the front, in the window that shows it.
+                  const shown = snapshot?.sessions.find(session => session.id === tab.sessionId);
+                  if (shown) selectProject(shown.projectId, shown.id);
+                }}
+                onShowToolbar={browserOpenCommand && tab.sessionId ? () => {
+                  // The browser plugin takes the built-in browser of the session as the one the user opened: every page gets the toolbar.
+                  const shown = snapshot?.sessions.find(session => session.id === tab.sessionId);
+                  runPluginCommand(browserOpenCommand.id, { sessionId: tab.sessionId, projectId: shown?.projectId ?? null, argument: "codealta" });
+                } : undefined} />
               : isTerminalTab(tab)
               ? <TerminalPanel key={fileTabKey(tab)} workspace={terminalWorkspace} id={tab.terminalId ?? ""} terminal={terminalList.find(terminal => terminal.id === tab.terminalId)}
                 visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} look={terminalLook} onLook={changeTerminalLook}
@@ -7287,7 +7306,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }}
       onDraft={request => { askPluginComposer("draft", request.sessionId ?? null, request.text ?? ""); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
-  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></ShellLanguageContext.Provider>;
+  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // The archived sessions of a catalog, as a text that tells two sets of them apart.
@@ -7506,6 +7525,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
   const showChanges = useContext(ShowChangesContext) ?? show;
   const openTerminal = useContext(OpenTerminalContext);
   const openEditor = useContext(OpenEditorContext);
+  const openBrowser = useContext(OpenBrowserContext);
   const refreshSessions = useContext(SessionListRefreshContext);
   const switchFolder = useContext(SessionFolderSwitchContext);
   const newSessionBeside = useContext(NewSessionBesideContext);
@@ -7533,6 +7553,8 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
       onOpenTerminal={openTerminal && !archived ? () => openTerminal(id, sessionId) : undefined}
       // The code editor where the session works: the worktree while its folder is there.
       onOpenEditor={openEditor && !archived ? () => openEditor({ id, path }, worktreeRoot && !worktreeMissing && sessionId ? worktreeRoot : null) : undefined}
+      // The built-in browser of a session that exists, beside it.
+      onOpenBrowser={openBrowser && sessionId && !place && !archived ? () => openBrowser(sessionId) : undefined}
       // A session that exists can be asked for a pull request of its work; a draft has no work yet.
       pullRequest={epoch && sessionId && !place && !archived ? <PullRequestButton labelled api={pullRequestPrompts} epoch={epoch} projectId={id} sessionId={sessionId}
         onOpenSettings={openPullRequestSettings ?? undefined} onNotice={message => showToast({ message, intent: "warning", icon: "warning-sign", timeout: 6000 })} /> : undefined} /> : undefined,
@@ -7540,7 +7562,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
     {sessionId && !archived && <ReviewComposerStatus epoch={epoch} projectId={id ?? null} checkout={shown} sessionId={sessionId} running={running} />}
     <ComposerStatus epoch={epoch} projectId={id ?? null} sessionId={sessionId} read={composerStatus.read} readMcp={composerStatus.readMcp} /></> : undefined,
   footer: epoch && regions ? <PluginRegionSlot items={regionItems} projectId={id ?? null} sessionId={sessionId} region="footer" /> : undefined });
-  }, [epoch, id, name, path, project?.repositoryName, project?.subPath, archived, sessionId, regions, regionItems, showChanges, openTerminal, openEditor, refreshSessions, switchFolder, newSessionBeside, openPullRequestSettings, worktreePath, worktreeName, worktreeRoot, worktreeMissing, place, running, remote, noRepository]);
+  }, [epoch, id, name, path, project?.repositoryName, project?.subPath, archived, sessionId, regions, regionItems, showChanges, openTerminal, openEditor, openBrowser, refreshSessions, switchFolder, newSessionBeside, openPullRequestSettings, worktreePath, worktreeName, worktreeRoot, worktreeMissing, place, running, remote, noRepository]);
 }
 
 // The composer of a session, as a prompt given back to it sees it: the one shown, else the draft stored for the session.
@@ -7560,6 +7582,7 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
+  /** Brings the browser of the session to the front, in this window or another one; null when the session has none. */
   /**
    * The process that holds the session when another one does (the command line, another instance), with the length of
    * its journal: the prompt is read-only and says why, and the timeline is read again as the journal grows.

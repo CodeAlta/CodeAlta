@@ -128,7 +128,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
       model.doAction(Actions.addTab({ type: "tab", id, name, component: "session", config: { preview } }, at.pane, DockLocation.CENTER, at.index, false));
     } else if (node instanceof TabNode) {
       if (node.getName() !== name) model.doAction(Actions.renameTab(id, name));
-      if ((node.getConfig()?.preview === true) !== preview) model.doAction(Actions.updateNodeAttributes(id, { config: { preview } }));
+      if ((node.getConfig()?.preview === true) !== preview) model.doAction(Actions.updateNodeAttributes(id, { config: { ...node.getConfig(), preview } }));
     }
   }
   // What is in the transient tab now: the prompt of the scope, or the session that is looked at. A prompt that gets a
@@ -157,6 +157,8 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
       model.doAction(Actions.addTab({ type: "tab", id, name, component: "claude-code-preview", config: { claudeCodePreview: true } }, at.pane, DockLocation.CENTER, at.index, false));
       continue;
     }
+    // The browser of a session open in this window comes and goes with it, below.
+    if (isBrowserTab(file) && open.some(tab => tab.sessionId === file.sessionId)) continue;
     const target = home();
     if (isBrowserTab(file)) {
       // The browser of a session opens beside what is shown, in a pane of its own: the session on the left, its page on the right.
@@ -201,10 +203,64 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
   }
   const activeFile = files.active && openFiles.find(file => fileNodeId(file) === fileNodeId(files.active!));
   const active = activeFile ? fileNodeId(activeFile) : state.active ? sessionNodeId(state.active) : shownDraft;
-  const node = ids.has(active) ? model.getNodeById(active) : undefined;
-  if (node instanceof TabNode && !node.isSelected()) model.doAction(Actions.selectTab(node.getId()));
-  if (node instanceof TabNode && node.getParent() && model.getActiveTabset() !== node.getParent())
-    model.doAction(Actions.setActiveTabset(node.getParent()!.getId()));
+  const front = () => {
+    const node = ids.has(active) ? model.getNodeById(active) : undefined;
+    if (node instanceof TabNode && !node.isSelected()) model.doAction(Actions.selectTab(node.getId()));
+    if (node instanceof TabNode && node.getParent() && model.getActiveTabset() !== node.getParent())
+      model.doAction(Actions.setActiveTabset(node.getParent()!.getId()));
+  };
+  front();
+  // A browser that comes back gets a pane, which FlexLayout makes the active one: the tab in front is put back in front after.
+  let coupled = false;
+  for (const file of openFiles) if (isBrowserTab(file)) coupled = coupleBrowser(model, open, file, fileLabel(file), fileNodeId(file) === active) || coupled;
+  if (coupled) front();
+}
+
+/** Where the browser of a session was beside it when it went: the side, and its share of the room it had with the session. */
+export type BrowserPlace = Readonly<{ side: "center" | "left" | "right" | "top" | "bottom"; share: number | null }>;
+
+const sides = { center: DockLocation.CENTER, left: DockLocation.LEFT, right: DockLocation.RIGHT, top: DockLocation.TOP, bottom: DockLocation.BOTTOM } as const;
+
+// The browser of a session open in the same window is shown while the session is: its tab in its pane is in front, or the
+// browser is the tab in front of that pane. When another session takes the place of its session, the browser leaves the
+// layout and the tab of the session keeps where it was; it comes back there with its session. The browser of a session that
+// is open in another window is a tab like any other: changing the session shown here changes nothing for it.
+// Whether it changed the layout. A browser asked to be in front (wanted) is shown, as when it was just opened.
+function coupleBrowser(model: Model, open: readonly SessionTab[], file: FileTab, name: string, wanted: boolean): boolean {
+  const session = open.find(tab => tab.sessionId === file.sessionId);
+  const sessionNode = session ? model.getNodeById(sessionNodeId(session)) : undefined;
+  if (!(sessionNode instanceof TabNode) || !(sessionNode.getParent() instanceof TabSetNode)) return false;
+  const sessionPane = sessionNode.getParent() as TabSetNode;
+  const id = fileNodeId(file);
+  const node = model.getNodeById(id);
+  const browser = node instanceof TabNode ? node : null;
+  // The tab in front of the pane, as the pane says it: TabNode.isSelected tells what was rendered, not what is selected.
+  const inFront = sessionPane.getSelectedNode();
+  const shown = wanted || inFront === sessionNode || (browser !== null && inFront === browser);
+  if (shown && !browser) {
+    const place = sessionNode.getConfig()?.browserPlace as BrowserPlace | undefined;
+    model.doAction(Actions.addTab({ type: "tab", id, name, component: "browser" }, sessionPane.getId(), sides[place?.side ?? "right"], -1, false));
+    const pane = model.getNodeById(id)?.getParent();
+    const row = pane?.getParent();
+    if (place?.share && pane instanceof TabSetNode && pane !== sessionPane && row instanceof RowNode && row.getChildren().length === 2) {
+      model.doAction(Actions.adjustWeights(row.getId(), row.getChildren().map(child => child === pane ? place.share! * 100 : (1 - place.share!) * 100)));
+    }
+  } else if (!shown && browser) {
+    model.doAction(Actions.updateNodeAttributes(sessionNode.getId(), { config: { ...sessionNode.getConfig(), browserPlace: browserPlace(sessionPane, browser.getParent()) } }));
+    model.doAction(Actions.deleteTab(id));
+  } else return false;
+  return true;
+}
+
+/** Where a pane of the browser is beside the pane of its session, by their boxes: a pane laid out nowhere yet is on the right. */
+export function browserPlace(sessionPane: LayoutNode, browserPane: LayoutNode | undefined): BrowserPlace {
+  if (!browserPane || browserPane === sessionPane) return { side: "center", share: null };
+  const a = sessionPane.getRect(), b = browserPane.getRect();
+  if (!(a.width > 0) || !(b.width > 0)) return { side: "right", share: null };
+  const dx = (b.x + b.width / 2) - (a.x + a.width / 2), dy = (b.y + b.height / 2) - (a.y + a.height / 2);
+  const across = Math.abs(dx) >= Math.abs(dy);
+  const share = across ? b.width / (a.width + b.width) : b.height / (a.height + b.height);
+  return { side: across ? (dx > 0 ? "right" : "left") : (dy > 0 ? "bottom" : "top"), share: Math.min(0.85, Math.max(0.15, share)) };
 }
 
 /** The node of the tab in front: the active tab of a project, else the session shown, else the prompt shown. */

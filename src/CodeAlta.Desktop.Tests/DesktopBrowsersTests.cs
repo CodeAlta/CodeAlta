@@ -161,6 +161,21 @@ public sealed class DesktopBrowsersTests
     }
 
     [TestMethod]
+    public async Task ACoveredPlace_ReachesTheViewInFront_Parked()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        var page = (await browsers.OpenAsync(Session, "a.example")).PageId!;
+
+        // Something of the window covers the place: the view keeps drawing out of sight, for the pictures shown there.
+        var parked = Place(Main) with { Parked = true };
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, parked)).Status);
+        Assert.AreEqual(parked, views.Of(page).Placement);
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main))).Status);
+        Assert.AreEqual(Place(Main), views.Of(page).Placement);
+    }
+
+    [TestMethod]
     public async Task ClosingTheBrowserTabInFront_PutsTheOneBesideItInFront()
     {
         var views = new FakeViews();

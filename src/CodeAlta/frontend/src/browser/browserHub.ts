@@ -27,6 +27,14 @@ export function sameBox(a: BrowserBox | null, b: BrowserBox | null): boolean {
   return a === b || (!!a && !!b && near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height));
 }
 
+/** Where a window shows the browser of a session, and whether it covers that place with something of its own. */
+export type BrowserPlace = Readonly<{ box: BrowserBox; parked: boolean }>;
+
+/** Whether two places of a browser are the same: the same box, both parked or both not. */
+export function samePlace(a: BrowserPlace | null, b: BrowserPlace | null): boolean {
+  return a === b || (!!a && !!b && a.parked === b.parked && sameBox(a.box, b.box));
+}
+
 /** A rectangle that can be a place: finite, with an area. */
 export function boxOf(rect: Readonly<{ left: number; top: number; width: number; height: number }>): BrowserBox | null {
   const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
@@ -55,8 +63,8 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
   // The sessions whose browser this window shows.
   const asked = new Set<string>();
   // Where this window wants the browser of a session (absent: nowhere), what the host was last told, and who is being told.
-  const wanted = new Map<string, BrowserBox>();
-  const told = new Map<string, BrowserBox | null>();
+  const wanted = new Map<string, BrowserPlace>();
+  const told = new Map<string, BrowserPlace | null>();
   const placing = new Set<string>();
 
   const notify = () => { for (const listener of [...listeners]) listener(); };
@@ -90,7 +98,7 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
     } catch { /* The host is busy or gone: the next round asks again. */ }
   }
 
-  const hidden = (expectedEpoch: string, sessionId: string) => ({ expectedEpoch, sessionId, visible: false, x: 0, y: 0, width: 0, height: 0 });
+  const hidden = (expectedEpoch: string, sessionId: string) => ({ expectedEpoch, sessionId, visible: false, x: 0, y: 0, width: 0, height: 0, parked: false });
 
   async function tell(id: string) {
     if (placing.has(id)) return;
@@ -98,11 +106,11 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
     try {
       for (let host = epoch; host; host = epoch) {
         const place = wanted.get(id) ?? null;
-        if (told.has(id) && sameBox(told.get(id) ?? null, place)) break;
+        if (told.has(id) && samePlace(told.get(id) ?? null, place)) break;
         told.set(id, place);
         let status: string;
         try {
-          status = (await api.place(place ? { expectedEpoch: host, sessionId: id, visible: true, ...place } : hidden(host, id), { timeoutMilliseconds: callMilliseconds })).status;
+          status = (await api.place(place ? { expectedEpoch: host, sessionId: id, visible: true, ...place.box, parked: place.parked } : hidden(host, id), { timeoutMilliseconds: callMilliseconds })).status;
         } catch { status = "failed"; }
         if (epoch !== host) break;
         if (status === "ok") continue;
@@ -164,9 +172,12 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
     /** Stops asking for the browser of a session that this window no longer shows. */
     release(sessionId: string) { asked.delete(sessionId); },
 
-    /** Says where this window shows the browser of a session, or that it no longer shows it. */
-    place(sessionId: string, box: BrowserBox | null) {
-      if (box) wanted.set(sessionId, box); else wanted.delete(sessionId);
+    /**
+     * Says where this window shows the browser of a session, or that it no longer shows it. A parked place is one the
+     * window covers with something of its own: the host keeps the browser drawing out of sight, for pictures of it.
+     */
+    place(sessionId: string, box: BrowserBox | null, parked = false) {
+      if (box) wanted.set(sessionId, { box, parked }); else wanted.delete(sessionId);
       void tell(sessionId);
     },
 

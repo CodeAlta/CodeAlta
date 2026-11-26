@@ -45,9 +45,12 @@ test("the host is told where this window shows a browser once for each change, a
 
   hub.place("s1", { x: 40, y: 20, width: 300, height: 200 });
   await tick();
+  // Covered by something of the window: the same box, parked, is another place.
+  hub.place("s1", { x: 40, y: 20, width: 300, height: 200 }, true);
+  await tick();
   hub.place("s1", null);
   await tick();
-  assert.deepEqual(host.places.map(place => [place.visible, place.x]), [[true, 10], [true, 40], [false, 0]]);
+  assert.deepEqual(host.places.map(place => [place.visible, place.x, place.parked]), [[true, 10, false], [true, 40, false], [true, 40, true], [false, 0, false]]);
 
   hub.place("s2", { x: 0, y: 0, width: 100, height: 100 });
   await tick();

@@ -43,9 +43,26 @@ internal sealed partial class EmbeddedPage : IAnnotatablePage
 
         // The toolbar of every view the tab gets: a tab whose view was let go gets a new one, with a new world.
         var (status, listening) = await _browsers.ListenToolbarAsync(_sessionId, PageId, Received).ConfigureAwait(false);
-        return listening ?? throw (status == "no_worlds"
-            ? new BrowserToolException("not-supported", "The web view of this system has no isolated script worlds, which the toolbar needs.")
-            : new BrowserToolException("closed", $"The tab of the built-in browser has no toolbar ({status})."));
+        if (listening is null)
+        {
+            throw status == "no_worlds"
+                ? new BrowserToolException("not-supported", "The web view of this system has no isolated script worlds, which the toolbar needs.")
+                : new BrowserToolException("closed", $"The tab of the built-in browser has no toolbar ({status}).");
+        }
+
+        // The document the tab shows said it was ready as it loaded, before anyone listened: it says it again. The
+        // documents that load later say it to the listener.
+        try
+        {
+            await DriveAsync(driver => driver.ToolbarWorld is { } world ? world.CallAsync("announce", "{}", CallTimeout, cancellationToken)
+                : Task.FromResult(new BrowserWorldAnswer(null, "no-world"))).ConfigureAwait(false);
+        }
+        catch (BrowserToolException)
+        {
+            // The tab shows no document with the toolbar yet: the next one says it is ready.
+        }
+
+        return listening;
     }
 
     /// <inheritdoc />

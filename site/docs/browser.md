@@ -49,12 +49,17 @@ CodeAlta Desktop has a browser of its own, on the web engine CodeAlta itself run
 
 To open it:
 
-- Make it the preferred browser in **Settings**, **Extensions**, **Browser**, then choose **Open the browser of this session** in the menu of the session.
+- Click the globe button under the prompt, beside the terminal button.
+- Or right-click a web link in the timeline, such as the address of a dev server the agent started, and choose **Open in the built-in browser**.
 - Or, when the session already browses, click the arrow beside its **Browser** item under the prompt and choose **CodeAlta (built-in)**.
+
+To have **Open the browser of this session** in the menu of the session open it too, make it the preferred browser in **Settings**, **Extensions**, **Browser**.
 
 Each session has one built-in browser, with tabs like any browser: **+** opens a tab, the address field takes an address such as `localhost:5173`, and a link that opens a new window opens a new tab. The tabs stay with the session and come back when CodeAlta starts again.
 
-The agent of the session works in the same tabs, so you see what it does as it does it. You can ask an agent for it too: `alta browser activate --browser codealta`. The CodeAlta toolbar for [annotations](#annotate-the-pages-of-your-project) works there as in Chrome. When a page shows an alert, a confirmation or a question, the tab shows it over the page until you or the agent answer.
+In the window of its session, the browser shows and hides with the session as you switch sessions. In another window it stays as it is: the globe button under the prompt brings it to the front, and the speech-bubble button beside the address brings the session back.
+
+The agent of the session works in the same tabs, so you see what it does as it does it. You can ask an agent for it too: `alta browser activate --browser codealta`. The CodeAlta toolbar for [annotations](#annotate-the-pages-of-your-project) works there as in Chrome: the pencil button beside the address shows it on every page, in the tabs you opened yourself too. When a page shows an alert, a confirmation or a question, the tab shows it over the page until you or the agent answer.
 
 The built-in browser is an addition. It never replaces Chrome, Edge, Firefox or Safari, and the automatic choice never picks it. It has limits:
 

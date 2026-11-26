@@ -429,7 +429,7 @@ test("a changes tab opens in a pane on the right; the next one joins it and both
 });
 
 test("the browser of a session opens in a pane on the right of what is shown, and moves and closes like any tab", () => {
-  const model = createSessionTabModel(), state = both();
+  const model = createSessionTabModel(), state = openSessionTab(both(), tab("one"));
   const named = (file: FileTab) => file.view === "browser" ? `Browser · ${file.sessionId}` : file.view;
   reconcileSessionTabModel(model, state, label, emptyFileTabs(), named);
   const sessions = model.getActiveTabset()!;
@@ -452,6 +452,58 @@ test("the browser of a session opens in a pane on the right of what is shown, an
   reconcileSessionTabModel(model, state, label, files, named);
   assert.equal(model.getNodeById(fileNodeId(browserTab({ id: "one" }))), undefined);
   assert.equal(model.getNodeById(pane.getId()), undefined, "The pane goes with its last tab.");
+});
+
+test("the browser of a session in the same window comes and goes with its session, and comes back where it was", () => {
+  const named = (file: FileTab) => file.view;
+  const model = createSessionTabModel();
+  let state = openSessionTab(both(), tab("one"));
+  const opened = openFileTab(emptyFileTabs(), browserTab({ id: "one" }));
+  // Once a session is chosen again, the browser is no longer the tab in front, as in the window.
+  const files = { ...opened, active: null };
+  const browserId = fileNodeId(browserTab({ id: "one" }));
+  reconcileSessionTabModel(model, state, label, opened, named);
+  const sessions = model.getNodeById(sessionNodeId(tab("one")))!.getParent() as TabSetNode;
+  assert.notEqual(model.getNodeById(browserId)?.getParent(), sessions, "beside its session, in a pane of its own");
+
+  // Another session is shown in that pane: the browser of the first one leaves, and its pane with it.
+  state = openSessionTab(state, tab("two"));
+  reconcileSessionTabModel(model, state, label, files, named);
+  assert.equal(model.getNodeById(browserId), undefined);
+  assert.equal(files.open.length, 1, "the browser is still the session's");
+  assert.equal(model.getActiveTabset()?.getSelectedNode()?.getId(), sessionNodeId(tab("two")));
+
+  // Its session comes back, and so does the browser, on the same side.
+  state = openSessionTab(state, tab("one"));
+  reconcileSessionTabModel(model, state, label, files, named);
+  const back = model.getNodeById(browserId) as TabNode;
+  assert.ok(back);
+  const row = back.getParent()!.getParent()!.getChildren();
+  assert.ok(row.indexOf(back.getParent()!) > row.indexOf(model.getNodeById(sessionNodeId(tab("one")))!.getParent()!), "on the right again");
+  assert.equal(model.getActiveTabset()?.getSelectedNode()?.getId(), sessionNodeId(tab("one")), "the session keeps the keyboard");
+
+  // Moved in among the sessions, it is a tab beside its session: shown while it or its session is in front of that pane.
+  model.doAction(Actions.moveNode(browserId, (model.getNodeById(sessionNodeId(tab("one")))!.getParent() as TabSetNode).getId(), DockLocation.CENTER, -1, true));
+  reconcileSessionTabModel(model, state, label, files, named);
+  assert.ok(model.getNodeById(browserId), "the browser in front of its pane stays");
+  state = openSessionTab(state, tab("two"));
+  reconcileSessionTabModel(model, state, label, files, named);
+  assert.equal(model.getNodeById(browserId), undefined);
+  state = openSessionTab(state, tab("one"));
+  reconcileSessionTabModel(model, state, label, files, named);
+  assert.equal(model.getNodeById(browserId)?.getParent(), model.getNodeById(sessionNodeId(tab("one")))!.getParent(), "back among the sessions");
+});
+
+test("the browser of a session open in no tab of this window stays, whatever session is shown", () => {
+  const model = createSessionTabModel();
+  let state = openSessionTab(both(), tab("one"));
+  const files = openFileTab(emptyFileTabs(), browserTab({ id: "elsewhere" }));
+  const browserId = fileNodeId(browserTab({ id: "elsewhere" }));
+  reconcileSessionTabModel(model, state, label, files);
+  assert.ok(model.getNodeById(browserId));
+  state = openSessionTab(state, tab("two"));
+  reconcileSessionTabModel(model, state, label, files);
+  assert.ok(model.getNodeById(browserId), "its session is in another window: nothing here moves it");
 });
 
 test("a terminal opens in a pane under the tabs, a third of the height; the next one joins it and closing the last one gives the room back", () => {

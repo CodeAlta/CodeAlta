@@ -7,7 +7,8 @@
 //
 // A toast is the one overlay that stays without the user asking for it (the notice of an update stays until
 // it is closed), so toasts are kept out of the way instead: the toasters of the window are moved beside the
-// parts of the window that show a native view. A toast that crosses a view all the same hides it, as before.
+// parts of the window that show a native view, narrower when the room beside them is small. A toast that crosses a
+// view all the same, in a window that a view fills, hides it, as before.
 
 /** A rectangle of the page, in CSS pixels. */
 export type PageRect = Readonly<{ left: number; top: number; right: number; bottom: number }>;
@@ -58,26 +59,39 @@ export function crossed(rect: PageRect, boxes: Iterable<PageRect>): boolean {
   return false;
 }
 
-/** The least width toasts are given beside native views, in CSS pixels: a toast of 300 and the margins of its container. */
+/** The width toasts are given beside native views, in CSS pixels: a toast of 300 and the margins of its container. */
 export const leastToastWidth = 340;
-/** The properties of the root element that say where the toasters are: how far from the left and the right edge of the window. */
+/** The least width toasts are made narrower to when no stretch beside the native views has `leastToastWidth`. */
+export const narrowToastWidth = 240;
+/**
+ * The properties of the toasters that say where they are: how far from the left and the right edge of the window. They
+ * are set on the toasters themselves, never on the root element: a property of the root is inherited by the whole
+ * document, which a change then styles again (about 200 ms for each frame of a moving browser).
+ */
 export const toastInsetProperties = Object.freeze({ left: "--native-view-toast-left", right: "--native-view-toast-right" });
+/** The toasters of the window that stay beside native views. */
+export const toasterSelector = ".app-toaster.bp6-toast-container, .app-update-toaster.bp6-toast-container";
 
 /**
  * Where toasts go in a window of `width` so that they cross none of `parts`, the parts of the window that show
- * a native view: the rightmost stretch of the width that no part takes and that is at least `least` wide, as
- * the distances from the left and the right edge of the window. Null when no part takes anything, or no
- * stretch is wide enough: the toasters are then where they are by themselves.
+ * a native view: the rightmost stretch of the width that no part takes and that is at least `least` wide, else
+ * the rightmost one at least `narrow` wide, where the toasts are narrower, as the distances from the left and the
+ * right edge of the window. Null when no part takes anything, or no stretch is wide enough: the toasters are then
+ * where they are by themselves.
  */
-export function toastInsets(width: number, parts: Iterable<PageRect>, least = leastToastWidth): Readonly<{ left: number; right: number }> | null {
+export function toastInsets(width: number, parts: Iterable<PageRect>, least = leastToastWidth, narrow = narrowToastWidth): Readonly<{ left: number; right: number }> | null {
   const taken = [...parts].map(part => ({ left: Math.max(0, part.left), right: Math.min(width, part.right) })).filter(part => part.right > part.left).sort((a, b) => a.left - b.left);
   if (!(width > 0) || taken.length === 0) return null;
   // The stretches between the parts, from the left; the last one that is wide enough is the one.
-  let free: { left: number; right: number } | null = null, edge = 0;
+  type Stretch = { left: number; right: number };
+  let wide: Stretch | null = null, small: Stretch | null = null, edge = 0;
   for (const part of [...taken, { left: width, right: width }]) {
-    if (part.left - edge >= least) free = { left: edge, right: part.left };
+    const room = part.left - edge;
+    if (room >= least) wide = { left: edge, right: part.left };
+    else if (room >= narrow) small = { left: edge, right: part.left };
     edge = Math.max(edge, part.right);
   }
+  const free = wide ?? small;
   return free && { left: Math.round(free.left), right: Math.round(width - free.right) };
 }
 
@@ -106,13 +120,21 @@ export function createNativeViewOcclusion(root: Document = document, frames: Rea
     const next = toastInsets(root.documentElement.clientWidth, parts.values());
     if (next?.left === insets?.left && next?.right === insets?.right) return;
     insets = next;
-    const style = root.documentElement.style;
-    if (next) { style.setProperty(toastInsetProperties.left, `${next.left}px`); style.setProperty(toastInsetProperties.right, `${next.right}px`); }
-    else { style.removeProperty(toastInsetProperties.left); style.removeProperty(toastInsetProperties.right); }
+    applyToasts();
+  }
+
+  // Puts the toasters where the insets say; a toaster that appears later is put there as the document changes.
+  function applyToasts() {
+    for (const toaster of Array.from(root.querySelectorAll<HTMLElement>(toasterSelector))) {
+      const style = toaster.style;
+      if (insets) { style.setProperty(toastInsetProperties.left, `${insets.left}px`); style.setProperty(toastInsetProperties.right, `${insets.right}px`); }
+      else { style.removeProperty(toastInsetProperties.left); style.removeProperty(toastInsetProperties.right); }
+    }
   }
 
   function changed() {
     found = null;
+    if (insets) applyToasts();
     // Many changes of one frame are one check.
     frame ??= frames.request(() => { frame = null; for (const listener of [...listeners]) listener(); });
   }

@@ -150,7 +150,7 @@ internal sealed class BrowserService
         ArgumentNullException.ThrowIfNull(request);
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused);
         var window = context.ViewLabel ?? string.Empty;
-        var placement = request.Visible ? new BrowserPlacement(window, request.X, request.Y, request.Width, request.Height) : null;
+        var placement = request.Visible ? new BrowserPlacement(window, request.X, request.Y, request.Width, request.Height, request.Parked) : null;
         return Reply(await _browsers!.PlaceAsync(request.SessionId ?? string.Empty, window, placement).ConfigureAwait(false));
     }
 
@@ -234,7 +234,8 @@ internal sealed record BrowserDialogRequest(string? ExpectedEpoch, string? Sessi
 /// <param name="Y">The distance from the top edge of the page, in CSS pixels.</param>
 /// <param name="Width">The width, in CSS pixels.</param>
 /// <param name="Height">The height, in CSS pixels.</param>
-internal sealed record BrowserPlaceRequest(string? ExpectedEpoch, string? SessionId, bool Visible, double X, double Y, double Width, double Height);
+/// <param name="Parked">Whether the window covers that place with something of its own, and shows pictures of the browser there.</param>
+internal sealed record BrowserPlaceRequest(string? ExpectedEpoch, string? SessionId, bool Visible, double X, double Y, double Width, double Height, bool Parked);
 
 /// <summary>A browser tab of a session.</summary>
 /// <param name="Id">The identifier.</param>

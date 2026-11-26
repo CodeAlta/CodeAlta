@@ -30,6 +30,8 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
 
     // The size of a page whose session was never shown: what a session that drives it lays out and captures.
     private const int HiddenWidth = 1280, HiddenHeight = 800;
+    // How far left of the window a parked view lies, beyond its own width, in CSS pixels.
+    private const double ParkedGap = 64;
 
     // How long a view that is about to be hidden may take to give its picture: an overlay of the window waits for it.
     private static readonly TimeSpan HidePictureLimit = TimeSpan.FromMilliseconds(250);
@@ -343,9 +345,12 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
             }
 
             _lastPicture = null;
+            // A covered place keeps the view visible at its size, left of the window: a hidden view draws nothing on
+            // Windows (WebView2 refuses to capture it), and the window shows pictures of it that stay current.
+            var x = placement.Parked ? -(placement.Width + ParkedGap) : placement.X;
             Do(() =>
             {
-                _view.PlaceOver(page, placement.X, placement.Y, placement.Width, placement.Height);
+                _view.PlaceOver(page, x, placement.Y, placement.Width, placement.Height);
                 _view.IsVisible = true;
             });
             _placement = placement;
@@ -377,7 +382,7 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
 
         public void Focus()
         {
-            if (_disposed || _placement is null) return;
+            if (_disposed || _placement is null or { Parked: true }) return;
             Do(_view.Focus);
         }
 

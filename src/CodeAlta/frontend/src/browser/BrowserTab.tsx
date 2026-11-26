@@ -4,7 +4,7 @@ import type { BrowserPageItem } from "#neoastra";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import { boxOf, sameBox, type BrowserBox, type BrowserHub, type BrowserStill } from "./browserHub";
+import { boxOf, samePlace, type BrowserHub, type BrowserPlace, type BrowserStill } from "./browserHub";
 import { BrowserDialog } from "./BrowserDialog";
 import type { NativeViewOcclusion } from "./nativeViewOcclusion";
 
@@ -21,6 +21,9 @@ export function browserNotice(status: string): MessageKey | null {
   }
 }
 
+/** How often the picture shown in the place of a covered browser tab is taken again, in milliseconds. */
+const coveredPictureMilliseconds = 500;
+
 /** What the address field shows for a browser tab: nothing for the empty page. */
 export const shownAddress = (page: BrowserPageItem | null | undefined) => !page || page.address === "about:blank" ? "" : page.address;
 
@@ -33,11 +36,16 @@ export const pageLabel = (page: BrowserPageItem, empty: string) => page.title ||
  * page of the window. This component leaves a placeholder and says where it is, as long as the tab is shown.
  *
  * Something of the window that is drawn over the placeholder (a menu, a dialog, a toast) would be under the view: the
- * view is then hidden, and the placeholder shows a picture of the page instead, which the host takes at once. A
- * JavaScript dialog of the page in front is drawn the same way, over the picture, until it is answered.
+ * view is then parked out of sight, still drawing, and the placeholder shows pictures of the page instead, taken
+ * again twice a second. A JavaScript dialog of the page in front is drawn over its last picture until it is answered,
+ * with the view hidden.
  */
-export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate }: {
+export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, sessionTitle, onShowSession, onShowToolbar }: {
   hub: BrowserHub; occlusion: NativeViewOcclusion; sessionId: string; visible: boolean; onActivate?: () => void;
+  /** The title of the session of the browser, and what brings that session to the front, in its window. */
+  sessionTitle?: string; onShowSession?: () => void;
+  /** Gives every page of the browser the CodeAlta toolbar, through the browser plugin; absent without that plugin. */
+  onShowToolbar?: () => void;
 }) {
   const { t } = useShellLanguage();
   const session = useSyncExternalStore(hub.subscribe, () => hub.session(sessionId));
@@ -69,7 +77,7 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate }: {
   useEffect(() => {
     if (!visible || supported === false) return;
     let frame = 0;
-    let placed: BrowserBox | null | undefined;
+    let placed: BrowserPlace | null | undefined;
     let wasCovered = false;
     const look = () => {
       const element = placeholder.current;
@@ -77,18 +85,20 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate }: {
       const box = rect ? boxOf(rect) : null;
       // Toasts go beside the view first, so that one that stays does not keep it hidden.
       occlusion.reserve(placeholder, rect && box ? rect : null);
-      const hidden = !!rect && !!box && (frontAsks.current || occlusion.occludes({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, element));
-      if (hidden !== wasCovered) {
-        wasCovered = hidden;
-        setCovered(hidden);
-        // The host takes the picture before it hides the view: WebView2 draws no frame of a hidden view.
+      const waits = frontAsks.current;
+      const covered = !!rect && !!box && (waits || occlusion.occludes({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, element));
+      if (covered !== wasCovered) {
+        wasCovered = covered;
+        setCovered(covered);
         const page = frontPage.current;
-        if (hidden && page) void hub.capture(sessionId, page).then(picture => { if (picture && frontPage.current === page) setStill({ page, ...picture }); });
+        if (covered && page) void hub.capture(sessionId, page).then(picture => { if (picture && frontPage.current === page) setStill({ page, ...picture }); });
       }
-      const shown = hidden ? null : box;
-      if (placed !== undefined && sameBox(placed, shown)) return;
-      placed = shown;
-      hub.place(sessionId, shown);
+      // Under something of the window the view is parked: it keeps drawing out of sight, for the pictures shown in its
+      // place. A page that waits in its own JavaScript dialog may draw nothing, and is hidden with its last picture.
+      const place = box && !(covered && waits) ? { box, parked: covered } : null;
+      if (placed !== undefined && samePlace(placed, place)) return;
+      placed = place;
+      hub.place(sessionId, place?.box ?? null, place?.parked ?? false);
     };
     const loop = () => { look(); frame = requestAnimationFrame(loop); };
     const unsubscribe = occlusion.subscribe(look);
@@ -101,6 +111,15 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate }: {
     };
   }, [hub, occlusion, sessionId, visible, supported]);
 
+  // While something of the window covers the browser tab in front, the picture in its place follows the page.
+  useEffect(() => {
+    if (!visible || !covered || !frontId || asking) return;
+    const timer = setInterval(() => void hub.capture(sessionId, frontId).then(picture => {
+      if (picture && frontPage.current === frontId && !frontAsks.current) setStill({ page: frontId, ...picture });
+    }), coveredPictureMilliseconds);
+    return () => clearInterval(timer);
+  }, [hub, sessionId, visible, covered, frontId, !!asking]);
+
   // A picture of the page in front once it has loaded: an engine may draw nothing while a page waits in a JavaScript dialog,
   // so the dialog is shown over the page as it was last seen. One picture for each load, of a few milliseconds.
   const frontLoading = front?.loading ?? true;
@@ -112,6 +131,7 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate }: {
     return () => clearTimeout(timer);
   }, [hub, sessionId, visible, frontId, frontLoading, !!asking]);
 
+  const sessionLabel = sessionTitle ? t("Show the session “{title}”", { title: sessionTitle }) : t("Show the session of this browser");
   const editing =draft && draft.page === frontId ? draft.text : null;
   const address = editing ?? shownAddress(front);
 
@@ -193,6 +213,12 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate }: {
           aria-label={t("Address")} placeholder={t("Type an address, such as localhost:5173")} value={address}
           onChange={event => setDraft({ page: frontId, text: event.target.value })} onKeyDown={onAddressKey}
           onFocus={event => event.currentTarget.select()} />
+        {/* Icons with the tooltips of the system: those are drawn above the browser, where an overlay of the page would
+            hide it behind a picture. */}
+        {onShowToolbar && <Button minimal small className="browser-annotate" icon={<AppIcon name="edit" size={16} />}
+          title={t("Show the CodeAlta toolbar on the pages of this browser")} aria-label={t("Show the CodeAlta toolbar on the pages of this browser")} onClick={onShowToolbar} />}
+        {onShowSession && <Button minimal small className="browser-session" icon={<AppIcon name="chat" size={16} />}
+          title={sessionLabel} aria-label={sessionLabel} onClick={onShowSession} />}
       </div>
       {notice && <div className="browser-notice" role="status">{t(notice)}</div>}
       <div ref={placeholder} className="browser-place">
