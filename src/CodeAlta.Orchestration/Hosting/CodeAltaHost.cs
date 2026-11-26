@@ -70,6 +70,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
         ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
+        ArtifactPlaces = new ArtifactPlaces(projectCatalog, catalogOptions);
         ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {
@@ -425,6 +426,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// it, in a way no agent answers.
     /// </summary>
     public ArtifactTrustStore ArtifactTrust { get; }
+
+    /// <summary>Gets what says where a copy of an artifact is, and whether it is a folder of a project.</summary>
+    public ArtifactPlaces ArtifactPlaces { get; }
 
     /// <summary>
     /// Gets the index of the artifacts the project maps declare, in the application database: what a search of them

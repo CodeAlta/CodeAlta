@@ -412,7 +412,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     }
 
     // The folder of a project, or of the user, where the artifacts that came from outside are installed.
-    private static string InstalledArtifactsRoot(string home) => Path.Combine(home, ".alta", "artifacts");
+    private static string InstalledArtifactsRoot(string home) => ArtifactPlaces.InstalledRoot(home);
 
     // Whether an artifact is a folder of a project, which the user trusts as a whole: one a map declares, or a folder of
     // a project of the catalog. Never what a session keeps apart, and never a folder under `.alta` or another folder of
@@ -421,16 +421,15 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (target.Scratch || target.Installed || (target.MapRoot ?? target.Repository?.ProjectPath) is not { } root) return false;
         var folder = LongPath(target.MapRoot is null && target.Scope is { } main ? main : target.Folder);
-        if (!IsInsideFolder(folder, root)) return false;
+        if (!IsInsideFolder(folder, root) || ArtifactPlaces.SettingsFolderBelow(root, folder) is not null) return false;
         var relative = Path.GetRelativePath(NormalizePath(root), NormalizePath(folder));
-        if (relative.Split(Path.DirectorySeparatorChar).Any(static name => name.Length > 1 && name.StartsWith('.') && name != "..")) return false;
         // The links are those of the folder that is read: in a worktree, the checkout the artifact is in, not the
         // repository its project is registered at.
         var actual = NormalizePath(LongPath(target.Folder));
         var checkout = relative == "." ? actual
             : actual.EndsWith(Path.DirectorySeparatorChar + relative, ArtifactPathComparison) ? actual[..^(relative.Length + 1)]
             : null;
-        return checkout is not null && LinkedFolderBelow(checkout, actual) is null;
+        return checkout is not null && ArtifactPlaces.LinkedFolderBelow(checkout, actual) is null;
     }
 
     // A path with the short names Windows may give its folders (`ALTA~1` for `.alta`) replaced by their own: what is
@@ -717,7 +716,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 }
 
                 // And a folder of settings (`.alta`, `.git`, ...) is one a session does not write, with its tools or with these commands.
-                return Path.GetRelativePath(NormalizePath(allowed), NormalizePath(folder)).Split(Path.DirectorySeparatorChar).FirstOrDefault(static name => name.Length > 1 && name.StartsWith('.') && name != "..") is { } hidden
+                return ArtifactPlaces.SettingsFolderBelow(NormalizePath(allowed), NormalizePath(folder)) is { } hidden
                     ? PermissionDenied(context, "artifact.protectedFolder", $"'{folder}' is under `{hidden}`, a folder that holds the settings of a tool: this session cannot {what} there. Ask the user.")
                     : null;
             }
@@ -727,19 +726,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             $"This session works in {(caller.Project is { } own ? $"the project '{own.Slug}'" : "no project")}: it cannot {what} in '{folder}', outside the folders it writes. Ask the user, or work from a session of that project.");
     }
 
-    // The first folder that is a link, from below a root down to a folder inside it; null when none is.
-    private static string? LinkedFolderBelow(string root, string folder)
-    {
-        var current = Path.TrimEndingDirectorySeparator(NormalizePath(root));
-        foreach (var name in Path.GetRelativePath(current, NormalizePath(folder)).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (name == ".") continue;
-            current = Path.Combine(current, name);
-            if (new DirectoryInfo(current) is { Exists: true } directory && (directory.LinkTarget is not null || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))) return current;
-        }
-
-        return null;
-    }
+    private static string? LinkedFolderBelow(string root, string folder) => ArtifactPlaces.LinkedFolderBelow(NormalizePath(root), NormalizePath(folder));
 
     // What a failure of the service of artifacts is for the caller of a command.
     private static int ArtifactFailure(AltaCommandContext context, Exception exception, string commandPath)
