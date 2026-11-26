@@ -331,53 +331,15 @@ public sealed class ArtifactTrustStore
         }
     }
 
+    // The folder as the disk spells it: two spellings of one folder give one key, and two folders of a volume that
+    // tells the case apart give two.
     private static string Key(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-        return IgnoresCase ? AsOnDisk(full) : full;
+        return PhysicalPath.AsStored(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)));
     }
 
     private static bool IgnoresCase => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
-
-    // The path as the disk spells it, on the systems that find a folder whatever the case of its letters: two
-    // spellings of one folder give one key, and two folders of a volume that tells the case apart give two. What is
-    // not on the disk, or cannot be listed, stays as it was written.
-    private static string AsOnDisk(string full)
-    {
-        var root = Path.GetPathRoot(full) ?? string.Empty;
-        var spelled = OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root;
-        foreach (var segment in full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
-        {
-            spelled = Path.Combine(spelled, NameOnDisk(spelled, segment));
-        }
-
-        return spelled;
-    }
-
-    private static string NameOnDisk(string parent, string name)
-    {
-        string? other = null;
-        var others = 0;
-        try
-        {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(parent))
-            {
-                var found = Path.GetFileName(entry);
-                if (string.Equals(found, name, StringComparison.Ordinal)) return name;
-                if (!string.Equals(found, name, StringComparison.OrdinalIgnoreCase)) continue;
-                other = found;
-                others++;
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return name;
-        }
-
-        // Several names that differ by their case only: the volume tells them apart, and none of them is this one.
-        return others == 1 ? other! : name;
-    }
 
     // To take a record away, a folder is the same one whatever the case of its letters where most volumes do not tell
     // them apart: on a volume that does, this takes back the trust of both, and the one that is left is asked again.

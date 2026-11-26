@@ -60,4 +60,52 @@ public static class PhysicalPath
 
         return current;
     }
+
+    /// <summary>
+    /// Gets a path as the disk spells it, name by name: one folder has one spelling there, whatever the case or the
+    /// composition of the letters it is asked by, and two folders a volume keeps apart stay two. A part of the path
+    /// that does not exist, or whose folder cannot be listed, is kept as it is written. No link is resolved.
+    /// </summary>
+    /// <param name="fullPath">A full path.</param>
+    /// <returns>The path with each name as its folder stores it, and the letter of a Windows drive in upper case.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="fullPath"/> is null.</exception>
+    public static string AsStored(string fullPath)
+    {
+        ArgumentNullException.ThrowIfNull(fullPath);
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root)) return fullPath;
+        var current = OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root;
+        foreach (var name in fullPath[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, Stored(current, name));
+        }
+
+        return current;
+    }
+
+    private static string Stored(string parent, string name)
+    {
+        try
+        {
+            string? folded = null;
+            var key = Fold(name);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(parent))
+            {
+                var stored = Path.GetFileName(entry);
+                if (string.Equals(stored, name, StringComparison.Ordinal)) return stored;
+                // Another spelling of the name is the entry only when a single one answers to it, and the system agrees.
+                if (Fold(stored) != key) continue;
+                if (folded is not null) return name;
+                folded = stored;
+            }
+
+            return folded is not null && Directory.Exists(Path.Combine(parent, name)) ? folded : name;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return name;
+        }
+    }
+
+    private static string Fold(string name) => name.Normalize(System.Text.NormalizationForm.FormC).ToUpperInvariant();
 }
