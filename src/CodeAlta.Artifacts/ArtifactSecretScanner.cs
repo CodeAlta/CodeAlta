@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -72,6 +73,32 @@ public static partial class ArtifactSecretScanner
         {
             foreach (var match in regex.EnumerateMatches(text)) matches.Add((match.Index, match.Length, rule));
         }
+    }
+
+    /// <summary>
+    /// Scans the zip of an artifact as it is about to leave: the bytes that are scanned are the bytes that go, so
+    /// that nothing is packed again between the scan and the save.
+    /// </summary>
+    /// <param name="zipStream">The zip <see cref="ArtifactArchive.Pack"/> wrote, which can be read and sought. It is left open.</param>
+    /// <param name="knownSecrets">The secrets this computer knows, as their plain values.</param>
+    /// <returns>What was found, file by file in the order of the zip.</returns>
+    /// <exception cref="InvalidDataException">The stream is not a zip.</exception>
+    public static IReadOnlyList<ArtifactSecretFinding> ScanArchive(Stream zipStream, IReadOnlyCollection<string> knownSecrets)
+    {
+        ArgumentNullException.ThrowIfNull(zipStream);
+        ArgumentNullException.ThrowIfNull(knownSecrets);
+        var findings = new List<ArtifactSecretFinding>();
+        using var zip = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
+        using var content = new MemoryStream();
+        foreach (var entry in zip.Entries)
+        {
+            if (entry.FullName.EndsWith('/')) continue;
+            content.SetLength(0);
+            using (var source = entry.Open()) source.CopyTo(content);
+            findings.AddRange(Scan(entry.FullName, content.GetBuffer().AsSpan(0, (int)content.Length), knownSecrets));
+        }
+
+        return findings;
     }
 
     private static int LineOf(string text, int index) => text.AsSpan(0, index).Count('\n') + 1;

@@ -60,6 +60,37 @@ public sealed class ArtifactSecretScannerTests
         Assert.HasCount(2, Scan(token + "\n" + token));
     }
 
+    [TestMethod]
+    public void TheZipThatLeaves_IsWhatIsScanned_SoTheReviewCountsOnlyWhenItTravels()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "codealta-artifact-scan-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "assets"));
+            Directory.CreateDirectory(Path.Combine(folder, "review"));
+            File.WriteAllText(Path.Combine(folder, "artifact.json"), """{ "schemaVersion": 1, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "card": { "title": "A page" } }""");
+            File.WriteAllText(Path.Combine(folder, "index.html"), "<p>Nothing here</p>");
+            File.WriteAllText(Path.Combine(folder, "assets", "config.js"), "// build\nconst key = 'AKIAIOSFODNN7EXAMPLE';\n");
+            File.WriteAllText(Path.Combine(folder, "review", "brief.md"), "The staging password is " + MachineSecret);
+
+            using var forOthers = new MemoryStream();
+            Assert.IsTrue(ArtifactArchive.Pack(folder, forOthers, includeReview: false).Succeeded);
+            forOthers.Position = 0;
+            var finding = ArtifactSecretScanner.ScanArchive(forOthers, [MachineSecret]).Single();
+            Assert.AreEqual("assets/config.js", finding.Path);
+            Assert.AreEqual(2, finding.Line);
+
+            using var forAStore = new MemoryStream();
+            Assert.IsTrue(ArtifactArchive.Pack(folder, forAStore, includeReview: true).Succeeded);
+            forAStore.Position = 0;
+            CollectionAssert.AreEqual(new[] { "assets/config.js", "review/brief.md" }, ArtifactSecretScanner.ScanArchive(forAStore, [MachineSecret]).Select(static found => found.Path).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     private static IReadOnlyList<ArtifactSecretFinding> Scan(string content, params string[] knownSecrets)
         => ArtifactSecretScanner.Scan("index.html", Encoding.UTF8.GetBytes(content), knownSecrets);
 }
