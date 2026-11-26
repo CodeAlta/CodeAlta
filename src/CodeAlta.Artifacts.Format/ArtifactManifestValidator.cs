@@ -46,6 +46,10 @@ internal static partial class ArtifactManifestValidator
         return problems;
     }
 
+    internal static bool IsTypeId(string? value) => value is not null && TypeId().IsMatch(value);
+
+    internal static bool IsColor(string? value) => value is not null && Color().IsMatch(value);
+
     private static void ValidateCard(ArtifactCard? card, Action<string, string> add)
     {
         if (card is null)

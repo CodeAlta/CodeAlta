@@ -238,6 +238,21 @@ public abstract class PluginBase : IAsyncDisposable
     public virtual IEnumerable<PluginCredentialProviderContribution> GetCredentialProviders() => [];
 
     /// <summary>
+    /// Gets the types of artifact the plugin brings: what gives a kind of artifact its own way to be created, checked,
+    /// changed and upgraded.
+    /// </summary>
+    /// <returns>Artifact type contributions.</returns>
+    public virtual IEnumerable<ArtifactTypeContribution> GetArtifactTypes() => [];
+
+    /// <summary>Gets the stores of artifacts the plugin brings: the places where people keep their files and an artifact can be kept.</summary>
+    /// <returns>Artifact store contributions.</returns>
+    public virtual IEnumerable<ArtifactStoreContribution> GetArtifactStores() => [];
+
+    /// <summary>Gets the formats the plugin exports artifacts to.</summary>
+    /// <returns>Artifact exporter contributions.</returns>
+    public virtual IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => [];
+
+    /// <summary>
     /// A hook that observes or transforms a prompt when it is submitted.
     /// </summary>
     /// <param name="context">The prompt submission context.</param>

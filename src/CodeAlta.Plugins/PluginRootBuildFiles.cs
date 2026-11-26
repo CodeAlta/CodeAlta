@@ -157,6 +157,8 @@ public sealed class PluginRootBuildFileGenerator
         "CodeAlta.Plugins.Abstractions",
         "CodeAlta.Agent",
         "CodeAlta.Catalog",
+        // The types the contracts of artifacts are written with.
+        "CodeAlta.Artifacts.Format",
     ];
 
     /// <summary>Gets the Terminal compatibility catalog of shared external package references.</summary>

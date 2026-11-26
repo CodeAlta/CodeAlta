@@ -41,6 +41,15 @@ public sealed record PluginContributionRegistration
 /// <param name="ScopeProjectId">The project of a plugin of a project: only the automations of that project use its triggers.</param>
 public sealed record PluginAutomationTriggerRegistration(PluginAutomationTriggerContribution Contribution, string PluginId, PluginScope Scope, string? ScopeProjectId);
 
+/// <summary>What a running plugin brings to artifacts (a type, a store, an exporter), with the plugin that brings it.</summary>
+/// <typeparam name="T">The kind of contribution.</typeparam>
+/// <param name="Contribution">The contribution.</param>
+/// <param name="PluginId">The id the configuration names the plugin by.</param>
+/// <param name="Scope">The scope of the plugin.</param>
+/// <param name="ScopeProjectId">The project of a plugin of a project: only the artifacts of that project use what it brings.</param>
+public sealed record PluginArtifactRegistration<T>(T Contribution, string PluginId, PluginScope Scope, string? ScopeProjectId)
+    where T : class;
+
 /// <summary>
 /// Describes a contribution summary for diagnostics and management UI display.
 /// </summary>
@@ -506,6 +515,9 @@ public sealed class PluginContributionRegistry
             PluginAutomationTriggerContribution trigger => trigger.Type,
             PluginScriptContribution script => script.Name,
             PluginCredentialProviderContribution credential => credential.Type,
+            ArtifactTypeContribution type => type.Id,
+            ArtifactStoreContribution store => store.Id,
+            ArtifactExporterContribution exporter => exporter.Id,
             _ => null,
         };
 

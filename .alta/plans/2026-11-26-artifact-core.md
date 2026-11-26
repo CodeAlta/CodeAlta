@@ -201,7 +201,7 @@ public interface IArtifactType
 
 **Key invariant — editor and agent share one operation surface:** every mutation a type supports (for example, in later plans: adding a slide, setting a property, updating a token; in `page`: updating files, tweaks, or card) is declared in `IArtifactType.GetOperations()`. Both the Desktop editor chrome and `alta artifact op <ref> <op> --stdin` (and therefore Code Mode `alta.artifact.op(...)`) execute the same handler against the same revision check.
 
-**Contracts evolve additively.** A plugin is compiled from source against the `CodeAlta.Plugins.Abstractions` of the CodeAlta that loads it. A member added to one of the three interfaces therefore ships with a default implementation, and the host API version it appeared in is recorded, so that `plugin.minHostApiVersion` and a type's own requirement are checked before loading. The abstractions project stays `IsAotCompatible`. Until Slides has used them, the three contracts carry `[Experimental]`, so that the Slides plan may still change them.
+**Contracts evolve additively.** A plugin is compiled from source against the `CodeAlta.Plugins.Abstractions` of the CodeAlta that loads it. A member added to one of the three interfaces therefore ships with a default implementation, and the host API version it appeared in is recorded, so that `plugin.minHostApiVersion` and a type's own requirement are checked before loading. The abstractions project stays `IsAotCompatible`. Nothing of them is released before 5.0: the Slides plan may still change them.
 
 **Card and command of a type.** Every type has a card and a command, as the owner asked. A contribution that gives no icon, color or banner gets the defaults of the core; one that gives no `SlashCommand` gets its id. A command that collides with a built-in command or with a type registered before it becomes `/<plugin>.<id>`, with a diagnostic.
 
@@ -451,9 +451,10 @@ flowchart LR
 
 | Project / Path | Responsibility | New / Modified |
 | --- | --- | --- |
-| `src/CodeAlta.Plugins.Abstractions/Artifacts/` & `PluginBase.cs` | Public `IArtifactType`, `IArtifactStore`, `IArtifactExporter`, card/operation/migration contracts, `IPluginArtifactService`. | New folder, modified `PluginBase.cs` & `PluginServices.cs` |
+| `src/CodeAlta.Artifacts.Format/` | The format of an artifact and its rules, on `CodeAlta.Core` only: manifest and upgrade steps, paths and names, review record, zip pack and unpack, the check of a folder, what a trust covers and its hash, the secret scan, the origin of a copy, the response headers. | New project |
+| `src/CodeAlta.Plugins.Abstractions/Artifacts/` & `PluginBase.cs` | Public `IArtifactType`, `IArtifactStore`, `IArtifactExporter` and their contributions, written with the types of the format. | New folder, modified `PluginBase.cs` and `PluginContributions.cs`; references `CodeAlta.Artifacts.Format` |
 | `src/CodeAlta.Catalog/` | `[artifacts.<key>]` in `ProjectManifest.cs` & `ProjectManifestEditor.cs`; `ProjectKind.Artifact` on `ProjectDescriptor.cs` & `ProjectCatalog.SubProjects.cs`; `CatalogOptions.ArtifactsRoot`. | Modified |
-| `src/CodeAlta.Artifacts/` | Headless core engine (zero UI/NeoAstra/Terminal.UI refs, no OAuth or Office dependency): manifest & migrator, review store, lossless zip pack/unpack + validator, `ArtifactSecretScanner`, `ArtifactTrustStore`, `ArtifactCatalogStore` (SQLite), `ArtifactService`, the `folder` and `zip` stores, the `zip` exporter. | New project (added to `src/CodeAlta.slnx`) |
+| `src/CodeAlta.Artifacts/` | Headless engine above the format and the contracts (zero UI/NeoAstra/Terminal.UI refs, no OAuth or Office dependency): `ArtifactService`, `ArtifactCatalogStore` (SQLite), the trust record, the connections, the `folder` and `zip` stores, the `zip` exporter. | New project (added to `src/CodeAlta.slnx`) |
 | `src/CodeAlta.Plugin.Artifacts/` | Built-in plugin `builtin:artifacts`, on the public contracts as a user plugin is: the `page` type, the `html`, `pdf`, `png` and OfficeIMO `docx` exporters, the Catalog canvas (as `CodeAlta.Plugin.Statistics` holds its canvas). | New project (OfficeIMO pinned in `src/Directory.Packages.props`) |
 | `src/CodeAlta.Plugin.ArtifactDrives/` | Built-in plugin `builtin:artifactdrives`: the `google-drive` and `microsoft-365` stores, their sign-in and their connected folders. | New project |
 | `src/CodeAlta.Plugins/` | Contribution registration for types/stores/exporters; staged artifact `plugin/plugin.cs` compilation & collectible loading in `~/.alta/cache/artifact-plugins/` after trust. | Modified |
@@ -478,7 +479,9 @@ flowchart LR
 
 ## 4. Phased implementation steps
 
-Each phase ends with a buildable, verified increment, and a command lands in the phase that holds its gate: none ships before the check that protects it. The whole core, phase 6 included, is done before the Slides plan starts, as the owner ordered; the three contracts stay `[Experimental]` until Slides has used them.
+Each phase ends with a buildable, verified increment, and a command lands in the phase that holds its gate: none ships before the check that protects it. The whole core, phase 6 included, is done before the Slides plan starts, as the owner ordered.
+
+After each phase, two adversarial reviews of its commits are asked from read-only child sessions, one on `codex:gpt-6.2-sol@max` and one on `antigravity-acp:gemini-4-neon@high` (the owner's instruction of 2026-11-26); each finding is checked, and what holds is fixed before the next phase.
 
 ### Phase 0 — Proofs before the contracts are written
 
@@ -495,7 +498,9 @@ Each phase ends with a buildable, verified increment, and a command lands in the
 ### Phase 1 — Contracts, format, versioning/upgrade, and zip archive
 
 - [ ] 1.1 Define artifact plugin contracts in `src/CodeAlta.Plugins.Abstractions/Artifacts/` (`ArtifactCard`, `ArtifactManifestSnapshot`, `ArtifactTypeContribution`, `IArtifactType`, `ArtifactStoreContribution`, `IArtifactStore`, `ArtifactExporterContribution`, `IArtifactExporter`, `ArtifactOperationDescriptor`, `ArtifactDiagnostic`, `IPluginArtifactService`) and add virtual contribution methods to `PluginBase.cs` and `IPluginServices`.
-  - Not started. Found while writing the format: the contracts need the types of the format (`ArtifactManifest`, `ArtifactProblem`), which are in `CodeAlta.Artifacts`, while this plan has `CodeAlta.Artifacts` reference the contracts to call a type. Both cannot hold, and the plan's way around it, a second shape of the manifest in the abstractions (`ArtifactManifestSnapshot`), is a copy. Proposed, to decide before this step: `CodeAlta.Artifacts` stays the format and its rules and references `CodeAlta.Core` only, as it does today; `CodeAlta.Plugins.Abstractions` references it and writes the contracts with its types; the service, the catalog and the trust record go in a project above both.
+  - Done, with one change of this plan, taken on the owner's "proceed" (2026-11-26): the contracts need the types of the format, and the engine needs the contracts, so the format is a project of its own, `CodeAlta.Artifacts.Format`, on `CodeAlta.Core` only; `CodeAlta.Plugins.Abstractions` references it and writes the contracts with its types (no second shape of the manifest); `CodeAlta.Artifacts` is the engine above both. A source plugin is compiled against the format too (`PluginRootBuildFileGenerator.DefaultHostAssemblyNames`).
+  - The contributions are registered by the plugin runtime (`PluginArtifactValidation`, `PluginPoint.ArtifactType`, `ArtifactStore`, `ArtifactExporter`, the getters of `PluginRuntimeManager`): a plain type id is kept for the plugins of the application. With `PluginArtifactContractTests` and `PluginArtifactRegistrationTests`.
+  - Left for the steps that need them: the editor view of a type and its selection (step 4.6, after the proof of step 0.2), and a service of artifacts for plugins on `IPluginServices` (step 5.1, when the catalog canvas needs one). No `[Experimental]` attribute: nothing here is released before 5.0, and the attribute would make every plugin and every project of the solution turn a warning off.
 - [x] 1.2 Create `src/CodeAlta.Artifacts/CodeAlta.Artifacts.csproj`, add it to `src/CodeAlta.slnx`, and add layer assertions in `src/CodeAlta.Tests/ArchitectureGuardrailTests.cs` and `src/CodeAlta.Desktop.Tests/DesktopArchitectureTests.cs`.
   - The project exists and is in the solution; `ArchitectureGuardrailTests` holds what it may reference. The allowlist of `DesktopArchitectureTests` gets it when Desktop first references it (step 2.3).
   - The rule `artifacts/` of `.gitignore` ignored every folder of that name, the source folders of this plan included (`src/CodeAlta.Tests/Artifacts/`, `Desktop/Artifacts/`, `frontend/src/artifacts/`, `site/docs/artifacts/`): it is now anchored to the two output folders of the SDK.
@@ -598,6 +603,7 @@ Each phase ends with a buildable, verified increment, and a command lands in the
 | Review record | Always carried by a save to a store; opt-in in an export for others. |
 | Where the built-in parts live | Core in `CodeAlta.Artifacts` (format, `folder` and `zip` stores, catalog, trust, scan); the `page` type, the exporters and the Catalog canvas in the built-in plugin `CodeAlta.Plugin.Artifacts`; the drive stores in `CodeAlta.Plugin.ArtifactDrives`. |
 | Channel of the artifact tab | A channel that exists if it fits, else a new one with the budget raised. "Yes, or we could raise the budget more. Not sure about the limit of 40." |
+| Where the contracts and the engine live | The format in `CodeAlta.Artifacts.Format`, the contracts in `CodeAlta.Plugins.Abstractions` on top of it, the engine in `CodeAlta.Artifacts` above both ("Proceed on the work", on the proposal of the note under step 1.1). |
 | Registrations of the drives | The existing CodeAlta client IDs at Microsoft and at Google, which are desktop clients already; no new client. The Google ID and its "secret" still come from the build, and now ship with Desktop, TUI and `altacli` too, since a drive store has no server to redeem the code. |
 
 ### Assumptions adopted in this plan
@@ -617,7 +623,6 @@ Each phase ends with a buildable, verified increment, and a command lands in the
 
 - **On the registrations, before step 6.2:** at Microsoft, the delegated permissions `Files.ReadWrite.AppFolder` and `Files.SelectedOperations.Selected` (with `offline_access`); at Google, the Drive API and the Picker API turned on, the scope `drive.file` on the consent screen, and an API key for the Picker. A build without the Google values shows that store as not configured. Under `drive.file`, a file other people created inside a shared folder is reached only once the user picked it or its folder through the Picker.
 - **Personal Microsoft accounts:** step 6.3 finds out whether such an account can grant CodeAlta an item outside its own folder (the per-item grants are for work accounts); where Microsoft offers no such grant, a personal account keeps to CodeAlta's folder.
-- **Where the contracts and the service live:** see the note under step 1.1; it decides the references of `CodeAlta.Artifacts` before the contracts are written.
 - **OfficeIMO packages:** step 0.1 settles the exact NuGet package IDs and versions (`OfficeIMO.Word`, `OfficeIMO.Markdown`, and later `OfficeIMO.PowerPoint`) to pin in `src/Directory.Packages.props`, and the license terms of what they depend on.
 
 ### Handed off to later type plans

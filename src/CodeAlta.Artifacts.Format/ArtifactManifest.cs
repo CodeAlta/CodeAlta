@@ -19,6 +19,14 @@ public sealed record ArtifactManifest
     /// <summary>The largest manifest that is read, in bytes.</summary>
     public const int MaximumBytes = 512 * 1024;
 
+    /// <summary>
+    /// Says whether a text is the id of a type of artifact: lowercase letters, digits and hyphens, with one dot after the
+    /// id of the plugin that brings it, such as <c>page</c> or <c>acme.board</c>.
+    /// </summary>
+    /// <param name="value">The text.</param>
+    /// <returns>Whether it is the id of a type.</returns>
+    public static bool IsTypeId(string? value) => ArtifactManifestValidator.IsTypeId(value);
+
     /// <summary>Gets the version of the format of the manifest and of the layout of the artifact.</summary>
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
@@ -80,6 +88,11 @@ public sealed record ArtifactCard
 
     /// <summary>The longest description.</summary>
     public const int MaximumDescriptionLength = 500;
+
+    /// <summary>Says whether a text is a color of a card: <c>#rgb</c> or <c>#rrggbb</c>.</summary>
+    /// <param name="value">The text.</param>
+    /// <returns>Whether it is such a color.</returns>
+    public static bool IsColor(string? value) => ArtifactManifestValidator.IsColor(value);
 
     /// <summary>Gets the title, on one line.</summary>
     public string? Title { get; set; }

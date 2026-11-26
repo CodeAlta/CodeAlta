@@ -137,6 +137,25 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             .Select(static registration => new PluginAutomationTriggerRegistration((PluginAutomationTriggerContribution)registration.Contribution,
                 registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null), registration.Scope, registration.ScopeProjectId))];
 
+    /// <summary>Gets the types of artifact the running plugins bring, in their registration order: for an id that two plugins give, the first is the one used.</summary>
+    /// <returns>The types with the plugin that brings each one.</returns>
+    public IReadOnlyList<PluginArtifactRegistration<ArtifactTypeContribution>> GetArtifactTypes() => GetArtifactContributions<ArtifactTypeContribution>(PluginPoint.ArtifactType);
+
+    /// <summary>Gets the stores of artifacts the running plugins bring, in their registration order.</summary>
+    /// <returns>The stores with the plugin that brings each one.</returns>
+    public IReadOnlyList<PluginArtifactRegistration<ArtifactStoreContribution>> GetArtifactStores() => GetArtifactContributions<ArtifactStoreContribution>(PluginPoint.ArtifactStore);
+
+    /// <summary>Gets the formats the running plugins export artifacts to, in their registration order.</summary>
+    /// <returns>The exporters with the plugin that brings each one.</returns>
+    public IReadOnlyList<PluginArtifactRegistration<ArtifactExporterContribution>> GetArtifactExporters() => GetArtifactContributions<ArtifactExporterContribution>(PluginPoint.ArtifactExporter);
+
+    private IReadOnlyList<PluginArtifactRegistration<T>> GetArtifactContributions<T>(PluginPoint point)
+        where T : class
+        => [.. _registry.GetSnapshot()
+            .Where(registration => registration.Handle.Point == point && registration.Contribution is T)
+            .Select(static registration => new PluginArtifactRegistration<T>((T)registration.Contribution,
+                registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null), registration.Scope, registration.ScopeProjectId))];
+
     /// <summary>Gets the scripts the running plugins give to the library, in their registration order, with the plugin of each.</summary>
     /// <returns>The scripts.</returns>
     public IReadOnlyList<(PluginScriptContribution Script, string PluginId)> GetScripts()

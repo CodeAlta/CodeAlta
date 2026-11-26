@@ -1,0 +1,185 @@
+using CodeAlta.Artifacts;
+
+namespace CodeAlta.Plugins.Abstractions;
+
+/// <summary>
+/// A store of artifacts a plugin brings: a place where people keep their files and where an artifact can be kept, read
+/// back and found again, such as a drive. CodeAlta has no place of its own: an artifact lives where people work.
+/// </summary>
+/// <remarks>
+/// Return it from <see cref="PluginBase.GetArtifactStores"/>. Every store keeps an artifact in its zip form
+/// (<see cref="ArtifactArchive"/>); the host packs it, scans it for secrets and asks the user what has to be asked
+/// before it gives the zip to the store.
+/// </remarks>
+public sealed record ArtifactStoreContribution
+{
+    /// <summary>Gets the id of the store: 1 to 64 lowercase letters, digits and hyphens, such as <c>google-drive</c>.</summary>
+    public required string Id { get; init; }
+
+    /// <summary>Gets the name of the store, such as <c>Google Drive</c>.</summary>
+    public required string DisplayName { get; init; }
+
+    /// <summary>Gets what the store is, in a sentence; null for none.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Gets the icon of the store, given as the icon of a canvas is (<see cref="PluginCanvasContribution.Icon"/>); null for a neutral one.</summary>
+    public string? Icon { get; init; }
+
+    /// <summary>Gets what reads and writes the artifacts of the store.</summary>
+    public required IArtifactStore Handler { get; init; }
+
+    /// <summary>Gets a message that says why the contribution is not valid, or <see langword="null"/> when it is.</summary>
+    /// <returns>The reason, in a sentence.</returns>
+    public string? Validate()
+    {
+        if (!ArtifactName.IsValid(Id)) return "has an id that is not 1 to 64 lowercase letters, digits and hyphens";
+        if (string.IsNullOrWhiteSpace(DisplayName) || DisplayName.Length > ArtifactTypeContribution.MaximumDisplayNameLength) return $"has no display name, or one longer than {ArtifactTypeContribution.MaximumDisplayNameLength} characters";
+        return Handler is null ? "has no handler" : null;
+    }
+}
+
+/// <summary>
+/// What a store of artifacts does. A store reaches only what its user gave it: the artifacts CodeAlta put there, and the
+/// places the user connected. It never lists or reads anything else, also when its account could.
+/// </summary>
+/// <remarks>
+/// A member added to this interface later comes with what it does by default, so that a plugin written before it still
+/// compiles.
+/// </remarks>
+public interface IArtifactStore
+{
+    /// <summary>Says whether the store can be used now, for whom, and which places of it are connected.</summary>
+    /// <param name="cancellationToken">A token to cancel the reading.</param>
+    /// <returns>The state of the store.</returns>
+    ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken);
+
+    /// <summary>Lists the artifacts of a connected place.</summary>
+    /// <param name="locationId">The id of the place (<see cref="ArtifactStoreLocation.Id"/>); null for every connected place.</param>
+    /// <param name="cancellationToken">A token to cancel the listing.</param>
+    /// <returns>The artifacts.</returns>
+    ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken);
+
+    /// <summary>Reads the zip of an artifact.</summary>
+    /// <param name="reference">The artifact, as the store names it (<see cref="ArtifactStoreItem.Reference"/>).</param>
+    /// <param name="revision">The revision to read; null for the current one.</param>
+    /// <param name="output">The stream the zip is written to.</param>
+    /// <param name="cancellationToken">A token to cancel the reading.</param>
+    /// <returns>The artifact as it was read, with the revision that was read.</returns>
+    /// <exception cref="FileNotFoundException">The store has no such artifact, or no such revision of it.</exception>
+    ValueTask<ArtifactStoreItem> ReadAsync(string reference, string? revision, Stream output, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Writes the zip of an artifact: a new artifact, or a new revision of one in its place. The store refuses to write
+    /// over a revision its caller has not seen: the artifact someone else saved meanwhile is never lost.
+    /// </summary>
+    /// <param name="write">Where to write, and the revision the caller last read.</param>
+    /// <param name="zip">The zip, which can be read and sought.</param>
+    /// <param name="cancellationToken">A token to cancel the writing.</param>
+    /// <returns>The artifact as it is now, or the conflict that kept it from being written.</returns>
+    ValueTask<ArtifactStoreWriteResult> WriteAsync(ArtifactStoreWrite write, Stream zip, CancellationToken cancellationToken);
+
+    /// <summary>Lists the revisions of an artifact the store keeps, the latest first.</summary>
+    /// <param name="reference">The artifact, as the store names it.</param>
+    /// <param name="limit">The most revisions to give.</param>
+    /// <param name="cancellationToken">A token to cancel the listing.</param>
+    /// <returns>The revisions; empty for a store that keeps none.</returns>
+    ValueTask<IReadOnlyList<ArtifactStoreRevision>> ListRevisionsAsync(string reference, int limit, CancellationToken cancellationToken) => new([]);
+
+    /// <summary>Gives the address at which a person who has access to the artifact in the store opens it there. It changes no access.</summary>
+    /// <param name="reference">The artifact, as the store names it.</param>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>The address, or <see langword="null"/> for a store that has none.</returns>
+    ValueTask<Uri?> GetLinkAsync(string reference, CancellationToken cancellationToken) => new((Uri?)null);
+
+    /// <summary>
+    /// Connects a place of the store: signs the user in when needed and lets the user choose the place, in the store's
+    /// own way. It is started by a person and answered by a person.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the connection.</param>
+    /// <returns>The place that was connected, or <see langword="null"/> when the user chose none, or for a store that has no place to connect.</returns>
+    ValueTask<ArtifactStoreLocation?> ConnectAsync(CancellationToken cancellationToken) => new((ArtifactStoreLocation?)null);
+
+    /// <summary>Forgets a connected place. Nothing in the store is removed.</summary>
+    /// <param name="locationId">The id of the place.</param>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>A task that ends when the place is forgotten.</returns>
+    ValueTask DisconnectAsync(string locationId, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+/// <summary>The state of a store of artifacts.</summary>
+/// <param name="Ready">Whether the store can read and write now.</param>
+/// <param name="Message">Why it cannot, or what the user has to do, in a sentence; null when there is nothing to say.</param>
+public sealed record ArtifactStoreStatus(bool Ready, string? Message = null)
+{
+    /// <summary>Gets the account the store is signed in with, as the store shows it; null for a store without an account.</summary>
+    public string? Account { get; init; }
+
+    /// <summary>Gets the places of the store the user connected.</summary>
+    public IReadOnlyList<ArtifactStoreLocation> Locations { get; init; } = [];
+}
+
+/// <summary>A place of a store the user connected, such as a folder of a drive.</summary>
+/// <param name="Id">The id of the place, as the store names it.</param>
+/// <param name="DisplayName">The name of the place, as the user knows it.</param>
+public sealed record ArtifactStoreLocation(string Id, string DisplayName);
+
+/// <summary>An artifact in a store.</summary>
+/// <param name="Reference">The artifact, as the store names it: what its other members take.</param>
+/// <param name="Name">The name of the artifact (<see cref="ArtifactName"/>).</param>
+public sealed record ArtifactStoreItem(string Reference, string Name)
+{
+    /// <summary>Gets the revision of the artifact in the store; null for a store that tells none.</summary>
+    public string? Revision { get; init; }
+
+    /// <summary>Gets the place of the store the artifact is in; null when it is in none of the connected ones.</summary>
+    public string? LocationId { get; init; }
+
+    /// <summary>Gets when the artifact was last written; null when the store does not tell.</summary>
+    public DateTimeOffset? ModifiedAt { get; init; }
+
+    /// <summary>Gets the size of its zip, in bytes; null when the store does not tell.</summary>
+    public long? Size { get; init; }
+}
+
+/// <summary>Where a zip is written in a store.</summary>
+public sealed record ArtifactStoreWrite
+{
+    /// <summary>Gets the artifact to write a new revision of, as the store names it; null for a new artifact.</summary>
+    public string? Reference { get; init; }
+
+    /// <summary>Gets the place of the store a new artifact goes to; null for the place the store gives it by default.</summary>
+    public string? LocationId { get; init; }
+
+    /// <summary>Gets the name of a new artifact (<see cref="ArtifactName"/>).</summary>
+    public string? Name { get; init; }
+
+    /// <summary>
+    /// Gets the revision the caller last read. The store writes only when it is still the current one; null for a new
+    /// artifact, which is written only when the store has none of that name there.
+    /// </summary>
+    public string? ExpectedRevision { get; init; }
+}
+
+/// <summary>What writing a zip in a store gave.</summary>
+/// <param name="Item">The artifact as it is in the store now; null when it was not written.</param>
+/// <param name="Conflict">Whether the store kept the artifact as it was, since it is not the revision the caller last read.</param>
+/// <param name="CurrentRevision">The revision the store has, when there is a conflict.</param>
+public sealed record ArtifactStoreWriteResult(ArtifactStoreItem? Item, bool Conflict = false, string? CurrentRevision = null)
+{
+    /// <summary>Makes the result of a write that was refused.</summary>
+    /// <param name="currentRevision">The revision the store has.</param>
+    /// <returns>The result.</returns>
+    public static ArtifactStoreWriteResult Conflicted(string? currentRevision) => new(null, true, currentRevision);
+}
+
+/// <summary>A revision of an artifact a store keeps.</summary>
+/// <param name="Id">The revision, as the store names it.</param>
+/// <param name="ModifiedAt">When it was written; null when the store does not tell.</param>
+public sealed record ArtifactStoreRevision(string Id, DateTimeOffset? ModifiedAt)
+{
+    /// <summary>Gets who wrote it, as the store shows it; null when the store does not tell.</summary>
+    public string? Author { get; init; }
+
+    /// <summary>Gets what the store says of it, such as the subject of a commit; null for nothing.</summary>
+    public string? Summary { get; init; }
+}

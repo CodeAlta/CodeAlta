@@ -40,8 +40,8 @@ public sealed record PluginApiMember(string Name, string Signature, string? Summ
 
 /// <summary>
 /// The API a source plugin is written against, read from the assemblies the running application has: the types
-/// of <c>CodeAlta.Plugins.Abstractions</c> and <c>CodeAlta.Plugins.Tui</c>, and the types of <c>CodeAlta.Agent</c>
-/// that their members name (tools, events). It is what an author looks a type or a member up in, in place of the
+/// of <c>CodeAlta.Plugins.Abstractions</c>, <c>CodeAlta.Plugins.Tui</c> and <c>CodeAlta.Artifacts.Format</c>, and the
+/// types of <c>CodeAlta.Agent</c> that their members name (tools, events). It is what an author looks a type or a member up in, in place of the
 /// source of CodeAlta.
 /// </summary>
 /// <remarks>
@@ -66,6 +66,8 @@ public sealed partial class PluginApiReference
         var abstractions = typeof(PluginBase).Assembly;
         var assemblies = new List<Assembly> { abstractions };
         if (TryLoad("CodeAlta.Plugins.Tui") is { } terminal) assemblies.Add(terminal);
+        // The format of artifacts, which the contracts of artifacts are written with and a plugin is compiled against.
+        assemblies.Add(typeof(CodeAlta.Artifacts.ArtifactManifest).Assembly);
         var agent = typeof(CodeAlta.Agent.AgentToolDefinition).Assembly;
         foreach (var assembly in assemblies.Append(agent)) ReadDocumentation(documentationDirectory ?? AppContext.BaseDirectory, assembly);
 
@@ -361,11 +363,12 @@ public sealed partial class PluginApiReference
     /// <summary>
     /// Returns the names of the types that are close to a name no type and no member has: the types that have
     /// the last word of the name (<c>PluginUiContext</c> gives the types named <c>...Context</c>), or else
-    /// those that have a word before it.
+    /// those that have a word before it. Among them, the types whose name starts as the name starts come first: when
+    /// more types have the word than are returned, those of the same family are the ones kept.
     /// </summary>
     /// <param name="query">The name that was not found.</param>
     /// <param name="maximum">The most names to return.</param>
-    /// <returns>The names, in the order of the reference; empty when no word of the name is in a type name.</returns>
+    /// <returns>The names, those that start as the name starts first, each group in the order of the reference; empty when no word of the name is in a type name.</returns>
     /// <exception cref="ArgumentException"><paramref name="query"/> is blank.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maximum"/> is negative.</exception>
     public IReadOnlyList<string> Suggest(string query, int maximum = 32)
@@ -373,10 +376,13 @@ public sealed partial class PluginApiReference
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfNegative(maximum);
         // The words of a name, the last one first; "Plugin" is in most names and says nothing.
-        foreach (var word in NameWord().Matches(query).Select(static match => match.Value).Reverse())
+        string[] words = [.. NameWord().Matches(query).Select(static match => match.Value)];
+        foreach (var word in words.Reverse())
         {
             if (word.Length < 3 || string.Equals(word, "Plugin", StringComparison.OrdinalIgnoreCase)) continue;
-            string[] near = [.. Types.Where(type => type.Name.Contains(word, StringComparison.OrdinalIgnoreCase)).Select(static type => type.Name).Take(maximum)];
+            // The sort keeps the order of the reference within each group.
+            string[] near = [.. Types.Where(type => type.Name.Contains(word, StringComparison.OrdinalIgnoreCase)).Select(static type => type.Name)
+                .OrderByDescending(name => name.StartsWith(words[0], StringComparison.OrdinalIgnoreCase)).Take(maximum)];
             if (near.Length > 0) return near;
         }
 
