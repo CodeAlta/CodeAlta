@@ -79,6 +79,8 @@ public sealed class ArtifactTrustTests
     [DataRow("#:include C:\\Windows\\x.cs", "trust.include", DisplayName = "a rooted include of Windows")]
     [DataRow("#:include ../../../outside.cs", "trust.include", DisplayName = "an include outside the artifact")]
     [DataRow("  #:INCLUDE \"..\\..\\outside.cs\"", "trust.include", DisplayName = "an include in another writing")]
+    [DataRow("#:include\t../assets/outside.cs", "trust.include", DisplayName = "an include after a tab")]
+    [DataRow("#:project\t../x.csproj", "trust.project", DisplayName = "a project after a tab")]
     [DataRow("#:package Humanizer", "trust.package", DisplayName = "a package without a version")]
     [DataRow("#:package Humanizer@*", "trust.package", DisplayName = "a floating version")]
     [DataRow("#:package Humanizer@[2.0,3.0)", "trust.package", DisplayName = "a range of versions")]

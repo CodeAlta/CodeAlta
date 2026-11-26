@@ -22,7 +22,7 @@ public static class ArtifactPath
     // are those the browser tools never serve (BrowserFiles.IsSecret). Step 1.4 of the plan of the artifact core
     // replaces these copies with one API shared by the three.
     private static readonly string[] SettingsFolders = [".git", ".hg", ".svn", ".alta", ".claude", ".codex", ".copilot", ".gemini", ".vscode", ".cursor"];
-    private static readonly string[] SettingsFiles = ["AGENTS.md", "CLAUDE.md", ".mcp.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json"];
+    private static readonly string[] SettingsFiles = ["AGENTS.md", "CLAUDE.md", ".mcp.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json", "nuget.config"];
     private static readonly string[] SecretFiles = [".env", ".npmrc", ".netrc"];
     private static readonly string[] SecretExtensions = [".pem", ".key", ".pfx", ".p12", ".kdbx"];
     private static readonly string[] ProgramExtensions = [".dll", ".exe", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".sh"];

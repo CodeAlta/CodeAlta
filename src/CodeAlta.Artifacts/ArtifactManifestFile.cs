@@ -79,7 +79,8 @@ public static class ArtifactManifestFile
         JsonObject? root;
         try
         {
-            root = JsonNode.Parse(utf8Json, documentOptions: new JsonDocumentOptions { MaxDepth = 64 }) as JsonObject;
+            // A member written twice is refused here: which of the two a reader takes is not left to chance.
+            root = JsonNode.Parse(utf8Json, documentOptions: new JsonDocumentOptions { MaxDepth = 64, AllowDuplicateProperties = false }) as JsonObject;
         }
         catch (JsonException exception)
         {

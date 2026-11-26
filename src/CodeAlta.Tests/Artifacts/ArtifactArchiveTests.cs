@@ -89,6 +89,7 @@ public sealed class ArtifactArchiveTests
     [DataRow(".alta/plugins/p/plugin.cs", "archive.forbidden", DisplayName = "a plugin of CodeAlta")]
     [DataRow("plugin/.env", "archive.forbidden", DisplayName = "secrets")]
     [DataRow("plugin/Directory.Build.props", "archive.forbidden", DisplayName = "a build file")]
+    [DataRow("plugin/NuGet.Config", "archive.forbidden", DisplayName = "the sources of packages")]
     [DataRow("plugin/native.dll", "archive.forbidden", DisplayName = "a binary")]
     [DataRow(".source.json", "archive.forbidden", DisplayName = "the file of the host")]
     [DataRow("Index.HTML", "archive.case", DisplayName = "the same path in another case")]

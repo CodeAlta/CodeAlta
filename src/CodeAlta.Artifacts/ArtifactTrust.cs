@@ -93,7 +93,7 @@ public static partial class ArtifactTrust
         {
             var line = raw.Trim().TrimStart('\uFEFF');
             if (!line.StartsWith("#:", StringComparison.Ordinal)) continue;
-            var space = line.IndexOf(' ');
+            var space = line.AsSpan().IndexOfAny(' ', '\t');
             var name = (space < 0 ? line : line[..space]).ToLowerInvariant();
             var value = space < 0 ? string.Empty : line[(space + 1)..].Trim().Trim('"');
             switch (name)

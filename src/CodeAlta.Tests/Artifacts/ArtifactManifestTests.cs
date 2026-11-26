@@ -181,6 +181,8 @@ public sealed class ArtifactManifestTests
     [DataRow("{ \"schemaVersion\": \"1\" }", "manifest.schemaVersion")]
     [DataRow("{ \"schemaVersion\": 0 }", "manifest.schemaVersion")]
     [DataRow("{ \"schemaVersion\": 1, \"card\": 3 }", "manifest.shape")]
+    [DataRow("{ \"schemaVersion\": 1, \"type\": \"page\", \"type\": \"other\" }", "manifest.json")]
+    [DataRow("{ \"schemaVersion\": 1, \"card\": { \"title\": \"a\", \"title\": \"b\" } }", "manifest.json")]
     public void WhatIsNotAManifest_IsRefusedWithItsReason(string content, string code)
     {
         var read = Read(content);

@@ -72,7 +72,8 @@ public static class ArtifactArchive
             foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
             {
                 var path = prefix + entry.Name;
-                if (entry.LinkTarget is not null || entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                // A symbolic link or a junction. Other reparse points are files: those a sync client keeps in the cloud are such.
+                if (entry.LinkTarget is not null)
                 {
                     problems.Add(new("archive.link", "A link is not part of an artifact: its files are copied into it.", path));
                     continue;
