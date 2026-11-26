@@ -227,6 +227,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             yield return CreateLandingCommand(context.Invocation);
         }
 
+        // The artifacts, in a host that has their service.
+        if (context.Invocation.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null)
+        {
+            yield return CreateArtifactCommand(context.Invocation);
+        }
+
         // The user guide, in a host that ships it.
         if (context.Invocation.Services.Get<CodeAlta.Catalog.Documentation.ShippedDocumentation>() is not null)
         {
@@ -347,6 +353,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var policies = new List<AltaCommandPolicy>(Policies);
         if (spaces) policies.AddRange(SpacePolicies);
         if (spaces) policies.AddRange(LabelPolicies);
+        if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null) policies.AddRange(ArtifactPolicies);
         if (releaseNotes) policies.AddRange(ReleaseNotesPolicies);
         if (spaces && context.Services.Get<IAltaSpaceView>() is not null) policies.Add(SpaceSwitchPolicy);
         if (appearance) policies.AddRange(AppearancePolicies);

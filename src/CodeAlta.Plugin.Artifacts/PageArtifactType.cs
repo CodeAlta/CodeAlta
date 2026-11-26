@@ -30,6 +30,7 @@ public sealed class PageArtifactType : IArtifactType
         Icon = "panel-top",
         Color = "#2d72d2",
         SkillName = "artifact-page",
+        CreateInputSchema = """{"type":"object","properties":{"format":{"type":"string","enum":["html","markdown"],"description":"What the page is written in; html by default."},"content":{"type":"string","description":"The text of the page; without it the page starts with its title."}},"additionalProperties":false}""",
         Handler = new PageArtifactType(),
     };
 

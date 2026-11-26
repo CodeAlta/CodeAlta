@@ -176,13 +176,73 @@ public sealed class ArtifactService
         }
         catch
         {
-            // Nothing is left of an artifact that was not created: the folder goes when it was made here, its content otherwise.
-            if (existed) foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) Remove(entry);
-            else if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            RemoveCreated(folder, existed);
             throw;
         }
 
         return Open(folder, request.ProjectPath);
+    }
+
+    /// <summary>
+    /// Copies an artifact as a new one, which starts from what the other holds: its files without its review record,
+    /// under an identity of its own, with the artifact it comes from in its provenance.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact to copy.</param>
+    /// <param name="targetFolder">The folder of the new artifact, which does not exist or is empty.</param>
+    /// <param name="title">The title of the new artifact; null to keep the title of the other.</param>
+    /// <param name="projectPath">The folder of the project the new artifact is created in; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the copy.</param>
+    /// <returns>The new artifact.</returns>
+    /// <exception cref="ArgumentException">One folder is inside the other, or the title is not one.</exception>
+    /// <exception cref="InvalidOperationException">The artifact to copy cannot be read by this version.</exception>
+    /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be copied.</exception>
+    /// <exception cref="InvalidDataException">The artifact to copy holds what an artifact does not: nothing is left of the copy.</exception>
+    public async ValueTask<ArtifactSnapshot> RemixAsync(string folder, string targetFolder, string? title, string? projectPath, CancellationToken cancellationToken)
+    {
+        var source = FullPath(folder);
+        var target = FullPath(targetFolder);
+        if (IsWithin(target, source) || IsWithin(source, target)) throw new ArgumentException("The copy of an artifact is made beside it, not inside it.", nameof(targetFolder));
+        // The two locks are taken in one order, whichever artifact is the copy of the other.
+        var first = string.CompareOrdinal(source, target) < 0 ? source : target;
+        using var heldFirst = await _options.Locks.AcquireAsync(first, cancellationToken).ConfigureAwait(false);
+        using var heldSecond = await _options.Locks.AcquireAsync(first == source ? target : source, cancellationToken).ConfigureAwait(false);
+        var artifact = Open(source);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        var existed = Directory.Exists(target);
+        if (File.Exists(target) || (existed && Directory.EnumerateFileSystemEntries(target).Any())) throw new IOException($"'{targetFolder}' exists and is not empty: an artifact is created in a new folder.");
+        var now = _options.Time.GetUtcNow();
+        var copy = manifest with
+        {
+            Id = Guid.CreateVersion7(now).ToString("D"),
+            Card = (manifest.Card ?? new ArtifactCard()) with { Title = title ?? manifest.Card?.Title },
+            Provenance = new ArtifactProvenance { CreatedAt = now, UpdatedAt = now, AppVersion = _options.ApplicationVersion, RemixedFrom = manifest.Id },
+        };
+        if (ArtifactManifestValidator.Validate(copy) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The artifact cannot be copied", invalid), nameof(title));
+        var problems = new List<ArtifactProblem>();
+        var files = ArtifactArchive.ListContent(source, includeReview: false, problems);
+        if (problems.Count > 0) throw new InvalidDataException(Reasons("The artifact holds what an artifact does not", problems));
+        Directory.CreateDirectory(target);
+        try
+        {
+            foreach (var file in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var to = ArtifactPath.Combine(target, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(ArtifactPath.Combine(source, file), to);
+            }
+
+            WriteManifest(target, copy);
+            var check = ArtifactCheck.Run(target);
+            if (!check.IsValid) throw new InvalidDataException(Reasons("The copy is not an artifact", check.Problems));
+        }
+        catch
+        {
+            RemoveCreated(target, existed);
+            throw;
+        }
+
+        return Open(target, projectPath);
     }
 
     /// <summary>Runs an operation of the type of an artifact.</summary>
@@ -351,7 +411,7 @@ public sealed class ArtifactService
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Open(full);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
-        var reviewFolder = ArtifactPath.Combine(full, manifest.Review?.Path ?? "review");
+        var reviewFolder = ReviewFolder(full, manifest);
         var read = ArtifactReview.Load(reviewFolder);
         if (read is not { IsWritable: true, Comments: { } comments }) throw new InvalidOperationException(read.State == ArtifactManifestState.Newer
             ? "The review of this artifact was written by a newer CodeAlta: update CodeAlta to change it."
@@ -360,6 +420,37 @@ public sealed class ArtifactService
         if (!ArtifactReview.Save(reviewFolder, changed, read.Revision)) throw new IOException("The review of the artifact changed while it was being changed: nothing was written.");
         return changed;
     }
+
+    /// <summary>Reads the comments of the review of an artifact, without changing anything.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <returns>What reading gave; no comment when the artifact has no review yet.</returns>
+    /// <exception cref="IOException">The comments cannot be read.</exception>
+    public ArtifactReviewReadResult ReadReview(string folder)
+    {
+        var full = FullPath(folder);
+        return ArtifactReview.Load(ReviewFolder(full, ReadManifest(full).Manifest));
+    }
+
+    /// <summary>Removes the folder of an artifact, with everything in it.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="cancellationToken">A token to cancel the wait for the artifact.</param>
+    /// <returns>A task that ends when the folder is gone.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="InvalidOperationException">The folder has no manifest: only the folder of an artifact is removed.</exception>
+    /// <exception cref="IOException">A file cannot be removed.</exception>
+    public async ValueTask DeleteAsync(string folder, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        ArtifactFolderChange.Recover(full);
+        var directory = new DirectoryInfo(full);
+        if (!directory.Exists) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (!File.Exists(Path.Combine(full, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is removed.");
+        Remove(directory);
+    }
+
+    // The folder of the review record: the one the manifest names, inside the artifact.
+    private static string ReviewFolder(string folder, ArtifactManifest? manifest) => ArtifactPath.Combine(folder, manifest?.Review?.Path ?? "review");
 
     // The artifact as one that can be changed, with the type that handles it.
     private static (ArtifactManifest Manifest, ArtifactTypeRegistration Type) Writable(ArtifactSnapshot artifact)
@@ -393,8 +484,13 @@ public sealed class ArtifactService
         SafeFile.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName), content);
     }
 
-    private static ArtifactManifestReadResult ReadManifest(string folder)
+    /// <summary>Reads the manifest of an artifact folder, and nothing else of it: what a list of artifacts shows of each.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <returns>What reading gave; a folder without a manifest has an invalid one, without a problem.</returns>
+    /// <exception cref="IOException">The manifest cannot be read.</exception>
+    public static ArtifactManifestReadResult ReadManifest(string folder)
     {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
         var file = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
         // A manifest that is a link is not followed: an artifact holds files.
         if (!file.Exists || file.LinkTarget is not null) return new(null, ArtifactManifestState.Invalid, []);
@@ -409,6 +505,13 @@ public sealed class ArtifactService
 
     // The icon of a type is the icon of its artifacts when it is the name of an icon: a file of the plugin is not a file of the artifact.
     private static string? IconName(string? icon) => icon is not null && !icon.Contains('/') && !icon.Contains('.') ? icon : null;
+
+    // Nothing is left of an artifact that was not created: the folder goes when it was made here, its content otherwise.
+    private static void RemoveCreated(string folder, bool existed)
+    {
+        if (existed) foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) Remove(entry);
+        else if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+    }
 
     private static void Remove(FileSystemInfo entry)
     {

@@ -1,0 +1,184 @@
+using CodeAlta.Catalog;
+
+namespace CodeAlta.Artifacts;
+
+/// <summary>What bringing the index of artifacts up to date did.</summary>
+/// <param name="Total">The artifacts the project maps declare.</param>
+/// <param name="Updated">The rows that were written, for an artifact that is new or changed.</param>
+/// <param name="Removed">The rows that were removed, for an artifact no map declares any more.</param>
+public sealed record ArtifactCatalogSync(int Total, int Updated, int Removed);
+
+/// <summary>
+/// Keeps the index of artifacts (<see cref="ArtifactCatalogStore"/>) in line with the files, and answers searches from
+/// it. The files are the truth: a row is read again when the manifest of its artifact, or the project that holds it,
+/// changed, and a search first brings the index up to date. An index that is empty, damaged or older is made again
+/// the same way, from the project maps and the folders.
+/// </summary>
+/// <remarks>
+/// Bringing it up to date reads the project maps and asks the system for the date of one file per artifact: no folder
+/// is walked. The artifacts are those the project maps declare.
+/// </remarks>
+public sealed class ArtifactCatalogIndex
+{
+    private readonly ArtifactCatalogStore _store;
+    private readonly ProjectCatalog _projects;
+    private readonly TimeProvider _time;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private long _syncedAt = long.MinValue;
+    private int _generation;
+
+    /// <summary>Creates the index.</summary>
+    /// <param name="store">Its tables.</param>
+    /// <param name="projects">The catalog of projects, whose maps declare the artifacts.</param>
+    /// <param name="time">The clock; the one of the system when null.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="projects"/> is null.</exception>
+    public ArtifactCatalogIndex(ArtifactCatalogStore store, ProjectCatalog projects, TimeProvider? time = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(projects);
+        _store = store;
+        _projects = projects;
+        _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>Gets or sets for how long a search trusts the index without looking at the files again.</summary>
+    public TimeSpan MaximumAge { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Says that an artifact, or a project map, was just changed: the next search looks at the files first, whatever
+    /// <see cref="MaximumAge"/>. Whoever changes one calls it, so that a search right after a change finds it.
+    /// </summary>
+    public void Invalidate() => Volatile.Write(ref _syncedAt, long.MinValue);
+
+    /// <summary>Brings the index up to date with the project maps and the manifests of the artifacts.</summary>
+    /// <param name="cancellationToken">A token to cancel the work.</param>
+    /// <returns>What was done; <see langword="null"/> when the tables were written by a newer build, and are left alone.</returns>
+    public async ValueTask<ArtifactCatalogSync?> SyncAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await SyncCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Finds artifacts, after bringing the index up to date when it was not for a moment.</summary>
+    /// <param name="query">What is asked.</param>
+    /// <param name="cancellationToken">A token to cancel the search.</param>
+    /// <returns>The copies that match; <see langword="null"/> when the tables were written by a newer build: the caller reads the files.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="query"/> is null.</exception>
+    public async ValueTask<IReadOnlyList<ArtifactCatalogItem>?> QueryAsync(ArtifactCatalogQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // A database whose file was replaced has lost its rows, or holds older ones: they are read again at once.
+            var syncedAt = Volatile.Read(ref _syncedAt);
+            var fresh = syncedAt != long.MinValue && _generation == _store.Generation && _time.GetElapsedTime(syncedAt) < MaximumAge;
+            if (!fresh && await SyncCoreAsync(cancellationToken).ConfigureAwait(false) is null) return null;
+            return await _store.QueryAsync(query, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async ValueTask<ArtifactCatalogSync?> SyncCoreAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Asked every time: it makes the tables in a file that came back without them, and costs one read otherwise.
+            await _store.MigrateAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ApplicationDatabaseNewerVersionException)
+        {
+            return null;
+        }
+
+        var generation = _store.Generation;
+        var projects = await _projects.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var stamps = await _store.ReadStampsAsync(ArtifactCatalogScopes.Repository, cancellationToken).ConfigureAwait(false);
+        var upserts = new List<ArtifactCatalogItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            // An artifact the user did not add to the list (an optional one) is not found by a search either.
+            if (project.Kind != ProjectKind.Artifact || project.Archived) continue;
+            var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.ProjectPath));
+            if (!seen.Add(folder)) continue;
+            var repository = project.ParentId is { } parent ? projects.FirstOrDefault(candidate => candidate.Id == parent) : null;
+            var stamp = StampOf(folder, project, repository);
+            if (stamps.TryGetValue(folder, out var known) && known == stamp) continue;
+            upserts.Add(Describe(folder, project, repository, stamp));
+        }
+
+        string[] removals = [.. stamps.Keys.Where(key => !seen.Contains(key))];
+        await _store.ApplyAsync(upserts, removals, replaceAll: false, cancellationToken).ConfigureAwait(false);
+        _generation = generation;
+        Volatile.Write(ref _syncedAt, _time.GetTimestamp());
+        return new(seen.Count, upserts.Count, removals.Length);
+    }
+
+    // What changes when the row of an artifact is out of date: its manifest, the folder of its code (a file added or
+    // removed there changes what needs trust), and what the row says of the project that holds it.
+    private static string StampOf(string folder, ProjectDescriptor project, ProjectDescriptor? repository)
+    {
+        var manifest = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
+        var plugin = new DirectoryInfo(Path.Combine(folder, ArtifactTrust.PluginFolder));
+        return string.Join('|',
+            manifest.Exists ? $"{manifest.LastWriteTimeUtc.Ticks}:{manifest.Length}" : "missing",
+            plugin.Exists ? plugin.LastWriteTimeUtc.Ticks : 0,
+            project.Id, project.DeclaredKey, repository?.Id, repository?.DisplayName);
+    }
+
+    private static ArtifactCatalogItem Describe(string folder, ProjectDescriptor project, ProjectDescriptor? repository, string stamp)
+    {
+        ArtifactManifestReadResult read;
+        var needsTrust = false;
+        try
+        {
+            read = ArtifactService.ReadManifest(folder);
+            // The exact hash a trust is given to is computed when the trust is asked: the index only says that one is needed.
+            if (read.Manifest is { } known) needsTrust = ArtifactTrust.Describe(folder, known).NeedsTrust;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            read = new(null, ArtifactManifestState.Invalid, [new("manifest.unreadable", exception.Message)]);
+        }
+
+        var manifest = read.Manifest;
+        var problem = read.Problems.Count > 0 ? read.Problems[0] : null;
+        return new()
+        {
+            LocationKey = folder,
+            ArtifactId = manifest?.Id,
+            ProjectId = repository?.Id,
+            ProjectName = repository?.DisplayName,
+            SubProjectId = project.Id,
+            Key = project.DeclaredKey,
+            Scope = ArtifactCatalogScopes.Repository,
+            LocalPath = folder,
+            Type = manifest?.Type,
+            TypeVersion = manifest?.TypeVersion ?? 0,
+            SchemaVersion = manifest?.SchemaVersion ?? 0,
+            Title = manifest?.Card?.Title,
+            Description = manifest?.Card?.Description,
+            Icon = manifest?.Card?.Icon,
+            Color = manifest?.Card?.Color,
+            Banner = manifest?.Card?.Banner,
+            Labels = manifest?.Labels ?? [],
+            NeedsTrust = needsTrust,
+            State = read.State,
+            ProblemCode = problem?.Code ?? (manifest is null ? "manifest.missing" : null),
+            ProblemMessage = problem?.Message ?? (manifest is null ? $"The folder has no `{ArtifactManifest.FileName}`." : null),
+            UpdatedAt = manifest?.Provenance?.UpdatedAt,
+            Stamp = stamp,
+        };
+    }
+}

@@ -511,9 +511,11 @@ public sealed partial class AltaSpaceCommandsTests
 
         public SessionViewCatalog? SessionCatalog { get; private set; }
 
+        private ApplicationDatabase? Database { get; set; }
+
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
-        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false)
+        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "CodeAlta.AltaSpaceCommandsTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root, "home"));
@@ -521,6 +523,17 @@ public sealed partial class AltaSpaceCommandsTests
             var services = new AltaServiceCollection().Add(fixture.Options).Add(fixture.Projects);
             if (spaces) services.Add(fixture.Spaces);
             if (view) services.Add<IAltaSpaceView>(fixture.View);
+            // The artifacts, with the type the built-in plugin brings.
+            if (artifacts)
+            {
+                services.Add(new CodeAlta.Artifacts.ArtifactService(new CodeAlta.Artifacts.ArtifactServiceOptions
+                {
+                    Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+                }));
+                // And the index a search of them reads, in the application database of the instance.
+                fixture.Database = ApplicationDatabase.Create(fixture.Options);
+                services.Add(new CodeAlta.Artifacts.ArtifactCatalogIndex(new CodeAlta.Artifacts.ArtifactCatalogStore(fixture.Database), fixture.Projects));
+            }
             if (sessions)
             {
                 fixture.SessionCatalog = new SessionViewCatalog(fixture.Options);
@@ -564,11 +577,21 @@ public sealed partial class AltaSpaceCommandsTests
             return error;
         }
 
+        public async Task<JsonElement> FailsWithAsync(int exitCode, string code, string[] args, string? stdin = null, AltaCallerIdentity? caller = null, string? cwd = null)
+        {
+            var result = await Dispatcher.InvokeAsync(args, stdin, caller ?? Mcp, cwd);
+            Assert.AreEqual(exitCode, result.ExitCode, $"alta {string.Join(' ', args)}: {result.Stdout}");
+            var error = Records(result).Single(static line => Type(line) == "alta.error");
+            Assert.AreEqual(code, error.GetProperty("code").GetString(), string.Join(' ', args));
+            return error;
+        }
+
         public JsonElement Single(AltaCommandResult result, string type)
             => Records(result).Single(line => Type(line) == type);
 
         public void Dispose()
         {
+            Database?.DisposeAsync().AsTask().GetAwaiter().GetResult();
             for (var attempt = 0; Directory.Exists(Root); attempt++)
             {
                 try

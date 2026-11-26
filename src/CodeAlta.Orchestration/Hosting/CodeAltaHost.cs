@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Catalog.Skills;
@@ -68,9 +69,15 @@ public sealed class CodeAltaHost : IAsyncDisposable
         RuntimeService = runtimeService;
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
+        Artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
+            ApplicationVersion = ApplicationVersion(),
+        });
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;
         ApplicationDatabase = applicationDatabase;
+        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog);
         CurrentProject = currentProject;
         Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput)
         {
@@ -160,6 +167,16 @@ public sealed class CodeAltaHost : IAsyncDisposable
     // Whether the provider of a run defers tools for its model: a provider that cannot be created defers none.
     // Reads the models of a provider again after a run said it has no longer the model: what fails (a provider removed,
     // the host shutting down) only leaves the list as it was.
+    // The version of the application that runs, without its build metadata: what an artifact says created it.
+    private static string? ApplicationVersion()
+    {
+        var version = System.Reflection.Assembly.GetEntryAssembly()?.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(version)) return null;
+        var plus = version.IndexOf('+', StringComparison.Ordinal);
+        return plus > 0 ? version[..plus] : version;
+    }
+
     private static async Task RevalidateQuietlyAsync(ModelProviderInitializationService service, string provider)
     {
         try
@@ -382,6 +399,18 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// Gets the plugin runtime used by the host.
     /// </summary>
     public PluginRuntimeManager PluginRuntime { get; }
+
+    /// <summary>
+    /// Gets the service of artifacts: what creates and changes them, with the types the running plugins bring. The
+    /// one service of the host, so that every change of one artifact is ordered.
+    /// </summary>
+    public ArtifactService Artifacts { get; }
+
+    /// <summary>
+    /// Gets the index of the artifacts the project maps declare, in the application database: what a search of them
+    /// reads. It is brought up to date with the files when it is asked.
+    /// </summary>
+    public ArtifactCatalogIndex ArtifactCatalog { get; }
 
     /// <summary>
     /// Gets the SQLite database of this instance, shared by the list of sessions and the plugins. It is a borrowed view:

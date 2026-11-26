@@ -110,6 +110,8 @@ internal static class DesktopAltaTools
             .Add(host.CatalogOptions)
             .Add(host.SessionViewCatalog.TextFiles)
             .Add(host.ProjectCatalog)
+            .Add(host.Artifacts)
+            .Add(host.ArtifactCatalog)
             .Add(host.SpaceCatalog)
             .Add(host.SessionViewCatalog)
             .Add(host.RuntimeService)

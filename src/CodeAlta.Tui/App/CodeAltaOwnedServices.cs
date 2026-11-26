@@ -116,6 +116,12 @@ internal sealed class CodeAltaOwnedServices : IAsyncDisposable
     /// <summary>Gets the runs of the Code Mode scripts of the sessions.</summary>
     public CodeAlta.Orchestration.Runtime.Scripts.CodeModeRunRegistry CodeModeRuns => _host.CodeModeRuns;
 
+    /// <summary>Creates and changes the artifacts, for <c>alta artifact</c> (<see cref="CodeAltaHost.Artifacts"/>).</summary>
+    public CodeAlta.Artifacts.ArtifactService Artifacts => _host.Artifacts;
+
+    /// <summary>Searches the artifacts, for <c>alta artifact list --query</c> (<see cref="CodeAltaHost.ArtifactCatalog"/>).</summary>
+    public CodeAlta.Artifacts.ArtifactCatalogIndex ArtifactCatalog => _host.ArtifactCatalog;
+
     /// <summary>Keeps the runs of the scripts with the results of their steps, for a resume (<see cref="CodeAltaHost.KeepCodeModeRunsAsync"/>).</summary>
     /// <returns>A task that completes when the sessions of the interrupted runs were told.</returns>
     public Task KeepCodeModeRunsAsync() => _host.KeepCodeModeRunsAsync();
