@@ -80,23 +80,6 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         return opened;
     }
 
-    /// <summary>
-    /// Gives an open view a new token, as a reload does: what the page of the token before still asks for gets nothing.
-    /// </summary>
-    /// <param name="token">The token of the view.</param>
-    /// <returns>The view under its new token; null when no view is open under that token.</returns>
-    internal DesktopArtifactView? Reload(string? token)
-    {
-        if (token is null) return null;
-        lock (_gate)
-        {
-            if (!_views.Remove(token, out var view)) return null;
-            var reloaded = view with { Token = NewToken() };
-            Add(reloaded);
-            return reloaded;
-        }
-    }
-
     /// <summary>Gets an open view by its token, or null.</summary>
     internal DesktopArtifactView? Find(string? token)
     {

@@ -441,14 +441,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static bool HasCode(ArtifactTrustSubject? subject, ArtifactManifest? manifest)
         => subject is not null && manifest is not null && subject.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal);
 
-    private static string TrustName(ArtifactTrustState state) => state switch
-    {
-        ArtifactTrustState.NotNeeded => "notNeeded",
-        ArtifactTrustState.Project => "project",
-        ArtifactTrustState.Trusted => "trusted",
-        ArtifactTrustState.Refused => "refused",
-        _ => "untrusted",
-    };
+    private static string TrustName(ArtifactTrustState state) => ArtifactTrustNames.Of(state);
 
     // Tells the window, and the index a search reads, that an artifact or the map that declares it changed.
     private static void NotifyArtifactsChanged(AltaCommandContext context)

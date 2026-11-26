@@ -110,21 +110,18 @@ public sealed class DesktopArtifactViewsTests
     }
 
     [TestMethod]
-    public void AReload_GivesTheViewANewToken_AndAClosedViewServesNothing()
+    public void AClosedView_ServesNothing_AndTheSameCopyOpenedAgainKeepsItsOrigin()
     {
         var view = _views.Open(_folder, []);
 
-        var reloaded = _views.Reload(view.Token)!;
-
-        Assert.AreNotEqual(view.Token, reloaded.Token);
-        Assert.AreEqual((view.Origin, view.Folder), (reloaded.Origin, reloaded.Folder), "The same copy keeps its origin, and what its page stored.");
-        Assert.AreEqual(404, _views.GetResponse(Request(view.UrlOf(string.Empty), "GET"))!.StatusCode, "The page of the token before gets nothing.");
-        Assert.AreEqual(200, Get(reloaded.UrlOf(string.Empty)).StatusCode);
-        Assert.IsNull(_views.Reload(view.Token));
-        Assert.IsTrue(_views.Close(reloaded.Token));
-        Assert.IsFalse(_views.Close(reloaded.Token));
-        Assert.AreEqual(404, _views.GetResponse(Request(reloaded.UrlOf(string.Empty), "GET"))!.StatusCode);
+        Assert.IsTrue(_views.Close(view.Token));
+        Assert.IsFalse(_views.Close(view.Token));
+        Assert.AreEqual(404, _views.GetResponse(Request(view.UrlOf(string.Empty), "GET"))!.StatusCode);
         Assert.AreEqual(0, _views.Count);
+        var again = _views.Open(_folder, []);
+        Assert.AreNotEqual(view.Token, again.Token);
+        Assert.AreEqual(view.Origin, again.Origin, "The same copy keeps its origin, and what its page stored.");
+        _views.Close(again.Token);
 
         // More views than the window keeps: the oldest ones are closed.
         var first = _views.Open(_folder, []);

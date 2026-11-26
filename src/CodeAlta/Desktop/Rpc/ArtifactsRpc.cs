@@ -1,0 +1,153 @@
+using CodeAlta.Artifacts;
+using CodeAlta.Desktop.Artifacts;
+using NeoAstra.Rpc;
+using XenoAtom.Logging;
+
+namespace CodeAlta.Desktop.Rpc;
+
+/// <summary>
+/// Serves the views of artifacts to the window: opens a view of the folder of an artifact, opens it again when its
+/// files changed, and closes it.
+/// </summary>
+/// <remarks>
+/// A view is named by the token <c>open</c> returns. Opening one gives no trust: the page is shown in its frame, with
+/// the network origins of its manifest only when its code and what it asks for are trusted (a folder of a project, or
+/// a copy a person trusted), and none otherwise. Whether a copy is a folder of a project is decided by
+/// <see cref="ArtifactPlaces"/>, as it is for the commands.
+/// </remarks>
+[NeoRpcService("artifacts", Version = 1)]
+internal sealed class ArtifactsService
+{
+    /// <summary>The longest path of a folder a request names.</summary>
+    internal const int MaximumPathUnits = 4096;
+
+    private const string LogName = "CodeAlta.Artifacts.Views";
+    private readonly ArtifactService? _artifacts;
+    private readonly ArtifactPlaces? _places;
+    private readonly DesktopArtifactViews? _views;
+    private readonly string _epoch = string.Empty;
+
+    /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
+    internal ArtifactsService()
+    {
+    }
+
+    /// <summary>Creates the service.</summary>
+    /// <param name="artifacts">The service of artifacts of the host.</param>
+    /// <param name="places">What says where a copy of an artifact is.</param>
+    /// <param name="views">The views the window serves.</param>
+    /// <param name="epoch">The epoch of the host: a request of a page of another one is refused.</param>
+    internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch)
+    {
+        ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentNullException.ThrowIfNull(places);
+        ArgumentNullException.ThrowIfNull(views);
+        ArgumentNullException.ThrowIfNull(epoch);
+        (_artifacts, _places, _views, _epoch) = (artifacts, places, views, epoch);
+    }
+
+    /// <summary>Opens a view of the artifact a folder holds.</summary>
+    [NeoRpcMethod("open")]
+    public async Task<ArtifactViewResponse> OpenAsync(ArtifactViewOpenRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null) return new("unavailable", null);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
+        if (request.Folder is not { Length: > 0 and <= MaximumPathUnits } folder || !Path.IsPathFullyQualified(folder)) return new("invalid", null);
+        return await ShowAsync(folder, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Opens the view of a token again, under a new token: its artifact is read again, and what it is trusted with is
+    /// decided again. The page of the token before gets nothing more.
+    /// </summary>
+    [NeoRpcMethod("reload")]
+    public async Task<ArtifactViewResponse> ReloadAsync(ArtifactViewRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_views is null) return new("unavailable", null);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
+        if (_views.Find(request.Token) is not { } view) return new("closed", null);
+        _views.Close(view.Token);
+        return await ShowAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Closes a view: its files are no longer served.</summary>
+    [NeoRpcMethod("close")]
+    public ArtifactViewCloseResponse Close(ArtifactViewRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_views is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        return new(_views.Close(request.Token) ? "ok" : "closed");
+    }
+
+    private async Task<ArtifactViewResponse> ShowAsync(string folder, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return new("not_found", null);
+            var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
+            var artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
+            if (artifact.Manifest.Manifest is not { } manifest || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
+            var trust = _artifacts.GetTrust(place.Folder, place.OfProject);
+            // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
+            IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
+            var view = _views!.Open(place.Folder, network);
+            return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
+                manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
+                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+        {
+            // Never the details of the failure to the page: they name paths. The log has them.
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The view of an artifact could not be opened.");
+            return new("failed", null);
+        }
+    }
+}
+
+/// <summary>A request to open a view of an artifact.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Folder">The full path of the folder of the artifact.</param>
+internal sealed record ArtifactViewOpenRequest(string ExpectedEpoch, string Folder);
+
+/// <summary>A request about an open view.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Token">The token of the view.</param>
+internal sealed record ArtifactViewRequest(string ExpectedEpoch, string Token);
+
+/// <summary>The answer to a request that opens a view.</summary>
+/// <param name="Status">
+/// <c>ok</c>; <c>unavailable</c> (the host has not started), <c>stale_epoch</c>, <c>invalid</c> (the request),
+/// <c>not_found</c> (no artifact in the folder), <c>invalid_artifact</c> (its manifest is not one), <c>closed</c>
+/// (no view under the token), <c>failed</c>.
+/// </param>
+/// <param name="View">The open view; null unless the status is <c>ok</c>.</param>
+internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? View);
+
+/// <summary>An open view of an artifact, as the window shows it.</summary>
+/// <param name="Token">The token that names the view.</param>
+/// <param name="Url">The address of the document the frame shows first: the entry of the artifact.</param>
+/// <param name="Prefix">The address every document of the view is under: a frame that leaves it left its artifact.</param>
+/// <param name="Folder">The folder of the artifact.</param>
+/// <param name="Id">The id of its manifest.</param>
+/// <param name="Title">Its title.</param>
+/// <param name="Description">Its description.</param>
+/// <param name="TypeId">The id of its type.</param>
+/// <param name="Revision">Its revision when it was opened.</param>
+/// <param name="Trust">How far its code and what it asks for is trusted: <c>notNeeded</c>, <c>project</c>, <c>trusted</c>, <c>untrusted</c>, <c>refused</c>.</param>
+/// <param name="HasCode">Whether it carries code.</param>
+/// <param name="Scope">Where the copy is kept: <c>repo</c>, <c>installed</c>, <c>global</c>, <c>scratch</c>; null for a folder of no project.</param>
+/// <param name="ProjectId">The id of the project that holds it; null when none does.</param>
+/// <param name="Network">The network origins its page may reach in this view.</param>
+internal sealed record ArtifactViewOpened(string Token, string Url, string Prefix, string Folder, string? Id, string? Title, string? Description, string? TypeId, string Revision,
+    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network);
+
+/// <summary>The answer to a request that closes a view.</summary>
+/// <param name="Status"><c>ok</c>, <c>closed</c> (it was not open), <c>unavailable</c> or <c>stale_epoch</c>.</param>
+internal sealed record ArtifactViewCloseResponse(string Status);

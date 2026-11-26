@@ -24,6 +24,22 @@ public enum ArtifactTrustState
     Refused,
 }
 
+/// <summary>The names of the states of trust, as the commands and the window write them.</summary>
+public static class ArtifactTrustNames
+{
+    /// <summary>Gets the name of a state of trust.</summary>
+    /// <param name="state">The state.</param>
+    /// <returns><c>notNeeded</c>, <c>project</c>, <c>trusted</c>, <c>refused</c> or <c>untrusted</c>.</returns>
+    public static string Of(ArtifactTrustState state) => state switch
+    {
+        ArtifactTrustState.NotNeeded => "notNeeded",
+        ArtifactTrustState.Project => "project",
+        ArtifactTrustState.Trusted => "trusted",
+        ArtifactTrustState.Refused => "refused",
+        _ => "untrusted",
+    };
+}
+
 /// <summary>The trust a person gave to one copy of an artifact.</summary>
 public sealed record ArtifactTrustRecord
 {
