@@ -107,6 +107,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add(async (_, _) => await HandleArtifactShowAsync(context, reference, detailed).ConfigureAwait(false));
         AddHelpText(command,
             "`revision` names the artifact as it is now: give it to `alta artifact op --expected-revision` so that a change is refused when the artifact changed in between.",
+            "`trust` says whether the code of the artifact runs: `notNeeded` (a page), `project` (a folder of a project, trusted as the project is), `trusted` or `untrusted` (a copy from outside, which only the user trusts, in the CodeAlta window), `refused` (code no trust can cover: `alta artifact check` says why).",
             "Examples: `alta artifact show q4-metrics`; `alta artifact show artifacts/q4-metrics --detailed`.");
         return command;
     }
@@ -317,6 +318,27 @@ internal sealed partial class BuiltInAltaCommandContributor
     // declares it under `Key`; both are null for a folder no map declares.
     // `Scratch` says that a session keeps it apart: `Key` is then the name of its folder.
     private sealed record ArtifactTarget(string Folder, string? Key, string? MapRoot, ProjectDescriptor? Project, ProjectDescriptor? Repository, string? Scope, bool Scratch = false);
+
+    // Whether an artifact is a folder of a project, which the user trusts as a whole: one a map declares, or a folder of
+    // a project of the catalog. Never what a session keeps apart, and never a folder under `.alta` or another folder of
+    // settings, where what comes from outside is installed: a map that names such a folder does not make it the project's.
+    private static bool IsOfProject(ArtifactTarget target)
+    {
+        if (target.Scratch || (target.MapRoot ?? target.Repository?.ProjectPath) is not { } root) return false;
+        var folder = target.MapRoot is null && target.Scope is { } main ? main : target.Folder;
+        return IsInsideFolder(folder, root)
+            && !Path.GetRelativePath(NormalizePath(root), NormalizePath(folder)).Split(Path.DirectorySeparatorChar).Any(static name => name.Length > 1 && name.StartsWith('.') && name != "..")
+            && LinkedFolderBelow(root, folder) is null;
+    }
+
+    private static string TrustName(ArtifactTrustState state) => state switch
+    {
+        ArtifactTrustState.NotNeeded => "notNeeded",
+        ArtifactTrustState.Project => "project",
+        ArtifactTrustState.Trusted => "trusted",
+        ArtifactTrustState.Refused => "refused",
+        _ => "untrusted",
+    };
 
     // Tells the window, and the index a search reads, that an artifact or the map that declares it changed.
     private static void NotifyArtifactsChanged(AltaCommandContext context)
@@ -915,6 +937,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             var artifact = artifacts.Open(target.Folder, target.Scope);
             var record = ArtifactDetailRecord(context, "alta.artifact.detail", target, artifact);
+            // Whether its code runs and what it asks for is given: `notNeeded` for a page, `project` for a folder of a
+            // project, `trusted` or `untrusted` for a copy from outside, `refused` for code no trust can cover.
+            record["trust"] = TrustName(artifacts.GetTrust(target.Folder, IsOfProject(target)).State);
             if (detailed)
             {
                 // The manifest as its file holds it: one a newer CodeAlta wrote is shown too, and none is written again to be shown.
@@ -1310,6 +1335,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 // What a person would be asked to trust: the code of the artifact, and what it asks for beyond its page.
                 record["trust"] = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
+                    ["state"] = TrustName(artifacts.GetTrust(target.Folder, IsOfProject(target)).State),
                     ["hash"] = trust.Hash,
                     ["canBeTrusted"] = trust.CanBeTrusted,
                     ["pluginFiles"] = trust.PluginFiles,

@@ -69,8 +69,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
         RuntimeService = runtimeService;
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
+        ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {
+            Trust = ArtifactTrust,
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
             ApplicationVersion = ApplicationVersion(),
         });
@@ -405,6 +407,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// one service of the host, so that every change of one artifact is ordered.
     /// </summary>
     public ArtifactService Artifacts { get; }
+
+    /// <summary>
+    /// Gets the record of the artifacts a person trusted. Whoever records a trust in it has first had a person confirm
+    /// it, in a way no agent answers.
+    /// </summary>
+    public ArtifactTrustStore ArtifactTrust { get; }
 
     /// <summary>
     /// Gets the index of the artifacts the project maps declare, in the application database: what a search of them

@@ -253,6 +253,18 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.IsFalse(Directory.Exists(Path.Combine(alpha.ProjectPath, "artifacts", "coded")));
         var coded = fixture.Single(await fixture.OkAsync(["artifact", "remix", "report", "--name", "coded"], caller: ofBeta), "alta.artifact.remixed").GetProperty("path").GetString()!;
         Assert.IsTrue(File.Exists(Path.Combine(coded, "plugin", "plugin.cs")), "In the repository that declares it, an artifact is copied with its code.");
+        // How far each is trusted: a page needs none, a folder of a project is trusted as the project is, the same code
+        // under `.alta` came from outside, and code that reaches out of its folder is refused wherever it is.
+        async Task<string?> TrustOf(string reference) => fixture.Single(await fixture.OkAsync("artifact", "show", reference), "alta.artifact.detail").GetProperty("trust").GetString();
+        Assert.AreEqual("notNeeded", await TrustOf(Path.Combine(alpha.ProjectPath, "artifacts", "mine")));
+        Assert.AreEqual("project", await TrustOf("coded"));
+        Assert.AreEqual("project", fixture.Single(await fixture.OkAsync("artifact", "check", "coded"), "alta.artifact.check").GetProperty("trust").GetProperty("state").GetString());
+        var installed = Path.Combine(beta.ProjectPath, ".alta", "artifacts", "from-outside");
+        CopyTree(coded, installed);
+        Assert.AreEqual("untrusted", await TrustOf(installed));
+        await File.WriteAllTextAsync(Path.Combine(coded, "plugin", "plugin.cs"), "#:include ../../../secrets.cs\n// code");
+        Assert.AreEqual("refused", await TrustOf("coded"));
+        Directory.Delete(Path.Combine(beta.ProjectPath, ".alta", "artifacts"), recursive: true);
         await fixture.OkAsync(["artifact", "delete", "coded", "--delete-files"], caller: ofBeta);
         Directory.Delete(Path.Combine(folder, "plugin"), recursive: true);
 
@@ -357,6 +369,8 @@ public sealed partial class AltaSpaceCommandsTests
         // With code, it is not brought into a project by a command: neither when its manifest hides what it is.
         Directory.CreateDirectory(Path.Combine(folder, "plugin"));
         await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "plugin.cs"), "// code");
+        Assert.AreEqual("untrusted", fixture.Single(await fixture.OkAsync(["artifact", "show", "draft"], caller: session), "alta.artifact.detail").GetProperty("trust").GetString(),
+            "What a session wrote apart is not a folder of the project.");
         await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.trustRequired", ["artifact", "keep", "draft"], caller: session);
         var manifestOfDraft = await File.ReadAllTextAsync(Path.Combine(folder, "artifact.json"));
         await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), "{ not json");

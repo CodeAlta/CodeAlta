@@ -24,7 +24,15 @@ public sealed class ArtifactServiceOptions
 
     /// <summary>Gets the version of the application, written in the provenance of an artifact it creates; null to write none.</summary>
     public string? ApplicationVersion { get; init; }
+
+    /// <summary>Gets the record of the artifacts a person trusted; null for a host that keeps none, where nothing from outside a project is trusted.</summary>
+    public ArtifactTrustStore? Trust { get; init; }
 }
+
+/// <summary>How far a copy of an artifact is trusted, and what a trust of it covers.</summary>
+/// <param name="State">How far it is trusted.</param>
+/// <param name="Subject">What of it needs trust, as it is on the disk now; null when its manifest cannot be read.</param>
+public sealed record ArtifactTrustReport(ArtifactTrustState State, ArtifactTrustSubject? Subject);
 
 /// <summary>An artifact folder as it is now.</summary>
 /// <param name="Folder">The full path of its folder.</param>
@@ -532,6 +540,30 @@ public sealed class ArtifactService
         var changed = change(comments, _options.Time.GetUtcNow()) ?? throw new InvalidOperationException("A review has comments.");
         if (!ArtifactReview.Save(reviewFolder, changed, read.Revision)) throw new IOException("The review of the artifact changed while it was being changed: nothing was written.");
         return changed;
+    }
+
+    /// <summary>
+    /// Says how far a copy of an artifact is trusted: whether its code may be built and run, and whether what it asks
+    /// for beyond its page is given to it.
+    /// </summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <param name="ofProject">
+    /// Whether the copy is a folder of a project, which the user trusts as a whole. It is the caller that knows: a copy
+    /// installed from outside, or one a session keeps apart, is not.
+    /// </param>
+    /// <returns>The state, and what a trust covers. An artifact whose manifest cannot be read is not trusted.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="IOException">A file of the artifact cannot be read.</exception>
+    public ArtifactTrustReport GetTrust(string folder, bool ofProject)
+    {
+        var full = FullPath(folder);
+        using var held = _options.Locks.Acquire(full);
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        if (ReadManifest(full).Manifest is not { } manifest) return new(ArtifactTrustState.Untrusted, null);
+        var subject = ArtifactTrust.Describe(full, manifest);
+        if (_options.Trust is { } store) return new(store.StateOf(full, subject, ofProject), subject);
+        // Without a record of trusts, only what a project holds is trusted.
+        return new(!subject.NeedsTrust ? ArtifactTrustState.NotNeeded : !subject.CanBeTrusted ? ArtifactTrustState.Refused : ofProject ? ArtifactTrustState.Project : ArtifactTrustState.Untrusted, subject);
     }
 
     /// <summary>Reads the comments of the review of an artifact, without changing anything.</summary>
