@@ -508,7 +508,8 @@ Each phase ends with a buildable, verified increment, and a command lands in the
   - Left: the copy of the vendored libraries into `vendor/` (it needs the set of step 3.3); the forbidden-path policy as one API shared with `AgentWriteGuard`, `ProjectManifest` and `BrowserFiles` (`ArtifactPath` holds a copy of the names for now, and names only `AGENTS.md` and `CLAUDE.md` as instruction files); `FolderArtifactStore`, `ZipArtifactStore` and `PageArtifactType`, which wait for the contracts of step 1.1.
 - [ ] 1.5 Add MSTest suite in `src/CodeAlta.Tests/Artifacts/`: manifest validation, lossless folder <-> zip round-trip, v1-to-vN migration + idempotency + future-version read-only tests, and hostile zip tests (zip slip, symlinks, zip bomb, case collision, `AGENTS.md`/`.mcp.json`/`.git`/`.env`/`Directory.Build.props`/`.dll` rejection). Round-trip the fixture type of step 0.3 byte for byte with its plugin absent; interrupt a multi-file migration and find the artifact as it was.
   - Done in `src/CodeAlta.Tests/Artifacts/`: the manifest and its checks, the upgrade steps and the newer versions, the review record, the round trip of a folder with files only its type knows, the forbidden files, hostile zips (paths, links, no manifest, case collision), the limits.
-  - Left: the fixture type plugin of step 0.3 in the round trip, and the interrupted migration of several files.
+  - `ArtifactFolderChange` makes a change of several files whole or not at all (a copy beside the folder that takes its place, and a recovery of what an interrupted process left), with `ArtifactFolderChangeTests`: it is what the upgrade of a type runs in.
+  - Left: the fixture type plugin of step 0.3 in the round trip.
 
 ### Phase 2 — Project map, sub-project behavior, SQLite catalog, and `alta artifact`
 
