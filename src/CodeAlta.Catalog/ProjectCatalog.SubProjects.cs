@@ -632,6 +632,7 @@ public sealed partial class ProjectCatalog
         project.DeclaredLabels = [.. entry.Labels.Select(key => DeclaredLabelId(repository.Slug, key))];
         project.DeclaredOptional = entry.Optional;
         project.WriteScope = entry.Write;
+        project.Kind = entry.Kind;
         project.InheritedSandbox = repository.EffectiveSandbox;
         project.InheritedSkillFolders = [.. repository.EffectiveSkillFolders];
         project.RepositoryName = repository.DisplayName;

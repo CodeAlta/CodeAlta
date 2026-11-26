@@ -67,6 +67,19 @@ public static class ProjectManifestEditor
     /// <exception cref="ArgumentNullException"><paramref name="edit"/> is null.</exception>
     /// <exception cref="IOException">The file could not be read or written.</exception>
     public static ProjectManifestChange AddProject(string repositoryPath, string? key, ProjectManifestEdit edit)
+        => Add(repositoryPath, key, edit, ProjectKind.Project);
+
+    /// <summary>Declares a folder of the repository as an artifact: a folder with its manifest <c>artifact.json</c>.</summary>
+    /// <param name="repositoryPath">The folder of the repository project.</param>
+    /// <param name="key">Its key; null to work it out from its folder.</param>
+    /// <param name="edit">Its path, required, its labels and what its sessions may write. Its name and its description are on its card, not in the map.</param>
+    /// <returns>How it ended, with the key of the entry.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="edit"/> is null.</exception>
+    /// <exception cref="IOException">The file could not be read or written.</exception>
+    public static ProjectManifestChange AddArtifact(string repositoryPath, string? key, ProjectManifestEdit edit)
+        => Add(repositoryPath, key, edit, ProjectKind.Artifact);
+
+    private static ProjectManifestChange Add(string repositoryPath, string? key, ProjectManifestEdit edit, ProjectKind kind)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
         ArgumentNullException.ThrowIfNull(edit);
@@ -90,9 +103,8 @@ public static class ProjectManifestEditor
             else if (map.Find(key) is not null) return Fail(ProjectManifestChangeStatus.Invalid, $"The key `{key}` is already a project of the map.");
             if (map.Projects.Count >= ProjectManifest.MaximumProjects)
                 return Fail(ProjectManifestChangeStatus.Invalid, $"A project map declares {ProjectManifest.MaximumProjects} projects at most.");
-            var table = new[] { "projects", key };
-            text = ConfigTableSyntax.SetText(text, table, "path", path);
-            return ApplyProject(text, map, key, edit with { Path = null });
+            text = ConfigTableSyntax.SetText(text, [TableOf(kind), key], "path", path);
+            return ApplyProject(text, map, key, edit with { Path = null }, kind);
         });
     }
 
@@ -109,7 +121,7 @@ public static class ProjectManifestEditor
         ArgumentNullException.ThrowIfNull(edit);
         return Edit(repositoryPath, (text, map) =>
         {
-            if (map.Find(key) is null) return Fail(ProjectManifestChangeStatus.NotFound, $"No project of the map has the key `{key}`.");
+            if (map.Find(key) is not { } entry) return Fail(ProjectManifestChangeStatus.NotFound, $"No project of the map has the key `{key}`.");
             if (edit.Path is not null)
             {
                 if (ProjectManifest.NormalizePath(edit.Path, out var problem) is not { } path) return Fail(ProjectManifestChangeStatus.Invalid, problem!);
@@ -117,10 +129,10 @@ public static class ProjectManifestEditor
                     return Fail(ProjectManifestChangeStatus.Invalid, $"`{path}` is not a folder of the repository.");
                 if (map.Projects.FirstOrDefault(entry => entry.Key != key && SamePath(entry.Path, path)) is { } other)
                     return Fail(ProjectManifestChangeStatus.Invalid, $"`{path}` is already declared, as `{other.Key}`.");
-                text = ConfigTableSyntax.SetText(text, ["projects", key], "path", path);
+                text = ConfigTableSyntax.SetText(text, [TableOf(entry.Kind), key], "path", path);
             }
 
-            return ApplyProject(text, map, key, edit with { Path = null });
+            return ApplyProject(text, map, key, edit with { Path = null }, entry.Kind);
         });
     }
 
@@ -132,9 +144,9 @@ public static class ProjectManifestEditor
     public static ProjectManifestChange RemoveProject(string repositoryPath, string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
-        return Edit(repositoryPath, (text, map) => map.Find(key) is null
+        return Edit(repositoryPath, (text, map) => map.Find(key) is not { } entry
             ? Fail(ProjectManifestChangeStatus.NotFound, $"No project of the map has the key `{key}`.")
-            : (RemoveTable(text, ["projects", key]), new ProjectManifestChange(ProjectManifestChangeStatus.Updated, Key: key)));
+            : (RemoveTable(text, [TableOf(entry.Kind), key]), new ProjectManifestChange(ProjectManifestChangeStatus.Updated, Key: key)));
     }
 
     /// <summary>Creates or changes a label of the map.</summary>
@@ -199,10 +211,12 @@ public static class ProjectManifestEditor
     }
 
     // The values of an entry, after its path: the labels a key names and the map does not declare are created.
-    private static (string? Text, ProjectManifestChange Change) ApplyProject(string text, ProjectManifest map, string key, ProjectManifestEdit edit)
+    private static (string? Text, ProjectManifestChange Change) ApplyProject(string text, ProjectManifest map, string key, ProjectManifestEdit edit, ProjectKind kind)
     {
-        var table = new[] { "projects", key };
+        var table = new[] { TableOf(kind), key };
         var created = new List<string>();
+        if (kind == ProjectKind.Artifact && (edit.Name is not null || edit.Description is not null))
+            return Fail(ProjectManifestChangeStatus.Invalid, "The name and the description of an artifact are on its card, in its `artifact.json`: the map says where it is.");
         if (edit.Name is not null) text = ConfigTableSyntax.SetText(text, table, "name", Optional(edit.Name));
         if (edit.Description is not null) text = ConfigTableSyntax.SetText(text, table, "description", Optional(edit.Description));
         if (edit.Labels is not null)
@@ -222,9 +236,13 @@ public static class ProjectManifestEditor
         }
 
         if (edit.Optional is { } optional) text = optional ? ConfigTableSyntax.SetValue(text, table, "optional", true) : ConfigTableSyntax.SetText(text, table, "optional", null);
-        if (edit.Write is { } write) text = ConfigTableSyntax.SetText(text, table, "write", write == ProjectWriteScope.Folder ? "folder" : null);
+        // Only what differs from the usual scope of the kind is written: the repository for a project, its folder for an artifact.
+        if (edit.Write is { } write)
+            text = ConfigTableSyntax.SetText(text, table, "write", write == (kind == ProjectKind.Artifact ? ProjectWriteScope.Folder : ProjectWriteScope.Repository) ? null : write == ProjectWriteScope.Folder ? "folder" : "repository");
         return (text, new ProjectManifestChange(ProjectManifestChangeStatus.Updated, Key: key, CreatedLabels: created));
     }
+
+    private static string TableOf(ProjectKind kind) => kind == ProjectKind.Artifact ? "artifacts" : "projects";
 
     // Reads the map, edits its text and writes it, under the lock of the file. The edit gives null text for a refusal.
     private static ProjectManifestChange Edit(string repositoryPath, Func<string, ProjectManifest, (string? Text, ProjectManifestChange Change)> edit)
@@ -270,7 +288,8 @@ public static class ProjectManifestEditor
     // A new label goes before the projects, after the other labels: the map reads from its labels to its projects.
     private static string AddLabelTable(string text, string key, string name)
     {
-        var start = ConfigTableSyntax.TableStart(text, ["projects"]);
+        // Before the first of the two tables of folders, whichever the map starts with.
+        var start = new[] { ConfigTableSyntax.TableStart(text, ["projects"]), ConfigTableSyntax.TableStart(text, ["artifacts"]) }.Min();
         var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var table = new StringBuilder().Append("[labels.").Append(ConfigTableSyntax.KeyText(key)).Append(']').Append(newline)
             .Append("name = ").Append(new Tomlyn.Syntax.StringValueSyntax(name)).Append(newline).Append(newline).ToString();

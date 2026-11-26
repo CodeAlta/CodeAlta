@@ -7212,6 +7212,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             record["declaredLabels"] = project.DeclaredLabels;
             if (project.DeclaredOptional) record["optional"] = true;
             if (project.WriteScope == ProjectWriteScope.Folder) record["write"] = "folder";
+            // An artifact of the repository: a folder with its manifest, worked on as a sub-project is.
+            if (project.Kind == ProjectKind.Artifact) record["kind"] = "artifact";
         }
 
         return record;

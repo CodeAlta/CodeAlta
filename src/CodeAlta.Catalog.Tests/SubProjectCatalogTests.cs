@@ -66,6 +66,36 @@ public sealed class SubProjectCatalogTests
     }
 
     [TestMethod]
+    public async Task AnArtifactOfAMap_IsASubProjectOfItsRepository_ThatSaysWhatItIs()
+    {
+        using var fixture = new Fixture();
+        var repository = await fixture.RepositoryAsync(Map + """
+
+            [artifacts.onboarding]
+            path = "docs/designs/onboarding"
+            labels = ["payments"]
+            """, spaces: ["work"]);
+        Directory.CreateDirectory(Path.Combine(repository.ProjectPath, "docs", "designs", "onboarding"));
+
+        var projects = await fixture.Projects.LoadAsync();
+
+        var artifact = projects.Single(static project => project.DeclaredKey == "onboarding");
+        Assert.AreEqual(ProjectKind.Artifact, artifact.Kind);
+        Assert.IsTrue(projects.Where(static project => project.DeclaredKey != "onboarding").All(static project => project.Kind == ProjectKind.Project));
+        Assert.AreEqual((repository.Id, "docs/designs/onboarding", ProjectWriteScope.Folder), (artifact.ParentId, artifact.SubPath, artifact.WriteScope),
+            "The sessions of an artifact keep to its folder.");
+        CollectionAssert.AreEqual(new[] { "work" }, artifact.Spaces, "An artifact is in the spaces of its repository, as a sub-project is.");
+        CollectionAssert.AreEqual(new[] { "contoso.payments" }, artifact.DeclaredLabels);
+        CollectionAssert.AreEqual(new[] { repository.ProjectPath }, artifact.InheritedRoots);
+
+        // Used by a session, it gets a file as any sub-project does; what the map says stays in the map.
+        var used = await fixture.Projects.EnsurePersistedAsync(artifact.Copy());
+        var file = await File.ReadAllTextAsync(used.SourcePath!);
+        Assert.IsFalse(file.Contains("artifact", StringComparison.OrdinalIgnoreCase), "What the map says stays in the map.");
+        Assert.AreEqual(ProjectKind.Artifact, (await fixture.Projects.LoadAsync()).Single(project => project.Id == used.Id).Kind);
+    }
+
+    [TestMethod]
     public async Task AFolderAddedByHand_IsRecognized_AndKeepsItsFileAndIdentifier()
     {
         using var fixture = new Fixture();
