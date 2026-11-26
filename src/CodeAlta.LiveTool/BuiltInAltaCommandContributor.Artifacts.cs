@@ -46,6 +46,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactTypesCommand(context));
         group.Add(CreateArtifactListCommand(context));
         group.Add(CreateArtifactShowCommand(context));
+        if (context.Services.Get<IAltaArtifactView>() is not null) group.Add(CreateArtifactOpenCommand(context));
         group.Add(CreateArtifactCreateCommand(context));
         group.Add(CreateArtifactRemixCommand(context));
         group.Add(CreateArtifactKeepCommand(context));
@@ -120,6 +121,44 @@ internal sealed partial class BuiltInAltaCommandContributor
             "`trust` says whether the code of the artifact runs: `notNeeded` (a page), `project` (a folder of a project, trusted as the project is), `trusted` or `untrusted` (a copy from outside, which only the user trusts, in the CodeAlta window), `refused` (code no trust can cover: `alta artifact check` says why).",
             "Examples: `alta artifact show q4-metrics`; `alta artifact show artifacts/q4-metrics --detailed`.");
         return command;
+    }
+
+    // In a host with a window: the policy of the command is added where the command is (see the policies of the root).
+    private static readonly AltaCommandPolicy ArtifactOpenPolicy = Read("artifact open", requiresRuntime: false, supportsCatalogOnlyContext: true);
+
+    private static Command CreateArtifactOpenCommand(AltaCommandContext context)
+    {
+        string? reference = null;
+        var command = Leaf("open", "Show an artifact to the user, in a tab of the CodeAlta window.");
+        command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference).ConfigureAwait(false));
+        AddHelpText(command,
+            "The page of the artifact is shown in a frame of its own, which reaches nothing of the window. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
+            "Example: `alta artifact open q4-metrics`.");
+        return command;
+    }
+
+    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference)
+    {
+        const string CommandPath = "alta artifact open";
+        if (context.Services.Get<IAltaArtifactView>() is not { } view)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable, "Required in-process service 'IAltaArtifactView' is unavailable.");
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        var read = ManifestOf(target.Folder);
+        if (!view.Show(target.Folder, read.Manifest?.Card?.Title, target.Repository?.Id, context.Caller.SourceSessionId))
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
+                "No window of CodeAlta is there to show the artifact.", CommandPath);
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, ArtifactRecord(context, "alta.artifact.opened", target, read));
+        return AltaExitCodes.Success;
     }
 
     private static Command CreateArtifactCreateCommand(AltaCommandContext context)

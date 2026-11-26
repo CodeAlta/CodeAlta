@@ -8,7 +8,7 @@ namespace CodeAlta.LiveTool;
 /// <remarks>
 /// A tab is named by its reference, as <see cref="AltaWindowTab.Tab"/> gives it: <c>session:&lt;id&gt;</c>,
 /// <c>editor:&lt;project&gt;</c>, <c>changes:&lt;project&gt;</c>, <c>terminal:&lt;id&gt;</c>, <c>canvas:…</c>,
-/// <c>documentation</c>, and so on. A tab is in one window at a time. Nothing here changes what a session does: the
+/// <c>artifact:&lt;folder&gt;</c>, <c>documentation</c>, and so on. A tab is in one window at a time. Nothing here changes what a session does: the
 /// windows only show it.
 /// </remarks>
 public interface IAltaWindows
@@ -128,7 +128,7 @@ public sealed record AltaWindow
 
 /// <summary>A tab of a window.</summary>
 /// <param name="Tab">The reference of the tab, which <see cref="IAltaWindows.MoveTabAsync"/> takes.</param>
-/// <param name="Kind">What the tab shows: <c>session</c>, <c>editor</c>, <c>changes</c>, <c>terminal</c>, <c>canvas</c>, <c>documentation</c>…</param>
+/// <param name="Kind">What the tab shows: <c>session</c>, <c>editor</c>, <c>changes</c>, <c>terminal</c>, <c>canvas</c>, <c>artifact</c>, <c>documentation</c>…</param>
 /// <param name="Active">Whether it is the tab in front of its window.</param>
 public sealed record AltaWindowTab(string Tab, string Kind, bool Active);
 

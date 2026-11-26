@@ -9,7 +9,7 @@ public sealed partial class AltaSpaceCommandsTests
 {
     private static readonly string[][] ArtifactLeaves =
     [
-        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["analyze"], ["upgrade"], ["delete"],
+        ["types"], ["list"], ["show"], ["open"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["analyze"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
     ];
 
@@ -533,6 +533,33 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.notDeclared", "artifact", "delete", global.GetProperty("path").GetString()!);
         await fixture.OkAsync("artifact", "delete", global.GetProperty("path").GetString()!, "--delete-files");
         Assert.IsFalse(Directory.Exists(global.GetProperty("path").GetString()));
+    }
+
+    [TestMethod]
+    public async Task Artifact_ACommandShowsAnArtifactInTheWindow_WhereThereIsOne()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var folder = fixture.Single(await fixture.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--title", "Q4 report", "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+
+        // A session shows what it made to the user, in the window of that session; the user shows any artifact, by its folder too.
+        var opened = fixture.Single(await fixture.OkAsync(["artifact", "open", "report"], caller: session), "alta.artifact.opened");
+        Assert.AreEqual((folder, "report"), (opened.GetProperty("path").GetString(), opened.GetProperty("key").GetString()));
+        await fixture.OkAsync("artifact", "open", folder);
+        CollectionAssert.AreEqual(new (string, string?, string?, string?)[] { (folder, "Q4 report", contoso.Id, "session-1"), (folder, "Q4 report", contoso.Id, null) }, fixture.ArtifactView.Shown);
+
+        // What is no artifact is not shown, and without a window nothing is.
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "open", "none");
+        fixture.ArtifactView.HasWindow = false;
+        await fixture.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", "report");
+        Assert.AreEqual(2, fixture.ArtifactView.Shown.Count);
+
+        // A host without a window has no such command.
+        using var headless = await Fixture.CreateAsync(artifacts: true, window: false);
+        Assert.IsFalse((await headless.RunAsync("tool", "list")).Stdout.Contains("artifact open", StringComparison.Ordinal));
+        Assert.IsTrue((await headless.RunAsync("tool", "list")).Stdout.Contains("artifact show", StringComparison.Ordinal));
     }
 
     [TestMethod]

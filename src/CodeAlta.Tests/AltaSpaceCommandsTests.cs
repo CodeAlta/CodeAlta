@@ -486,6 +486,21 @@ public sealed partial class AltaSpaceCommandsTests
         }
     }
 
+    // Stands for the window that shows an artifact in a tab: it records what it is asked to show.
+    private sealed class RecordingArtifactView : IAltaArtifactView
+    {
+        public List<(string Folder, string? Title, string? ProjectId, string? SessionId)> Shown { get; } = [];
+
+        /// <summary>Whether a window is there to show a tab.</summary>
+        public bool HasWindow { get; set; } = true;
+
+        public bool Show(string folder, string? title, string? projectId, string? callerSessionId)
+        {
+            if (HasWindow) Shown.Add((folder, title, projectId, callerSessionId));
+            return HasWindow;
+        }
+    }
+
     // Stands for the model of a safety analysis: it records what it is asked, and answers what the test says.
     private sealed class ScriptedAnalyst : CodeAlta.Artifacts.IArtifactAnalyst
     {
@@ -592,12 +607,15 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>Stands for the model a safety analysis is asked of.</summary>
         public ScriptedAnalyst Analyst { get; } = new();
 
+        /// <summary>Stands for the window that shows an artifact in a tab.</summary>
+        public RecordingArtifactView ArtifactView { get; } = new();
+
         /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
         public List<string> KnownSecrets { get; } = [];
 
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
-        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false)
+        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true)
         {
             var root = Path.Combine(Path.GetTempPath(), "CodeAlta.AltaSpaceCommandsTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root, "home"));
@@ -617,6 +635,7 @@ public sealed partial class AltaSpaceCommandsTests
                     Code = fixture.Code,
                     Analyst = fixture.Analyst,
                 }));
+                if (window) services.Add<IAltaArtifactView>(fixture.ArtifactView);
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
                 if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
                 // And the index a search of the artifacts reads, in the application database of the instance.

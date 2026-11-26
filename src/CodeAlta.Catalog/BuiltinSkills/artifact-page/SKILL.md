@@ -63,6 +63,7 @@ Do what a thread asks, reply to it with what you did, then mark it addressed. On
 
 ## Finish
 
+- Show it to the user when the window can: `alta artifact open <ref>` opens its page in a tab of CodeAlta, which follows the files as you edit them. The command exists where there is a window (`alta artifact --help` lists it); elsewhere, tell the user where the folder is.
 - For an artifact of the project (`scope: repo` in its record), tell the user its name and its folder, and that the folder and the map `.alta/projects.toml` are files of the repository to review in Changes and commit. For one kept apart (`scope: scratch`), nothing of the repository changed: tell the user it is a draft of this session, and offer to keep it.
 - `state: needsUpgrade` in `alta artifact show` means an older version wrote the artifact: `alta artifact upgrade <ref>` rewrites it. `state: newer` means a newer CodeAlta wrote it: it is read, not changed.
 - To give an artifact to somebody else, pack it: `alta artifact pack <ref> --out <name>.alta-artifact.zip`. The zip is scanned first; when a secret is found, nothing is written and the answer says where it is: remove it. `alta artifact unpack <zip>` installs a zip somebody gave, as a copy from outside that you read and copy (`alta artifact remix`), and do not change. Whether the code of such a copy runs is for the user to decide; they can first ask a model what it does (`alta artifact analyze <ref> --model <provider>:<model>`, a command of the user alone), and `alta artifact show` then gives its `analysis`.

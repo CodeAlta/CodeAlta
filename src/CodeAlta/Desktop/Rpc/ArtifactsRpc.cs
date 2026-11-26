@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Artifacts;
 using NeoAstra.Rpc;
@@ -6,8 +8,8 @@ using XenoAtom.Logging;
 namespace CodeAlta.Desktop.Rpc;
 
 /// <summary>
-/// Serves the views of artifacts to the window: opens a view of the folder of an artifact, opens it again when its
-/// files changed, and closes it.
+/// Serves the views of artifacts to the window: opens a view of the folder of an artifact, says whether its files
+/// changed, opens it again, and closes it; and tells the page which artifact a command asked to show.
 /// </summary>
 /// <remarks>
 /// A view is named by the token <c>open</c> returns. Opening one gives no trust: the page is shown in its frame, with
@@ -25,6 +27,7 @@ internal sealed class ArtifactsService
     private readonly ArtifactService? _artifacts;
     private readonly ArtifactPlaces? _places;
     private readonly DesktopArtifactViews? _views;
+    private readonly DesktopArtifactTabs? _tabs;
     private readonly string _epoch = string.Empty;
 
     /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
@@ -37,13 +40,54 @@ internal sealed class ArtifactsService
     /// <param name="places">What says where a copy of an artifact is.</param>
     /// <param name="views">The views the window serves.</param>
     /// <param name="epoch">The epoch of the host: a request of a page of another one is refused.</param>
-    internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch)
+    /// <param name="tabs">Where a command asks to show an artifact; null for a host whose commands ask for none.</param>
+    internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch, DesktopArtifactTabs? tabs = null)
     {
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentNullException.ThrowIfNull(places);
         ArgumentNullException.ThrowIfNull(views);
         ArgumentNullException.ThrowIfNull(epoch);
-        (_artifacts, _places, _views, _epoch) = (artifacts, places, views, epoch);
+        (_artifacts, _places, _views, _epoch, _tabs) = (artifacts, places, views, epoch, tabs);
+    }
+
+    /// <summary>Tells the page of a window which artifacts to show in a tab, as a command asks for them.</summary>
+    [NeoRpcMethod("watch")]
+    public NeoRpcChannel<ArtifactShowEvent> Watch(ArtifactWatchRequest request, NeoRpcContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return new(WatchAsync(request, context.ViewLabel, cancellationToken), DesktopJsonContext.Default.ArtifactShowEvent);
+    }
+
+    // The page of a window gets the requests that go to that window (see DesktopPageWatchers).
+    internal async IAsyncEnumerable<ArtifactShowEvent> WatchAsync(ArtifactWatchRequest request, string? label, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (_tabs is null || !string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) yield break;
+        // A page that does not read keeps the newest requests.
+        var requests = Channel.CreateBounded<ArtifactShowEvent>(new BoundedChannelOptions(8) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        using var registration = _tabs.Watch(label, value => requests.Writer.TryWrite(value));
+        await foreach (var value in requests.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) yield return value;
+    }
+
+    /// <summary>
+    /// Says what the files of an open view are now, as a stamp of their names, sizes and dates: a page whose stamp
+    /// changed is shown again. The review of the artifact is left out, which a page does not show.
+    /// </summary>
+    [NeoRpcMethod("stamp")]
+    public ArtifactViewStampResponse Stamp(ArtifactViewRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_views is null) return new("unavailable", null);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
+        if (_views.Find(request.Token) is not { } view) return new("closed", null);
+        try
+        {
+            return new("ok", ArtifactService.GetStamp(view.Folder));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The folder is gone, or is being replaced: the next question finds it.
+            return new("failed", null);
+        }
     }
 
     /// <summary>Opens a view of the artifact a folder holds.</summary>
@@ -93,10 +137,12 @@ internal sealed class ArtifactsService
             var trust = _artifacts.GetTrust(place.Folder, place.OfProject);
             // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
             IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
+            // The stamp of the files before the page is given: a change after it is one the page did not show.
+            var stamp = ArtifactService.GetStamp(place.Folder);
             var view = _views!.Open(place.Folder, network);
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
-                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network));
+                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -145,8 +191,24 @@ internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? V
 /// <param name="Scope">Where the copy is kept: <c>repo</c>, <c>installed</c>, <c>global</c>, <c>scratch</c>; null for a folder of no project.</param>
 /// <param name="ProjectId">The id of the project that holds it; null when none does.</param>
 /// <param name="Network">The network origins its page may reach in this view.</param>
+/// <param name="Stamp">The stamp of its files when the view opened (see <c>stamp</c>): the page is shown again when it changes.</param>
 internal sealed record ArtifactViewOpened(string Token, string Url, string Prefix, string Folder, string? Id, string? Title, string? Description, string? TypeId, string Revision,
-    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network);
+    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp);
+
+/// <summary>A request to be told which artifacts to show.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+internal sealed record ArtifactWatchRequest(string ExpectedEpoch);
+
+/// <summary>An artifact a command asked to show in a tab.</summary>
+/// <param name="Folder">The full path of the folder of the artifact.</param>
+/// <param name="Title">Its title; null when the command gave none.</param>
+/// <param name="ProjectId">The id of the project that holds it; null when none does.</param>
+internal sealed record ArtifactShowEvent(string Folder, string? Title, string? ProjectId);
+
+/// <summary>What the files of an open view are now.</summary>
+/// <param name="Status"><c>ok</c>, <c>closed</c> (no view under the token), <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</param>
+/// <param name="Stamp">The stamp of the files; null unless the status is <c>ok</c>.</param>
+internal sealed record ArtifactViewStampResponse(string Status, string? Stamp);
 
 /// <summary>The answer to a request that closes a view.</summary>
 /// <param name="Status"><c>ok</c>, <c>closed</c> (it was not open), <c>unavailable</c> or <c>stale_epoch</c>.</param>

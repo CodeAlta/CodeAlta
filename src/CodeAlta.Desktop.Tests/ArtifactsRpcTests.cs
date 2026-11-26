@@ -97,6 +97,53 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("unavailable", unavailable.Close(new(Epoch, "t")).Status);
     }
 
+    [TestMethod]
+    public async Task TheStampOfAView_ChangesWithTheFilesAPageShows_AndNotWithTheReview()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Report");
+        var view = (await _service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var stamp = _service.Stamp(new(Epoch, view.Token));
+        Assert.AreEqual(("ok", view.Stamp), (stamp.Status, stamp.Stamp), "The view says what its files were when it opened.");
+        Assert.AreEqual(stamp.Stamp, _service.Stamp(new(Epoch, view.Token)).Stamp, "Nothing changed: the same stamp.");
+        // A comment on the artifact is no change of its page.
+        Directory.CreateDirectory(Path.Combine(report, "review"));
+        File.WriteAllText(Path.Combine(report, "review", "comments.jsonl"), "{}");
+        Assert.AreEqual(stamp.Stamp, _service.Stamp(new(Epoch, view.Token)).Stamp);
+        // A file of the page that changes, or a new one, is.
+        File.WriteAllText(Path.Combine(report, "index.html"), "<h1>Page, changed</h1>");
+        var changed = _service.Stamp(new(Epoch, view.Token)).Stamp;
+        Assert.AreNotEqual(stamp.Stamp, changed);
+        File.WriteAllText(Path.Combine(report, "style.css"), "h1 { color: red }");
+        Assert.AreNotEqual(changed, _service.Stamp(new(Epoch, view.Token)).Stamp);
+
+        Assert.AreEqual("stale_epoch", _service.Stamp(new("epoch-0", view.Token)).Status);
+        _service.Close(new(Epoch, view.Token));
+        Assert.AreEqual(("closed", null), (_service.Stamp(new(Epoch, view.Token)).Status, _service.Stamp(new(Epoch, view.Token)).Stamp));
+        Assert.AreEqual("unavailable", new ArtifactsService().Stamp(new(Epoch, view.Token)).Status);
+    }
+
+    [TestMethod]
+    public async Task AnArtifactACommandAsksToShow_ReachesThePageThatWatches()
+    {
+        var tabs = new DesktopArtifactTabs();
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [] }), new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch, tabs);
+        Assert.IsFalse(tabs.Show("/projects/contoso/artifacts/report", "Report", _contoso.Id, null), "No page watches: nothing is there to show it.");
+
+        using var stop = new CancellationTokenSource();
+        await using var watching = service.WatchAsync(new(Epoch), null, stop.Token).GetAsyncEnumerator(stop.Token);
+        var next = watching.MoveNextAsync();
+        Assert.IsTrue(tabs.Show("/projects/contoso/artifacts/report", " ", _contoso.Id, "session-1"));
+
+        Assert.IsTrue(await next);
+        Assert.AreEqual(new ArtifactShowEvent("/projects/contoso/artifacts/report", null, _contoso.Id), watching.Current);
+        // A page of another host, and a host whose commands show nothing, are told nothing.
+        await foreach (var _ in service.WatchAsync(new("epoch-0"), null, CancellationToken.None)) Assert.Fail("A page of another epoch watches nothing.");
+        await foreach (var _ in _service.WatchAsync(new(Epoch), null, CancellationToken.None)) Assert.Fail("A host without tabs has nothing to tell.");
+        await stop.CancelAsync();
+    }
+
     private static string Artifact(string folder, string title, string entry = "index.html", string? network = null, bool code = false)
     {
         Directory.CreateDirectory(Path.Combine(folder, Path.GetDirectoryName(entry) ?? string.Empty));

@@ -1202,14 +1202,31 @@ public sealed class ArtifactService
     // The icon of a type is the icon of its artifacts when it is the name of an icon: a file of the plugin is not a file of the artifact.
     private static string? IconName(string? icon) => icon is not null && !icon.Contains('/') && !icon.Contains('.') ? icon : null;
 
+    /// <summary>
+    /// Gets a stamp of what the page of an artifact shows: the names, the sizes and the dates of everything its folder
+    /// holds, without its review. It reads no file: it says that something changed, not what, and costs little enough
+    /// to be asked again and again while a page is shown.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <returns>The stamp.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="IOException">The folder cannot be listed.</exception>
+    public static string GetStamp(string folder)
+    {
+        var full = FullPath(folder);
+        return TreeStamp(full, Path.Combine(full, ArtifactArchive.ReviewFolderOf(full)));
+    }
+
     // Everything a folder holds, as its names, sizes and dates tell it: every file and folder, the ones a pack leaves
-    // out and the links too. It says that something changed, not what.
-    private static string TreeStamp(string folder)
+    // out and the links too, but what is in the folder that is left out. It says that something changed, not what.
+    private static string TreeStamp(string folder, string? without = null)
     {
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None };
         foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options).OrderBy(static entry => entry.FullName, StringComparer.Ordinal))
         {
+            if (without is not null && (entry.FullName.Length == without.Length || entry.FullName.Length > without.Length && entry.FullName[without.Length] == Path.DirectorySeparatorChar)
+                && entry.FullName.StartsWith(without, StringComparison.Ordinal)) continue;
             var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}|{entry.LinkTarget}\n";
             hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
         }

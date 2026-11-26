@@ -1081,6 +1081,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 var documentation = new CodeAlta.Catalog.Documentation.ShippedDocumentation(
                     new CodeAlta.Orchestration.Runtime.SystemPrompts.FileSystemPromptContentLocator().GetRoots(new()).ShippedUserGuideRoot);
                 var documentationView = new DesktopDocumentationView { Router = (tab, session) => windows.Route(tab, null, session) };
+                // `alta artifact open`: the tab of an artifact, in the window of the session that asks.
+                var artifactTabs = new Artifacts.DesktopArtifactTabs { Router = (tab, session) => windows.Route(tab, null, session) };
                 // The local search of the window: the sessions of this instance, the guide, the skills, the tools and the plugins.
                 // Its indexer waits a little before its first pass, so it does not slow the start.
                 search = Search.DesktopSearch.Start(host, searchRelay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation,
@@ -1154,7 +1156,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     modelServers is null ? null : ModelServers.DesktopAltaModelServers.Of(modelServers, host.RuntimeService),
                     // `alta provider refresh`: the providers of config.toml, applied again as Save and apply does.
                     new DesktopAltaProviderConfiguration(new CodeAltaConfigStore(host.CatalogOptions), host.ModelProviderRegistry, options.CatalogRoot,
-                        pluginProviderTypes, modelsDev, () => _copilotPolicies?.RefreshSoon()), notices);
+                        pluginProviderTypes, modelsDev, () => _copilotPolicies?.RefreshSoon()), notices, artifactTabs);
                 // A script of an automation without a model runs with these commands, as the automation allows them.
                 // The person's other computers read the sessions of this one with its alta commands (sessions.read of the node API).
                 desktopNode?.AttachAlta(async (args, maxBytes, token) =>
@@ -1538,7 +1540,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddMcpHostService(new McpHostService(mcp, McpTools, epoch));
                     builder.AddPromptImagesService(new PromptImagesService(host.WorkspaceReads, epoch));
                     builder.AddToolCallsService(new ToolCallsService(sessionHosts, epoch));
-                    builder.AddArtifactsService(new ArtifactsService(host.Artifacts, host.ArtifactPlaces, artifactViews, epoch));
+                    builder.AddArtifactsService(new ArtifactsService(host.Artifacts, host.ArtifactPlaces, artifactViews, epoch, artifactTabs));
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)
                     {
