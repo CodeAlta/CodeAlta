@@ -70,10 +70,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
         ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
+        ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {
             Exporters = () => [.. pluginRuntime.GetArtifactExporters().Select(static exporter => new ArtifactExporterRegistration(exporter.Contribution, exporter.PluginId, exporter.ScopeProjectPath))],
             Trust = ArtifactTrust,
+            Code = ArtifactCode,
             // The secrets of this computer, looked for in an artifact before it leaves.
             KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
@@ -410,6 +412,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// one service of the host, so that every change of one artifact is ordered.
     /// </summary>
     public ArtifactService Artifacts { get; }
+
+    /// <summary>
+    /// Gets what builds and runs the code an artifact carries, once the service of artifacts found that it may run. It
+    /// is stopped with the host.
+    /// </summary>
+    public ArtifactPluginHost ArtifactCode { get; }
 
     /// <summary>
     /// Gets the record of the artifacts a person trusted. Whoever records a trust in it has first had a person confirm
@@ -995,6 +1003,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
     {
         await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
         await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
+        // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
+        await ArtifactCode.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Closes owned read/command admission and starts their independent shutdown controls without joining them.</summary>
