@@ -237,7 +237,8 @@ public sealed record ArtifactOperation
 
     /// <summary>
     /// Gets a value indicating whether the operation only reads. The host runs such an operation for a caller that may
-    /// not change the artifact, and holds it to its word: the artifact is the same after it, or the operation is refused.
+    /// not change the artifact, and holds it to its word: when the artifact is not the same after it, the operation fails
+    /// and says so.
     /// </summary>
     public bool ReadOnly { get; init; }
 
@@ -267,7 +268,7 @@ public sealed record ArtifactOperation
 /// <summary>An artifact and the input of an operation, as the handler of the operation receives them.</summary>
 /// <param name="Folder">The full path of the folder of the artifact. The handler writes nowhere else, and never <c>artifact.json</c>.</param>
 /// <param name="Manifest">The manifest of the artifact.</param>
-/// <param name="Input">The input of the operation, which the host checked against its schema; null for none.</param>
+/// <param name="Input">The input of the operation, as its caller gave it; null for none. The schema of the operation tells callers what to send: the handler checks what it reads.</param>
 public sealed record ArtifactOperationContext(string Folder, ArtifactManifest Manifest, JsonElement? Input);
 
 /// <summary>What an operation changed and answers.</summary>

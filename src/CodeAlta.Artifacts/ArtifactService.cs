@@ -1,0 +1,435 @@
+using System.Text.Json;
+using CodeAlta.Core.IO;
+using CodeAlta.Plugins.Abstractions;
+
+namespace CodeAlta.Artifacts;
+
+/// <summary>A type of artifact the running plugins bring, with where it comes from.</summary>
+/// <param name="Contribution">The type.</param>
+/// <param name="PluginId">The id of the plugin that brings it.</param>
+/// <param name="ProjectPath">The folder of the project of a plugin of a project, whose artifacts alone use the type; null for a type every project uses.</param>
+public sealed record ArtifactTypeRegistration(ArtifactTypeContribution Contribution, string PluginId, string? ProjectPath = null);
+
+/// <summary>What the service of artifacts is given by its host.</summary>
+public sealed class ArtifactServiceOptions
+{
+    /// <summary>Gets what gives the types of artifact the running plugins bring, in their registration order.</summary>
+    public required Func<IReadOnlyList<ArtifactTypeRegistration>> Types { get; init; }
+
+    /// <summary>Gets the locks that order, in this process, whoever changes one artifact.</summary>
+    public FilePathLocks Locks { get; init; } = new();
+
+    /// <summary>Gets the clock.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Gets the version of the application, written in the provenance of an artifact it creates; null to write none.</summary>
+    public string? ApplicationVersion { get; init; }
+}
+
+/// <summary>An artifact folder as it is now.</summary>
+/// <param name="Folder">The full path of its folder.</param>
+/// <param name="Manifest">What reading its manifest gave.</param>
+/// <param name="Revision">A hash of its content, the review record included: what a change names to say which artifact it changes.</param>
+/// <param name="Type">The type that handles it; null when no running plugin brings its type.</param>
+public sealed record ArtifactSnapshot(string Folder, ArtifactManifestReadResult Manifest, string Revision, ArtifactTypeRegistration? Type);
+
+/// <summary>What is asked to create an artifact.</summary>
+public sealed record ArtifactCreateRequest
+{
+    /// <summary>Gets the folder of the new artifact, which does not exist or is empty.</summary>
+    public required string Folder { get; init; }
+
+    /// <summary>Gets the id of its type.</summary>
+    public required string Type { get; init; }
+
+    /// <summary>Gets its title.</summary>
+    public required string Title { get; init; }
+
+    /// <summary>Gets its short description; null for none.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Gets its labels; null for none.</summary>
+    public IReadOnlyList<string>? Labels { get; init; }
+
+    /// <summary>Gets what the type is given to start from, as the type defines it; null for an artifact that starts empty.</summary>
+    public JsonElement? Input { get; init; }
+
+    /// <summary>Gets the folder of the project the artifact is created in, which says which types of a project it may use; null for none.</summary>
+    public string? ProjectPath { get; init; }
+
+    /// <summary>Gets the model that writes it, for its provenance; null to write none.</summary>
+    public string? Model { get; init; }
+}
+
+/// <summary>What running an operation of a type on an artifact gave.</summary>
+/// <param name="Revision">The revision of the artifact after the operation.</param>
+/// <param name="Changed">The files the operation wrote or removed, as paths relative to the artifact; the manifest when it changed.</param>
+/// <param name="Output">What the operation answers; null for nothing.</param>
+public sealed record ArtifactOperationOutcome(string Revision, IReadOnlyList<string> Changed, JsonElement? Output);
+
+/// <summary>
+/// Thrown when an artifact is not the one its caller read: the revision the caller names is not the revision the
+/// artifact has. The caller reads the artifact again and makes its change again.
+/// </summary>
+public sealed class ArtifactConflictException : Exception
+{
+    /// <summary>Creates the exception.</summary>
+    /// <param name="currentRevision">The revision the artifact has.</param>
+    public ArtifactConflictException(string currentRevision)
+        : base("The artifact changed since it was read: read it again, and make the change again.")
+        => CurrentRevision = currentRevision;
+
+    /// <summary>Gets the revision the artifact has.</summary>
+    public string CurrentRevision { get; }
+}
+
+/// <summary>
+/// The service of artifacts: what the commands of <c>alta artifact</c>, the window and the scripts all go through to
+/// create an artifact and to change it. Every change of one artifact is ordered, names the revision it changes when its
+/// caller read one, and leaves an artifact whose manifest is one this version can read.
+/// </summary>
+/// <remarks>
+/// A member takes the folder of an artifact: finding the folder an id or a name stands for is the work of the catalog.
+/// The service decides nothing about who may call it: its callers check that before they call.
+/// </remarks>
+public sealed class ArtifactService
+{
+    private readonly ArtifactServiceOptions _options;
+
+    /// <summary>Creates the service.</summary>
+    /// <param name="options">What its host gives it.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+    public ArtifactService(ArtifactServiceOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options;
+    }
+
+    /// <summary>Gets the types of artifact an artifact of a project may have: those every project uses, then those of the plugins of that project.</summary>
+    /// <param name="projectPath">The folder of the project; null for the types every project uses.</param>
+    /// <returns>The types, one per id: for an id two plugins bring, the first one, a type every project uses before a type of the project.</returns>
+    public IReadOnlyList<ArtifactTypeRegistration> GetTypes(string? projectPath)
+    {
+        var types = new List<ArtifactTypeRegistration>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in _options.Types().OrderBy(static type => type.ProjectPath is null ? 0 : 1))
+        {
+            if (type.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, type.ProjectPath))) continue;
+            if (ids.Add(type.Contribution.Id)) types.Add(type);
+        }
+
+        return types;
+    }
+
+    /// <summary>Reads an artifact folder as it is now, after putting it back when a change of it was interrupted.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="projectPath">The folder of its project, which says which types of a project it may use; null for none.</param>
+    /// <returns>The artifact.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="IOException">A file of the artifact cannot be read.</exception>
+    public ArtifactSnapshot Open(string folder, string? projectPath = null)
+    {
+        var full = FullPath(folder);
+        ArtifactFolderChange.Recover(full);
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        var manifest = ReadManifest(full);
+        var type = manifest.Manifest?.Type is { } typeId ? GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId) : null;
+        return new(full, manifest, ArtifactArchive.ContentHash(full, includeReview: true), type);
+    }
+
+    /// <summary>Creates an artifact: its folder, the files its type writes, and its manifest.</summary>
+    /// <param name="request">What to create.</param>
+    /// <param name="cancellationToken">A token to cancel the creation.</param>
+    /// <returns>The artifact.</returns>
+    /// <exception cref="ArgumentException">The request names no type that the project may use, or a title that is not one.</exception>
+    /// <exception cref="IOException">The folder exists and is not empty, or a file cannot be written.</exception>
+    /// <exception cref="InvalidDataException">What the type wrote is not an artifact: nothing is left of it.</exception>
+    /// <exception cref="ArtifactOperationException">The type refuses what it was given to start from.</exception>
+    public async ValueTask<ArtifactSnapshot> CreateAsync(ArtifactCreateRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var folder = FullPath(request.Folder);
+        var type = GetTypes(request.ProjectPath).FirstOrDefault(candidate => candidate.Contribution.Id == request.Type)
+            ?? throw new ArgumentException($"No type of artifact `{request.Type}` is available here.", nameof(request));
+        using var held = await _options.Locks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
+        var existed = Directory.Exists(folder);
+        if (File.Exists(folder) || (existed && Directory.EnumerateFileSystemEntries(folder).Any())) throw new IOException($"'{request.Folder}' exists and is not empty: an artifact is created in a new folder.");
+        var now = _options.Time.GetUtcNow();
+        var manifest = new ArtifactManifest
+        {
+            Id = Guid.CreateVersion7(now).ToString("D"),
+            Type = type.Contribution.Id,
+            TypeVersion = type.Contribution.CurrentTypeVersion,
+            Card = new ArtifactCard { Title = request.Title, Description = request.Description, Icon = IconName(type.Contribution.Icon), Color = type.Contribution.Color },
+            Labels = request.Labels is { Count: > 0 } ? [.. request.Labels] : null,
+            Provenance = new ArtifactProvenance { CreatedAt = now, UpdatedAt = now, Model = request.Model, AppVersion = _options.ApplicationVersion },
+        };
+        // The request is checked before anything is written: a title that is not one makes no folder.
+        if (ArtifactManifestValidator.Validate(manifest) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The artifact cannot be created", invalid), nameof(request));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var created = await type.Contribution.Handler.CreateAsync(new ArtifactCreateContext(folder, Clone(manifest)) { Input = request.Input }, cancellationToken).ConfigureAwait(false);
+            WriteManifest(folder, OwnedBy(manifest, created ?? throw new InvalidDataException("The type gave no manifest back.")));
+            var check = ArtifactCheck.Run(folder);
+            if (!check.IsValid) throw new InvalidDataException(Reasons($"What the type `{request.Type}` wrote is not an artifact", check.Problems));
+        }
+        catch
+        {
+            // Nothing is left of an artifact that was not created: the folder goes when it was made here, its content otherwise.
+            if (existed) foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) Remove(entry);
+            else if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            throw;
+        }
+
+        return Open(folder, request.ProjectPath);
+    }
+
+    /// <summary>Runs an operation of the type of an artifact.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="operation">The name of the operation.</param>
+    /// <param name="input">The input of the operation; null for none.</param>
+    /// <param name="expectedRevision">The revision its caller read; null to run on the artifact as it is.</param>
+    /// <param name="projectPath">The folder of the project of the artifact; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The revision of the artifact after the operation, what changed and what the operation answers.</returns>
+    /// <exception cref="ArgumentException">The type of the artifact has no such operation.</exception>
+    /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version, or no running plugin brings its type.</exception>
+    /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
+    /// <exception cref="ArtifactOperationException">The operation refuses what its caller gave it, or did not do what it says it does.</exception>
+    /// <exception cref="InvalidDataException">The manifest the operation gave back is not one: the artifact keeps its own.</exception>
+    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(operation);
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Open(full, projectPath);
+        var (manifest, type) = Writable(artifact);
+        var declared = type.Contribution.Handler.Operations.FirstOrDefault(candidate => candidate.Name == operation)
+            ?? throw new ArgumentException($"The type `{type.Contribution.Id}` has no operation `{operation}`.", nameof(operation));
+        if (expectedRevision is not null && expectedRevision != artifact.Revision) throw new ArtifactConflictException(artifact.Revision);
+
+        ArtifactOperationResult result;
+        if (declared.Staged)
+        {
+            // On a copy, which takes the place of the artifact when the operation ended: one that fails halfway changes nothing.
+            ArtifactOperationResult? staged = null;
+            await ArtifactFolderChange.ApplyAsync(full, async (copy, token) =>
+            {
+                staged = await declared.Handler(new ArtifactOperationContext(copy, Clone(manifest), input), token).ConfigureAwait(false) ?? ArtifactOperationResult.None;
+                if (staged.Manifest is { } changed) WriteManifest(copy, OwnedBy(manifest, changed));
+            }, cancellationToken).ConfigureAwait(false);
+            result = staged!;
+        }
+        else
+        {
+            result = await declared.Handler(new ArtifactOperationContext(full, Clone(manifest), input), cancellationToken).ConfigureAwait(false) ?? ArtifactOperationResult.None;
+            if (declared.ReadOnly)
+            {
+                // Held to its word: an operation that says it only reads leaves the artifact as it was.
+                if (result.Manifest is not null || result.Changed.Count > 0 || ArtifactArchive.ContentHash(full, includeReview: true) != artifact.Revision)
+                    throw new ArtifactOperationException("operation.readOnly", $"The operation `{operation}` says it only reads, and changed the artifact.");
+            }
+            else if (result.Manifest is { } changed)
+            {
+                WriteManifest(full, OwnedBy(manifest, changed));
+            }
+        }
+
+        IReadOnlyList<string> changedFiles = result.Manifest is null ? result.Changed : [.. result.Changed, ArtifactManifest.FileName];
+        return new(ArtifactArchive.ContentHash(full, includeReview: true), changedFiles, result.Output);
+    }
+
+    /// <summary>Changes the card and the labels of an artifact.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="change">What changes the card: it receives the card the artifact has and gives the new one.</param>
+    /// <param name="labels">The labels of the artifact; null to keep those it has.</param>
+    /// <param name="expectedRevision">The revision its caller read; null to change the artifact as it is.</param>
+    /// <param name="cancellationToken">A token to cancel the change.</param>
+    /// <returns>The artifact after the change.</returns>
+    /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version.</exception>
+    /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
+    /// <exception cref="InvalidDataException">The new card is not one: the artifact keeps its own.</exception>
+    public async ValueTask<ArtifactSnapshot> UpdateCardAsync(string folder, Func<ArtifactCard, ArtifactCard> change, IReadOnlyList<string>? labels, string? expectedRevision,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Open(full);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current }
+            ? current
+            : throw new InvalidOperationException(NotWritable(artifact));
+        if (expectedRevision is not null && expectedRevision != artifact.Revision) throw new ArtifactConflictException(artifact.Revision);
+        var card = change(Clone(manifest).Card ?? new ArtifactCard()) ?? throw new InvalidDataException("An artifact has a card.");
+        WriteManifest(full, manifest with { Card = card, Labels = labels is null ? manifest.Labels : labels.Count == 0 ? null : [.. labels] });
+        return Open(full);
+    }
+
+    /// <summary>
+    /// Checks an artifact as a whole, without changing it: what the format checks, then what only its type knows.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="projectPath">The folder of its project; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the check.</param>
+    /// <returns>What was read and everything that is wrong.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    public async ValueTask<ArtifactCheckResult> CheckAsync(string folder, string? projectPath, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Open(full, projectPath);
+        var check = ArtifactCheck.Run(full);
+        if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;
+        var own = await type.Contribution.Handler.ValidateAsync(new ArtifactTypeContext(full, Clone(manifest)), cancellationToken).ConfigureAwait(false);
+        return own is { Count: > 0 } ? check with { Problems = [.. check.Problems, .. own] } : check;
+    }
+
+    /// <summary>
+    /// Upgrades an artifact to the versions this CodeAlta and the plugin of its type write: its manifest, then what its
+    /// type keeps, on a copy that takes the place of the artifact when the upgrade ended.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="projectPath">The folder of its project; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the upgrade.</param>
+    /// <returns>The artifact after the upgrade, and whether anything was upgraded.</returns>
+    /// <exception cref="InvalidOperationException">The artifact is of a newer version, is not valid, or its type cannot upgrade it.</exception>
+    public async ValueTask<(ArtifactSnapshot Artifact, bool Upgraded)> UpgradeAsync(string folder, string? projectPath, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Open(full, projectPath);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        var type = artifact.Type;
+        var typeUpgrade = type is not null && manifest.TypeVersion < type.Contribution.CurrentTypeVersion;
+        if (artifact.Manifest.State != ArtifactManifestState.NeedsUpgrade && !typeUpgrade) return (artifact, false);
+        if (typeUpgrade && manifest.TypeVersion < type!.Contribution.MinTypeVersion)
+            throw new InvalidOperationException($"The artifact is of version {manifest.TypeVersion} of its type, older than the plugin of `{type.Contribution.Id}` upgrades (from {type.Contribution.MinTypeVersion}).");
+        await ArtifactFolderChange.ApplyAsync(full, async (copy, token) =>
+        {
+            var upgraded = manifest;
+            if (typeUpgrade)
+            {
+                var target = type!.Contribution.CurrentTypeVersion;
+                var migrated = await type.Contribution.Handler.MigrateAsync(new ArtifactMigrateContext(copy, Clone(manifest), manifest.TypeVersion, target), token).ConfigureAwait(false);
+                upgraded = OwnedBy(manifest, migrated ?? throw new InvalidDataException("The type gave no manifest back.")) with { TypeVersion = target };
+            }
+
+            WriteManifest(copy, upgraded);
+        }, cancellationToken).ConfigureAwait(false);
+        return (Open(full, projectPath), true);
+    }
+
+    /// <summary>Describes what an artifact holds, in Markdown, as its type tells it.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="projectPath">The folder of its project; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the description.</param>
+    /// <returns>The description, or <see langword="null"/> when its type has none, or is not there.</returns>
+    public async ValueTask<string?> DescribeAsync(string folder, string? projectPath, CancellationToken cancellationToken)
+    {
+        var artifact = Open(folder, projectPath);
+        return artifact is { Type: { } type, Manifest: { State: ArtifactManifestState.Current or ArtifactManifestState.NeedsUpgrade, Manifest: { } manifest } }
+            ? await type.Contribution.Handler.DescribeAsync(new ArtifactTypeContext(artifact.Folder, Clone(manifest)), cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>
+    /// Changes the comments of the review of an artifact: the comments are read, changed and written under the lock of
+    /// the artifact, so that no two changes lose each other.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="change">The change: it receives the comments as they are and the time, and gives the comments to write.</param>
+    /// <param name="cancellationToken">A token to cancel the change.</param>
+    /// <returns>The comments after the change.</returns>
+    /// <exception cref="InvalidOperationException">The artifact, or its review, cannot be changed by this version.</exception>
+    /// <exception cref="IOException">Another process changed the review at the same moment: nothing was written.</exception>
+    public async ValueTask<ArtifactReviewComments> ChangeReviewAsync(string folder, Func<ArtifactReviewComments, DateTimeOffset, ArtifactReviewComments> change, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Open(full);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        var reviewFolder = ArtifactPath.Combine(full, manifest.Review?.Path ?? "review");
+        var read = ArtifactReview.Load(reviewFolder);
+        if (read is not { IsWritable: true, Comments: { } comments }) throw new InvalidOperationException(read.State == ArtifactManifestState.Newer
+            ? "The review of this artifact was written by a newer CodeAlta: update CodeAlta to change it."
+            : Reasons("The review of this artifact cannot be read", read.Problems));
+        var changed = change(comments, _options.Time.GetUtcNow()) ?? throw new InvalidOperationException("A review has comments.");
+        if (!ArtifactReview.Save(reviewFolder, changed, read.Revision)) throw new IOException("The review of the artifact changed while it was being changed: nothing was written.");
+        return changed;
+    }
+
+    // The artifact as one that can be changed, with the type that handles it.
+    private static (ArtifactManifest Manifest, ArtifactTypeRegistration Type) Writable(ArtifactSnapshot artifact)
+    {
+        if (artifact.Manifest is not { IsWritable: true, Manifest: { } manifest }) throw new InvalidOperationException(NotWritable(artifact));
+        var type = artifact.Type ?? throw new InvalidOperationException($"No running plugin brings the type `{manifest.Type}` of this artifact: it can be shown, not changed by an operation.");
+        return manifest.TypeVersion == type.Contribution.CurrentTypeVersion
+            ? (manifest, type)
+            : throw new InvalidOperationException(manifest.TypeVersion > type.Contribution.CurrentTypeVersion
+                ? $"The artifact was written by a newer version of the plugin of `{type.Contribution.Id}`: update the plugin to change it."
+                : "The artifact is of an older version of its type: upgrade it first (`alta artifact upgrade`).");
+    }
+
+    private static string NotWritable(ArtifactSnapshot artifact) => artifact.Manifest.State switch
+    {
+        ArtifactManifestState.Newer => "The artifact was created by a newer CodeAlta: update CodeAlta to change it.",
+        _ => Reasons("The manifest of the artifact is refused", artifact.Manifest.Problems.Count > 0 ? artifact.Manifest.Problems : [new("manifest.missing", $"The folder has no `{ArtifactManifest.FileName}`.")]),
+    };
+
+    // What a type gives back is the manifest of the same artifact: its identity, its type and the versions are the host's.
+    private static ArtifactManifest OwnedBy(ArtifactManifest own, ArtifactManifest given)
+        => given with { SchemaVersion = own.SchemaVersion, Id = own.Id, Type = own.Type, TypeVersion = own.TypeVersion };
+
+    private void WriteManifest(string folder, ArtifactManifest manifest)
+    {
+        var stamped = manifest with { Provenance = (manifest.Provenance ?? new ArtifactProvenance()) with { UpdatedAt = _options.Time.GetUtcNow() } };
+        var content = ArtifactManifestFile.Write(stamped with { SchemaVersion = ArtifactManifest.CurrentSchemaVersion });
+        // What is written is what a reader accepts: a manifest that would be refused is never put in the place of one that is not.
+        var read = ArtifactManifestFile.Read(content);
+        if (read.State != ArtifactManifestState.Current) throw new InvalidDataException(Reasons("The manifest is refused", read.Problems));
+        SafeFile.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName), content);
+    }
+
+    private static ArtifactManifestReadResult ReadManifest(string folder)
+    {
+        var file = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
+        // A manifest that is a link is not followed: an artifact holds files.
+        if (!file.Exists || file.LinkTarget is not null) return new(null, ArtifactManifestState.Invalid, []);
+        return file.Length > ArtifactManifest.MaximumBytes
+            ? new(null, ArtifactManifestState.Invalid, [new("manifest.size", $"The manifest is larger than {ArtifactManifest.MaximumBytes / 1024} KiB.")])
+            : ArtifactManifestFile.Read(SafeFile.ReadAllBytes(file.FullName) ?? []);
+    }
+
+    // A copy a type may change without changing the one the host holds.
+    private static ArtifactManifest Clone(ArtifactManifest manifest)
+        => ArtifactManifestFile.Read(ArtifactManifestFile.Write(manifest with { SchemaVersion = ArtifactManifest.CurrentSchemaVersion }), ArtifactManifestMigrator.Default).Manifest ?? manifest;
+
+    // The icon of a type is the icon of its artifacts when it is the name of an icon: a file of the plugin is not a file of the artifact.
+    private static string? IconName(string? icon) => icon is not null && !icon.Contains('/') && !icon.Contains('.') ? icon : null;
+
+    private static void Remove(FileSystemInfo entry)
+    {
+        if (entry is DirectoryInfo directory && directory.LinkTarget is null) directory.Delete(recursive: true);
+        else entry.Delete();
+    }
+
+    private static string FullPath(string folder)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+    }
+
+    private static bool IsWithin(string path, string root)
+    {
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var full = FullPath(path);
+        var parent = FullPath(root);
+        return full.Equals(parent, comparison) || full.StartsWith(parent + Path.DirectorySeparatorChar, comparison);
+    }
+
+    private static string Reasons(string what, IReadOnlyList<ArtifactProblem> problems)
+        => what + ": " + string.Join(" ", problems.Take(5).Select(static problem => problem.Path is null ? problem.Message : $"{problem.Path}: {problem.Message}"));
+}
