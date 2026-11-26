@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace CodeAlta.Artifacts;
 
@@ -91,6 +93,35 @@ public static class ArtifactArchive
                 else paths.Add(path);
             }
         }
+    }
+
+    /// <summary>
+    /// Computes a hash of the content of an artifact folder: of the path and of the bytes of every file of its content
+    /// tree. Two folders with the same files have the same hash, whatever their dates, and any change of a file, of its
+    /// name or of its place changes it. It is what says whether a folder is still the one that was read.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="includeReview">Whether the review record counts: see <see cref="ListContent"/>.</param>
+    /// <returns>The hash, in lowercase hexadecimal.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    public static string ContentHash(string folder, bool includeReview)
+    {
+        var paths = ListContent(folder, includeReview, []);
+        var root = Path.GetFullPath(folder);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> fileHash = stackalloc byte[SHA256.HashSizeInBytes];
+        foreach (var path in paths)
+        {
+            using (var file = new FileStream(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                SHA256.HashData(file, fileHash);
+            // The length of the path before it: no two lists of files give the same bytes.
+            var name = Encoding.UTF8.GetBytes(path);
+            hash.AppendData(Encoding.UTF8.GetBytes(name.Length + ":"));
+            hash.AppendData(name);
+            hash.AppendData(fileHash);
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     /// <summary>Packs an artifact folder into a zip. The same folder always gives the same bytes.</summary>

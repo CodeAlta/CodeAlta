@@ -74,7 +74,7 @@ public sealed class PluginArtifactContractTests
         IArtifactStore handler = store.Handler;
         Assert.IsEmpty(await handler.ListRevisionsAsync("a", 10, CancellationToken.None));
         Assert.IsNull(await handler.GetLinkAsync("a", CancellationToken.None));
-        Assert.IsNull(await handler.ConnectAsync(CancellationToken.None), "A store without a place to connect connects none.");
+        Assert.IsNull(await handler.ConnectAsync(null, CancellationToken.None), "A store without a place to connect connects none.");
         await handler.DisconnectAsync("anywhere", CancellationToken.None);
 
         var conflict = ArtifactStoreWriteResult.Conflicted("rev-7");

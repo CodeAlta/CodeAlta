@@ -66,6 +66,7 @@ public interface IArtifactStore
     /// <param name="cancellationToken">A token to cancel the reading.</param>
     /// <returns>The artifact as it was read, with the revision that was read.</returns>
     /// <exception cref="FileNotFoundException">The store has no such artifact, or no such revision of it.</exception>
+    /// <exception cref="InvalidDataException">What the store has there is not an artifact.</exception>
     ValueTask<ArtifactStoreItem> ReadAsync(string reference, string? revision, Stream output, CancellationToken cancellationToken);
 
     /// <summary>
@@ -95,9 +96,10 @@ public interface IArtifactStore
     /// Connects a place of the store: signs the user in when needed and lets the user choose the place, in the store's
     /// own way. It is started by a person and answered by a person.
     /// </summary>
+    /// <param name="location">The place its caller names, as the store takes one (a path, an address); null to let the user choose in the store's own way.</param>
     /// <param name="cancellationToken">A token to cancel the connection.</param>
     /// <returns>The place that was connected, or <see langword="null"/> when the user chose none, or for a store that has no place to connect.</returns>
-    ValueTask<ArtifactStoreLocation?> ConnectAsync(CancellationToken cancellationToken) => new((ArtifactStoreLocation?)null);
+    ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken) => new((ArtifactStoreLocation?)null);
 
     /// <summary>Forgets a connected place. Nothing in the store is removed.</summary>
     /// <param name="locationId">The id of the place.</param>

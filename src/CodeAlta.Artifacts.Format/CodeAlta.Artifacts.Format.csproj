@@ -9,6 +9,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Tests" />
+    <!-- The engine above the format reads and upgrades manifests with the same steps. -->
+    <InternalsVisibleTo Include="CodeAlta.Artifacts" />
   </ItemGroup>
 
   <ItemGroup>

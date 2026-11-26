@@ -167,6 +167,10 @@ public sealed class ArchitectureGuardrailTests
         // The format of an artifact and its rules know the lowest layer only: the contracts of plugins are written
         // with its types, and every application reads and writes the same artifacts with it.
         CollectionAssert.AreEqual(new[] { "CodeAlta.Core" }, References(Path.Combine(sourceRoot, "CodeAlta.Artifacts.Format", "CodeAlta.Artifacts.Format.csproj")));
+        // The engine of artifacts is headless: it knows the format, the contracts of plugins and the catalog, and no
+        // frontend, no window, no plugin runtime and no session: a host gives it what it needs of those.
+        foreach (var reference in References(Path.Combine(sourceRoot, "CodeAlta.Artifacts", "CodeAlta.Artifacts.csproj")))
+            Assert.IsTrue(reference is "CodeAlta.Artifacts.Format" or "CodeAlta.Plugins.Abstractions" or "CodeAlta.Catalog" or "CodeAlta.Core", $"CodeAlta.Artifacts references {reference}.");
     }
 
     [TestMethod]

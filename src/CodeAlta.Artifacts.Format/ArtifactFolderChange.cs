@@ -21,6 +21,26 @@ public static class ArtifactFolderChange
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(change);
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        Replace(target, copy =>
+        {
+            Copy(target, copy);
+            change(copy);
+        });
+    }
+
+    /// <summary>
+    /// Replaces an artifact folder by another one, whole: a new revision of the artifact that was read from a store. The
+    /// new folder is made beside the folder and takes its place once it is whole.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="create">What makes the new folder. It receives a path beside the folder, at which nothing exists, and creates the folder there; an exception it throws cancels everything.</param>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="create"/> created no folder.</exception>
+    public static void Replace(string folder, Action<string> create)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        ArgumentNullException.ThrowIfNull(create);
+        var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         Recover(target);
         if (!Directory.Exists(target)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         var id = Guid.NewGuid().ToString("N")[..8];
@@ -28,8 +48,8 @@ public static class ArtifactFolderChange
         var replaced = target + ReplacedMark + id;
         try
         {
-            Copy(target, changing);
-            change(changing);
+            create(changing);
+            if (!Directory.Exists(changing)) throw new InvalidOperationException("The new folder of the artifact was not created.");
         }
         catch
         {

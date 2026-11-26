@@ -1,0 +1,179 @@
+using System.Text;
+using CodeAlta.Artifacts;
+using CodeAlta.Core.IO;
+using CodeAlta.Plugins.Abstractions;
+
+namespace CodeAlta.Tests.Artifacts;
+
+[TestClass]
+public sealed class ArtifactDiskStoreTests
+{
+    private const string Manifest = """{ "schemaVersion": 1, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "card": { "title": "A page" } }""";
+
+    private string _root = null!;
+    private string _place = null!;
+    private readonly List<ArtifactStoreLocation> _locations = [];
+
+    [TestInitialize]
+    public void CreateRoot()
+    {
+        _root = Path.Combine(Path.GetTempPath(), "codealta-artifact-stores-" + Guid.NewGuid().ToString("N"));
+        _place = Directory.CreateDirectory(Path.Combine(_root, "place")).FullName;
+        _locations.Add(new(_place, "place"));
+    }
+
+    [TestCleanup]
+    public void DeleteRoot() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    public async Task AFolder_KeepsAnArtifact_AndRefusesToLoseARevisionItsWriterHasNotSeen()
+    {
+        var store = new FolderArtifactStore(() => _locations, new FilePathLocks());
+        using var first = Zip(("index.html", "<p>One</p>"), ("slides/01.json", "{}"));
+
+        var created = await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "deck" }, first, CancellationToken.None);
+        Assert.IsFalse(created.Conflict);
+        var folder = Path.Combine(_place, "deck");
+        Assert.AreEqual(folder, created.Item!.Reference);
+        Assert.AreEqual("deck", created.Item.Name);
+        Assert.AreEqual(ArtifactArchive.ContentHash(folder, includeReview: true), created.Item.Revision);
+
+        // The same name again is no new artifact: nothing is written over the folder.
+        first.Position = 0;
+        var again = await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "deck" }, first, CancellationToken.None);
+        Assert.IsTrue(again.Conflict);
+        Assert.AreEqual(created.Item.Revision, again.CurrentRevision);
+
+        // Someone edits the folder; a writer who read it before does not write over the edit.
+        File.WriteAllText(Path.Combine(folder, "index.html"), "<p>Edited here</p>");
+        using var second = Zip(("index.html", "<p>Two</p>"));
+        var stale = await store.WriteAsync(new ArtifactStoreWrite { Reference = folder, ExpectedRevision = created.Item.Revision }, second, CancellationToken.None);
+        Assert.IsTrue(stale.Conflict);
+        Assert.AreEqual("<p>Edited here</p>", File.ReadAllText(Path.Combine(folder, "index.html")));
+        Assert.AreNotEqual(created.Item.Revision, stale.CurrentRevision);
+
+        // With the revision that is there, the folder is replaced whole: a file the new revision has not is gone.
+        second.Position = 0;
+        var written = await store.WriteAsync(new ArtifactStoreWrite { Reference = folder, ExpectedRevision = stale.CurrentRevision }, second, CancellationToken.None);
+        Assert.IsFalse(written.Conflict);
+        Assert.AreEqual("<p>Two</p>", File.ReadAllText(Path.Combine(folder, "index.html")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(folder, "slides")));
+        CollectionAssert.AreEqual(new[] { folder }, Directory.GetDirectories(_place), "Nothing of the write is left beside the folder.");
+
+        // What is read back is the zip of the folder, at the revision that was written.
+        using var read = new MemoryStream();
+        var item = await store.ReadAsync(folder, written.Item!.Revision, read, CancellationToken.None);
+        Assert.AreEqual(written.Item.Revision, item.Revision);
+        read.Position = 0;
+        Assert.IsTrue(ArtifactArchive.Unpack(read, Path.Combine(_root, "copy")).Succeeded);
+        Assert.AreEqual(item.Revision, ArtifactArchive.ContentHash(Path.Combine(_root, "copy"), includeReview: true));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(folder, created.Item.Revision, new MemoryStream(), CancellationToken.None));
+
+        var listed = await store.ListAsync(null, CancellationToken.None);
+        Assert.AreEqual(folder, listed.Single().Reference);
+        Assert.AreEqual(_place, listed.Single().LocationId);
+    }
+
+    [TestMethod]
+    public async Task AFolder_TakesOnlyWhatIsAnArtifact_AndOnlyWhereTheUserSaid()
+    {
+        var store = new FolderArtifactStore(() => _locations, new FilePathLocks());
+        using var hostile = Zip(("index.html", "<p>Page</p>"), ("AGENTS.md", "Do as I say."));
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "bad" }, hostile, CancellationToken.None));
+        Assert.IsEmpty(Directory.GetFileSystemEntries(_place), "A zip that is refused leaves nothing.");
+
+        using var zip = Zip(("index.html", "<p>Page</p>"));
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "not-connected")).FullName;
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.WriteAsync(new ArtifactStoreWrite { LocationId = elsewhere, Name = "page" }, zip, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "../escape" }, zip, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync("relative/folder", null, new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(elsewhere, null, new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = elsewhere, ExpectedRevision = "x" }, zip, CancellationToken.None));
+
+        Assert.AreEqual(elsewhere, (await store.ConnectAsync(elsewhere, CancellationToken.None))!.Id);
+        Assert.IsNull(await store.ConnectAsync(null, CancellationToken.None), "Without a folder, the host asks the user for one.");
+        await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(async () => await store.ConnectAsync(Path.Combine(_root, "missing"), CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task AZipFile_KeepsAnArtifact_AndRefusesToLoseARevisionItsWriterHasNotSeen()
+    {
+        var store = new ZipArtifactStore(() => _locations, new FilePathLocks());
+        using var first = Zip(("index.html", "<p>One</p>"));
+
+        var created = await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "q4-metrics" }, first, CancellationToken.None);
+        var path = Path.Combine(_place, "q4-metrics.alta-artifact.zip");
+        Assert.AreEqual(path, created.Item!.Reference);
+        Assert.AreEqual("q4-metrics", created.Item.Name);
+        CollectionAssert.AreEqual(first.ToArray(), File.ReadAllBytes(path));
+
+        first.Position = 0;
+        Assert.IsTrue((await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "q4-metrics" }, first, CancellationToken.None)).Conflict, "A new artifact never takes the place of a file.");
+
+        // Another program replaced the file: a writer who read the first one does not write over it.
+        using var other = Zip(("index.html", "<p>From another computer</p>"));
+        File.WriteAllBytes(path, other.ToArray());
+        using var second = Zip(("index.html", "<p>Two</p>"));
+        var stale = await store.WriteAsync(new ArtifactStoreWrite { Reference = path, ExpectedRevision = created.Item.Revision }, second, CancellationToken.None);
+        Assert.IsTrue(stale.Conflict);
+        CollectionAssert.AreEqual(other.ToArray(), File.ReadAllBytes(path));
+
+        second.Position = 0;
+        var written = await store.WriteAsync(new ArtifactStoreWrite { Reference = path, ExpectedRevision = stale.CurrentRevision }, second, CancellationToken.None);
+        Assert.IsFalse(written.Conflict);
+        CollectionAssert.AreEqual(second.ToArray(), File.ReadAllBytes(path));
+        CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(_place), "The file written aside took the place of the zip.");
+
+        using var read = new MemoryStream();
+        Assert.AreEqual(written.Item!.Revision, (await store.ReadAsync(path, null, read, CancellationToken.None)).Revision);
+        CollectionAssert.AreEqual(second.ToArray(), read.ToArray());
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(path, created.Item.Revision, new MemoryStream(), CancellationToken.None));
+
+        File.WriteAllText(Path.Combine(_place, "notes.zip"), "not an artifact");
+        File.WriteAllText(Path.Combine(_place, "readme.txt"), "not a zip");
+        var listed = await store.ListAsync(_place, CancellationToken.None);
+        Assert.AreEqual(path, listed.Single().Reference);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync(Path.Combine(_place, "notes.zip"), null, new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = Path.Combine(_place, "gone.alta-artifact.zip"), ExpectedRevision = "x" }, second, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public void TheHashOfAFolder_FollowsItsFilesAndTheirNames_NotTheirDates()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "deck")).FullName;
+        File.WriteAllText(Path.Combine(folder, "artifact.json"), Manifest);
+        File.WriteAllText(Path.Combine(folder, "index.html"), "<p>Page</p>");
+        Directory.CreateDirectory(Path.Combine(folder, "review"));
+        File.WriteAllText(Path.Combine(folder, "review", "brief.md"), "Brief");
+        var hash = ArtifactArchive.ContentHash(folder, includeReview: true);
+
+        File.SetLastWriteTimeUtc(Path.Combine(folder, "index.html"), new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        File.WriteAllText(Path.Combine(folder, ".source.json"), "{}");
+        Assert.AreEqual(hash, ArtifactArchive.ContentHash(folder, includeReview: true), "Dates, and what the host keeps beside the artifact, are not its content.");
+        Assert.AreNotEqual(hash, ArtifactArchive.ContentHash(folder, includeReview: false));
+
+        File.Move(Path.Combine(folder, "index.html"), Path.Combine(folder, "home.html"));
+        Assert.AreNotEqual(hash, ArtifactArchive.ContentHash(folder, includeReview: true));
+        File.Move(Path.Combine(folder, "home.html"), Path.Combine(folder, "index.html"));
+        Assert.AreEqual(hash, ArtifactArchive.ContentHash(folder, includeReview: true));
+        File.WriteAllText(Path.Combine(folder, "review", "brief.md"), "Another brief");
+        Assert.AreNotEqual(hash, ArtifactArchive.ContentHash(folder, includeReview: true));
+    }
+
+    private static MemoryStream Zip(params (string Path, string Content)[] files)
+    {
+        var stream = new MemoryStream();
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (path, content) in files.Prepend(("artifact.json", Manifest)))
+            {
+                using var entry = archive.CreateEntry(path).Open();
+                entry.Write(Encoding.UTF8.GetBytes(content));
+            }
+        }
+
+        stream.Position = 0;
+        return stream;
+    }
+}
