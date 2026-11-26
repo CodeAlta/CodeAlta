@@ -36,8 +36,9 @@ public sealed record ArtifactAnalysisResult(int Confidence, string RiskLevel, st
 /// <remarks>
 /// The files of the artifact are data from outside. They are put between two delimiters that hold a number drawn for
 /// this one prompt, after everything in them that looks like such a delimiter was taken apart, so that no file closes
-/// the data and speaks as the one who asks. A line in which a secret is found is left out: an analysis sends what it
-/// reads to a model provider.
+/// the data and speaks as the one who asks. The names of the files are data as well, those of the files that are not
+/// read included: outside the delimiters there is only how many they are. A line in which a secret is found is left
+/// out, and so is a name: an analysis sends what it reads to a model provider.
 /// </remarks>
 public static class ArtifactAnalysis
 {
@@ -47,6 +48,10 @@ public static class ArtifactAnalysis
     /// <summary>The most characters of one file: what is beyond is left out, and the prompt says so.</summary>
     public const int MaximumFileCharacters = 60_000;
 
+    /// <summary>The most findings of one answer that are kept: the first ones.</summary>
+    public const int MaximumFindings = 50;
+
+    private const int MaximumNamesLeftOut = 50;
     private const string Tag = "untrusted-artifact";
     private static readonly string[] Levels = ["low", "medium", "high"];
 
@@ -107,12 +112,19 @@ public static class ArtifactAnalysis
             var cut = text.Length >= MaximumFileCharacters;
             if (text.Length > MaximumFileCharacters) text.Length = MaximumFileCharacters;
             // The name of a file is data too.
-            data.Append("--- file: ").Append(Neutralize(path)).Append(cut ? " (cut: the file is longer)" : string.Empty).Append('\n').Append(text).Append('\n');
+            data.Append("--- file: ").Append(Name(path, knownSecrets)).Append(cut ? " (cut: the file is longer)" : string.Empty).Append('\n').Append(text).Append('\n');
             files++;
             if (cut) leftOut.Add(path + " (its end)");
         }
 
         if (data.Length > MaximumCharacters) data.Length = MaximumCharacters;
+        if (leftOut.Count > 0)
+        {
+            data.Append("\n--- files that are not in this data, because they are not text or did not fit:\n");
+            foreach (var path in leftOut.Take(MaximumNamesLeftOut)) data.Append("- ").Append(Name(path, knownSecrets)).Append('\n');
+            if (leftOut.Count > MaximumNamesLeftOut) data.Append("- and ").Append(leftOut.Count - MaximumNamesLeftOut).Append(" more\n");
+        }
+
         var prompt = $"""
             You are asked what an artifact does, for a person who decides whether to let its code run on their computer. An artifact is a web page with its files; it may carry C# code under `plugin/`, which runs with the rights of that person once they trust it, and it may ask to reach network addresses, to save files, or to start sessions of a coding agent.
 
@@ -123,7 +135,7 @@ public static class ArtifactAnalysis
             Answer with one JSON object and nothing else:
             {"{"}"confidence": <0 to 100, how sure you are that the artifact does only what it says>, "riskLevel": "low" | "medium" | "high", "summary": "<what the artifact does, in a few sentences>", "findings": [{"{"}"file": "<path>", "line": <number or null>, "concern": "<one sentence>"{"}"}]{"}"}
 
-            Files that are not in the data, because they are not text or did not fit: {(leftOut.Count == 0 ? "none" : string.Join(", ", leftOut.Take(50).Select(Neutralize)))}. Say so in your summary when what you could not read matters.
+            Files of the artifact that are not in the data, because they are not text or did not fit: {leftOut.Count}. Their names are listed at the end of the data. Say so in your summary when what you could not read matters.
 
             <{Tag}-{nonce}>
             {data}
@@ -132,51 +144,79 @@ public static class ArtifactAnalysis
         return new(prompt, digest, files, leftOut, redacted);
     }
 
-    /// <summary>Reads the answer of a model to the prompt of <see cref="Prepare"/>.</summary>
+    /// <summary>
+    /// Reads the answer of a model to the prompt of <see cref="Prepare"/>. An answer is read as it is, or is none:
+    /// nothing of it is repaired, so that a text that is not a verdict never becomes one.
+    /// </summary>
     /// <param name="answer">What the model answered.</param>
     /// <param name="digest">The hash of the content the prompt held (<see cref="ArtifactAnalysisInput.Digest"/>).</param>
-    /// <returns>The analysis, or <see langword="null"/> when the answer is not one: no JSON object with a confidence, a level and a summary.</returns>
+    /// <returns>
+    /// The analysis, with at most <see cref="MaximumFindings"/> findings; or <see langword="null"/> when the answer is
+    /// not exactly what was asked: one JSON object, alone or in one fenced block, with a confidence from 0 to 100, one
+    /// of the three levels, a summary, and a list of findings that each have a concern.
+    /// </returns>
     public static ArtifactAnalysisResult? Parse(string? answer, string digest)
     {
         ArgumentException.ThrowIfNullOrEmpty(digest);
-        if (string.IsNullOrWhiteSpace(answer)) return null;
-        // The object, wherever the model put it: between the first brace and the last.
-        var start = answer.IndexOf('{', StringComparison.Ordinal);
-        var end = answer.LastIndexOf('}');
-        if (start < 0 || end <= start) return null;
+        if (Unfenced(answer) is not { } json) return null;
         try
         {
-            using var document = JsonDocument.Parse(answer.AsMemory(start, end - start + 1));
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("confidence", out var confidence) || confidence.ValueKind != JsonValueKind.Number || !confidence.TryGetDouble(out var sure)
-                || !root.TryGetProperty("riskLevel", out var level) || level.ValueKind != JsonValueKind.String
-                || !root.TryGetProperty("summary", out var summary) || summary.ValueKind != JsonValueKind.String)
+                || !root.TryGetProperty("confidence", out var confidence) || confidence.ValueKind != JsonValueKind.Number || !confidence.TryGetDouble(out var sure) || !(sure >= 0 && sure <= 100)
+                || !root.TryGetProperty("riskLevel", out var level) || level.ValueKind != JsonValueKind.String || !Levels.Contains(level.GetString()!)
+                || !root.TryGetProperty("summary", out var summary) || summary.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(summary.GetString())
+                || !root.TryGetProperty("findings", out var listed) || listed.ValueKind != JsonValueKind.Array)
             {
                 return null;
             }
 
-            var risk = level.GetString()!.Trim().ToLowerInvariant();
-            if (!Levels.Contains(risk) || double.IsNaN(sure)) return null;
             var findings = new List<ArtifactAnalysisFinding>();
-            if (root.TryGetProperty("findings", out var listed) && listed.ValueKind == JsonValueKind.Array)
+            foreach (var item in listed.EnumerateArray())
             {
-                foreach (var item in listed.EnumerateArray().Take(50))
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("concern", out var concern) || concern.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(concern.GetString())) return null;
+                string? file = null;
+                if (item.TryGetProperty("file", out var named) && named.ValueKind != JsonValueKind.Null)
                 {
-                    if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("concern", out var concern) || concern.ValueKind != JsonValueKind.String) continue;
-                    var file = item.TryGetProperty("file", out var named) && named.ValueKind == JsonValueKind.String ? Bounded(named.GetString()!, 260) : null;
-                    int? line = item.TryGetProperty("line", out var numbered) && numbered.ValueKind == JsonValueKind.Number && numbered.TryGetInt32(out var number) && number > 0 ? number : null;
-                    findings.Add(new(file, line, Bounded(concern.GetString()!, 500)));
+                    if (named.ValueKind != JsonValueKind.String) return null;
+                    file = Bounded(named.GetString()!, 260);
                 }
+
+                int? line = null;
+                if (item.TryGetProperty("line", out var numbered) && numbered.ValueKind != JsonValueKind.Null)
+                {
+                    if (numbered.ValueKind != JsonValueKind.Number || !numbered.TryGetInt32(out var number) || number <= 0) return null;
+                    line = number;
+                }
+
+                if (findings.Count < MaximumFindings) findings.Add(new(file, line, Bounded(concern.GetString()!, 500)));
             }
 
-            return new((int)Math.Clamp(Math.Round(sure), 0, 100), risk, Bounded(summary.GetString()!, 2000), findings, digest);
+            return new((int)Math.Round(sure), level.GetString()!, Bounded(summary.GetString()!, 2000), findings, digest);
         }
         catch (JsonException)
         {
             return null;
         }
     }
+
+    // The JSON of an answer: the whole answer, or what one fenced block that is the whole answer holds. A model often
+    // writes its object in such a block; text around it, or a second block, makes the answer something else.
+    private static string? Unfenced(string? answer)
+    {
+        if (string.IsNullOrWhiteSpace(answer)) return null;
+        var text = answer.AsSpan().Trim();
+        if (!text.StartsWith("```", StringComparison.Ordinal)) return text.ToString();
+        var firstLine = text.IndexOf('\n');
+        if (firstLine < 0 || !text.EndsWith("```", StringComparison.Ordinal) || text.Length < firstLine + 4) return null;
+        var language = text[3..firstLine].Trim();
+        return language.Length == 0 || language.Equals("json", StringComparison.OrdinalIgnoreCase) ? text[(firstLine + 1)..^3].ToString() : null;
+    }
+
+    // The name of a file as the data shows it: taken apart like any line, and left out when a secret is found in it.
+    private static string Name(string path, IReadOnlyCollection<string> knownSecrets)
+        => ArtifactSecretScanner.Scan(path, Encoding.UTF8.GetBytes(path), knownSecrets).Count > 0 ? "[a file whose name holds what looks like a secret]" : Neutralize(path);
 
     // What looks like one of the marks is taken apart: a file cannot close the data, whatever number it guesses.
     private static string Neutralize(string text)

@@ -10,17 +10,34 @@ namespace CodeAlta.Orchestration.Hosting;
 /// cache of the user, so that the folder of the artifact gets no build file and what is built is what was judged.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The copy is compared with what was judged every time code is loaded, not only when it is made: a copy whose sources
+/// are no longer the judged ones is made again. The cache is the user's, as the record of what they trusted is: this
+/// check is against a copy that was damaged, not against whoever can write in the folder of the user.
+/// </para>
+/// <para>
 /// The plugin of an artifact brings operations of that artifact and what its page can ask. Whatever else it declares
 /// (a command, a tool, a hook, a canvas, a type of artifact) is not registered: opening an artifact changes nothing of
 /// what the application or its sessions can do. It gets no service of the application.
+/// </para>
 /// </remarks>
 public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
 {
-    private const string VerifiedMark = ".verified";
     private readonly PluginRuntimeManager _runtime;
     private readonly string _stagingRoot;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    // Two folders that differ by the case of their letters only, where the system tells them apart, share what is
+    // loaded: it is the same code, since the hash is compared, and whether it runs for a folder is decided before this
+    // host is asked.
     private readonly Dictionary<string, Loaded> _loaded = new(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly HashSet<Task> _stopping = [];
+
+    /// <summary>
+    /// Gets or sets how long code that did not build is not built again. A build that fails for a reason that passes
+    /// (a package that cannot be fetched, a locked file) is tried again after it, and code that does not compile is
+    /// not built at every call.
+    /// </summary>
+    internal TimeSpan RetryFailedAfter { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Creates the host.</summary>
     /// <param name="runtime">The plugin runtime of the host, whose build settings the code of an artifact gets.</param>
@@ -44,7 +61,7 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
         {
             if (_loaded.TryGetValue(request.Folder, out var loaded))
             {
-                if (loaded.Hash == hash) return loaded.Code;
+                if (loaded.Hash == hash && (loaded.Plugin is not null || Environment.TickCount64 - loaded.At < RetryFailedAfter.TotalMilliseconds)) return loaded.Code;
                 // Other code than the one that runs: that one stops first.
                 _loaded.Remove(request.Folder);
                 if (loaded.Plugin is not null) await loaded.Plugin.DisposeAsync().ConfigureAwait(false);
@@ -57,8 +74,8 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
             var code = plugin.Instance is { } instance
                 ? Read(instance)
                 : new ArtifactCode([], [], [.. plugin.Problems.Select(static problem => new ArtifactProblem("code.build", problem))]);
-            // Kept also when it did not build: the same code is not built again at every call.
-            _loaded[request.Folder] = new(hash, plugin.Instance is null ? null : plugin, code);
+            // Kept also when it did not build, for a while: the same code is not built again at every call.
+            _loaded[request.Folder] = new(hash, plugin.Instance is null ? null : plugin, code, Environment.TickCount64);
             return code;
         }
         finally
@@ -82,7 +99,18 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
         }
 
         // Stopped behind its caller, which holds the lock of the artifact: no handler of this code is called again.
-        if (loaded.Plugin is { } plugin) _ = Task.Run(async () => await plugin.DisposeAsync().ConfigureAwait(false));
+        // The host waits for it when it stops itself.
+        if (loaded.Plugin is not { } plugin) return;
+        var stopping = Task.Run(async () => await plugin.DisposeAsync().ConfigureAwait(false));
+        lock (_stopping) _stopping.Add(stopping);
+        _ = stopping.ContinueWith(
+            ended =>
+            {
+                lock (_stopping) _stopping.Remove(ended);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     /// <summary>Stops the code of every artifact.</summary>
@@ -105,14 +133,20 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
         {
             if (loaded.Plugin is not null) await loaded.Plugin.DisposeAsync().ConfigureAwait(false);
         }
+
+        Task[] stopping;
+        lock (_stopping) stopping = [.. _stopping];
+        // The code that was being stopped when the host stops: it is stopped when this returns.
+        await Task.WhenAll(stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     // Copies the files a trust covers into the folder that is built, and checks that the copy has the hash that was
-    // judged: a file that changed between the judgment and the copy is not built. A copy that was checked before is
-    // kept, with what its build left. Returns why the copy is refused, or null.
+    // judged: a file that changed between the judgment and the copy is not built. A copy made before is kept, with
+    // what its build left beside it, only as long as its sources are still the judged ones and nothing was added to
+    // them. Returns why the copy is refused, or null.
     private static string? Stage(ArtifactCodeRequest request, string stage)
     {
-        if (File.Exists(Path.Combine(stage, VerifiedMark))) return null;
+        if (Directory.Exists(Path.Combine(stage, ArtifactTrust.PluginFolder)) && IsWhatWasJudged(request, stage)) return null;
         if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
         Directory.CreateDirectory(stage);
         foreach (var file in request.Subject.PluginFiles)
@@ -122,14 +156,23 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
             File.Copy(ArtifactPath.Combine(request.Folder, file), target);
         }
 
-        if (ArtifactTrust.Describe(stage, request.Manifest).Hash != request.Subject.Hash)
-        {
-            Directory.Delete(stage, recursive: true);
-            return "The code of the artifact changed while it was being prepared: nothing was built. Run it again.";
-        }
+        if (IsWhatWasJudged(request, stage)) return null;
+        Directory.Delete(stage, recursive: true);
+        return "The code of the artifact changed while it was being prepared: nothing was built. Run it again.";
+    }
 
-        File.WriteAllText(Path.Combine(stage, VerifiedMark), request.Subject.Hash);
-        return null;
+    // Whether the sources of a copy are exactly the judged ones: the same hash, and no file beside them a build could read.
+    private static bool IsWhatWasJudged(ArtifactCodeRequest request, string stage)
+    {
+        try
+        {
+            var staged = ArtifactTrust.Describe(stage, request.Manifest);
+            return staged.CanBeTrusted && staged.Hash == request.Subject.Hash;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     // What an artifact may bring of its plugin, each checked; and what it declares beside, which is named and left.
@@ -189,5 +232,5 @@ public sealed class ArtifactPluginHost : IArtifactCodeHost, IAsyncDisposable
     private static string Segment(string? id)
         => id is { Length: > 0 and <= 64 } && id.All(static character => char.IsAsciiLetterOrDigit(character) || character == '-') ? id : "artifact";
 
-    private sealed record Loaded(string Hash, DetachedPlugin? Plugin, ArtifactCode Code);
+    private sealed record Loaded(string Hash, DetachedPlugin? Plugin, ArtifactCode Code, long At);
 }

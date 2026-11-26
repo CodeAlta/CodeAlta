@@ -94,12 +94,16 @@ public sealed class ArtifactTrustStoreTests
             Assert.AreEqual(Subject(folder).Hash, written.RootElement.GetProperty("trusted")[0].GetProperty("hash").GetString());
         }
 
-        // Damaged: nothing is trusted, and the next trust writes a file that reads again.
+        // Damaged: nothing is trusted, and taking a trust back, which finds none, leaves the file as it is.
         File.WriteAllText(_file, "{ not json");
         Assert.AreEqual(ArtifactTrustState.Untrusted, State(folder));
         Assert.AreEqual(0, _store.List().Count);
+        Assert.IsFalse(await _store.RevokeAsync(folder));
+        Assert.AreEqual("{ not json", File.ReadAllText(_file));
+        // The next trust writes a file that reads again, and keeps the damaged one beside it: what it held is not lost.
         await _store.TrustAsync(folder, Subject(folder), "artifact-1");
         Assert.AreEqual(ArtifactTrustState.Trusted, State(folder));
+        Assert.AreEqual("{ not json", File.ReadAllText(Directory.GetFiles(Path.GetDirectoryName(_file)!, "trust.json.damaged-*").Single()));
 
         // What a later version added to a record, or to the file, is kept when this one writes it again.
         var json = File.ReadAllText(_file).Replace("\"schemaVersion\": 1", "\"schemaVersion\": 1, \"note\": \"kept\"", StringComparison.Ordinal);
@@ -115,6 +119,25 @@ public sealed class ArtifactTrustStoreTests
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await _store.TrustAsync(folder, Subject(folder), null));
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await _store.RevokeAsync(folder));
         Assert.AreEqual(newer, File.ReadAllText(_file));
+    }
+
+    [TestMethod]
+    public async Task ATrust_IsForTheFolderTheDiskNames_HoweverItsPathIsWritten()
+    {
+        var folder = Artifact("Installed-Here", "// code");
+        var otherwise = Path.Combine(_root, "installed-here");
+        // Where the system finds a folder whatever the case of its letters, both paths name this folder; elsewhere
+        // the second names no folder, and a folder of that name would be another one.
+        var sameFolder = Directory.Exists(otherwise);
+
+        var record = await _store.TrustAsync(otherwise, Subject(folder), null);
+
+        Assert.AreEqual(sameFolder ? folder : otherwise, record.Folder, "The record names the folder as the disk spells it.");
+        Assert.AreEqual(sameFolder ? ArtifactTrustState.Trusted : ArtifactTrustState.Untrusted, State(folder));
+        Assert.AreEqual(sameFolder ? ArtifactTrustState.Trusted : ArtifactTrustState.Untrusted, _store.StateOf(folder.ToUpperInvariant(), Subject(folder), ofProject: false));
+        Assert.AreEqual(ArtifactTrustState.Trusted, _store.StateOf(otherwise, Subject(folder), ofProject: false));
+        Assert.AreEqual(sameFolder, await _store.RevokeAsync(folder));
+        Assert.AreEqual(sameFolder ? 0 : 1, _store.List().Count);
     }
 
     [TestMethod]

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
@@ -47,7 +48,8 @@ public sealed record ArtifactTrustRecord
 /// The record of the artifacts a person trusted: <c>artifacts/trust.json</c> under the folder of the user. A trust is
 /// given to one copy (its folder) and to one hash of what it covers (<see cref="ArtifactTrust.Describe"/>): the code of
 /// the artifact and what it asks for beyond its page. A copy elsewhere, or a change of one byte of the code, is not
-/// trusted.
+/// trusted. The folder is the one the disk names: where the system finds a folder whatever the case of its letters, a
+/// path is first written as the disk spells it, and two folders that differ by the case of a letter are never one.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -56,7 +58,8 @@ public sealed record ArtifactTrustRecord
 /// </para>
 /// <para>
 /// The file is not derived from anything: it is replaced whole under a lock file, so that two CodeAlta that change it
-/// never lose each other's record. A file that cannot be read trusts nothing.
+/// never lose each other's record. A file that cannot be read trusts nothing; when it is not a record at all, the
+/// next trust keeps it beside the new file, as <c>trust.json.damaged-&lt;time&gt;</c>, instead of writing over it.
 /// </para>
 /// </remarks>
 public sealed class ArtifactTrustStore
@@ -104,14 +107,14 @@ public sealed class ArtifactTrustStore
         if (!subject.CanBeTrusted) return ArtifactTrustState.Refused;
         if (ofProject) return ArtifactTrustState.Project;
         var key = Key(folder);
-        return Read().Trusted.Any(record => record.Hash == subject.Hash && record.Folder is { } trusted && SameFolder(trusted, key))
+        return Read(out _, forChange: false).Trusted.Any(record => record.Hash == subject.Hash && string.Equals(record.Folder, key, StringComparison.Ordinal))
             ? ArtifactTrustState.Trusted
             : ArtifactTrustState.Untrusted;
     }
 
     /// <summary>Lists the trusts that were given.</summary>
     /// <returns>The records; none when the file is not there or cannot be read.</returns>
-    public IReadOnlyList<ArtifactTrustRecord> List() => Read().Trusted;
+    public IReadOnlyList<ArtifactTrustRecord> List() => Read(out _, forChange: false).Trusted;
 
     /// <summary>
     /// Records that a person trusts a copy of an artifact as it is now. A trust given before to that copy is replaced.
@@ -124,7 +127,8 @@ public sealed class ArtifactTrustStore
     /// <exception cref="ArgumentNullException"><paramref name="subject"/> is null.</exception>
     /// <exception cref="InvalidOperationException">Nothing of the copy needs trust, it cannot be trusted, or the file was written by a newer CodeAlta.</exception>
     /// <exception cref="TimeoutException">Another CodeAlta held the file for too long.</exception>
-    /// <exception cref="IOException">The file cannot be written.</exception>
+    /// <exception cref="IOException">The file cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     public async ValueTask<ArtifactTrustRecord> TrustAsync(string folder, ArtifactTrustSubject subject, string? artifactId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(subject);
@@ -146,7 +150,8 @@ public sealed class ArtifactTrustStore
     /// <returns>Whether a trust was recorded for it.</returns>
     /// <exception cref="InvalidOperationException">The file was written by a newer CodeAlta.</exception>
     /// <exception cref="TimeoutException">Another CodeAlta held the file for too long.</exception>
-    /// <exception cref="IOException">The file cannot be written.</exception>
+    /// <exception cref="IOException">The file cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     public ValueTask<bool> RevokeAsync(string folder, CancellationToken cancellationToken = default)
     {
         var key = Key(folder);
@@ -158,28 +163,43 @@ public sealed class ArtifactTrustStore
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         await using var held = await LockFile.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
-        var file = Read();
+        // A file that is there and cannot be opened is not written over: the failure goes to the caller.
+        var file = Read(out var damaged, forChange: true);
         // A newer CodeAlta may record what this one would drop by writing the file again.
         if (file.SchemaVersion > CurrentSchemaVersion) throw new InvalidOperationException("The record of trusted artifacts was written by a newer CodeAlta: update CodeAlta to change it.");
         var records = file.Trusted.ToList();
         if (!change(records)) return false;
+        // What is not a record is kept beside the new one: a person can still read what it held.
+        if (damaged) File.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
         var content = JsonSerializer.SerializeToUtf8Bytes(file with { SchemaVersion = CurrentSchemaVersion, Trusted = records }, ArtifactTrustJsonContext.Default.ArtifactTrustFile);
         await SafeFile.WriteAllBytesAsync(_path, content, cancellationToken).ConfigureAwait(false);
         return true;
     }
 
-    // A file that is not there, that cannot be read, or that a newer CodeAlta wrote, trusts nothing here.
-    private ArtifactTrustFile Read()
+    // A file that is not there, that cannot be read, or that a newer CodeAlta wrote, trusts nothing here. A file that
+    // is not a record is told apart (damaged); one that cannot be opened is a failure for whoever is about to write.
+    private ArtifactTrustFile Read(out bool damaged, bool forChange)
     {
+        damaged = false;
         try
         {
             if (SafeFile.ReadAllBytes(_path) is not { } content) return new();
-            var file = JsonSerializer.Deserialize(content, ArtifactTrustJsonContext.Default.ArtifactTrustFile) ?? new();
+            if (JsonSerializer.Deserialize(content, ArtifactTrustJsonContext.Default.ArtifactTrustFile) is not { } file)
+            {
+                damaged = true;
+                return new();
+            }
+
             return file.SchemaVersion > CurrentSchemaVersion
                 ? new() { SchemaVersion = file.SchemaVersion }
                 : file with { Trusted = [.. (file.Trusted ?? []).Where(static record => record is { Folder.Length: > 0, Hash.Length: > 0 })] };
         }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        catch (JsonException)
+        {
+            damaged = true;
+            return new();
+        }
+        catch (Exception exception) when (!forChange && exception is IOException or UnauthorizedAccessException)
         {
             return new();
         }
@@ -188,12 +208,55 @@ public sealed class ArtifactTrustStore
     private static string Key(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        return IgnoresCase ? AsOnDisk(full) : full;
     }
 
-    // A folder is the same one whatever the case of its letters where the system does not tell them apart.
+    private static bool IgnoresCase => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+
+    // The path as the disk spells it, on the systems that find a folder whatever the case of its letters: two
+    // spellings of one folder give one key, and two folders of a volume that tells the case apart give two. What is
+    // not on the disk, or cannot be listed, stays as it was written.
+    private static string AsOnDisk(string full)
+    {
+        var root = Path.GetPathRoot(full) ?? string.Empty;
+        var spelled = OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root;
+        foreach (var segment in full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            spelled = Path.Combine(spelled, NameOnDisk(spelled, segment));
+        }
+
+        return spelled;
+    }
+
+    private static string NameOnDisk(string parent, string name)
+    {
+        string? other = null;
+        var others = 0;
+        try
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(parent))
+            {
+                var found = Path.GetFileName(entry);
+                if (string.Equals(found, name, StringComparison.Ordinal)) return name;
+                if (!string.Equals(found, name, StringComparison.OrdinalIgnoreCase)) continue;
+                other = found;
+                others++;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return name;
+        }
+
+        // Several names that differ by their case only: the volume tells them apart, and none of them is this one.
+        return others == 1 ? other! : name;
+    }
+
+    // To take a record away, a folder is the same one whatever the case of its letters where most volumes do not tell
+    // them apart: on a volume that does, this takes back the trust of both, and the one that is left is asked again.
     private static bool SameFolder(string left, string right)
-        => string.Equals(left, right, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        => string.Equals(left, right, IgnoresCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }
 
 /// <summary>The file of the record of trusted artifacts.</summary>
