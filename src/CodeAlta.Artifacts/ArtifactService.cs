@@ -45,6 +45,9 @@ public sealed class ArtifactServiceOptions
     /// it leaves. Null for a host that knows none: what has the shape of a key or of a token is still found.
     /// </summary>
     public Func<IReadOnlyCollection<string>>? KnownSecrets { get; init; }
+
+    /// <summary>Gets what asks a model for a safety analysis; null for a host that asks none.</summary>
+    public IArtifactAnalyst? Analyst { get; init; }
 }
 
 /// <summary>
@@ -643,6 +646,57 @@ public sealed class ArtifactService
         return new(TrustOf(full, subject, ofProject), subject);
     }
 
+    /// <summary>
+    /// Asks a model what an artifact does, for the person who decides whether to trust it, and keeps what it said
+    /// beside the record of trusts. The model reads the text of the files and nothing else, without the lines in which
+    /// a secret is found. What it says changes no state of trust.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="model">The model that reads it. Whoever calls this has shown the person which provider receives the artifact.</param>
+    /// <param name="projectPath">The folder of the project the artifact is in; null when it is in none.</param>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>What was kept; null when the answer of the model is not an analysis, and nothing was kept.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="model"/> is null.</exception>
+    /// <exception cref="NotSupportedException">
+    /// This host asks no model, or keeps no record of trusts; the provider answers no such request; or the project is
+    /// pseudonymized, and an analysis would send its files as they are.
+    /// </exception>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="KeyNotFoundException">The provider is not configured.</exception>
+    /// <exception cref="IOException">A file of the artifact cannot be read, or the record cannot be written.</exception>
+    public async ValueTask<ArtifactAnalysisRecord?> AnalyzeAsync(string folder, ArtifactAnalysisModel model, string? projectPath, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if (_options.Analyst is not { } analyst || _options.Trust is not { } trust) throw new NotSupportedException("This run of CodeAlta asks no model for the analysis of an artifact.");
+        var full = FullPath(folder);
+        ArtifactAnalysisInput input;
+        using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
+        {
+            if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+            input = ArtifactAnalysis.Prepare(full, _options.KnownSecrets?.Invoke() ?? []);
+        }
+
+        // Outside the lock: a model may take long. The answer is about the hash that was read, whatever changed since.
+        var answer = await analyst.AskAsync(model, input.Prompt, projectPath, cancellationToken).ConfigureAwait(false);
+        return ArtifactAnalysis.Parse(answer, input.Digest) is { } result
+            ? await trust.RecordAnalysisAsync(full, result, input, model.Provider, model.Model, cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>Gets what a safety analysis said of an artifact, when it is about the content the artifact has now.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <returns>The analysis; null when there is none, when the content changed since, or in a host that keeps none.</returns>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="IOException">A file of the artifact cannot be read.</exception>
+    public ArtifactAnalysisRecord? GetAnalysis(string folder)
+    {
+        if (_options.Trust is not { } trust) return null;
+        var full = FullPath(folder);
+        using var held = _options.Locks.Acquire(full);
+        if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+        return trust.AnalysisOf(full, ArtifactArchive.ContentHash(full, includeReview: false));
+    }
+
     private ArtifactTrustState TrustOf(string folder, ArtifactTrustSubject subject, bool ofProject)
     {
         if (_options.Trust is { } store) return store.StateOf(folder, subject, ofProject);
@@ -977,12 +1031,13 @@ public sealed class ArtifactService
         if (!File.Exists(Path.Combine(full, ArtifactManifest.FileName))) throw new InvalidOperationException($"'{folder}' has no `{ArtifactManifest.FileName}`: only the folder of an artifact is removed.");
         Remove(directory);
         _options.Code?.Unload(full);
-        // The trust a person gave to that copy goes with it: another artifact in this folder later is not that one.
+        // The trust a person gave to that copy goes with it, and what an analysis said of it: another artifact in
+        // this folder later is not that one.
         if (_options.Trust is { } trust)
         {
             try
             {
-                await trust.RevokeAsync(full, cancellationToken).ConfigureAwait(false);
+                await trust.ForgetAsync(full, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
             {

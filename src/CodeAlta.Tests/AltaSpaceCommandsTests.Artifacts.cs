@@ -9,7 +9,7 @@ public sealed partial class AltaSpaceCommandsTests
 {
     private static readonly string[][] ArtifactLeaves =
     [
-        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["upgrade"], ["delete"],
+        ["types"], ["list"], ["show"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["analyze"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
     ];
 
@@ -533,6 +533,52 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.notDeclared", "artifact", "delete", global.GetProperty("path").GetString()!);
         await fixture.OkAsync("artifact", "delete", global.GetProperty("path").GetString()!, "--delete-files");
         Assert.IsFalse(Directory.Exists(global.GetProperty("path").GetString()));
+    }
+
+    [TestMethod]
+    public async Task Artifact_TheUserAsksAModelWhatAnArtifactDoes_AndNoSessionDoes()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var created = fixture.Single(await fixture.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created");
+        var folder = created.GetProperty("path").GetString()!;
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+
+        // The user names who receives the files: without a model, nothing is sent. And no session asks for an analysis.
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.modelRequired", "artifact", "analyze", "report");
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidModel", "artifact", "analyze", "report", "--model", "acme");
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "analyze", "report", "--model", "acme:reader"], caller: session);
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "analyze", "none", "--model", "acme:reader");
+        Assert.AreEqual(0, fixture.Analyst.Asked.Count);
+
+        // An answer that is not an analysis keeps nothing.
+        fixture.Analyst.Answer = "The artifact is safe.";
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.analysisUnreadable", "artifact", "analyze", "report", "--model", "acme:reader@high");
+        Assert.IsFalse(fixture.Single(await fixture.OkAsync("artifact", "show", "report"), "alta.artifact.detail").TryGetProperty("analysis", out _));
+
+        // The model reads the files of the artifact, and what it says is given and kept.
+        fixture.Analyst.Answer = """{ "confidence": 71, "riskLevel": "medium", "summary": "A page.", "findings": [{ "file": "index.html", "line": 1, "concern": "Loads nothing from outside." }] }""";
+        var analysis = fixture.Single(await fixture.OkAsync("artifact", "analyze", "report", "--model", "acme:reader@high"), "alta.artifact.analysis");
+        Assert.AreEqual((71, "medium", "acme", "reader", "report"),
+            (analysis.GetProperty("confidence").GetInt32(), analysis.GetProperty("riskLevel").GetString(), analysis.GetProperty("provider").GetString(), analysis.GetProperty("model").GetString(), analysis.GetProperty("key").GetString()));
+        Assert.AreEqual(("index.html", 1), (analysis.GetProperty("findings")[0].GetProperty("file").GetString(), analysis.GetProperty("findings")[0].GetProperty("line").GetInt32()));
+        var asked = fixture.Analyst.Asked[^1];
+        Assert.AreEqual((new CodeAlta.Artifacts.ArtifactAnalysisModel("acme", "reader", "High"), contoso.ProjectPath), (asked.Model, asked.ProjectPath));
+        StringAssert.Contains(asked.Prompt, "<h1>Q4</h1>");
+
+        // It is shown with the artifact, to a session too, as long as the content is the one that was read; it is no state of trust.
+        var shown = fixture.Single(await fixture.OkAsync(["artifact", "show", "report"], caller: session), "alta.artifact.detail");
+        Assert.AreEqual(("medium", "notNeeded"), (shown.GetProperty("analysis").GetProperty("riskLevel").GetString(), shown.GetProperty("trust").GetString()));
+        await File.AppendAllTextAsync(Path.Combine(folder, "index.html"), "<p>More.</p>");
+        Assert.IsFalse(fixture.Single(await fixture.OkAsync("artifact", "show", "report"), "alta.artifact.detail").TryGetProperty("analysis", out _));
+
+        // What the provider refuses is told as it is.
+        fixture.Analyst.Failure = new NotSupportedException("The provider 'acme' runs an agent of its own and answers no request without a session.");
+        await fixture.FailsAsync(AltaExitCodes.Unsupported, "artifact.analysisUnsupported", "artifact", "analyze", "report", "--model", "acme:reader");
+        fixture.Analyst.Failure = new KeyNotFoundException("The provider 'acme' is not configured.");
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.providerNotFound", "artifact", "analyze", "report", "--model", "acme:reader");
+        fixture.Analyst.Failure = new TimeoutException("The provider did not answer.");
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.analysisFailed", "artifact", "analyze", "report", "--model", "acme:reader");
     }
 
     [TestMethod]

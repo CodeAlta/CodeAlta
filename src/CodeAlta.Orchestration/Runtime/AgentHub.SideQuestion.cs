@@ -31,13 +31,47 @@ public sealed partial class AgentHub
     /// <exception cref="NotSupportedException">The provider runs an agent of its own, which keeps what it is asked, and runs no turn that it does not keep (<see cref="IAgentProviderStandaloneTurns" />).</exception>
     /// <exception cref="InvalidOperationException">Neither the session nor the provider names a model.</exception>
     /// <exception cref="OperationCanceledException">The request was stopped.</exception>
-    internal async Task<string> AskSideQuestionAsync(string providerKey, string? modelId, AgentReasoningEffort? reasoningEffort,
+    internal Task<string> AskSideQuestionAsync(string providerKey, string? modelId, AgentReasoningEffort? reasoningEffort,
         string workingDirectory, IReadOnlyList<AgentConversationMessage> conversation, string question,
         Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         ArgumentNullException.ThrowIfNull(conversation);
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
+        return AskWithoutSessionAsync(providerKey, modelId, reasoningEffort, workingDirectory, "side-question", SideQuestionSystemMessage,
+            modelInfo => SideQuestionTranscript.Prompt(SideQuestionTranscript.Build(conversation, SideQuestionTranscript.BudgetFor(modelInfo?.GetContextSize())), question.Trim()),
+            onText, cancellationToken);
+    }
+
+    /// <summary>
+    /// Asks the model of a provider one thing, in one request without tools that belongs to no session: no CodeAlta
+    /// session is created, attached or written, and the model gets the system message and the prompt it is given here,
+    /// nothing else. Provider-side retention follows the provider's own policy.
+    /// </summary>
+    /// <param name="providerKey">The provider.</param>
+    /// <param name="modelId">The model; null for the default model of the provider.</param>
+    /// <param name="reasoningEffort">The reasoning effort, or null.</param>
+    /// <param name="workingDirectory">The folder a provider that needs one runs in. It reads nothing of it: it has no tool.</param>
+    /// <param name="purpose">What the request is for, in a word: it starts the identifier the provider sees.</param>
+    /// <param name="systemMessage">What the model is told it does.</param>
+    /// <param name="prompt">Gives the prompt, from what the catalog of the provider says of the model, when it says something.</param>
+    /// <param name="onText">Receives the text of the answer as it streams.</param>
+    /// <param name="cancellationToken">Stops the request.</param>
+    /// <returns>The whole answer.</returns>
+    /// <remarks>
+    /// Nothing here passes the boundary of a confidential session: whoever calls it has refused what is confidential.
+    /// </remarks>
+    /// <exception cref="KeyNotFoundException">The provider is not configured.</exception>
+    /// <exception cref="NotSupportedException">The provider runs an agent of its own, which keeps what it is asked, and runs no turn that it does not keep (<see cref="IAgentProviderStandaloneTurns" />).</exception>
+    /// <exception cref="InvalidOperationException">Neither the caller nor the provider names a model.</exception>
+    /// <exception cref="OperationCanceledException">The request was stopped.</exception>
+    internal async Task<string> AskWithoutSessionAsync(string providerKey, string? modelId, AgentReasoningEffort? reasoningEffort,
+        string workingDirectory, string purpose, string systemMessage, Func<AgentModelInfo?, string> prompt,
+        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
+        ArgumentException.ThrowIfNullOrWhiteSpace(systemMessage);
+        ArgumentNullException.ThrowIfNull(prompt);
         ArgumentNullException.ThrowIfNull(onText);
 
         var providerId = new ModelProviderId(providerKey);
@@ -45,18 +79,18 @@ public sealed partial class AgentHub
             throw new KeyNotFoundException($"The provider '{providerKey}' is not configured.");
         var runtime = await _modelProviderRegistry.GetOrCreateRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
         if (runtime is not IAgentModelProviderRuntime agent)
-            throw new NotSupportedException($"The provider '{providerKey}' does not answer side questions.");
+            throw new NotSupportedException($"The provider '{providerKey}' answers no request without a session.");
         var registration = agent.CreateProviderRegistration();
         // A provider that keeps the context of its sessions runs an agent of its own (Claude Code, Codex CLI, an ACP agent):
         // a turn of it would start a session of that agent, which it keeps, with its tools. Such a provider answers in a
         // turn it does not keep, without tools, when it can run one.
         var standalone = registration.TurnExecutor is IAgentProviderCompaction ? registration.TurnExecutor as IAgentProviderStandaloneTurns : null;
         if (registration.TurnExecutor is IAgentProviderCompaction && standalone is null)
-            throw new NotSupportedException($"The provider '{providerKey}' runs an agent of its own and does not answer side questions.");
+            throw new NotSupportedException($"The provider '{providerKey}' runs an agent of its own and answers no request without a session.");
 
         var model = string.IsNullOrWhiteSpace(modelId) ? descriptor.DefaultModelId : modelId.Trim();
         if (string.IsNullOrWhiteSpace(model))
-            throw new InvalidOperationException("The session names no model.");
+            throw new InvalidOperationException($"No model is named, and the provider '{providerKey}' has no default one.");
         AgentModelInfo? modelInfo = null;
         if ((registration.ModelCatalog ?? registration.TurnExecutor as IModelProviderModelCatalog) is { } catalog)
         {
@@ -67,8 +101,7 @@ public sealed partial class AgentHub
             }
         }
 
-        var sessionId = $"side-question:{Guid.CreateVersion7():N}";
-        var transcript = SideQuestionTranscript.Build(conversation, SideQuestionTranscript.BudgetFor(modelInfo?.GetContextSize()));
+        var sessionId = $"{purpose}:{Guid.CreateVersion7():N}";
         var request = new AgentTurnRequest
         {
             Provider = registration.Provider,
@@ -78,12 +111,11 @@ public sealed partial class AgentHub
             ModelId = model,
             ModelInfo = modelInfo,
             WorkingDirectory = workingDirectory,
-            SystemMessage = SideQuestionSystemMessage,
+            SystemMessage = systemMessage,
             ReasoningEffort = reasoningEffort,
             Conversation =
             [
-                new AgentConversationMessage(AgentConversationRole.User,
-                    [new AgentMessagePart.Text(SideQuestionTranscript.Prompt(transcript, question.Trim()))]),
+                new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text(prompt(modelInfo))]),
             ],
             Tools = [],
             IsStandalone = true,
@@ -97,7 +129,7 @@ public sealed partial class AgentHub
         };
         Func<AgentTurnDelta, CancellationToken, ValueTask> onDelta =
             (delta, token) => delta.Kind == AgentContentKind.Assistant && delta.Text.Length > 0 ? onText(delta.Text, token) : ValueTask.CompletedTask;
-        // A side question is a request of the provider like the others: it waits for a free one in turn.
+        // A request of the provider like the others: it waits for a free one in turn.
         using var slot = _modelProviderRegistry.GetRequestGate(providerId) is { } gate
             ? await gate.AcquireAsync(cancellationToken).ConfigureAwait(false)
             : null;

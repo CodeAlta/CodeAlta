@@ -44,6 +44,50 @@ public sealed record ArtifactTrustRecord
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
+/// <summary>What a safety analysis said of one copy of an artifact, kept for the person who decides whether to trust it.</summary>
+public sealed record ArtifactAnalysisRecord
+{
+    /// <summary>Gets or sets the full path of the folder of the copy.</summary>
+    public string? Folder { get; set; }
+
+    /// <summary>Gets or sets the hash of the content that was read: the analysis says nothing of a content with another hash.</summary>
+    public string? Digest { get; set; }
+
+    /// <summary>Gets or sets the provider whose model read the artifact.</summary>
+    public string? Provider { get; set; }
+
+    /// <summary>Gets or sets the model that read the artifact; null for the default one of the provider.</summary>
+    public string? Model { get; set; }
+
+    /// <summary>Gets or sets when the analysis was made.</summary>
+    public DateTimeOffset AnalyzedAt { get; set; }
+
+    /// <summary>Gets or sets how sure the model was that the artifact does only what it says, from 0 to 100.</summary>
+    public int Confidence { get; set; }
+
+    /// <summary>Gets or sets <c>low</c>, <c>medium</c> or <c>high</c>.</summary>
+    public string? RiskLevel { get; set; }
+
+    /// <summary>Gets or sets what the artifact does, in a few sentences.</summary>
+    public string? Summary { get; set; }
+
+    /// <summary>Gets or sets what the analysis found.</summary>
+    public IReadOnlyList<ArtifactAnalysisFinding> Findings { get; set; } = [];
+
+    /// <summary>Gets or sets how many files the model read.</summary>
+    public int FilesRead { get; set; }
+
+    /// <summary>Gets or sets how many files it did not read, whole or in part: those that are not text, and those that did not fit.</summary>
+    public int FilesLeftOut { get; set; }
+
+    /// <summary>Gets or sets how many lines were left out because a secret was found in them.</summary>
+    public int LinesLeftOut { get; set; }
+
+    /// <summary>Gets or sets what a later version wrote and this one does not know, kept as it is.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
 /// <summary>
 /// The record of the artifacts a person trusted: <c>artifacts/trust.json</c> under the folder of the user. A trust is
 /// given to one copy (its folder) and to one hash of what it covers (<see cref="ArtifactTrust.Describe"/>): the code of
@@ -55,6 +99,10 @@ public sealed record ArtifactTrustRecord
 /// <para>
 /// This store records a decision; it does not take it. Whoever calls <see cref="TrustAsync"/> has first had a person
 /// confirm, in a way no agent answers. No command of <c>alta</c> calls it.
+/// </para>
+/// <para>
+/// Beside the trusts, the file keeps what a safety analysis said of a copy (<see cref="RecordAnalysisAsync"/>), for the
+/// content it read: it informs the person who decides, and no state of trust is ever read from it.
 /// </para>
 /// <para>
 /// The file is not derived from anything: it is replaced whole under a lock file, so that two CodeAlta that change it
@@ -135,7 +183,7 @@ public sealed class ArtifactTrustStore
         if (!subject.NeedsTrust) throw new InvalidOperationException("Nothing of this artifact needs trust.");
         if (!subject.CanBeTrusted) throw new InvalidOperationException("This artifact cannot be trusted: " + string.Join(" ", subject.Problems.Take(3).Select(static problem => problem.Message)));
         var record = new ArtifactTrustRecord { Folder = Key(folder), Hash = subject.Hash, ArtifactId = artifactId, TrustedAt = _time.GetUtcNow() };
-        await ChangeAsync(records =>
+        await ChangeAsync((records, _) =>
         {
             records.RemoveAll(existing => existing.Folder is { } trusted && SameFolder(trusted, record.Folder));
             records.Add(record);
@@ -155,11 +203,84 @@ public sealed class ArtifactTrustStore
     public ValueTask<bool> RevokeAsync(string folder, CancellationToken cancellationToken = default)
     {
         var key = Key(folder);
-        return ChangeAsync(records => records.RemoveAll(existing => existing.Folder is { } trusted && SameFolder(trusted, key)) > 0, cancellationToken);
+        return ChangeAsync((records, _) => records.RemoveAll(existing => existing.Folder is { } trusted && SameFolder(trusted, key)) > 0, cancellationToken);
+    }
+
+    /// <summary>Gets what a safety analysis said of a copy of an artifact, when it is about the content the copy has now.</summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <param name="digest">The hash of the content the copy has now (<see cref="ArtifactAnalysisInput.Digest"/>).</param>
+    /// <returns>The analysis; null when there is none, or when it read another content.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> or <paramref name="digest"/> is empty.</exception>
+    public ArtifactAnalysisRecord? AnalysisOf(string folder, string digest)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(digest);
+        var key = Key(folder);
+        return Read(out _, forChange: false).Analyses.FirstOrDefault(record => record.Digest == digest && string.Equals(record.Folder, key, StringComparison.Ordinal));
+    }
+
+    /// <summary>Keeps what a safety analysis said of a copy of an artifact. An analysis kept before for that copy is replaced.</summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <param name="result">What the analysis said.</param>
+    /// <param name="input">What it read.</param>
+    /// <param name="provider">The provider whose model read it.</param>
+    /// <param name="model">The model; null for the default one of the provider.</param>
+    /// <param name="cancellationToken">A token to cancel the wait for the file.</param>
+    /// <returns>The record that was written.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="result"/> or <paramref name="input"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="provider"/> is empty, or the analysis is not about what was read.</exception>
+    /// <exception cref="InvalidOperationException">The file was written by a newer CodeAlta.</exception>
+    /// <exception cref="TimeoutException">Another CodeAlta held the file for too long.</exception>
+    /// <exception cref="IOException">The file cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
+    public async ValueTask<ArtifactAnalysisRecord> RecordAnalysisAsync(string folder, ArtifactAnalysisResult result, ArtifactAnalysisInput input, string provider, string? model, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentException.ThrowIfNullOrEmpty(provider);
+        if (result.Digest != input.Digest) throw new ArgumentException("The analysis is not about the content that was read.", nameof(result));
+        var record = new ArtifactAnalysisRecord
+        {
+            Folder = Key(folder),
+            Digest = result.Digest,
+            Provider = provider,
+            Model = model,
+            AnalyzedAt = _time.GetUtcNow(),
+            Confidence = result.Confidence,
+            RiskLevel = result.RiskLevel,
+            Summary = result.Summary,
+            Findings = result.Findings,
+            FilesRead = input.Files,
+            FilesLeftOut = input.LeftOut.Count,
+            LinesLeftOut = input.Redacted,
+        };
+        await ChangeAsync((_, analyses) =>
+        {
+            analyses.RemoveAll(existing => existing.Folder is { } analyzed && SameFolder(analyzed, record.Folder));
+            analyses.Add(record);
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+        return record;
+    }
+
+    /// <summary>Forgets a copy of an artifact that is gone: the trust it was given, and what an analysis said of it.</summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <param name="cancellationToken">A token to cancel the wait for the file.</param>
+    /// <returns>Whether anything was recorded for it.</returns>
+    /// <exception cref="InvalidOperationException">The file was written by a newer CodeAlta.</exception>
+    /// <exception cref="TimeoutException">Another CodeAlta held the file for too long.</exception>
+    /// <exception cref="IOException">The file cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
+    public ValueTask<bool> ForgetAsync(string folder, CancellationToken cancellationToken = default)
+    {
+        var key = Key(folder);
+        return ChangeAsync(
+            (records, analyses) => records.RemoveAll(existing => existing.Folder is { } trusted && SameFolder(trusted, key))
+                + analyses.RemoveAll(existing => existing.Folder is { } analyzed && SameFolder(analyzed, key)) > 0,
+            cancellationToken);
     }
 
     // Reads the records, changes them and writes them back, under the lock file: whoever else changes the file waits.
-    private async ValueTask<bool> ChangeAsync(Func<List<ArtifactTrustRecord>, bool> change, CancellationToken cancellationToken)
+    private async ValueTask<bool> ChangeAsync(Func<List<ArtifactTrustRecord>, List<ArtifactAnalysisRecord>, bool> change, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         await using var held = await LockFile.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
@@ -168,10 +289,11 @@ public sealed class ArtifactTrustStore
         // A newer CodeAlta may record what this one would drop by writing the file again.
         if (file.SchemaVersion > CurrentSchemaVersion) throw new InvalidOperationException("The record of trusted artifacts was written by a newer CodeAlta: update CodeAlta to change it.");
         var records = file.Trusted.ToList();
-        if (!change(records)) return false;
+        var analyses = file.Analyses.ToList();
+        if (!change(records, analyses)) return false;
         // What is not a record is kept beside the new one: a person can still read what it held.
         if (damaged) File.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
-        var content = JsonSerializer.SerializeToUtf8Bytes(file with { SchemaVersion = CurrentSchemaVersion, Trusted = records }, ArtifactTrustJsonContext.Default.ArtifactTrustFile);
+        var content = JsonSerializer.SerializeToUtf8Bytes(file with { SchemaVersion = CurrentSchemaVersion, Trusted = records, Analyses = analyses }, ArtifactTrustJsonContext.Default.ArtifactTrustFile);
         await SafeFile.WriteAllBytesAsync(_path, content, cancellationToken).ConfigureAwait(false);
         return true;
     }
@@ -192,7 +314,11 @@ public sealed class ArtifactTrustStore
 
             return file.SchemaVersion > CurrentSchemaVersion
                 ? new() { SchemaVersion = file.SchemaVersion }
-                : file with { Trusted = [.. (file.Trusted ?? []).Where(static record => record is { Folder.Length: > 0, Hash.Length: > 0 })] };
+                : file with
+                {
+                    Trusted = [.. (file.Trusted ?? []).Where(static record => record is { Folder.Length: > 0, Hash.Length: > 0 })],
+                    Analyses = [.. (file.Analyses ?? []).Where(static record => record is { Folder.Length: > 0, Digest.Length: > 0 })],
+                };
         }
         catch (JsonException)
         {
@@ -265,6 +391,8 @@ internal sealed record ArtifactTrustFile
     public int SchemaVersion { get; set; } = ArtifactTrustStore.CurrentSchemaVersion;
 
     public IReadOnlyList<ArtifactTrustRecord> Trusted { get; set; } = [];
+
+    public IReadOnlyList<ArtifactAnalysisRecord> Analyses { get; set; } = [];
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

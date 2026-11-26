@@ -486,6 +486,22 @@ public sealed partial class AltaSpaceCommandsTests
         }
     }
 
+    // Stands for the model of a safety analysis: it records what it is asked, and answers what the test says.
+    private sealed class ScriptedAnalyst : CodeAlta.Artifacts.IArtifactAnalyst
+    {
+        public List<(CodeAlta.Artifacts.ArtifactAnalysisModel Model, string Prompt, string? ProjectPath)> Asked { get; } = [];
+
+        public string Answer { get; set; } = string.Empty;
+
+        public Exception? Failure { get; set; }
+
+        public ValueTask<string> AskAsync(CodeAlta.Artifacts.ArtifactAnalysisModel model, string prompt, string? projectPath, CancellationToken cancellationToken)
+        {
+            Asked.Add((model, prompt, projectPath));
+            return Failure is null ? new(Answer) : ValueTask.FromException<string>(Failure);
+        }
+    }
+
     private sealed class CountingCodeHost : CodeAlta.Artifacts.IArtifactCodeHost
     {
         public int Loads { get; private set; }
@@ -573,6 +589,9 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>Stands for what builds the code an artifact carries: it counts the builds, and brings one operation.</summary>
         public CountingCodeHost Code { get; } = new();
 
+        /// <summary>Stands for the model a safety analysis is asked of.</summary>
+        public ScriptedAnalyst Analyst { get; } = new();
+
         /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
         public List<string> KnownSecrets { get; } = [];
 
@@ -596,6 +615,7 @@ public sealed partial class AltaSpaceCommandsTests
                     Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
                     KnownSecrets = () => fixture.KnownSecrets,
                     Code = fixture.Code,
+                    Analyst = fixture.Analyst,
                 }));
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
                 if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));

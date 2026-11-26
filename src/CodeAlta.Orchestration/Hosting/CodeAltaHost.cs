@@ -76,6 +76,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             Exporters = () => [.. pluginRuntime.GetArtifactExporters().Select(static exporter => new ArtifactExporterRegistration(exporter.Contribution, exporter.PluginId, exporter.ScopeProjectPath))],
             Trust = ArtifactTrust,
             Code = ArtifactCode,
+            Analyst = new ArtifactAnalyst(runtimeService),
             // The secrets of this computer, looked for in an artifact before it leaves.
             KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],

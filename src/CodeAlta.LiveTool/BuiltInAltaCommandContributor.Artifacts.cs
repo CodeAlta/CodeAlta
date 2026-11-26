@@ -29,6 +29,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact op", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact update", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact check", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        // It sends the files of an artifact to a model provider, and keeps what the model said.
+        Mutating("artifact analyze", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact upgrade", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact comment list", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact comment add", requiresRuntime: false, supportsCatalogOnlyContext: true),
@@ -52,6 +54,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactOperationCommand(context));
         group.Add(CreateArtifactUpdateCommand(context));
         group.Add(CreateArtifactCheckCommand(context));
+        group.Add(CreateArtifactAnalyzeCommand(context));
         group.Add(CreateArtifactUpgradeCommand(context));
         group.Add(CreateArtifactCommentCommand(context));
         group.Add(CreateArtifactDeleteCommand(context));
@@ -280,6 +283,22 @@ internal sealed partial class BuiltInAltaCommandContributor
         AddHelpText(command,
             "The command succeeds when the check ran: `valid` says whether the artifact is one, and `errors` what is wrong, each with a `code`, a `message` and the `path` of the file.",
             "Run it after editing the files of an artifact. Example: `alta artifact check q4-metrics`.");
+        return command;
+    }
+
+    private static Command CreateArtifactAnalyzeCommand(AltaCommandContext context)
+    {
+        string? reference = null;
+        string? model = null;
+        var command = Leaf("analyze", "For the user: ask a model what an artifact does before trusting it. The text of its files is sent to the provider of that model.");
+        command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add("model=", "The model that reads the artifact, as <provider>:<model>[@<reasoning>]. Its provider receives the text of the files.", value => model = value);
+        command.Add(async (_, _) => await HandleArtifactAnalyzeAsync(context, reference, model).ConfigureAwait(false));
+        AddHelpText(command,
+            "The model gets the text of the files and nothing else: it has no tool, no session, and nothing of the project around the artifact. The lines in which a secret is found are left out, and so are the files that are not text.",
+            "It answers with a confidence (0 to 100), a risk level (`low`, `medium`, `high`), a summary and findings. They are kept for the content that was read, and shown by `alta artifact show` until that content changes.",
+            "An analysis informs the person who decides: it trusts nothing, and a model can be wrong or be told what to answer by what it reads. No session runs this command.",
+            "Example: `alta artifact analyze q4-metrics --model anthropic:claude-sonnet-5-5`.");
         return command;
     }
 
@@ -1045,6 +1064,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             record["trust"] = TrustName(trust.State);
             // Whether it carries code, which may add operations of its own. Showing an artifact builds none of it.
             record["hasCode"] = trust.Subject is { PluginFiles.Count: > 0 } ? true : null;
+            // What a model said of the content it has now, when the user asked one: it informs, and is no state of trust.
+            if (artifacts.GetAnalysis(target.Folder) is { } analysis) record["analysis"] = AnalysisRecord(analysis);
             if (detailed)
             {
                 // The manifest as its file holds it: one a newer CodeAlta wrote is shown too, and none is written again to be shown.
@@ -1683,6 +1704,81 @@ internal sealed partial class BuiltInAltaCommandContributor
             return ArtifactFailure(context, exception, CommandPath);
         }
     }
+
+    private static async ValueTask<int> HandleArtifactAnalyzeAsync(AltaCommandContext context, string? reference, string? modelRef)
+    {
+        const string CommandPath = "alta artifact analyze";
+        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        // The files go to a model provider, and what comes back is what a person reads before trusting: a session
+        // chooses neither the provider nor the model that says an artifact is safe.
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
+            return PermissionDenied(context, "artifact.userOnly", "Only the user asks for the analysis of an artifact: its files go to the model provider the user names. Ask the user.");
+        if (NormalizeOptionalText(modelRef) is null)
+        {
+            return UsageError(context, "artifact.modelRequired",
+                "Name the model that reads the artifact with --model <provider>:<model>[@<reasoning>]: the text of its files is sent to that provider. `alta provider list` lists the providers.", CommandPath);
+        }
+
+        if (!AltaModelRef.TryParse(modelRef, out var selection, out var error)) return UsageError(context, "artifact.invalidModel", error ?? "The model is not valid.", CommandPath);
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        try
+        {
+            var model = new ArtifactAnalysisModel(selection.ProviderKey, selection.ModelId, selection.ReasoningEffort?.ToString());
+            // The project whose sessions would read these files: one that sends nothing as it is gets no analysis either.
+            var analysis = await artifacts.AnalyzeAsync(target.Folder, model, (target.Repository ?? target.Project)?.ProjectPath, context.CancellationToken).ConfigureAwait(false);
+            if (analysis is null)
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.analysisUnreadable", AltaExitCodes.Failure,
+                    "The model did not answer with an analysis: nothing was kept. Run it again, or name another model.", CommandPath);
+                return AltaExitCodes.Failure;
+            }
+
+            var record = ArtifactRecord(context, "alta.artifact.analysis", target, ManifestOf(target.Folder));
+            foreach (var (name, value) in AnalysisRecord(analysis)) record[name] = value;
+            record["note"] = "An analysis informs the person who decides: it trusts nothing, and a model can be wrong.";
+            AltaJsonlWriter.WriteRecord(context.Stdout, record);
+            return AltaExitCodes.Success;
+        }
+        catch (NotSupportedException exception)
+        {
+            return Unsupported(context, "artifact.analysisUnsupported", exception.Message);
+        }
+        catch (KeyNotFoundException exception)
+        {
+            return NotFound(context, "artifact.providerNotFound", exception.Message);
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception))
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+        {
+            // What a provider answers when it fails is of many kinds: none of them is an analysis.
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.analysisFailed", AltaExitCodes.Failure, exception.GetBaseException().Message, CommandPath);
+            return AltaExitCodes.Failure;
+        }
+    }
+
+    private static Dictionary<string, object?> AnalysisRecord(ArtifactAnalysisRecord analysis) => new(StringComparer.Ordinal)
+    {
+        ["confidence"] = analysis.Confidence,
+        ["riskLevel"] = analysis.RiskLevel,
+        ["summary"] = analysis.Summary,
+        ["findings"] = analysis.Findings.Select(static finding => new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["file"] = finding.File,
+            ["line"] = finding.Line,
+            ["concern"] = finding.Concern,
+        }).ToArray(),
+        ["digest"] = analysis.Digest,
+        ["provider"] = analysis.Provider,
+        ["model"] = analysis.Model,
+        ["analyzedAt"] = analysis.AnalyzedAt,
+        ["filesRead"] = analysis.FilesRead,
+        ["filesLeftOut"] = analysis.FilesLeftOut,
+        ["linesLeftOut"] = analysis.LinesLeftOut,
+    };
 
     private static async ValueTask<int> HandleArtifactUpgradeAsync(AltaCommandContext context, string? reference, bool dryRun)
     {
