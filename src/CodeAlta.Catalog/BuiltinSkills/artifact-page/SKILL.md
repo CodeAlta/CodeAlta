@@ -1,0 +1,67 @@
+---
+name: artifact-page
+description: Use this skill to create or change a page artifact in CodeAlta - a report, a comparison, a diagram, a dashboard or a small interactive tool, kept as a folder of the project with plain HTML, CSS and JavaScript, or Markdown - with `alta artifact` - create it, write its files, check it, set its card, and answer the comments of its review.
+---
+
+# Write a page artifact
+
+A page artifact is a folder of the project, by default `artifacts/<name>/`, that holds a manifest `artifact.json`, the page that opens (`index.html`, or `index.md`) and the files the page uses beside it. Its project declares it in its map, `.alta/projects.toml`, so the user finds it in CodeAlta like a sub-project, opens it, comments it and shares it.
+
+Each `alta artifact` command answers with JSON records; `alta artifact <command> --help` gives its options. `<ref>` is the `id` of an artifact, its key (its name), or the path of its folder.
+
+## 1. Create it
+
+```text
+alta artifact create q4-metrics --type page --title "Q4 metrics" --description "Revenue and churn of the quarter."
+```
+
+- The name is the name of the folder: 1 to 64 lower-case letters, digits and `-`. The title is free text.
+- The answer gives `path` (the folder), `id` and `revision`. A session that works in a git worktree creates the artifact there.
+- `--stdin` with `{"format":"markdown","content":"# Title\n..."}` starts a Markdown page (`index.md`) instead of an HTML one, or gives the first content of either.
+- To start from an artifact that exists, copy it: `alta artifact remix <ref> --name <new name> --title "..."`.
+
+## 2. Write the page
+
+The files of the artifact are files of the project: write them in `path` with your file tools. `alta artifact op <ref> write-file --stdin` (`{"path":"index.html","content":"..."}`) does the same with the checks of the type, and `delete-file` removes one.
+
+- Change the card with `alta artifact update <ref> --title ... --description ... --icon ... --color "#2d72d2" --label ...`, not by editing `artifact.json`.
+- `alta artifact op <ref> set-entry --stdin` (`{"path":"overview.html"}`) makes another `.html` or `.md` file the page that opens.
+- After reading an artifact with `alta artifact show <ref>`, give its `revision` to `alta artifact op --expected-revision`: the change is refused with `artifact.conflict` when someone changed the artifact in between. Read it again, and make the change again.
+
+## What a page is made of
+
+- **Plain HTML, CSS and JavaScript.** No build step, no package to install, no framework to compile: the files of the folder are the page. A complete document: `<!doctype html>`, `<html lang="...">`, `<meta charset="utf-8">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`, a `<title>`.
+- **No network.** The page is shown without access to the network: no CDN, no remote font, image, style or script, no request to a server. Put what the page needs in its folder: styles and scripts as files or inline, pictures as SVG or image files, data as a `.json` file or in a `<script type="application/json">`.
+- **One folder.** Link its files with relative paths and forward slashes (`data/q4.json`, `img/chart.svg`). Nothing outside the folder is part of it: no `../`, no absolute path, no link to a file of the project.
+- **Made to be shared.** Never put a token, a key, a password or a private path in it, and no personal data the user did not ask to show. What the page shows is what the reader gets.
+- **Readable everywhere.** Follow the light and the dark theme (`color-scheme: light dark`, `prefers-color-scheme`), fit a narrow and a wide window, give pictures an `alt`, keep the contrast, and make what is interactive work with the keyboard.
+
+What an artifact never holds, and `alta artifact check` refuses: a file or a folder whose name starts with a dot; a file agents read as instructions (`AGENTS.md`, `CLAUDE.md`, ...); the files of a .NET build or project (`Directory.Build.props`, `global.json`, a `.csproj`, ...); a key or a certificate (`.pem`, `.key`, `.pfx`, ...); a program or a system script (`.exe`, `.dll`, `.sh`, `.ps1`, ...). A file holds 32 MiB at most, and an artifact 2000 files and 128 MiB.
+
+Some folders have a meaning: `card/` holds the pictures of the card (an icon, a banner), `review/` the comments, which you change only with `alta artifact comment`. Leave `plugin/`, `vendor/`, `design-system/` and `_codealta/` alone.
+
+## 3. Check it
+
+```text
+alta artifact check q4-metrics
+```
+
+The answer has `valid`, and `errors` with a `code`, a `message` and the `path` of each file that is wrong. Fix them and check again until `valid` is `true`. Read the page once more as its reader would: every link and every file it names exists in the folder.
+
+## 4. Answer its review
+
+The user comments an artifact in CodeAlta; each comment opens a thread.
+
+```text
+alta artifact comment list q4-metrics --status open
+alta artifact comment reply q4-metrics <thread> --body "Fixed the legend."
+alta artifact comment address q4-metrics <thread>
+```
+
+Do what a thread asks, reply to it with what you did, then mark it addressed. Only the user resolves a thread. To ask the user something about a part of the page, open a thread: `alta artifact comment add <ref> --page index.html --selector "#churn" --body "..."`.
+
+## Finish
+
+- Tell the user the name of the artifact and its folder, and that the folder and the map `.alta/projects.toml` are files of the repository to review in Changes and commit.
+- `state: needsUpgrade` in `alta artifact show` means an older version wrote the artifact: `alta artifact upgrade <ref>` rewrites it. `state: newer` means a newer CodeAlta wrote it: it is read, not changed.
+- Delete an artifact only when the user asks: `alta artifact delete <ref>` takes it out of the map, `--delete-files` removes its folder too.
