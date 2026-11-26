@@ -49,7 +49,8 @@ public sealed record ArtifactExporterContribution
         if (FileExtension is not { Length: >= 2 and <= 32 } || !FileExtension.Split('.') .Skip(1).All(static part => part.Length > 0 && part.All(static ch => char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch) || ch == '-')) || FileExtension[0] != '.')
             return "has a file extension that is not a dot and lowercase letters, digits or hyphens, such as .pdf";
         if (ArtifactTypeContribution.SchemaProblem(OptionsSchema) is { } schema) return "has options whose schema " + schema;
-        if (string.IsNullOrWhiteSpace(MediaType) || !MediaType.Contains('/') || MediaType.Any(static ch => char.IsWhiteSpace(ch) || char.IsControl(ch))) return "has no media type, such as application/pdf";
+        // A type, a slash and a subtype, each of the characters a media type is written with.
+        if (MediaType?.Split('/') is not [{ Length: > 0 } type, { Length: > 0 } subtype] || !(type + subtype).All(static ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '+' or '_')) return "has no media type, such as application/pdf";
         if (Types is null || Types.Any(static type => !ArtifactManifest.IsTypeId(type))) return "names a type of artifact that is not the id of one";
         return Handler is null ? "has no handler" : null;
     }
@@ -57,8 +58,15 @@ public sealed record ArtifactExporterContribution
 
 /// <summary>What an exporter does.</summary>
 /// <remarks>
+/// <para>
+/// The stream is the host's: an exporter writes it and does not close it. It receives a copy of the artifact that holds
+/// what the export may hold and nothing else: without the review record unless the export carries it. An export that
+/// is canceled, or that fails, leaves nothing: the host writes the file once the exporter ended.
+/// </para>
+/// <para>
 /// A member added to this interface later comes with what it does by default, so that a plugin written before it still
 /// compiles.
+/// </para>
 /// </remarks>
 public interface IArtifactExporter
 {

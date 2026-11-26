@@ -286,3 +286,8 @@ public sealed record ArtifactProvenance
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, WriteIndented = true)]
 [JsonSerializable(typeof(ArtifactManifest))]
 internal sealed partial class ArtifactJsonContext : JsonSerializerContext;
+
+// The same manifest on one line, for one that is too large when it is indented.
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(ArtifactManifest))]
+internal sealed partial class ArtifactCompactJsonContext : JsonSerializerContext;

@@ -122,12 +122,25 @@ public sealed record ArtifactReviewAnchor
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
-/// <summary>An area of a page.</summary>
-/// <param name="X">The left edge.</param>
-/// <param name="Y">The top edge.</param>
-/// <param name="Width">The width.</param>
-/// <param name="Height">The height.</param>
-public sealed record ArtifactReviewRect(double X, double Y, double Width, double Height);
+/// <summary>An area of a page, in CSS pixels.</summary>
+public sealed record ArtifactReviewRect
+{
+    /// <summary>Gets the left edge.</summary>
+    public double X { get; set; }
+
+    /// <summary>Gets the top edge.</summary>
+    public double Y { get; set; }
+
+    /// <summary>Gets the width.</summary>
+    public double Width { get; set; }
+
+    /// <summary>Gets the height.</summary>
+    public double Height { get; set; }
+
+    /// <summary>Gets the members this version of CodeAlta does not know.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
 
 /// <summary>A comment of a thread.</summary>
 public sealed record ArtifactReviewComment
@@ -161,6 +174,12 @@ public sealed record ArtifactReviewComment
 /// <param name="Problems">Why the file is invalid; empty otherwise.</param>
 public sealed record ArtifactReviewReadResult(ArtifactReviewComments? Comments, ArtifactManifestState State, IReadOnlyList<ArtifactProblem> Problems)
 {
+    /// <summary>
+    /// Gets the revision of the file that was read: what <see cref="ArtifactReview.Save"/> takes, so that a save never
+    /// writes over what someone else saved meanwhile. Empty for a review that has no file yet.
+    /// </summary>
+    public string Revision { get; init; } = string.Empty;
+
     /// <summary>Gets a value indicating whether this version of CodeAlta may write the comments.</summary>
     public bool IsWritable => State is ArtifactManifestState.Current;
 }
@@ -302,20 +321,39 @@ public static class ArtifactReview
         if (new FileInfo(path) is { Exists: true, Length: > ArtifactReviewComments.MaximumBytes })
             return new(null, ArtifactManifestState.Invalid, [new("review.size", $"The comments are larger than {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB.")]);
         return SafeFile.ReadAllBytes(path) is { } content
-            ? Read(content)
+            ? Read(content) with { Revision = RevisionOf(content) }
             : new(new ArtifactReviewComments(), ArtifactManifestState.Current, []);
     }
 
-    /// <summary>Writes the comments of the review of an artifact folder, replacing the file whole.</summary>
+    /// <summary>
+    /// Writes the comments of the review of an artifact folder, replacing the file whole, when the file is still the one
+    /// that was read: two people, or a person and an agent, who change the same review never lose each other's change.
+    /// </summary>
     /// <param name="reviewFolder">The review folder of the artifact, created when it is not there.</param>
     /// <param name="comments">The comments.</param>
-    public static void Save(string reviewFolder, ArtifactReviewComments comments)
+    /// <param name="expectedRevision">The revision <see cref="Load"/> gave (<see cref="ArtifactReviewReadResult.Revision"/>).</param>
+    /// <returns>Whether the comments were written; false when the file changed since it was read: read it again, and make the change again.</returns>
+    /// <exception cref="ArgumentException"><paramref name="reviewFolder"/> is empty, or the comments are of another version than the one this CodeAlta writes.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="comments"/> or <paramref name="expectedRevision"/> is null.</exception>
+    /// <exception cref="IOException">The file cannot be read or written.</exception>
+    /// <remarks>
+    /// The check and the write are two steps: whoever calls this for one artifact from several places at once orders
+    /// them (a lock of the path), as the service of artifacts does.
+    /// </remarks>
+    public static bool Save(string reviewFolder, ArtifactReviewComments comments, string expectedRevision)
     {
         ArgumentException.ThrowIfNullOrEmpty(reviewFolder);
+        ArgumentNullException.ThrowIfNull(expectedRevision);
         var content = Write(comments);
+        var path = Path.Combine(reviewFolder, ArtifactReviewComments.FileName);
+        var current = SafeFile.ReadAllBytes(path);
+        if ((current is null ? string.Empty : RevisionOf(current)) != expectedRevision) return false;
         Directory.CreateDirectory(reviewFolder);
-        SafeFile.WriteAllBytes(Path.Combine(reviewFolder, ArtifactReviewComments.FileName), content);
+        SafeFile.WriteAllBytes(path, content);
+        return true;
     }
+
+    private static string RevisionOf(byte[] content) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content));
 
     private static List<ArtifactProblem> Validate(ArtifactReviewComments comments)
     {

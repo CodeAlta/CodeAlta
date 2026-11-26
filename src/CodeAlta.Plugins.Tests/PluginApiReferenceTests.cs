@@ -144,6 +144,9 @@ public sealed class PluginApiReferenceTests
         Assert.AreEqual(3, Reference.Suggest("PluginUiContext", 3).Count);
         // More types have the word than are returned: those that start as the name starts are the ones kept.
         Assert.IsTrue(Reference.Suggest("PluginUiContext", 3).All(static name => name.StartsWith("Plugin", StringComparison.Ordinal)));
+        // The names that share the most words come first, wherever the family word is in the name.
+        Assert.IsTrue(Reference.Suggest("PluginArtifactEditorContext", 3).All(static name => name.Contains("Artifact", StringComparison.Ordinal)), string.Join(", ", Reference.Suggest("PluginArtifactEditorContext", 3)));
+        Assert.IsTrue(Reference.Suggest("IArtifactContext", 3).All(static name => name.Contains("Artifact", StringComparison.Ordinal)));
 
         // Without a type for the last word, a word before it; "Plugin" alone and unknown words name nothing.
         Assert.IsTrue(Reference.Suggest("DialogZzzqq").All(static name => name.Contains("Dialog", StringComparison.Ordinal)));

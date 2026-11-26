@@ -32,7 +32,7 @@ public sealed class PluginArtifactRegistrationTests
         Assert.IsTrue(warnings.Any(static message => message.Contains("artifact store 'Acme Drive'", StringComparison.Ordinal)));
         Assert.IsTrue(warnings.Any(static message => message.Contains("artifact exporter 'acme.png'", StringComparison.Ordinal) && message.Contains("repeats", StringComparison.Ordinal)));
 
-        await result.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
+        await result.ActivePlugin!.DeactivateAsync(TestTime.Seconds(5));
         Assert.AreEqual(0, registry.GetSnapshot().Count(static item => item.Handle.Point is PluginPoint.ArtifactType or PluginPoint.ArtifactStore or PluginPoint.ArtifactExporter), "what a plugin brings goes with it");
     }
 
@@ -64,7 +64,7 @@ public sealed class PluginArtifactRegistrationTests
         Assert.IsTrue(result.Succeeded);
         var kept = registry.GetSnapshot().Where(static item => item.Handle.Point is PluginPoint.ArtifactType or PluginPoint.ArtifactStore or PluginPoint.ArtifactExporter).Select(static item => item.Handle.NaturalName!).ToArray();
         CollectionAssert.IsSubsetOf(new[] { "page", "zip", "pdf" }, kept);
-        await result.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
+        await result.ActivePlugin!.DeactivateAsync(TestTime.Seconds(5));
     }
 
     [TestMethod]

@@ -243,18 +243,23 @@ public static class ArtifactArchive
                     var path = Path.Combine(staging, entry.FullName.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                     long size = 0;
-                    using var source = entry.Open();
-                    using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    int read;
-                    // What a zip says of the size of an entry is not believed: the bytes are counted as they come out.
-                    while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                    ArtifactProblem? refusal = null;
+                    using (var source = entry.Open())
+                    using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
-                        size += read;
-                        total += read;
-                        if (SizeRefusal(entry.FullName, size, limits) is { } tooLarge) return Refused(staging, tooLarge);
-                        if (total > limits.MaximumTotalBytes) return Refused(staging, TotalRefusal(limits));
-                        file.Write(buffer, 0, read);
+                        int read;
+                        // What a zip says of the size of an entry is not believed: the bytes are counted as they come out.
+                        while (refusal is null && (read = source.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            size += read;
+                            total += read;
+                            refusal = SizeRefusal(entry.FullName, size, limits) ?? (total > limits.MaximumTotalBytes ? TotalRefusal(limits) : null);
+                            if (refusal is null) file.Write(buffer, 0, read);
+                        }
                     }
+
+                    // Once the file is closed: a system that keeps an open file from being removed removes it now.
+                    if (refusal is not null) return Refused(staging, refusal);
                 }
 
                 var manifest = ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(staging, ArtifactManifest.FileName)));

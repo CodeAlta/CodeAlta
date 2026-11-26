@@ -21,21 +21,24 @@ public static class ArtifactFolderChange
 
     /// <summary>Changes an artifact folder in a copy of it, which replaces the folder when the change ended.</summary>
     /// <param name="folder">The folder of the artifact.</param>
-    /// <param name="change">The change. It receives the copy and writes there; an exception it throws cancels everything.</param>
+    /// <param name="change">The change. It receives the copy and writes there; an exception it throws cancels everything. It is awaited to its end before the copy takes the place of the folder.</param>
+    /// <param name="cancellationToken">A token to cancel the change. It is honored until the change ended: once the copy starts to take the place of the folder, it does.</param>
+    /// <returns>A task that ends when the folder is replaced.</returns>
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="change"/> is null.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
     /// <exception cref="IOException">The folder holds a link, which is not copied, or the folder could not be replaced.</exception>
-    public static void Apply(string folder, Action<string> change)
+    /// <exception cref="OperationCanceledException">The change was canceled: the folder is as it was.</exception>
+    public static ValueTask ApplyAsync(string folder, Func<string, CancellationToken, ValueTask> change, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(change);
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-        Replace(target, copy =>
+        return ReplaceAsync(target, async (copy, token) =>
         {
             Copy(target, copy);
-            change(copy);
-        });
+            await change(copy, token).ConfigureAwait(false);
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -43,13 +46,16 @@ public static class ArtifactFolderChange
     /// new folder is made beside the folder and takes its place once it is whole.
     /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
-    /// <param name="create">What makes the new folder. It receives a path beside the folder, at which nothing exists, and creates the folder there; an exception it throws cancels everything.</param>
+    /// <param name="create">What makes the new folder. It receives a path beside the folder, at which nothing exists, and creates the folder there; an exception it throws cancels everything. It is awaited to its end before the new folder takes the place of the folder.</param>
+    /// <param name="cancellationToken">A token to cancel the replacement, honored until the new folder is made.</param>
+    /// <returns>A task that ends when the folder is replaced.</returns>
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="create"/> is null.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="create"/> created no folder.</exception>
     /// <exception cref="IOException">The folder could not be replaced: it is as it was.</exception>
-    public static void Replace(string folder, Action<string> create)
+    /// <exception cref="OperationCanceledException">The replacement was canceled: the folder is as it was.</exception>
+    public static async ValueTask ReplaceAsync(string folder, Func<string, CancellationToken, ValueTask> create, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(create);
@@ -61,11 +67,13 @@ public static class ArtifactFolderChange
         var changing = target + ChangingMark + id;
         var replaced = target + ReplacedMark + id;
         // Held open while the change runs, and removed when it is closed: what tells a recovery to wait.
-        using var held = new FileStream(target + HeldMark + id, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        await using var held = new FileStream(target + HeldMark + id, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
         try
         {
-            create(changing);
+            await create(changing, cancellationToken).ConfigureAwait(false);
             if (!Directory.Exists(changing)) throw new InvalidOperationException("The new folder of the artifact was not created.");
+            // The last moment to stop: from here on, the folder is replaced or put back.
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(target, replaced);
         }
         catch
@@ -105,7 +113,10 @@ public static class ArtifactFolderChange
         if (parent is null || !Directory.Exists(parent)) return;
         var name = Path.GetFileName(target);
         // Listed and compared by name: a folder may be named with the characters a search pattern gives a meaning to.
-        string[] Left(string mark) => [.. Directory.EnumerateFileSystemEntries(parent).Where(entry => Path.GetFileName(entry).StartsWith(name + mark, StringComparison.Ordinal))
+        // Only a name that ends with the id of a change is what a change left: a folder someone named `deck.changing-notes`
+        // is theirs.
+        string[] Left(string mark) => [.. Directory.EnumerateFileSystemEntries(parent)
+            .Where(entry => Path.GetFileName(entry) is var entryName && entryName.StartsWith(name + mark, StringComparison.Ordinal) && IsId(entryName.AsSpan(name.Length + mark.Length)))
             .OrderByDescending(static entry => entry, StringComparer.Ordinal)];
         bool Running(string entry, string mark) => IsHeld(target + HeldMark + Path.GetFileName(entry)[(name.Length + mark.Length)..]);
 
@@ -118,7 +129,7 @@ public static class ArtifactFolderChange
             else Directory.Move(replaced, target);
         }
 
-        foreach (var changing in Left(ChangingMark).Where(entry => Directory.Exists(entry) && !Path.GetFileName(entry).StartsWith(name + HeldMark, StringComparison.Ordinal)))
+        foreach (var changing in Left(ChangingMark).Where(Directory.Exists))
         {
             if (!Running(changing, ChangingMark)) Delete(changing);
         }
@@ -129,6 +140,10 @@ public static class ArtifactFolderChange
             if (!IsHeld(held)) TryDeleteFile(held);
         }
     }
+
+    // The id of a change: the time it started, in 16 hexadecimal digits, and 8 more that no other change has.
+    private static bool IsId(ReadOnlySpan<char> text)
+        => text.Length == 25 && text[16] == '-' && !text[..16].ContainsAnyExcept("0123456789abcdef") && !text[17..].ContainsAnyExcept("0123456789abcdef");
 
     // Whether a change still holds its file: it cannot be opened while it does.
     private static bool IsHeld(string path)

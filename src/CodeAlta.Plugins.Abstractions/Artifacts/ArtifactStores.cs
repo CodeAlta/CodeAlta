@@ -46,8 +46,16 @@ public sealed record ArtifactStoreContribution
 /// places the user connected. It never lists or reads anything else, also when its account could.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The streams are the host's: a store reads or writes them and does not close them. A token cancels a read or a write
+/// until the store has it committed: a write that the store accepted is not undone by a cancellation that comes after,
+/// and its result is given. A failure of the store (no network, no access, a quota) is an <see cref="IOException"/> or
+/// an <see cref="UnauthorizedAccessException"/>, with a message a person can act on.
+/// </para>
+/// <para>
 /// A member added to this interface later comes with what it does by default, so that a plugin written before it still
 /// compiles.
+/// </para>
 /// </remarks>
 public interface IArtifactStore
 {
@@ -73,8 +81,10 @@ public interface IArtifactStore
     ValueTask<ArtifactStoreItem> ReadAsync(string reference, string? revision, Stream output, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Writes the zip of an artifact: a new artifact, or a new revision of one in its place. The store refuses to write
-    /// over a revision its caller has not seen: the artifact someone else saved meanwhile is never lost.
+    /// Writes the zip of an artifact: a new artifact (<see cref="ArtifactStoreWrite.Reference"/> is null), or a new revision
+    /// of one in its place. What someone else saved meanwhile is never lost: a store that can refuse and write in one
+    /// step refuses; one that cannot writes, finds out afterwards, keeps both revisions and says so
+    /// (<see cref="ArtifactStoreWriteResult"/>). A store that tells no revision cannot do either, and says so in what it is.
     /// </summary>
     /// <param name="write">Where to write, and the revision the caller last read.</param>
     /// <param name="zip">The zip, which can be read and sought.</param>
@@ -189,7 +199,10 @@ public sealed record ArtifactStoreWrite
     /// <summary>Gets the place of the store a new artifact goes to; null for the place the store gives it by default.</summary>
     public string? LocationId { get; init; }
 
-    /// <summary>Gets the name of a new artifact (<see cref="ArtifactName"/>).</summary>
+    /// <summary>
+    /// Gets the name of a new artifact (<see cref="ArtifactName"/>). A store in which two files may have one name gives the
+    /// new one its own identity: the name is what people see, the reference is what names the artifact.
+    /// </summary>
     public string? Name { get; init; }
 
     /// <summary>

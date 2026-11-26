@@ -108,13 +108,47 @@ public sealed class ArtifactManifestTests
     }
 
     [TestMethod]
-    public void AManifestOfANewerVersionWhoseShapeChanged_IsNotGuessed()
+    public void AMemberOfANewerVersionWhoseShapeChanged_IsLeftOut_AndTheRestIsStillRead()
     {
-        var read = Read("""{ "schemaVersion": 2, "card": "now a string" }""");
+        // The viewport is a text now, a tweak has a minimum that is one: what the viewer understands is still there.
+        var read = Read("""
+            {
+              "schemaVersion": 2, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "entry": "index.html",
+              "card": { "title": "Still shown", "color": 5 }, "viewport": "wide",
+              "tweaks": [{ "id": "a", "label": "A", "kind": "number", "min": "low" }]
+            }
+            """);
 
         Assert.AreEqual(ArtifactManifestState.Newer, read.State);
-        Assert.IsNull(read.Manifest);
         Assert.IsFalse(read.IsWritable);
+        Assert.AreEqual("index.html", read.Manifest!.Entry);
+        Assert.AreEqual("Still shown", read.Manifest.Card!.Title);
+        Assert.IsNull(read.Manifest.Card.Color);
+        Assert.IsNull(read.Manifest.Viewport);
+        Assert.IsNull(read.Manifest.Tweaks);
+
+        // A manifest whose card itself is something else has no card, and is still a manifest.
+        var other = Read("""{ "schemaVersion": 2, "type": "page", "card": "now a string" }""");
+        Assert.AreEqual(ArtifactManifestState.Newer, other.State);
+        Assert.IsNull(other.Manifest!.Card);
+        Assert.AreEqual("page", other.Manifest.Type);
+    }
+
+    [TestMethod]
+    public void AManifestThatIsLargeWhenIndented_IsWrittenOnOneLine_AndIsStillRead()
+    {
+        // 100,000 zeroes in a member this version does not know: under the limit as they are, over it one per line.
+        var zeroes = string.Join(",", Enumerable.Repeat("0", 100_000));
+        var read = Read(Valid.Replace("\"addedByALaterCodeAlta\": { \"keep\": true }", $"\"addedByALaterCodeAlta\": [{zeroes}]", StringComparison.Ordinal));
+        Assert.AreEqual(ArtifactManifestState.Current, read.State);
+
+        var written = ArtifactManifestFile.Write(read.Manifest!);
+
+        Assert.IsLessThanOrEqualTo(ArtifactManifest.MaximumBytes, written.Length);
+        Assert.AreEqual(ArtifactManifestState.Current, ArtifactManifestFile.Read(written).State, "What is written is read again.");
+
+        var tooLarge = read.Manifest! with { Card = read.Manifest.Card! with { Extra = new() { ["blob"] = System.Text.Json.JsonSerializer.SerializeToElement(new string('x', ArtifactManifest.MaximumBytes)) } } };
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactManifestFile.Write(tooLarge));
     }
 
     [TestMethod]

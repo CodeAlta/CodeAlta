@@ -47,7 +47,8 @@ public sealed record PluginAutomationTriggerRegistration(PluginAutomationTrigger
 /// <param name="PluginId">The id the configuration names the plugin by.</param>
 /// <param name="Scope">The scope of the plugin.</param>
 /// <param name="ScopeProjectId">The project of a plugin of a project: only the artifacts of that project use what it brings.</param>
-public sealed record PluginArtifactRegistration<T>(T Contribution, string PluginId, PluginScope Scope, string? ScopeProjectId)
+/// <param name="ScopeProjectPath">The folder of that project, for a host that knows a project by its folder.</param>
+public sealed record PluginArtifactRegistration<T>(T Contribution, string PluginId, PluginScope Scope, string? ScopeProjectId, string? ScopeProjectPath)
     where T : class;
 
 /// <summary>

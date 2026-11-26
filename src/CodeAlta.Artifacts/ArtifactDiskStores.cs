@@ -85,7 +85,11 @@ public sealed class FolderArtifactStore : IArtifactStore
         {
             var current = Current(folder) ?? throw new FileNotFoundException($"'{write.Reference}' is not the folder of an artifact.", write.Reference);
             if (write.ExpectedRevision != current) return ArtifactStoreWriteResult.Conflicted(current);
-            ArtifactFolderChange.Replace(folder, copy => Unpack(zip, copy));
+            await ArtifactFolderChange.ReplaceAsync(folder, (copy, _) =>
+            {
+                Unpack(zip, copy);
+                return ValueTask.CompletedTask;
+            }, cancellationToken).ConfigureAwait(false);
         }
 
         return new(Item(folder, ArtifactArchive.ContentHash(folder, includeReview: true)));

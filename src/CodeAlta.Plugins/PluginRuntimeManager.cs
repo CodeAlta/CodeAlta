@@ -154,7 +154,8 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
         => [.. _registry.GetSnapshot()
             .Where(registration => registration.Handle.Point == point && registration.Contribution is T)
             .Select(static registration => new PluginArtifactRegistration<T>((T)registration.Contribution,
-                registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null), registration.Scope, registration.ScopeProjectId))];
+                registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null), registration.Scope, registration.ScopeProjectId,
+                registration.ScopeProjectPath))];
 
     /// <summary>Gets the scripts the running plugins give to the library, in their registration order, with the plugin of each.</summary>
     /// <returns>The scripts.</returns>

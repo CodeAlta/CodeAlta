@@ -119,6 +119,9 @@ public sealed class PluginArtifactContractTests
         foreach (var extension in new[] { "pdf", ".", ".PDF", ".p df", "../x", "..pdf", ".pdf.", new string('.', 1) + new string('a', 40), null })
             Assert.Contains("file extension", (exporter with { FileExtension = extension! }).Validate()!, extension);
         Assert.Contains("media type", (exporter with { MediaType = "pdf" }).Validate()!);
+        Assert.Contains("media type", (exporter with { MediaType = "/" }).Validate()!);
+        Assert.Contains("media type", (exporter with { MediaType = "application/pdf/x" }).Validate()!);
+        Assert.IsNull((exporter with { MediaType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }).Validate());
         Assert.Contains("media type", (exporter with { MediaType = "application/pdf\r\nX-Injected: 1" }).Validate()!);
         Assert.Contains("type of artifact", (exporter with { Types = ["Page"] }).Validate()!);
         Assert.Contains("handler", (exporter with { Handler = null! }).Validate()!);

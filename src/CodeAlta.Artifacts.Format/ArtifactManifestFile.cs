@@ -53,7 +53,7 @@ public static class ArtifactManifestFile
     /// <param name="manifest">The manifest.</param>
     /// <returns>The content of <c>artifact.json</c>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="manifest"/> is null.</exception>
-    /// <exception cref="ArgumentException">The manifest is of another version than the one this CodeAlta writes.</exception>
+    /// <exception cref="ArgumentException">The manifest is of another version than the one this CodeAlta writes, or is larger than a manifest may be.</exception>
     public static byte[] Write(ArtifactManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
@@ -63,6 +63,10 @@ public static class ArtifactManifestFile
         }
 
         var json = JsonSerializer.SerializeToUtf8Bytes(manifest, ArtifactJsonContext.Default.ArtifactManifest);
+        // What is written is read again: a manifest too large when it is indented is written on one line, and one too
+        // large even so is not written.
+        if (json.Length + 1 > ArtifactManifest.MaximumBytes) json = JsonSerializer.SerializeToUtf8Bytes(manifest, ArtifactCompactJsonContext.Default.ArtifactManifest);
+        if (json.Length + 1 > ArtifactManifest.MaximumBytes) throw new ArgumentException($"The manifest is larger than {ArtifactManifest.MaximumBytes / 1024} KiB.", nameof(manifest));
         var content = new byte[json.Length + 1];
         json.CopyTo(content, 0);
         content[^1] = (byte)'\n';
@@ -104,20 +108,23 @@ public static class ArtifactManifestFile
             state = ArtifactManifestState.NeedsUpgrade;
         }
 
-        ArtifactManifest? manifest;
-        try
+        ArtifactManifest? manifest = null;
+        // Of a newer version, a member may have changed its shape: that member is left out, and the rest is read, so that
+        // the artifact still shows its card and its page. Of this version, such a member refuses the manifest.
+        for (var attempt = 0; manifest is null; attempt++)
         {
-            manifest = root.Deserialize(ArtifactJsonContext.Default.ArtifactManifest);
-        }
-        catch (JsonException exception)
-        {
-            // Of a newer version, a member may have changed its shape: nothing of it is guessed.
-            return state == ArtifactManifestState.Newer
-                ? new(null, state, [])
-                : Invalid("manifest.shape", $"A member of the manifest has not the shape it must have: {exception.Message}");
+            try
+            {
+                manifest = root.Deserialize(ArtifactJsonContext.Default.ArtifactManifest);
+                if (manifest is null) return Invalid("manifest.json", "The manifest is not a JSON object.");
+            }
+            catch (JsonException exception)
+            {
+                if (state != ArtifactManifestState.Newer) return Invalid("manifest.shape", $"A member of the manifest has not the shape it must have: {exception.Message}");
+                if (attempt >= 32 || !RemoveMember(root, exception.Path)) return new(null, state, []);
+            }
         }
 
-        if (manifest is null) return Invalid("manifest.json", "The manifest is not a JSON object.");
         if (state == ArtifactManifestState.Newer) return new(WhatIsUnderstood(manifest), state, []);
         var problems = ArtifactManifestValidator.Validate(manifest);
         return problems.Count == 0 ? new(manifest, state, []) : new(manifest, ArtifactManifestState.Invalid, problems);
@@ -156,6 +163,26 @@ public static class ArtifactManifestFile
         }
 
         return manifest;
+    }
+
+    // Removes the member a path of a JSON error names (`$.viewport`, `$.card.title`, `$.tweaks[2].min`): the deepest
+    // member of an object on the way that can be removed. False when the path names nothing that can be.
+    private static bool RemoveMember(JsonObject root, string? path)
+    {
+        if (path is null || !path.StartsWith("$.", StringComparison.Ordinal)) return false;
+        JsonObject parent = root;
+        (JsonObject Parent, string Name)? last = null;
+        foreach (var segment in path[2..].Split('.'))
+        {
+            var bracket = segment.IndexOf('[');
+            var name = bracket < 0 ? segment : segment[..bracket];
+            if (name.Length == 0 || !parent.ContainsKey(name)) break;
+            last = (parent, name);
+            if (bracket >= 0 || parent[name] is not JsonObject next) break;
+            parent = next;
+        }
+
+        return last is { } found && found.Parent.Remove(found.Name);
     }
 
     private static ArtifactManifestReadResult Invalid(string code, string message, string? path = null)
