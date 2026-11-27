@@ -74,7 +74,7 @@ export type ProjectRailLabels = Readonly<{
   repository?: (project: WorkspaceProject) => string | null;
 }>;
 
-export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect, onKeep, actions, children, activity, renaming, asking, creating, editor, changes, terminals, tree, head, drop, footer, filter, labels, unfoldable }: {
+export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect, onKeep, actions, children, activity, renaming, asking, creating, editor, changes, terminals, artifacts, tree, head, drop, footer, filter, labels, unfoldable }: {
   activity?: (projectId: string | null) => ReactNode;
   /** Whether a closed project has something to show when it is opened; its chevron is hidden when it has not. Absent: every project has. */
   unfoldable?: (projectId: string) => boolean;
@@ -102,6 +102,8 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   editor?: ProjectTabs & Readonly<{ unsaved: (project: WorkspaceProject) => boolean }>;
   /** The Changes tabs of the projects: which are open, and how one is opened. */
   changes?: ProjectTabs;
+  /** The projects whose folder is an artifact: which are shown in a tab, and how one is shown. */
+  artifacts?: ProjectTabs;
   /** The terminals of the projects: how many a project has, and how a new one is opened in its folder. */
   terminals?: Readonly<{ count: (id: string) => number; create: (project: WorkspaceProject) => void }>;
   /** What is open and what is a favorite. Without it only the selected scope is open, until its row closes it. */
@@ -188,13 +190,19 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
         {project.secure && !project.archived
           ? <span className="project-icon" data-file-tone="teal" data-secure="true"
             title={t("Pseudonymized project: its sessions send pseudonyms in place of personal data")}><AppIcon name="lock" size={15} /></span>
-          : <span className="project-icon" data-file-tone={project.archived ? "muted" : "gold"}><AppIcon name={project.archived ? "archive" : open(project.id) ? "open" : "folder"} size={15} /></span>}
+          : project.artifact && !project.archived
+            ? <span className="project-icon" data-file-tone="blue" data-artifact={project.artifact}
+              title={t(project.artifact === "installed" ? "Artifact that came from outside" : "Artifact")}><AppIcon name="artifact" size={15} /></span>
+            : <span className="project-icon" data-file-tone={project.archived ? "muted" : "gold"}><AppIcon name={project.archived ? "archive" : open(project.id) ? "open" : "folder"} size={15} /></span>}
         {repository && <span className="project-repository-prefix">{repository} ›</span>}<strong>{project.name}</strong>{!labels?.groups.length && labels?.badges?.(project)}{activity?.(project.id)}{project.archived && <small>{t("Archived")}</small>}
       </button>
       {tree && <button type="button" className="icon-button project-row-action project-favorite-trigger" data-on={favorite}
         aria-label={t(favorite ? "Remove {name} from favorites" : "Add {name} to favorites", { name: project.name })}
         title={t(favorite ? "Remove from favorites" : "Add to favorites")} onClick={() => tree.setFavorite(project, !favorite)}>
         <AppIcon name="star" size={14} /></button>}
+      {artifacts && project.artifact && !project.archived && <button type="button" className="icon-button project-row-action project-artifact-trigger" data-open={artifacts.open(project.id)}
+        aria-label={t("Show the artifact {name}", { name: project.name })} title={t("Show the artifact")} onClick={() => artifacts.show(project)}>
+        <AppIcon name="artifact" size={15} /></button>}
       {changes && !project.archived && !project.noRepository && <button type="button" className="icon-button project-row-action project-changes-trigger" data-open={changing}
         aria-label={t("Changes of {name}", { name: project.name })} title={t(changing ? "Show the changes" : "Open the changes")} onClick={() => changes.show(project)}>
         <AppIcon name="changes" size={15} /></button>}

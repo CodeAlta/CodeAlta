@@ -6583,6 +6583,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 active={fileTabs.active && isTerminalTab(fileTabs.active) ? fileTabs.active.terminalId ?? null : null}
                 onOpen={showTerminal} onClose={terminal => terminalWorkspace.hub.close(terminal.id)} /> }}
             terminals={owned ? { count: id => terminalsOf(terminalList, id).length, create: project => void createTerminal(project.id) } : undefined}
+            artifacts={owned ? { open: id => { const folder = snapshot?.projects.find(project => project.id === id)?.path; return !!folder && fileTabs.open.some(tab => isArtifactTab(tab) && tab.key === folder); },
+              show: project => openFileLatest.current(artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path } })) } : undefined}
             changes={owned ? { open: id => fileTabs.open.some(tab => isChangesTab(tab) && tab.projectId === id), show: project => showChanges(project) } : undefined}
             unfoldable={projectUnfoldable}
             activity={id => <><WaitingBadge count={spacesState.sessions.reduce((count, session) => count + (session.waiting && session.projectId === id ? 1 : 0), 0)} />
@@ -6932,6 +6934,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               projectName={tab.name ?? snapshot?.projects.find(project => project.id === tab.projectId)?.name} platform={shellPreferences?.platform ?? "windows"}
               epoch={!status ? undefined : owned ? status.hostEpoch : null} onPickFile={isFolderTab(tab) ? undefined : openFilePicker}
               onOpenWorktree={owned && !isFolderTab(tab) && !snapshot?.projects.find(project => project.id === tab.projectId)?.archived ? worktree => void openWorkEditorLatest.current({ id: tab.projectId, path: tab.projectPath }, worktree.path) : undefined}
+              onPreviewDocument={owned && !isFolderTab(tab) && snapshot?.projects.some(project => project.id === tab.projectId)
+                ? (path, name) => openFileLatest.current(artifactTab({ folder: path, title: name, project: { id: tab.projectId, path: tab.projectPath } })) : undefined}
               visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} onActivate={activateShown(tab, visible)}
               // The files of a project take comments, sent to one of its sessions; a folder that is not a project's, none.
               review={owned && !isFolderTab(tab) && snapshot?.projects.some(project => project.id === tab.projectId)

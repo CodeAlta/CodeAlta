@@ -229,7 +229,11 @@ internal sealed partial class WorkspaceService
             if (cost > remaining || cost > projectsRemaining) break;
             remaining -= cost;
             projectsRemaining -= cost;
-            displayedProjects.Add(new WorkspaceProject(project.Id, name, project.ProjectPath, project.Archived) { ParentId = parentId, SubPath = subPath, RepositoryName = repositoryName });
+            displayedProjects.Add(new WorkspaceProject(project.Id, name, project.ProjectPath, project.Archived)
+            {
+                ParentId = parentId, SubPath = subPath, RepositoryName = repositoryName,
+                Artifact = project.Kind != ProjectKind.Artifact ? null : project.Installed ? "installed" : "declared",
+            });
         }
         // The sessions in the order the lists show them: the archived ones after the others, then the newest first.
         var ordered = sessions.OrderBy(static value => value.ViewState?.Archived == true).ThenByDescending(value => value.UpdatedAt)
@@ -730,6 +734,12 @@ internal sealed record WorkspaceProject(string Id, string Name, string Path, boo
     // The name of that repository, which the window shows before the name of the sub-project away from its group.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RepositoryName { get; init; }
+
+    // For a project whose folder is an artifact: "declared" (a map of its repository declares it) or "installed" (a
+    // copy that came from outside, under .alta/artifacts). The Explorer draws it as an artifact and opens it in a tab.
+    // Absent for any other project.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Artifact { get; init; }
 
     // Whether the project is secure: its sessions are confidential ([privacy] pseudonymize of its configuration); absent
     // for a normal project.

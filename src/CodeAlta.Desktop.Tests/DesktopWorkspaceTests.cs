@@ -464,6 +464,23 @@ public sealed class DesktopWorkspaceTests
         Assert.IsNull(other.ProjectId);
     }
 
+    [TestMethod]
+    public void Projection_AProjectWhoseFolderIsAnArtifact_SaysSo_AndWhetherItCameFromOutside()
+    {
+        var repository = Project("contoso");
+        var declared = Project("report");
+        (declared.ParentId, declared.SubPath, declared.Kind) = ("contoso", "artifacts/report", ProjectKind.Artifact);
+        var installed = Project("deck");
+        (installed.ParentId, installed.SubPath, installed.Kind, installed.Installed) = ("contoso", ".alta/artifacts/deck", ProjectKind.Artifact, true);
+        var billing = Project("billing");
+        (billing.ParentId, billing.SubPath) = ("contoso", "services/billing");
+
+        var snapshot = WorkspaceService.ProjectSnapshot([repository, declared, installed, billing], [], new Dictionary<string, SessionViewJournalHeader>());
+
+        CollectionAssert.AreEquivalent(new[] { ("contoso", (string?)null), ("report", "declared"), ("deck", "installed"), ("billing", null) },
+            snapshot.Projects.Select(static project => (project.Id, project.Artifact)).ToArray());
+    }
+
     // A burst of sessions in one project once filled the snapshot, and every other project showed no session at all.
     [TestMethod]
     public void Projection_AProjectWithManyRecentSessions_TakesTheRoomOfItsOwnOlderOnes_NeverTheSessionsOfAnotherProject()

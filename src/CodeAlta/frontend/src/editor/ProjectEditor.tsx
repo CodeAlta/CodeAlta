@@ -18,7 +18,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { ExternalEditorIcon, useExternalOpener } from "../externalEditors/externalEditors";
 import type { Worktree } from "../worktrees/worktrees";
 import { EditorWorktrees } from "./EditorWorktrees";
-import { canSaveDocument, documentChecked, documentConflictDismissed, documentEdited, documentImageRead, documentName, documentNamed, documentPreview, documentRead, documentSaved,
+import { canSaveDocument, documentChecked, documentConflictDismissed, documentEdited, documentImageRead, documentName, isHtmlDocument, documentNamed, documentPreview, documentRead, documentSaved,
   documentSaveUnknown, documentSaving, documentStatus, documentTooLarge, formatFileSize, isUntitledPath, newDocument, newUntitledDocument, nextUntitledPath,
   type EditorDocument } from "./editorDocuments";
 import { fileLanguage, languageExtension, languageName, type EditorLanguage } from "../monaco/fileLanguage";
@@ -69,7 +69,7 @@ const unread = { status: "read_failed", content: null, revision: null, readOnly:
  * edit, and is never replaced without a choice when it does. Pictures are shown, SVG and Markdown as a drawing
  * or a page as well as text.
  */
-export function ProjectEditor({ tab, projectName, epoch, visible, active, platform, editors, request, onActivate, onPickFile, onOpenWorktree, review = null, api = projectFiles, git = projectGit }: {
+export function ProjectEditor({ tab, projectName, epoch, visible, active, platform, editors, request, onActivate, onPickFile, onOpenWorktree, onPreviewDocument, review = null, api = projectFiles, git = projectGit }: {
   tab: FileTab;
   /** The name of the project while it is still open; undefined once it is gone. */
   projectName: string | undefined;
@@ -89,6 +89,8 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   onPickFile?: () => void;
   /** Opens the code editor of a worktree of the project's repository, in its own tab; absent where the tab is not a project's. */
   onOpenWorktree?: (worktree: Worktree) => void;
+  /** Shows an HTML file of the project as its page, in a tab of its own: its full path and its name. Absent where the files are of no project. */
+  onPreviewDocument?: (path: string, name: string) => void;
   /** The files take comments, for a review sent to a session; null where they do not. */
   review?: EditorReview | null;
   api?: EditorApi; git?: Pick<typeof projectGit, "changes">;
@@ -686,6 +688,9 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     show("search");
   }
 
+  // An HTML file of the project is also shown as the page it is, read only, in a tab of its own.
+  const previewEntry = (path: string): SessionMenuEntry[] => onPreviewDocument && isHtmlDocument(path) && !isUntitledPath(path)
+    ? [{ key: "preview", label: t("Preview in an artifact tab"), icon: "artifact", onSelect: () => onPreviewDocument(absolute(path), documentName(path)) }] : [];
   function entryMenu(row: ExplorerEntry | null, at: Point) {
     const folder = row ? row.directory ? row.path : parentTreePath(row.path) : "";
     // Nothing is created, renamed or deleted in a folder that is only read.
@@ -698,7 +703,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
       { key: "d2", divider: true },
     ];
     const items: SessionMenuEntry[] = [
-      ...(row && !row.directory ? [{ key: "open", label: t("Open"), icon: "fileGeneric" as const, onSelect: () => open(row.path, { keep: true, focus: true }) }, { key: "d0", divider: true as const }] : []),
+      ...(row && !row.directory ? [{ key: "open", label: t("Open"), icon: "fileGeneric" as const, onSelect: () => open(row.path, { keep: true, focus: true }) }, ...previewEntry(row.path), { key: "d0", divider: true as const }] : []),
       ...changes,
       { key: "path", label: t("Copy path"), icon: "copy", onSelect: () => copy(absolute(row?.path ?? "")) },
       ...(row ? [{ key: "relative", label: t("Copy relative path"), icon: "copy" as const, onSelect: () => copy(row.path) }] : []),
@@ -723,6 +728,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
       ...(isUntitledPath(path) ? [{ key: "save", label: `${t("Save as")}…`, icon: "save" as const, onSelect: () => void save(path) }] : [
       { key: "path", label: t("Copy path"), icon: "copy" as const, onSelect: () => copy(absolute(path)) },
       { key: "relative", label: t("Copy relative path"), icon: "copy" as const, onSelect: () => copy(path) },
+      ...previewEntry(path),
       { key: "files", label: t("Show in the files"), icon: "locate" as const, onSelect: () => { setFiles(current => activateEditorFile(current, path)); setSelected(path); setTree(current => expandTreeFolders(current, treeAncestors(path))); show("files"); } },
       ...(capabilities.reveal ? [{ key: "reveal", label: revealLabel, icon: "openExternal" as const, onSelect: () => reveal(path) }] : []), ...externalEntry(path)]),
     ];

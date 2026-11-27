@@ -4,6 +4,12 @@ export const artifactMessages = {
   "Artifact": ["Artefacto", "Artefact", "Artefakt", "アーティファクト", "工件"],
   "Opening the artifact…": ["Abriendo el artefacto…", "Ouverture de l’artefact…", "Artefakt wird geöffnet…", "アーティファクトを開いています…", "正在打开工件…"],
   "Open in the browser": ["Abrir en el navegador", "Ouvrir dans le navigateur", "Im Browser öffnen", "ブラウザーで開く", "在浏览器中打开"],
+  // A project whose folder is an artifact, in the Explorer.
+  "Artifact that came from outside": ["Artefacto que vino de fuera", "Artefact venu de l’extérieur", "Artefakt von außen", "外部から来たアーティファクト", "来自外部的工件"],
+  "Show the artifact": ["Mostrar el artefacto", "Afficher l’artefact", "Artefakt anzeigen", "アーティファクトを表示", "显示工件"],
+  "Show the artifact {name}": ["Mostrar el artefacto {name}", "Afficher l’artefact {name}", "Artefakt {name} anzeigen", "アーティファクト {name} を表示", "显示工件 {name}"],
+  // An HTML file of a project, shown as its page from the files of the editor.
+  "Preview in an artifact tab": ["Vista previa en una pestaña de artefacto", "Aperçu dans un onglet d’artefact", "Vorschau in einem Artefakt-Tab", "アーティファクトのタブでプレビュー", "在工件标签页中预览"],
   // The catalog of artifacts, a canvas of the built-in plugin.
   "Artifacts": ["Artefactos", "Artefacts", "Artefakte", "アーティファクト", "工件"],
   "New artifact": ["Nuevo artefacto", "Nouvel artefact", "Neues Artefakt", "新しいアーティファクト", "新建工件"],
