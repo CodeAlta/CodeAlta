@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, type ArtifactsApi, type ArtifactViewOpen
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "saveTweaks" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  saveTweaks: async () => silent, formats: async () => silent, export: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "exportDecide" | "saveTweaks" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  saveTweaks: async () => silent, formats: async () => silent, export: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
@@ -199,21 +199,21 @@ test("the host is told what a tab shows beside a session, and that it shows besi
   const view = opened("a");
 
   // The latest problems of the page, each cut to what the host keeps, with how many there were.
-  host.shows(view, "s1", { page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problems: ["one", "two", "x".repeat(300), "four"] });
+  host.shows(view, "s1", { page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problems: ["one", "two", "x".repeat(3000), "four"], dirty: true });
   host.shows(view, "s1", { page: "index.html", commenting: false, selector: "", text: "", problems: [] });
   host.shows(view, null);
   // A host that does not answer changes nothing for the tab.
   host.shows(view, "gone");
   await Promise.resolve();
   assert.deepEqual(requests, [
-    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(200), "four"] },
-    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null },
-    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null },
-    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(2000), "four"], dirty: true },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false },
+    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false },
+    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false },
   ]);
 });
 
-test("an artifact is exported to a format, and what was found in it goes back as it was shown", async () => {
+test("an artifact is exported to a format, and an export in which secrets were found waits for the decision of the person", async () => {
   const requests: unknown[] = [];
   const finding = { path: "notes.md", line: 3, rule: "known-secret", preview: "corr… (28 characters)" };
   const api: ArtifactsApi = {
@@ -224,19 +224,27 @@ test("an artifact is exported to a format, and what was found in it goes back as
     export: async request => {
       requests.push(request);
       if (request.format === "gone") throw new Error("the host is gone");
-      return request.shown ? { status: "ok", file: "/out/report.alta-artifact.zip", findings: [finding], losses: null } : { status: "secrets", file: null, findings: [finding] };
+      return { status: "secrets", file: null, findings: [finding], exportId: "x1" };
+    },
+    exportDecide: async request => {
+      requests.push(request);
+      if (request.exportId !== "x1") throw new Error("the host is gone");
+      return request.allow ? { status: "ok", file: "/out/report.alta-artifact.zip", findings: [finding], losses: null } : { status: "cancelled" };
     },
   };
   const host = createArtifactsHost(api, "e1");
 
   assert.deepEqual(await host.formats(opened("a")), [{ id: "zip", name: "CodeAlta artifact", extension: ".alta-artifact.zip" }]);
   assert.deepEqual(await host.formats(opened("b")), []);
-  assert.deepEqual(await host.export(opened("a"), "zip", false, null), { status: "secrets", file: null, findings: [finding], losses: [] });
-  // What the person was shown goes back: where each secret is, and nothing of what it is.
-  assert.deepEqual(await host.export(opened("a"), "zip", true, [finding]), { status: "ok", file: "/out/report.alta-artifact.zip", findings: [finding], losses: [] });
+  assert.deepEqual(await host.export(opened("a"), "zip", true), { status: "secrets", file: null, findings: [finding], losses: [], exportId: "x1" });
+  // The decision names the export that waits: nothing of what was found goes back.
+  assert.deepEqual(await host.exportDecide(opened("a"), "x1", true), { status: "ok", file: "/out/report.alta-artifact.zip", findings: [finding], losses: [], exportId: null });
+  assert.deepEqual(await host.exportDecide(opened("a"), "x1", false), { status: "cancelled", file: null, findings: [], losses: [], exportId: null });
   assert.deepEqual(requests, [
-    { expectedEpoch: "e1", token: "a", format: "zip", includeReview: false, shown: null },
-    { expectedEpoch: "e1", token: "a", format: "zip", includeReview: true, shown: [{ path: "notes.md", line: 3, rule: "known-secret", preview: null }] },
+    { expectedEpoch: "e1", token: "a", format: "zip", includeReview: true },
+    { expectedEpoch: "e1", token: "a", exportId: "x1", allow: true },
+    { expectedEpoch: "e1", token: "a", exportId: "x1", allow: false },
   ]);
-  assert.deepEqual(await host.export(opened("a"), "gone", false, null), { status: "failed", findings: [], losses: [] });
+  assert.deepEqual(await host.export(opened("a"), "gone", false), { status: "failed", findings: [], losses: [] });
+  assert.deepEqual(await host.exportDecide(opened("a"), "x2", true), { status: "failed", findings: [], losses: [] });
 });

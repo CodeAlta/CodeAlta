@@ -29,6 +29,8 @@ public sealed class ArtifactLeavingTests
                 Id = "fixture.echo", DisplayName = "Echo", Description = "Writes what it is told.", FileExtension = ".out", MediaType = "application/octet-stream", Handler = _exporter,
             }, "fixture")],
             KnownSecrets = static () => [Secret],
+            // What is about to leave is prepared here, and not where it goes.
+            StagingRoot = Path.Combine(_root, "staging"),
         });
     }
 
@@ -45,11 +47,13 @@ public sealed class ArtifactLeavingTests
         // A person says yes, and the file changed while they were asked: what would be written is not what was scanned.
         ArtifactSecretConsent tampering = (_, _, _, _) =>
         {
-            File.AppendAllText(Directory.GetFiles(Path.Combine(_root, "out"), "*.packing-*").Single(), "more");
+            Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")), "Nothing is written where the zip goes while the person is asked.");
+            File.AppendAllText(Directory.GetFiles(Path.Combine(_root, "staging"), "*", SearchOption.AllDirectories).Single(), "more");
             return new(true);
         };
         await Assert.ThrowsExactlyAsync<IOException>(async () => await _service.PackAsync(folder, zip, includeReview: false, tampering, CancellationToken.None));
-        Assert.AreEqual(0, Directory.GetFileSystemEntries(Path.Combine(_root, "out")).Length, "Nothing is left of a zip that did not leave.");
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")), "Nothing is left of a zip that did not leave.");
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(Path.Combine(_root, "staging")).Length, "Nor of its preparation.");
 
         // The same answer for the bytes that were scanned: they are written.
         var packed = await _service.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None);
@@ -82,7 +86,7 @@ public sealed class ArtifactLeavingTests
         Encoding.UTF8.GetBytes($"key {Secret}").CopyTo(large.AsSpan(large.Length - 64));
         var beyond = await ExportAsync(folder, "c.out", large);
         Assert.AreEqual((null, 1), (beyond.Path, beyond.Findings.Count));
-        Assert.AreEqual(0, Directory.GetFileSystemEntries(Path.Combine(_root, "out")).Length);
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")) && Directory.EnumerateFileSystemEntries(Path.Combine(_root, "out")).Any());
 
         // A zip of more files than a scan reads is not taken for a file without secrets: it says it was not read.
         using (var crowded = new MemoryStream())

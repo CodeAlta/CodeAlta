@@ -50,6 +50,9 @@ public sealed partial class SessionRuntimeService
         else _artifactViewNoted[sessionId] = noted;
     }
 
+    // A session that is gone was told nothing that is kept.
+    private void ForgetArtifactViewNote(string sessionId) => _artifactViewNoted.TryRemove(sessionId, out _);
+
     /// <summary>The note the next run of a session would carry about the artifact beside it; null when there is none to tell.</summary>
     internal string? PeekArtifactViewNote(string sessionId)
     {

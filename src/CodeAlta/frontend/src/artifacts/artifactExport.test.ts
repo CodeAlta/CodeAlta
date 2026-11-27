@@ -5,7 +5,7 @@ import { exportProblem, findingLine } from "./ArtifactExport";
 
 test("an export that wrote nothing says why, in words, unless the person chose it", () => {
   for (const status of ["ok", "cancelled", "secrets"]) assert.equal(exportProblem(status), null, status);
-  const told = ["declined", "invalid_name", "failed"].map(status => exportProblem(status)!);
+  const told = ["declined", "too_many", "invalid_name", "failed"].map(status => exportProblem(status)!);
   for (const message of told) assert.ok(message in messages, message);
   assert.equal(new Set(told).size, told.length);
   assert.equal(exportProblem("unavailable"), exportProblem("failed"));

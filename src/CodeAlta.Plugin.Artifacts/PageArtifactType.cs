@@ -164,6 +164,9 @@ public sealed class PageArtifactType : IArtifactType
                 Max = Number(item, "max"),
                 Step = Number(item, "step"),
                 Options = item.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array ? [.. options.EnumerateArray().Select(static option => option.Clone())] : null,
+                // What a later version, or a plugin, wrote in a control stays in it.
+                Extra = item.EnumerateObject().Where(static member => member.Name is not ("id" or "label" or "kind" or "default" or "min" or "max" or "step" or "options"))
+                    .ToDictionary(static member => member.Name, static member => member.Value.Clone(), StringComparer.Ordinal) is { Count: > 0 } extra ? extra : null,
             });
         }
 

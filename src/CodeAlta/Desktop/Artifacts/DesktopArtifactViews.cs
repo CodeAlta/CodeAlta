@@ -91,12 +91,25 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty, or a value of <paramref name="trustedOrigins"/> is not an origin.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="trustedOrigins"/> is null.</exception>
     internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins, bool ofProject, string? shownHash)
+        => Open(folder, trustedOrigins, ofProject, shownHash, fromOutside: false, revision: null);
+
+    /// <summary>Opens a view of an artifact, and keeps with it what it was opened on and where its copy came from.</summary>
+    /// <param name="folder">The folder of the copy of the artifact.</param>
+    /// <param name="trustedOrigins">The network origins the page may reach in this view.</param>
+    /// <param name="ofProject">Whether the copy was found to be a folder of a project.</param>
+    /// <param name="shownHash">The hash of what a trust of the copy covers, as the view shows it to the person; null when nothing of it needs trust.</param>
+    /// <param name="fromOutside">Whether the copy came from outside the projects (<see cref="ArtifactPlace.FromOutside"/>).</param>
+    /// <param name="revision">The revision of the artifact when the view opened; null when not known.</param>
+    /// <returns>The open view.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty, or a value of <paramref name="trustedOrigins"/> is not an origin.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="trustedOrigins"/> is null.</exception>
+    internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins, bool ofProject, string? shownHash, bool fromOutside, string? revision)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(trustedOrigins);
         var full = Path.GetFullPath(folder);
         var opened = new DesktopArtifactView(NewToken(), ArtifactOrigin.Compute(_profileSecret().Span, full), full,
-            ArtifactResponsePolicy.Build(trustedOrigins, FrameAncestor), ofProject, shownHash);
+            ArtifactResponsePolicy.Build(trustedOrigins, FrameAncestor), ofProject, shownHash) { FromOutside = fromOutside, Revision = revision };
         lock (_gate) Add(opened);
         return opened;
     }
@@ -345,6 +358,12 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 /// <param name="ShownHash">The hash of what a trust of the copy covers, as the view showed it to the person; null when nothing of it needs trust.</param>
 internal sealed record DesktopArtifactView(string Token, string Origin, string Folder, IReadOnlyDictionary<string, string> Headers, bool OfProject = false, string? ShownHash = null)
 {
+    /// <summary>Gets a value indicating whether the copy came from outside the projects when the view opened: nothing its content says is passed on.</summary>
+    internal bool FromOutside { get; init; }
+
+    /// <summary>Gets the revision of the artifact when the view opened; null when not known.</summary>
+    internal string? Revision { get; init; }
+
     /// <summary>Gets the address its documents are under: a navigation of its frame that leaves it leaves the artifact.</summary>
     internal string Prefix => $"{DesktopArtifactViews.Scheme}://{Origin}/v/{Token}/";
 

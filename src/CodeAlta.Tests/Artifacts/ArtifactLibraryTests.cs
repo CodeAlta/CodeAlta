@@ -206,7 +206,7 @@ public sealed class ArtifactLibraryTests
         Assert.AreEqual(revision, (await _service.CheckAsync(folder, null, CancellationToken.None)).Manifest.Manifest!.Provenance?.UpdatedAt);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
             await _service.PackAsync(folder, Path.Combine(_root, "out", "report.alta-artifact.zip"), includeReview: false, consent: null, CancellationToken.None));
-        Assert.AreEqual(0, Directory.GetFileSystemEntries(Path.Combine(_root, "out")).Length);
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")) && Directory.EnumerateFileSystemEntries(Path.Combine(_root, "out")).Any());
     }
 
     [TestMethod]

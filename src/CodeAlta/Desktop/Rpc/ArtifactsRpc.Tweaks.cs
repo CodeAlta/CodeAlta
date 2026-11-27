@@ -24,13 +24,20 @@ internal sealed partial class ArtifactsService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
-        if (request.Values is not { Count: > 0 and <= 64 } values || values.Any(static value => value is null || string.IsNullOrEmpty(value.Id) || value.Value is not { Length: <= MaximumTweakValueLength }))
+        if (request.Values is not { Count: > 0 and <= 64 } values || values.Any(static value => value is null || string.IsNullOrEmpty(value.Id) || value.Value is not { Length: <= MaximumTweakValueLength })
+            || values.Select(static value => value.Id).Distinct(StringComparer.Ordinal).Count() != values.Count)
+        {
             return new("invalid");
+        }
+
         try
         {
             var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
             if (place.FromOutside) return new("read_only");
-            if (ArtifactService.ReadManifest(view.Folder) is not { State: ArtifactManifestState.Current, Manifest.Tweaks: { Count: > 0 } declared }) return new("read_only");
+            // The manifest and the revision it is read at: the save is for that revision, so that what somebody else
+            // changed meanwhile is not written over.
+            var artifact = _artifacts!.Open(view.Folder, place.Repository?.ProjectPath);
+            if (artifact.Manifest is not { State: ArtifactManifestState.Current, Manifest.Tweaks: { Count: > 0 } declared }) return new("read_only");
             var controls = new JsonArray();
             foreach (var tweak in declared)
             {
@@ -41,6 +48,8 @@ internal sealed partial class ArtifactsService
                 if (tweak.Max is { } max) control["max"] = max;
                 if (tweak.Step is { } step) control["step"] = step;
                 if (tweak.Options is { } options) control["options"] = new JsonArray([.. options.Select(static option => JsonNode.Parse(option.GetRawText()))]);
+                // And what this version does not know of it, which the operation keeps.
+                foreach (var (name, extra) in tweak.Extra ?? []) control[name] = JsonNode.Parse(extra.GetRawText());
                 if (values.FirstOrDefault(value => value.Id == tweak.Id) is { } chosen)
                 {
                     if (ValueOf(tweak, chosen.Value) is not { } value) return new("invalid");
@@ -52,9 +61,14 @@ internal sealed partial class ArtifactsService
 
             if (values.Any(value => declared.All(tweak => tweak.Id != value.Id))) return new("invalid");
             using var input = JsonDocument.Parse(new JsonObject { ["tweaks"] = controls }.ToJsonString());
-            await _artifacts!.RunOperationAsync(view.Folder, "set-tweaks", input.RootElement, expectedRevision: null, place.Repository?.ProjectPath, place.OfProject, allowCode: false, cancellationToken)
+            await _artifacts.RunOperationAsync(view.Folder, "set-tweaks", input.RootElement, artifact.Revision, place.Repository?.ProjectPath, place.OfProject, allowCode: false, cancellationToken)
                 .ConfigureAwait(false);
             return new("ok");
+        }
+        catch (ArtifactConflictException)
+        {
+            // The artifact changed while the values were being saved: the tab shows it again, and the person saves again.
+            return new("changed");
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
         {
@@ -62,7 +76,7 @@ internal sealed partial class ArtifactsService
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The tweaks of an artifact could not be saved.");
             return new("read_only");
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or CodeAlta.Plugins.Abstractions.ArtifactOperationException or ArtifactConflictException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or CodeAlta.Plugins.Abstractions.ArtifactOperationException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The tweaks of an artifact could not be saved.");
             return new("failed");
@@ -82,16 +96,30 @@ internal sealed partial class ArtifactsService
         {
             case "number":
                 return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) && !(number < tweak.Min) && !(number > tweak.Max)
-                    ? JsonValue.Create(number) : null;
+                    && OnStep(tweak, number) ? JsonValue.Create(number) : null;
             case "boolean":
                 return value is "true" or "false" ? JsonValue.Create(value == "true") : null;
             case "select":
-                return (tweak.Options ?? []).Any(option => TextOf(option) == value) ? JsonValue.Create(value) : null;
+                // The option as the manifest has it: a number stays a number.
+                foreach (var option in tweak.Options ?? [])
+                {
+                    if (TextOf(option) == value) return JsonNode.Parse(option.GetRawText());
+                }
+
+                return null;
             case "color":
                 return value.Length is 4 or 7 && value[0] == '#' && value.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0 ? JsonValue.Create(value) : null;
             default:
                 return value.Any(char.IsControl) ? null : JsonValue.Create(value);
         }
+    }
+
+    // Whether a number is one its control steps on: from its lowest value, by its step.
+    private static bool OnStep(ArtifactTweak tweak, double number)
+    {
+        if (tweak.Step is not { } step || tweak.Min is not { } min) return true;
+        var steps = (number - min) / step;
+        return Math.Abs(steps - Math.Round(steps)) < 1e-6;
     }
 
     // The kind of control the window shows for a tweak: what its manifest says, among those the window has; a text otherwise.
@@ -148,5 +176,5 @@ internal sealed record ArtifactTweaksRequest(string ExpectedEpoch, string Token,
 internal sealed record ArtifactTweakValue(string Id, string Value);
 
 /// <summary>What became of a request about the tweaks of an artifact.</summary>
-/// <param name="Status"><c>ok</c>; <c>invalid</c> (a value its control does not allow, or a tweak the manifest does not declare); <c>read_only</c> (the artifact is shown, not changed); else as for a view.</param>
+/// <param name="Status"><c>ok</c>; <c>invalid</c> (a value its control does not allow, or a tweak the manifest does not declare); <c>changed</c> (the artifact changed meanwhile: nothing was saved); <c>read_only</c> (the artifact is shown, not changed); else as for a view.</param>
 internal sealed record ArtifactTweaksResponse(string Status);

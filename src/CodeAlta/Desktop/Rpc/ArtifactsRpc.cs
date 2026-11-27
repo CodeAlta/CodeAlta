@@ -145,6 +145,9 @@ internal sealed partial class ArtifactsService
         if (_views is null) return new("unavailable", null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
+        // The view before is gone, with what waited on it and what it showed beside a session: the tab says it again for the new one.
+        _contexts?.ForgetView(view.Token);
+        EndExport(view.Token);
         _views.Close(view.Token);
         return await ShowAsync(view.Folder, cancellationToken).ConfigureAwait(false);
     }
@@ -233,6 +236,7 @@ internal sealed partial class ArtifactsService
         if (_views is null) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         _contexts?.ForgetView(request.Token);
+        EndExport(request.Token);
         return new(_views.Close(request.Token) ? "ok" : "closed");
     }
 
@@ -254,7 +258,7 @@ internal sealed partial class ArtifactsService
             var stamp = StampOf(files, trust);
             // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
             IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
-            var view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null);
+            var view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
             // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.
             var asks = trust.Subject is { NeedsTrust: true } covered
                 ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,

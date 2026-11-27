@@ -6,7 +6,7 @@ import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactExport } from "./ArtifactExport";
-import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
+import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, type ArtifactExportFormat, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
@@ -200,9 +200,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const next = { ...tweakState.current.values, [id]: value };
     tweakState.current = { ...tweakState.current, values: next };
     setTweakValues(next); setTweaksNote(null);
-    // The page is given what its controls allow: a number half typed is not a value yet.
-    const allowed = Object.fromEntries(tweaks.filter(tweak => next[tweak.id] !== undefined && allowedTweak(tweak, next[tweak.id]!)).map(tweak => [tweak.id, next[tweak.id]!]));
-    bridgeOf.current?.applyTweaks(allowed);
+    bridgeOf.current?.applyTweaks(givenTweaks(tweaks, next));
   };
   const resetTweaks = () => {
     const start = startingTweaks(tweaks);
@@ -242,8 +240,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       // A document starts with the values the person set, those it could not have by itself.
-      tweaks: () => Object.fromEntries((view.tweaks ?? []).filter(tweak => tweakState.current.values[tweak.id] !== undefined && allowedTweak(tweak, tweakState.current.values[tweak.id]!))
-        .map(tweak => [tweak.id, tweakState.current.values[tweak.id]!])),
+      tweaks: () => givenTweaks(view.tweaks ?? [], tweakState.current.values),
       proposeLink: url => { if (!openLink.current) return false; setProposed(url); return true; },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
       onDocument: path => { setErrors([]); setProposed(null); setPage(pageOfPath(path)); },
@@ -288,16 +285,22 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   }, [host, token, commenting, visible]);
   // The session the user is in is told what the tab shows while it shows: the document, whether they comment, what
   // they point at, what went wrong in the page. A tab that hides, or closes, shows beside no session.
-  const anchor = draft?.anchor ?? null, problemCount = errors.length, lastProblem = errors.at(-1)?.message;
+  // What they point at is told while its document shows: a selection made in one document is not one of the next.
+  const anchor = draft?.anchor && draft.anchor.page === page ? draft.anchor : null;
+  const problemCount = errors.length, lastProblem = errors.at(-1)?.message, dirty = changedTweaks(tweaks, tweakValues).length > 0;
+  const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty };
+  const shownLatest = useRef(shownNow); shownLatest.current = shownNow;
+  // Which session the tab shows beside is said at once: a run of the session before is not told of this tab any more.
   useEffect(() => {
     if (!host || !view) return;
-    if (!visible || !sessionId) { host.shows(view, null); return; }
-    // A page that reports problem after problem is told of once it stops.
-    const timer = setTimeout(() => host.shows(view, sessionId, {
-      page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message),
-    }), artifactShownMilliseconds);
+    host.shows(view, visible && sessionId ? sessionId : null, shownLatest.current);
+  }, [host, view, visible, sessionId]);
+  // What it shows there is said once it settles: a page that reports problem after problem is told of once it stops.
+  useEffect(() => {
+    if (!host || !view || !visible || !sessionId) return;
+    const timer = setTimeout(() => host.shows(view, sessionId, shownLatest.current), artifactShownMilliseconds);
     return () => clearTimeout(timer);
-  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem]);
+  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty]);
   const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
   // Escape leaves the mode from the window too: the keys go to the page only while it has them.
   useEffect(() => {
@@ -355,6 +358,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The export of the artifact: its formats are read when the person asks to export.
   const [exporting, setExporting] = useState(false);
   const [formats, setFormats] = useState<readonly ArtifactExportFormat[] | null>(null);
+  // The strip is for the view it was opened on: an export that waits ends with that view.
+  const exportToken = view?.token;
+  useEffect(() => { setExporting(false); }, [exportToken]);
   const startExport = () => {
     const current = open.current;
     if (!host || !current) return;
@@ -428,8 +434,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     </section>}
     {trustNote && <p className="artifact-strip" role="alert">{t(trustNote)}</p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
-    {exporting && view && host && <ArtifactExport formats={formats} onClose={() => setExporting(false)}
-      onExport={(format, includeReview, shown) => host.export(open.current ?? view, format, includeReview, shown)} />}
+    {exporting && view && host && <ArtifactExport key={view.token} formats={formats} onClose={() => setExporting(false)}
+      onExport={(format, includeReview) => host.export(view, format, includeReview)} onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} />}
     {proposed && <div className="artifact-strip artifact-link">
       <AppIcon name="openExternal" size={16} />
       <span title={proposed}>{t("This page asks to open {url}", { url: proposed })}</span>

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
 import type { ArtifactViewTweak } from "./artifactHost";
-import { allowedTweak, carriedTweaks, changedTweaks, startingTweaks, tweaksProblem } from "./ArtifactTweaks";
+import { allowedTweak, carriedTweaks, changedTweaks, givenTweaks, sixDigitColor, slidTweak, startingTweaks, tweakValue, tweaksProblem } from "./ArtifactTweaks";
 
 const tweaks: ArtifactViewTweak[] = [
   { id: "accent", label: "Accent", kind: "color", value: "#2d72d2", options: [] },
@@ -37,11 +37,39 @@ test("what the person changed and did not save is kept when the view opens again
 
 test("a control allows the values the host would save", () => {
   const [accent, gap, dense, theme, note] = tweaks as [ArtifactViewTweak, ArtifactViewTweak, ArtifactViewTweak, ArtifactViewTweak, ArtifactViewTweak];
-  for (const value of ["0", "32", "8.5"]) assert.ok(allowedTweak(gap, value), value);
-  for (const value of ["", " ", "-1", "33", "wide", "NaN", "Infinity"]) assert.ok(!allowedTweak(gap, value), value);
+  for (const value of ["0", "32", "8", "+8", "8.0", "1e1"]) assert.ok(allowedTweak(gap, value), value);
+  // Out of its range, off its step, or a number only for a language.
+  for (const value of ["", " ", "-1", "33", "8.5", "7", "wide", "NaN", "Infinity", "0x10", " 8", "1_0"]) assert.ok(!allowedTweak(gap, value), value);
+  assert.ok(allowedTweak({ ...gap, step: undefined }, "8.5") && allowedTweak({ ...gap, min: 0.1, step: 0.1 }, "0.3"));
   assert.ok(allowedTweak(dense, "true") && !allowedTweak(dense, "yes"));
   assert.ok(allowedTweak(theme, "cool") && !allowedTweak(theme, "hot"));
   assert.ok(allowedTweak(accent, "#fff") && allowedTweak(accent, "#C2410C") && !allowedTweak(accent, "red") && !allowedTweak(accent, "#12345"));
-  assert.ok(allowedTweak(note, "Hello") && !allowedTweak(note, "a\nb") && !allowedTweak(note, "x".repeat(501)));
-  for (const status of ["read_only", "invalid", "failed"]) assert.ok(tweaksProblem(status) in messages, status);
+  assert.ok(allowedTweak(note, "Hello") && !allowedTweak(note, "a\nb") && !allowedTweak(note, "a\u0085b") && !allowedTweak(note, "x".repeat(501)));
+  assert.ok(!allowedTweak(note, Object as unknown as string));
+  for (const status of ["read_only", "changed", "invalid", "failed"]) assert.ok(tweaksProblem(status) in messages, status);
+});
+
+test("the id of a tweak names its value and nothing else of an object", () => {
+  const named: ArtifactViewTweak[] = [{ id: "constructor", label: "Mode", kind: "text", value: null, options: [] }, { id: "toString", label: "Text", kind: "text", value: "a", options: [] }];
+  const start = startingTweaks(named);
+  assert.equal(tweakValue(start, "constructor"), undefined);
+  assert.deepEqual(changedTweaks(named, start), []);
+  // What a page is given is what a message carries: texts, of the tweaks that have one.
+  assert.deepEqual(structuredClone(givenTweaks(named, start)), { toString: "a" });
+  assert.deepEqual(givenTweaks(named, { ...start, constructor: "wide" }), { toString: "a", constructor: "wide" });
+  assert.deepEqual(carriedTweaks(named, { ...start, constructor: "wide" }, start), { toString: "a", constructor: "wide" });
+  // A number half typed is not a value yet.
+  assert.deepEqual(givenTweaks(tweaks, { ...startingTweaks(tweaks), gap: "1e" }), { accent: "#2d72d2", dense: "false", theme: "warm" });
+});
+
+test("a slider draws a number a person can point at, and a field takes the others", () => {
+  const gap = tweaks[1]!;
+  assert.ok(slidTweak(gap) && slidTweak({ ...gap, step: undefined }) && slidTweak({ ...gap, min: -10, max: 10, step: 1 }));
+  // No end, no range, or more places than a slider draws: its labels would be counted one by one.
+  for (const other of [{ ...gap, max: undefined }, { ...gap, max: 0 }, { ...gap, step: 1e-9 }, { ...gap, min: 1e15, max: 1e15 + 2, step: 1 }, { ...gap, step: 64 }, tweaks[4]!])
+    assert.ok(!slidTweak(other), JSON.stringify(other));
+});
+
+test("a colour is given to the control of the system with six digits", () => {
+  assert.deepEqual(["#fff", "#C2410C", "#1aB", "red", ""].map(sixDigitColor), ["#ffffff", "#c2410c", "#11aabb", "#000000", "#000000"]);
 });

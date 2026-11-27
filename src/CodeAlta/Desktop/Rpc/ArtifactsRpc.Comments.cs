@@ -24,7 +24,7 @@ internal sealed partial class ArtifactsService
     /// what went wrong in the page. Without a session, the view is shown beside none.
     /// </summary>
     [NeoRpcMethod("context")]
-    public async Task<ArtifactViewCloseResponse> ContextAsync(ArtifactContextRequest request, CancellationToken cancellationToken)
+    public ArtifactViewCloseResponse Context(ArtifactContextRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
@@ -36,17 +36,33 @@ internal sealed partial class ArtifactsService
         }
 
         if (request.SessionId.Length is 0 or > 128 || request.SessionId.Any(static character => !char.IsAsciiLetterOrDigit(character) && character != '-')
-            || (request.Page is not null && !ArtifactPath.IsSafe(request.Page))) return new("invalid");
-        var outside = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).FromOutside;
-        // What the page says: an element named as the helper names one, and nothing that looks like a secret.
-        var selector = request.Selector is { Length: > 0 } named && IsElementSelector(named) && !LooksSecret(named) ? named : null;
-        var problems = (request.Problems ?? []).Where(static problem => !string.IsNullOrWhiteSpace(problem)).TakeLast(DesktopArtifactContexts.MaximumProblems)
-            .Select(static problem => OneLine(problem, DesktopArtifactContexts.MaximumProblemLength)).Where(problem => !LooksSecret(problem)).ToArray();
-        // A view shows beside one session: the one the tab names now.
-        _contexts.ForgetView(view.Token);
-        _contexts.Report(request.SessionId, new(view.Token, outside, request.Page, request.Commenting, selector, selector is null ? null : Quote(request.Text), Math.Clamp(request.ProblemCount, problems.Length, 9999), problems));
+            || (request.Page is not null && !ArtifactPath.IsSafe(request.Page)) || request.Problems is { Count: > MaximumReportedProblems })
+        {
+            // A report that is none leaves no session told of this view.
+            _contexts.ForgetView(view.Token);
+            return new("invalid");
+        }
+
+        // What the page says is kept only for a copy of the user's own, and only as far as it can be checked: a document
+        // the view serves, an element named as the helper names one, nothing that looks like a secret.
+        string? page = null, selector = null, text = null;
+        string[] problems = [];
+        if (!view.FromOutside)
+        {
+            page = request.Page is { } named && ArtifactContent.Resolve(view.Folder, named) is not null ? named : null;
+            selector = request.Selector is { Length: > 0 } element && IsElementSelector(element) && !LooksSecret(element) ? element : null;
+            text = selector is null ? null : Quote(request.Text);
+            // Looked at whole, then cut: a secret is not passed on by its first characters.
+            problems = [.. (request.Problems ?? []).Where(static problem => !string.IsNullOrWhiteSpace(problem)).TakeLast(DesktopArtifactContexts.MaximumProblems)
+                .Where(problem => problem.Length <= MaximumProblemLength && !LooksSecret(problem)).Select(static problem => OneLine(problem, DesktopArtifactContexts.MaximumProblemLength))];
+        }
+
+        _contexts.Report(view.Token, request.SessionId, new(page, request.Commenting, selector, text, Math.Clamp(request.ProblemCount, problems.Length, 9999), problems, request.Dirty));
         return new("ok");
     }
+
+    // The most problems of a page one report carries, and the longest of them.
+    private const int MaximumReportedProblems = 64, MaximumProblemLength = 2000;
 
     /// <summary>Lists the threads of the review of the artifact of a view.</summary>
     [NeoRpcMethod("comments")]
@@ -316,8 +332,9 @@ internal sealed partial class ArtifactsService
 /// <param name="Text">What that element reads, as the page says; null for none.</param>
 /// <param name="ProblemCount">How many problems the page reported.</param>
 /// <param name="Problems">The latest of them.</param>
+/// <param name="Dirty">Whether the person changed tweaks they did not save: the page they see is not what the files of the artifact give.</param>
 internal sealed record ArtifactContextRequest(string ExpectedEpoch, string Token, string? SessionId, string? Page, bool Commenting, string? Selector, string? Text, int ProblemCount,
-    IReadOnlyList<string>? Problems);
+    IReadOnlyList<string>? Problems, bool Dirty = false);
 
 /// <summary>The threads of the review of an artifact.</summary>
 /// <param name="Status">

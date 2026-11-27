@@ -41,8 +41,11 @@
   // The tweaks of the artifact, as the person set them in the window: each is a custom property of the document
   // (`--tweak-<id>`), and the page is told (`codealta:tweaks`, with all the values) when one changes. A page that reads
   // `var(--tweak-accent, #2d72d2)` shows its own value where no window sets one.
+  let tweaked = [];
   const applyTweaks = values => {
     if (!values || typeof values !== "object") return;
+    // The values replace those before: what is no longer set is taken back, and the page shows its own.
+    for (const id of tweaked) if (!Object.prototype.hasOwnProperty.call(values, id)) document.documentElement.style.removeProperty("--tweak-" + id);
     const applied = {};
     for (const id of Object.keys(values).slice(0, 64)) {
       const value = values[id];
@@ -50,6 +53,7 @@
       document.documentElement.style.setProperty("--tweak-" + id, value);
       applied[id] = value;
     }
+    tweaked = Object.keys(applied);
     window.dispatchEvent(new CustomEvent("codealta:tweaks", { detail: { values: applied } }));
   };
 

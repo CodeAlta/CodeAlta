@@ -52,6 +52,12 @@ public sealed class ArtifactServiceOptions
     /// <summary>Gets what asks the person at this computer to confirm; null for a host where nobody can be asked, and nothing is confirmed.</summary>
     public IArtifactConfirmer? Confirmer { get; init; }
 
+    /// <summary>
+    /// Gets the folder of this computer in which what is about to leave is prepared, scanned and kept until it may
+    /// leave; null for the temporary folder of the user. Nothing is written where it goes before it may go there.
+    /// </summary>
+    public string? StagingRoot { get; init; }
+
     /// <summary>Gets the libraries this host gives the pages of artifacts; null for a host that has none.</summary>
     public ArtifactLibrarySet? Libraries { get; init; }
 }
@@ -912,12 +918,37 @@ public sealed class ArtifactService
 
     // Puts a file that was scanned in its place, when it still is the file that was scanned: its bytes are hashed
     // again while nobody else can write them, since a person may have taken a while to answer.
-    private static async ValueTask PublishAsync(string staged, string output, string digest, CancellationToken cancellationToken)
+    private static async ValueTask PublishAsync(string staged, string output, string digest, bool replace, CancellationToken cancellationToken)
     {
-        await using var stream = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-        if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
-        File.Move(staged, output);
+        await using (var stream = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
+        }
+
+        // Only now does anything go where the file goes: copied beside its place, then put there, so that the place never
+        // holds half a file, and a file that was there stays until the new one is whole.
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        var arriving = output + ".arriving-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            File.Copy(staged, arriving);
+            File.Move(arriving, output, overwrite: replace);
+        }
+        finally
+        {
+            File.Delete(arriving);
+        }
+    }
+
+    // The place, in a folder of this computer that is the user's alone, where a file that is about to leave is written
+    // and scanned: its destination, which may be a disk of another computer, gets nothing before the file may leave.
+    private string NewStage(string output)
+    {
+        var folder = Path.Combine(_options.StagingRoot ?? Path.GetTempPath(), "codealta-artifact-leaving-" + Guid.NewGuid().ToString("N"));
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
+        else Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return Path.Combine(folder, Path.GetFileName(output));
     }
 
     // Scans the file an exporter wrote. A zip (a document of an office suite is one) is scanned file by file, as the
@@ -1126,7 +1157,21 @@ public sealed class ArtifactService
     /// <exception cref="ArgumentException">The output is not such a zip, or is inside the artifact.</exception>
     /// <exception cref="IOException">The output exists, or cannot be written.</exception>
     /// <exception cref="InvalidDataException">The folder holds what an artifact does not, or names a library that is nowhere: nothing is written.</exception>
-    public async ValueTask<ArtifactPackResult> PackAsync(string folder, string outputPath, bool includeReview, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
+    public ValueTask<ArtifactPackResult> PackAsync(string folder, string outputPath, bool includeReview, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
+        => PackAsync(folder, outputPath, includeReview, consent, replace: false, cancellationToken);
+
+    /// <summary>Packs an artifact as <see cref="PackAsync(string, string, bool, ArtifactSecretConsent?, CancellationToken)"/> does, into a file that may exist.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="outputPath">The zip to write, whose name ends with <see cref="ArtifactArchive.FileSuffix"/>.</param>
+    /// <param name="includeReview">Whether the review record travels with the artifact.</param>
+    /// <param name="consent">What asks a person when secrets are found; null where no person can answer, and the answer is no.</param>
+    /// <param name="replace">Whether a file that is there is replaced, once the new one may leave: the person chose it in a dialog that asked. It stays as it is when nothing is written.</param>
+    /// <param name="cancellationToken">A token to cancel the work.</param>
+    /// <returns>The zip that was written, or the secrets that kept it from being written.</returns>
+    /// <exception cref="ArgumentException">The output is not such a zip, or is inside the artifact.</exception>
+    /// <exception cref="IOException">The output exists and is not replaced, or cannot be written.</exception>
+    /// <exception cref="InvalidDataException">The folder holds what an artifact does not, or names a library that is nowhere: nothing is written.</exception>
+    public async ValueTask<ArtifactPackResult> PackAsync(string folder, string outputPath, bool includeReview, ArtifactSecretConsent? consent, bool replace, CancellationToken cancellationToken)
     {
         var full = FullPath(folder);
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
@@ -1136,9 +1181,8 @@ public sealed class ArtifactService
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         ArtifactFolderChange.Recover(full);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
-        if (File.Exists(output) || Directory.Exists(output)) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
-        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-        var staged = output + ".packing-" + Guid.NewGuid().ToString("N")[..8];
+        if (Directory.Exists(output) || (!replace && File.Exists(output))) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
+        var staged = NewStage(output);
         string? withLibraries = null;
         try
         {
@@ -1174,12 +1218,12 @@ public sealed class ArtifactService
                 return new(null, packed.Files, packed.Bytes, findings);
             }
 
-            await PublishAsync(staged, output, digest, cancellationToken).ConfigureAwait(false);
+            await PublishAsync(staged, output, digest, replace, cancellationToken).ConfigureAwait(false);
             return new(output, packed.Files, packed.Bytes, findings);
         }
         finally
         {
-            File.Delete(staged);
+            RemoveStaged(Path.GetDirectoryName(staged)!);
             if (withLibraries is not null) RemoveStaged(withLibraries);
         }
     }
@@ -1221,8 +1265,27 @@ public sealed class ArtifactService
     /// <exception cref="InvalidOperationException">The artifact cannot be read by this version.</exception>
     /// <exception cref="IOException">The output exists, or cannot be written.</exception>
     /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
-    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+    public ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
         string? projectPath, CancellationToken cancellationToken)
+        => ExportAsync(folder, format, outputPath, includeReview, exportOptions, consent, projectPath, replace: false, cancellationToken);
+
+    /// <summary>Exports an artifact as <see cref="ExportAsync(string, string, string, bool, JsonElement?, ArtifactSecretConsent?, string?, CancellationToken)"/> does, to a file that may exist.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="format">The id of the format.</param>
+    /// <param name="outputPath">The file to write, which has the extension of the format.</param>
+    /// <param name="includeReview">Whether the review record is part of the export.</param>
+    /// <param name="exportOptions">The options of the export, as the format defines them; null for none.</param>
+    /// <param name="consent">What asks a person when secrets are found; null where no person can answer, and the answer is no.</param>
+    /// <param name="projectPath">The folder of the project of the artifact; null for none.</param>
+    /// <param name="replace">Whether a file that is there is replaced, once the new one may leave. It stays as it is when nothing is written.</param>
+    /// <param name="cancellationToken">A token to cancel the export.</param>
+    /// <returns>The file that was written and what the format lost, or the secrets that kept it from being written.</returns>
+    /// <exception cref="ArgumentException">No such format takes this artifact, or the output is not a file of that format, or is inside the artifact.</exception>
+    /// <exception cref="InvalidOperationException">The artifact cannot be read by this version.</exception>
+    /// <exception cref="IOException">The output exists and is not replaced, or cannot be written.</exception>
+    /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
+    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+        string? projectPath, bool replace, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(format);
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
@@ -1238,10 +1301,9 @@ public sealed class ArtifactService
             throw new ArgumentException($"The format `{format}` does not take an artifact of the type `{manifest.Type}`.", nameof(format));
         if (!output.EndsWith(exporter.FileExtension, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(output).Length == exporter.FileExtension.Length)
             throw new ArgumentException($"A file of the format `{format}` is named `<name>{exporter.FileExtension}`.", nameof(outputPath));
-        if (File.Exists(output) || Directory.Exists(output)) throw new IOException($"'{outputPath}' exists: an export is written to a new file.");
-        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        if (Directory.Exists(output) || (!replace && File.Exists(output))) throw new IOException($"'{outputPath}' exists: an export is written to a new file.");
         var copy = Path.Combine(Path.GetTempPath(), "codealta-artifact-export-" + Guid.NewGuid().ToString("N"));
-        var staged = output + ".exporting-" + Guid.NewGuid().ToString("N")[..8];
+        var staged = NewStage(output);
         try
         {
             // What the exporter is given is what the export may hold, and nothing else of the artifact.
@@ -1271,6 +1333,9 @@ public sealed class ArtifactService
                 bytes = stream.Length;
                 // The file itself too: an exporter could have written a secret into it that the copy did not hold.
                 findings.AddRange(await ScanExportAsync(Path.GetFileName(output), stream, known, cancellationToken).ConfigureAwait(false));
+                // A format that keeps the files of the artifact (a zip) holds each secret once: it is told once.
+                var told = new HashSet<(string, int, string)>();
+                findings.RemoveAll(finding => !told.Add((finding.Path, finding.Line, finding.Rule)));
                 stream.Position = 0;
                 digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
             }
@@ -1280,12 +1345,12 @@ public sealed class ArtifactService
                 return new(null, bytes, findings, losses);
             }
 
-            await PublishAsync(staged, output, digest, cancellationToken).ConfigureAwait(false);
+            await PublishAsync(staged, output, digest, replace, cancellationToken).ConfigureAwait(false);
             return new(output, bytes, findings, losses);
         }
         finally
         {
-            File.Delete(staged);
+            RemoveStaged(Path.GetDirectoryName(staged)!);
             RemoveStaged(copy);
         }
     }
@@ -1442,27 +1507,23 @@ public sealed class ArtifactService
     }
 
     /// <summary>
-    /// Gives what lets an artifact in which secrets were found leave on the word of the person at this computer: for
-    /// the findings they were shown and no others, and after the system asked them to confirm
-    /// (<see cref="IArtifactConfirmer"/>), in a way no agent answers. On a host where nobody can be asked, the answer is no.
+    /// Asks the person at this computer to let found secrets leave with a file, in a way no agent answers
+    /// (<see cref="IArtifactConfirmer"/>): the answer is for the bytes of this digest and for this destination.
     /// </summary>
-    /// <param name="shown">What was found, as the person was shown it: where each secret is.</param>
-    /// <returns>The consent to give to <see cref="PackAsync"/> or <see cref="ExportAsync"/>.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="shown"/> is null.</exception>
-    public ArtifactSecretConsent ConsentOfThePerson(IReadOnlyList<ArtifactSecretFinding> shown)
+    /// <param name="count">How many secrets were found.</param>
+    /// <param name="digest">The SHA-256 of the bytes that would leave.</param>
+    /// <param name="destination">The full path of the file they would be written to.</param>
+    /// <param name="cancellationToken">A token to stop asking: the answer is then no.</param>
+    /// <returns><see langword="true"/> when the person confirmed; false when they said no, or when nobody can be asked here.</returns>
+    /// <exception cref="ArgumentException"><paramref name="digest"/> or <paramref name="destination"/> is empty.</exception>
+    public async ValueTask<bool> ConfirmSecretsLeaveAsync(int count, string digest, string destination, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(shown);
-        var seen = shown.Select(static finding => (finding.Path, finding.Line, finding.Rule)).ToArray();
-        return async (findings, digest, destination, cancellationToken) =>
-        {
-            // What is found now is what they read: a secret that appeared since is one they did not let leave.
-            if (_options.Confirmer is not { } confirmer || !findings.Select(static finding => (finding.Path, finding.Line, finding.Rule)).SequenceEqual(seen)) return false;
-            var message = findings.Count == 1
-                ? $"Let the secret found in this artifact leave with \u201c{Path.GetFileName(destination)}\u201d?"
-                : $"Let the {findings.Count} secrets found in this artifact leave with \u201c{Path.GetFileName(destination)}\u201d?";
-            return await confirmer.ConfirmAsync(new ArtifactConfirmation(ArtifactConfirmation.Secrets, message, digest, destination), cancellationToken).ConfigureAwait(false)
-                == ArtifactConfirmationResult.Confirmed;
-        };
+        ArgumentException.ThrowIfNullOrEmpty(digest);
+        ArgumentException.ThrowIfNullOrEmpty(destination);
+        if (_options.Confirmer is not { } confirmer) return false;
+        var message = count == 1 ? $"Let the secret found in this artifact leave to \u201c{destination}\u201d?" : $"Let the {count} secrets found in this artifact leave to \u201c{destination}\u201d?";
+        return await confirmer.ConfirmAsync(new ArtifactConfirmation(ArtifactConfirmation.Secrets, message, digest, destination), cancellationToken).ConfigureAwait(false)
+            == ArtifactConfirmationResult.Confirmed;
     }
 
     /// <summary>Gets the secrets this computer knows, as their plain values: what is looked for in what an artifact keeps or lets leave.</summary>
