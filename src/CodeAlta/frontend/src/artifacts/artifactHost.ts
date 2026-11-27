@@ -6,6 +6,13 @@ export type ArtifactViewOpened = Readonly<{
   stamp: string;
   /** What a trust of this copy covers; null when nothing of it needs trust. */
   asks?: ArtifactViewAsks | null;
+  /** The tweaks its manifest declares, with the values its page starts with. */
+  tweaks?: readonly ArtifactViewTweak[] | null;
+}>;
+
+/** A tweak of an artifact: a control (`number`, `boolean`, `select`, `color` or `text`), and the value the page starts with, as a text. */
+export type ArtifactViewTweak = Readonly<{
+  id: string; label: string; kind: string; value?: string | null; min?: number | null; max?: number | null; step?: number | null; options: readonly string[];
 }>;
 
 /** What a trust of a copy of an artifact covers: what a person is shown before they decide. */
@@ -66,6 +73,7 @@ export type ArtifactsApi = Readonly<{
   formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null }>>;
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; shown: { path: string; line: number; rule: string; preview: string | null }[] | null }):
     Promise<Readonly<{ status: string; file?: string | null; findings?: readonly ArtifactExportFinding[] | null; losses?: readonly string[] | null }>>;
+  saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -106,6 +114,8 @@ export type ArtifactsHost = Readonly<{
    * written and the answer says where they are; asked again with that list, the system asks the person to confirm.
    */
   export(view: ArtifactViewOpened, format: string, includeReview: boolean, shown: readonly ArtifactExportFinding[] | null): Promise<ArtifactExportResult>;
+  /** Saves values of the tweaks of the artifact of a view: `ok`, or why not (`invalid`, `read_only`, `failed`…). */
+  saveTweaks(view: ArtifactViewOpened, values: readonly { id: string; value: string }[]): Promise<string>;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -148,6 +158,9 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
         });
         return { status: reply.status, file: reply.file ?? null, findings: reply.findings ?? [], losses: reply.losses ?? [] };
       } catch { return { status: "failed", findings: [], losses: [] }; }
+    },
+    async saveTweaks(view, values) {
+      try { return (await api.saveTweaks({ expectedEpoch: epoch, token: view.token, values: values.map(value => ({ id: value.id, value: value.value })) })).status; } catch { return "failed"; }
     },
     comments: view => threads(() => api.comments({ expectedEpoch: epoch, token: view.token })),
     comment: (view, anchor, body) => threads(() => api.comment({

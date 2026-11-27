@@ -38,6 +38,20 @@
   const applyContext = context => {
     if (context && (context.theme === "light" || context.theme === "dark")) document.documentElement.dataset.codealtaTheme = context.theme;
   };
+  // The tweaks of the artifact, as the person set them in the window: each is a custom property of the document
+  // (`--tweak-<id>`), and the page is told (`codealta:tweaks`, with all the values) when one changes. A page that reads
+  // `var(--tweak-accent, #2d72d2)` shows its own value where no window sets one.
+  const applyTweaks = values => {
+    if (!values || typeof values !== "object") return;
+    const applied = {};
+    for (const id of Object.keys(values).slice(0, 64)) {
+      const value = values[id];
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) || typeof value !== "string" || value.length > 500) continue;
+      document.documentElement.style.setProperty("--tweak-" + id, value);
+      applied[id] = value;
+    }
+    window.dispatchEvent(new CustomEvent("codealta:tweaks", { detail: { values: applied } }));
+  };
 
   port.onmessage = event => {
     const message = event.data;
@@ -46,6 +60,7 @@
       if (message.error) { port.close(); return; }
       connected = true;
       applyContext(message.result);
+      applyTweaks(message.result && message.result.tweaks);
       const scroll = message.result && message.result.scroll;
       if (scroll && Number.isFinite(scroll.x) && Number.isFinite(scroll.y)) {
         const restore = () => window.scrollTo(scroll.x, scroll.y);
@@ -63,6 +78,7 @@
     }
     if (message.method === "host/context-changed") applyContext(message.params);
     if (message.method === "host/pick-mode") pickMode(!!(message.params && message.params.on));
+    if (message.method === "host/tweaks-apply") applyTweaks(message.params && message.params.values);
   };
 
   // Comment mode: the window asks the person to point at an element. The pointer shows which one it is on, a click

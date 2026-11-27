@@ -40,6 +40,8 @@ export type ArtifactBridgeHost = Readonly<{
   /** Where the document at a path was scrolled when it was last shown; null when it was not. */
   scrollOf(path: string): ArtifactScroll | null;
   onScroll(path: string, scroll: ArtifactScroll): void;
+  /** The values of the tweaks of the artifact a document starts with, by the id of each; none when the artifact has no tweak. */
+  tweaks?(): Readonly<Record<string, string>>;
   /** The person pointed at an element while the window asked them to; null when they left the mode in the page (Escape). */
   onPick?(pick: ArtifactPick | null): void;
 }>;
@@ -85,12 +87,19 @@ export class ArtifactBridge {
       this.stop();
       return true;
     }
-    port.postMessage({ jsonrpc: "2.0", id: 0, result: { bridgeVersion: artifactBridgeVersion, theme: this.host.theme(), scroll: this.host.scrollOf(this.path) } });
+    port.postMessage({ jsonrpc: "2.0", id: 0, result: {
+      bridgeVersion: artifactBridgeVersion, theme: this.host.theme(), scroll: this.host.scrollOf(this.path), tweaks: this.host.tweaks?.() ?? {},
+    } });
     this.host.onDocument(this.path);
     // A document that follows another one ends the pointing: the person asked to point at the page they saw, and a
     // port that is handed over while they point is not told that they do.
     if (this.picking) { this.picking = false; this.host.onPick?.(null); }
     return true;
+  }
+
+  /** Gives the page the values of the tweaks of its artifact, as the person set them. */
+  applyTweaks(values: Readonly<Record<string, string>>): void {
+    this.port?.postMessage({ jsonrpc: "2.0", method: "host/tweaks-apply", params: { values } });
   }
 
   /** Asks the person to point at an element of the page, or ends that: the page then marks nothing. */

@@ -6,6 +6,7 @@ import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactExport } from "./ArtifactExport";
+import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, type ArtifactExportFormat, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
@@ -180,6 +181,44 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
   // A link the page proposed: the bar shows where it goes, and the user opens it or not.
   const [proposed, setProposed] = useState<string | null>(null);
+  // The tweaks of the artifact: the values the person set in this tab, which its page is given. What they changed and
+  // did not save is kept when the view is opened again (its files changed), and written only when they save.
+  const [tweaking, setTweaking] = useState(false);
+  const [tweakValues, setTweakValues] = useState<ArtifactTweakValues>({});
+  const [tweaksNote, setTweaksNote] = useState<MessageKey | null>(null);
+  const [tweaksBusy, setTweaksBusy] = useState(false);
+  const tweakState = useRef<{ values: ArtifactTweakValues; saved: ArtifactTweakValues }>({ values: {}, saved: {} });
+  const tweaks = view?.tweaks ?? [];
+  useLayoutEffect(() => {
+    if (!view) return;
+    const declared = view.tweaks ?? [];
+    const next = carriedTweaks(declared, tweakState.current.values, tweakState.current.saved);
+    tweakState.current = { values: next, saved: startingTweaks(declared) };
+    setTweakValues(next);
+  }, [view]);
+  const setTweak = (id: string, value: string) => {
+    const next = { ...tweakState.current.values, [id]: value };
+    tweakState.current = { ...tweakState.current, values: next };
+    setTweakValues(next); setTweaksNote(null);
+    // The page is given what its controls allow: a number half typed is not a value yet.
+    const allowed = Object.fromEntries(tweaks.filter(tweak => next[tweak.id] !== undefined && allowedTweak(tweak, next[tweak.id]!)).map(tweak => [tweak.id, next[tweak.id]!]));
+    bridgeOf.current?.applyTweaks(allowed);
+  };
+  const resetTweaks = () => {
+    const start = startingTweaks(tweaks);
+    tweakState.current = { ...tweakState.current, values: start };
+    setTweakValues(start); setTweaksNote(null);
+    bridgeOf.current?.applyTweaks(start);
+  };
+  const saveTweaks = () => {
+    const current = open.current;
+    const changed = changedTweaks(tweaks, tweakState.current.values);
+    if (!host || !current || tweaksBusy || changed.length === 0) return;
+    if (changed.some(value => !allowedTweak(tweaks.find(tweak => tweak.id === value.id)!, value.value))) { setTweaksNote(tweaksProblem("invalid")); return; }
+    setTweaksBusy(true); setTweaksNote(null);
+    // Saved, the manifest changed: the tab opens the view again, and the page starts with these values.
+    void host.saveTweaks(current, changed).then(status => { setTweaksBusy(false); if (status !== "ok") setTweaksNote(tweaksProblem(status)); });
+  };
   // The document the frame shows, as a path inside the artifact.
   const [page, setPage] = useState<string | null>(null);
   // The review of the artifact: its threads, the element the person points at, and the comment they write.
@@ -202,6 +241,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         if (pick) setDraft({ anchor: { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect } });
       },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
+      // A document starts with the values the person set, those it could not have by itself.
+      tweaks: () => Object.fromEntries((view.tweaks ?? []).filter(tweak => tweakState.current.values[tweak.id] !== undefined && allowedTweak(tweak, tweakState.current.values[tweak.id]!))
+        .map(tweak => [tweak.id, tweakState.current.values[tweak.id]!])),
       proposeLink: url => { if (!openLink.current) return false; setProposed(url); return true; },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
       onDocument: path => { setErrors([]); setProposed(null); setPage(pageOfPath(path)); },
@@ -352,6 +394,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
       <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
         onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>
+      {tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
+        onClick={() => { setTweaking(shown => !shown); if (!tweaking && commenting) closeComments(); }} />}
       <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
         onChange={event => setViewport(event.currentTarget.value as ArtifactViewport["id"])}>
         {artifactViewports.map(candidate => <option key={candidate.id} value={candidate.id}>{t(candidate.label)}</option>)}
@@ -403,6 +447,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
                 allow="" referrerPolicy="no-referrer" />
             </div>
           </div>
+          {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={tweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
+            onReset={resetTweaks} onSave={saveTweaks} />}
           {commenting && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
             sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
             onCancelDraft={() => { setDraft(null); unmark(); }}

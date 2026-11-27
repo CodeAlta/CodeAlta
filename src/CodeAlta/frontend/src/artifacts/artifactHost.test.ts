@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, type ArtifactsApi, type ArtifactViewOpen
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  formats: async () => silent, export: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "saveTweaks" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  saveTweaks: async () => silent, formats: async () => silent, export: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({

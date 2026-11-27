@@ -36,7 +36,7 @@ test("the first message of a document starts the conversation on the port it han
 
   assert.equal(bridge.connect(initialize(), first), true);
 
-  assert.deepEqual(first.posted, [{ jsonrpc: "2.0", id: 0, result: { bridgeVersion: artifactBridgeVersion, theme: "dark", scroll: null } }]);
+  assert.deepEqual(first.posted, [{ jsonrpc: "2.0", id: 0, result: { bridgeVersion: artifactBridgeVersion, theme: "dark", scroll: null, tweaks: {} } }]);
   assert.deepEqual(events, ["document index.html"]);
   // What is not that message starts nothing: another method, no port, another id, something that is no message.
   for (const data of [{ jsonrpc: "2.0", id: 0, method: "artifact/error", params: {} }, { jsonrpc: "2.0", id: 1, method: "artifact/initialize", params: {} },
@@ -212,4 +212,19 @@ test("an element is named as the helper of the host names one, and a page as a d
   assert.equal(pageOfPath("docs/"), "docs/index.html");
   assert.equal(pageOfPath("pages/my%20report.html"), "pages/my report.html");
   assert.equal(pageOfPath("pages/%E0%A4%A.html"), "pages/%E0%A4%A.html", "A path that does not decode is kept as it is written.");
+});
+
+test("a document starts with the tweaks the person set, and is given each change of them", () => {
+  let values: Record<string, string> = { gap: "12", accent: "#c2410c" };
+  const { bridge, port, initialize } = harness({ tweaks: () => values });
+  const page = port();
+  bridge.connect(initialize(), page);
+  assert.deepEqual(page.posted[0].result.tweaks, { gap: "12", accent: "#c2410c" });
+  bridge.applyTweaks({ gap: "16" });
+  assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/tweaks-apply", params: { values: { gap: "16" } } });
+  // The document that follows starts with what is set by then.
+  values = { gap: "16" };
+  const next = port();
+  bridge.connect(initialize("pages/other.html"), next);
+  assert.deepEqual(next.posted[0].result.tweaks, { gap: "16" });
 });

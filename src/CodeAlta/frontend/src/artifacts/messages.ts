@@ -4,6 +4,13 @@ export const artifactMessages = {
   "Artifact": ["Artefacto", "Artefact", "Artefakt", "アーティファクト", "工件"],
   "Opening the artifact…": ["Abriendo el artefacto…", "Ouverture de l’artefact…", "Artefakt wird geöffnet…", "アーティファクトを開いています…", "正在打开工件…"],
   "Open in the browser": ["Abrir en el navegador", "Ouvrir dans le navigateur", "Im Browser öffnen", "ブラウザーで開く", "在浏览器中打开"],
+  // The tweaks of an artifact, beside its page.
+  "Tweaks": ["Ajustes", "Réglages", "Anpassungen", "調整", "调整"],
+  "The page shows the values of the artifact.": ["La página muestra los valores del artefacto.", "La page montre les valeurs de l’artefact.", "Die Seite zeigt die Werte des Artefakts.", "ページにはアーティファクトの値が表示されています。", "页面显示的是工件的值。"],
+  "The page shows your values. Save them to keep them in the artifact.": ["La página muestra sus valores. Guárdelos para conservarlos en el artefacto.", "La page montre vos valeurs. Enregistrez-les pour les garder dans l’artefact.", "Die Seite zeigt Ihre Werte. Speichern Sie sie, um sie im Artefakt zu behalten.", "ページにはあなたの値が表示されています。アーティファクトに残すには保存してください。", "页面显示的是您的值。保存后才会保留在工件中。"],
+  "This artifact is shown, not changed: its tweaks are tried here and not saved.": ["Este artefacto se muestra, no se modifica: sus ajustes se prueban aquí y no se guardan.", "Cet artefact est affiché, non modifié : ses réglages s’essaient ici et ne sont pas enregistrés.", "Dieses Artefakt wird angezeigt, nicht geändert: Seine Anpassungen werden hier ausprobiert und nicht gespeichert.", "このアーティファクトは表示のみで変更されません。調整はここで試せますが保存されません。", "此工件仅显示而不更改：其调整可在此试用，但不会保存。"],
+  "A value is not one its control allows: nothing was saved.": ["Un valor no es de los que admite su control: no se guardó nada.", "Une valeur n’est pas de celles que son contrôle admet : rien n’a été enregistré.", "Ein Wert ist für sein Steuerelement nicht zulässig: Es wurde nichts gespeichert.", "コントロールで許可されていない値があるため、何も保存されませんでした。", "某个值不是其控件允许的值：未保存任何内容。"],
+  "The tweaks could not be saved.": ["No se pudieron guardar los ajustes.", "Les réglages n’ont pas pu être enregistrés.", "Die Anpassungen konnten nicht gespeichert werden.", "調整を保存できませんでした。", "无法保存调整。"],
   // The export of an artifact from its tab.
   "Export the artifact": ["Exportar el artefacto", "Exporter l’artefact", "Artefakt exportieren", "アーティファクトをエクスポート", "导出工件"],
   "Format": ["Formato", "Format", "Format", "形式", "格式"],

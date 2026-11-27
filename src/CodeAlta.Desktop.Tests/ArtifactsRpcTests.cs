@@ -289,6 +289,70 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task TheTweaksOfAnArtifact_AreShownWithTheirValues_AndSavedThroughTheOperationOfItsType()
+    {
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")] });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch);
+        var report = Path.Combine(_contoso.ProjectPath, "artifacts", "report");
+        await artifacts.CreateAsync(new ArtifactCreateRequest { Folder = report, Type = "page", Title = "Report" }, CancellationToken.None);
+        // The controls a session declared for its page, with the operation of the type.
+        using (var declared = System.Text.Json.JsonDocument.Parse("""
+            { "tweaks": [
+              { "id": "accent", "label": "Accent", "kind": "color", "default": "#2d72d2" },
+              { "id": "gap", "label": "Gap", "kind": "number", "default": 8, "min": 0, "max": 32, "step": 2 },
+              { "id": "dense", "label": "Dense", "kind": "boolean", "default": false },
+              { "id": "theme", "label": "Theme", "kind": "select", "default": "warm", "options": ["warm", "cool"] },
+              { "id": "note", "label": "Note", "kind": "text", "default": "Hello" },
+              { "id": "odd", "label": "Odd", "kind": "dial", "default": { "x": 1 } } ] }
+            """))
+        {
+            await artifacts.RunOperationAsync(report, "set-tweaks", declared.RootElement, null, _contoso.ProjectPath, ofProject: true, allowCode: false, CancellationToken.None);
+        }
+
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        // Each as a control the window has, with the value the page starts with; a kind it does not know is a text.
+        CollectionAssert.AreEqual(new[] { ("accent", "color", "#2d72d2"), ("gap", "number", "8"), ("dense", "boolean", "false"), ("theme", "select", "warm"), ("note", "text", "Hello"), ("odd", "text", null) },
+            view.Tweaks.Select(static tweak => (tweak.Id, tweak.Kind, tweak.Value)).ToArray());
+        Assert.AreEqual((0d, 32d, 2d), (view.Tweaks[1].Min, view.Tweaks[1].Max, view.Tweaks[1].Step));
+        CollectionAssert.AreEqual(new[] { "warm", "cool" }, view.Tweaks[3].Options.ToArray());
+
+        // The person saves the values they chose: they become those the page starts with, and the rest is kept.
+        Assert.AreEqual("ok", (await service.SaveTweaksAsync(new(Epoch, view.Token, [new("gap", "12"), new("dense", "true"), new("theme", "cool"), new("accent", "#fff")]), CancellationToken.None)).Status);
+        var saved = ArtifactService.ReadManifest(report).Manifest!.Tweaks!;
+        Assert.AreEqual(("#fff", 12d, true, "cool", "Hello", "Gap"),
+            (saved[0].Default!.Value.GetString(), saved[1].Default!.Value.GetDouble(), saved[2].Default!.Value.GetBoolean(), saved[3].Default!.Value.GetString(), saved[4].Default!.Value.GetString(), saved[1].Label));
+        Assert.AreEqual((0d, 32d, 2d, 2), (saved[1].Min, saved[1].Max, saved[1].Step, saved[3].Options!.Count));
+        Assert.AreEqual(6, saved.Count);
+
+        // A value its control does not allow, a tweak the manifest does not declare, and no value at all: nothing is saved.
+        foreach (var bad in new ArtifactTweakValue[][]
+                 {
+                     [new("gap", "40")], [new("gap", "-1")], [new("gap", "wide")], [new("gap", "NaN")], [new("dense", "yes")], [new("theme", "hot")], [new("accent", "red")], [new("accent", "#12345")],
+                     [new("note", "a\nb")], [new("note", new string('x', ArtifactsService.MaximumTweakValueLength + 1))], [new("none", "1")], [new("gap", "4"), new("none", "1")], [],
+                 })
+        {
+            Assert.AreEqual("invalid", (await service.SaveTweaksAsync(new(Epoch, view.Token, bad), CancellationToken.None)).Status, string.Join(",", bad.Select(static value => value.Id + "=" + value.Value)));
+        }
+
+        Assert.AreEqual(12d, ArtifactService.ReadManifest(report).Manifest!.Tweaks![1].Default!.Value.GetDouble());
+
+        // A copy that came from outside is read, not changed; an artifact that declares no tweak has none to save.
+        var installed = Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report");
+        Directory.CreateDirectory(installed);
+        foreach (var file in Directory.GetFiles(report)) File.Copy(file, Path.Combine(installed, Path.GetFileName(file)));
+        var outside = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        Assert.AreEqual(6, outside.Tweaks.Count);
+        Assert.AreEqual("read_only", (await service.SaveTweaksAsync(new(Epoch, outside.Token, [new("gap", "4")]), CancellationToken.None)).Status);
+        var plain = (await service.OpenAsync(new(Epoch, Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "plain"), "Plain")), CancellationToken.None)).View!;
+        Assert.AreEqual(0, plain.Tweaks.Count);
+        Assert.AreEqual("read_only", (await service.SaveTweaksAsync(new(Epoch, plain.Token, [new("gap", "4")]), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await service.SaveTweaksAsync(new(Epoch, new string('0', 32), [new("gap", "4")]), CancellationToken.None)).Status);
+        Assert.AreEqual("unavailable", (await new ArtifactsService().SaveTweaksAsync(new(Epoch, view.Token, [new("gap", "4")]), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
     public void ThePromptOfAReview_KeepsWhatAThreadNamesOnOneLine()
     {
         // A thread a file names with line breaks, as somebody else may have written it.

@@ -262,7 +262,8 @@ internal sealed partial class ArtifactsService
                 : null;
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
-                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp, asks));
+                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp, asks,
+                TweaksOf(manifest)));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -313,8 +314,9 @@ internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? V
 /// <param name="Network">The network origins its page may reach in this view.</param>
 /// <param name="Stamp">The stamp of its files when the view opened (see <c>stamp</c>): the page is shown again when it changes.</param>
 /// <param name="Asks">What a trust of this copy covers; null when nothing of it needs trust.</param>
+/// <param name="Tweaks">The tweaks its manifest declares, with the values its page starts with.</param>
 internal sealed record ArtifactViewOpened(string Token, string Url, string Prefix, string Folder, string? Id, string? Title, string? Description, string? TypeId, string Revision,
-    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks);
+    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks, IReadOnlyList<ArtifactViewTweak> Tweaks);
 
 /// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>
 /// <param name="Hash">The hash of all of it: a trust is given to this value.</param>
