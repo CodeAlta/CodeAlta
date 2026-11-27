@@ -51,6 +51,7 @@ flowchart LR
 | `CodeAlta.LiveTool` | The `alta` tool agents call: command registry and dispatcher. See [live tool](live-tool.md). |
 | `CodeAlta.Plugins`, `.Abstractions` | Plugin runtime and the public authoring API. See [plugins](plugins.md). |
 | `CodeAlta.Plugin.*` | Built-in plugins. |
+| `CodeAlta.Artifacts`, `.Format` | Artifacts: the format of the folder and what a page may load (`.Format`, which references `CodeAlta.Core` alone), and the engine (operations, places, trust, the gate of what leaves, stores, the server of "Open in browser"). See [artifacts](artifacts.md). |
 | `CodeAlta.Browser` | Drives web browsers for the browser plugin: CDP for Chromium, WebDriver BiDi for Firefox, the tools of Chrome DevTools MCP. Prints one HTML document for the artifact exporters. See [browser](browser.md). |
 | `CodeAlta.Credentials` | The credential broker of a host and the built-in providers of vaults (1Password, Bitwarden, KeePassXC, pass, the keychain of the system, commands), the programs of vaults run safely, the verification of the user. See [credentials](credentials.md). |
 | `CodeAlta.Search` | Local search index (words and meaning). |

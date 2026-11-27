@@ -1,0 +1,102 @@
+---
+title: Writing artifacts
+---
+
+# Writing artifacts
+
+This page is for who writes an artifact by hand, drives agents that do, or extends artifacts with a plugin. To use artifacts, start with the [overview](readme.md).
+
+## The folder
+
+An artifact is a folder that holds a manifest and the files of its page:
+
+| Path | What it holds |
+| --- | --- |
+| `artifact.json` | The manifest: the identity of the artifact, its type, the page that opens (`entry`), its card (title, description, icon, color), its labels, the libraries it uses, its tweaks. |
+| `index.html` or `index.md` | The page that opens, with its styles, scripts, pictures and data beside it. |
+| `card/` | The pictures of the card: an icon, a banner. |
+| `review/` | The comments of its review. |
+| `vendor/` | The libraries it carries once it is packed. |
+| `plugin/` | Code the artifact carries, when it has some: see [Code of an artifact](#code-of-an-artifact). |
+
+Its project declares it in `.alta/projects.toml`, which makes it a [sub-project](../monorepos.md) with its own sessions:
+
+```toml
+[artifacts.q4-metrics]
+path = "artifacts/q4-metrics"
+labels = ["finance"]
+```
+
+Change the manifest with the commands (`alta artifact update` and the operations of the type), not by hand: they check what they write and tell the tab.
+
+## Rules of a page
+
+- **Plain files.** HTML, CSS and JavaScript, or Markdown, with no build step. A Markdown page is rendered by CodeAlta, with formulas and colored code.
+- **No network.** No CDN, no remote font or image, no request to a server. What the page needs is in its folder. A page that must reach a server names its origins in the manifest (`capabilities.network`); a copy from outside reaches them only once its reader trusted it.
+- **One folder.** Relative links with forward slashes; nothing outside the folder is part of the artifact.
+- **Made to be shared.** No token, key, password or private path: what the page shows is what its reader gets.
+- **Both themes, any width.** `color-scheme: light dark`, and a layout that fits a phone and a desktop.
+
+An artifact never holds a file or a folder whose name starts with a dot, a file agents read as instructions (`AGENTS.md`, `CLAUDE.md`), the files of a .NET build (`Directory.Build.props`, a `.csproj`), a key or a certificate, or a program or a system script. A file holds 32 MiB at most, and an artifact 2000 files and 128 MiB. `alta artifact check <ref>` says what is wrong.
+
+## Libraries
+
+For a chart, a formula, colored code or Markdown, a page loads a library of CodeAlta instead of a copy of it. Name it once, then load it from the root of the artifact:
+
+```text
+alta artifact update q4-metrics --library echarts@6
+```
+
+```html
+<script src="_codealta/lib/echarts@6/echarts.min.js"></script>
+```
+
+The set is ECharts 6, Vega 6 with Vega-Lite 6 and the Vega interpreter, KaTeX, highlight.js 11, markdown-it 15 and DOMPurify 3. The manifest locks the version the page was written with, and a pack or an export carries the libraries in `vendor/`, so the artifact shows the same on a later CodeAlta and without one.
+
+## What the page gets from the tab
+
+CodeAlta adds a small helper to each document it shows. A page works without it, in a web browser or in an export.
+
+- **Tweaks.** Declare the controls with the operation `set-tweaks` (`number`, `boolean`, `select`, `color`, `text`). Each value reaches the page as a custom property `--tweak-<id>`; read it with its default as the fallback, `color: var(--tweak-accent, #2d72d2)`. A script listens to `codealta:tweaks` on `window`.
+- **Selection.** An element the markup names with `data-alta-id` is selected when the reader clicks it. The selected elements carry `data-alta-selected`, the page is told with `codealta:selection`, and the session beside the tab knows what is selected.
+- **Theme.** The page follows the theme of the window through `prefers-color-scheme`.
+- **Links.** A link to another document of the artifact loads it. A link to the web asks the reader before it opens in their web browser.
+
+## Agents and commands
+
+The built-in skill `artifact-page` teaches an agent the rules above; `/artifact-page` calls it. Every action of the window is an `alta artifact` command, so an agent, a script in Code Mode and a person in a terminal do the same things:
+
+| Commands | Use |
+| --- | --- |
+| `types`, `list`, `show`, `check` | Read: the types, the artifacts, one artifact with its `revision`, what is wrong with it. |
+| `create`, `remix`, `keep`, `delete` | Create an artifact, copy one, move a draft of a session into the project, take one out of the map. |
+| `op <ref> <operation>` | Run an operation of its type: `write-file`, `delete-file`, `set-entry`, `set-tweaks` for a page. |
+| `update`, `vendor`, `upgrade` | Change its card and its libraries, fill its `vendor/` folder, rewrite it after an update of CodeAlta. |
+| `comment list`, `add`, `reply`, `address` | Read and answer its review. |
+| `open` | Show it to the user, in a tab or with `--browser` in the web browser. |
+| `pack`, `unpack`, `export`, `stores`, `store`, `push`, `pull`, `revisions`, `link` | [Share it](stores-and-export.md). |
+| `analyze` | For the user alone: ask a model what a copy from outside does. |
+
+`alta artifact <command> --help` gives the options. An operation takes `--expected-revision`, and is refused with `artifact.conflict` when the artifact changed since it was read. A session in a [sandbox](../sessions/sandbox.md) runs none of these commands.
+
+## Types, stores and formats from a plugin
+
+A [plugin](../plugins/developers.md) extends artifacts by overriding methods of `PluginBase`:
+
+| Method | Brings |
+| --- | --- |
+| `GetArtifactTypes()` | A type of artifact: what a new one starts from, its operations and checks, its upgrade from an older version, its skill, and optionally an editor shown beside the page. |
+| `GetArtifactExporters()` | A format of export for the types it names. |
+| `GetArtifactStores()` | A store: a place where artifacts are kept, with revisions and links. |
+
+The page, the export formats and the two stores of this computer come with CodeAlta (the built-in plugin `artifacts`); Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
+
+## Code of an artifact
+
+An artifact can carry C# code in `plugin/plugin.cs`, written as a plugin: it adds operations to this artifact (`GetArtifactOperations()`), which `alta artifact op` runs beside those of its type. What the artifact asks for besides, such as the origins its page reaches, is in its manifest (`capabilities`), and a trust covers both.
+
+In an artifact of a project, the code runs as the code of the project does. In a copy from outside it is neither built nor run until the user [trusts it](readme.md#copies-from-outside). The code gets no service of the application, is built outside the folder of the artifact, and stops when one byte of it changes. `CODEALTA_DISABLE_PLUGINS=1` and `--no-plugins` turn it off with the other plugins.
+
+## How a page is kept apart
+
+Each artifact is shown in a frame of its own origin, which nothing else shares: it cannot read the window, another artifact, or your files. It reaches no network but the origins its manifest names, and its code, its review and the files an artifact may not carry are never served to it. In a web browser, the page runs in a sandboxed frame of a local address, without storage. These rules hold for every artifact; the trust of a copy only adds what its manifest asks for.

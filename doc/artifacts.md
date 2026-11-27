@@ -1,0 +1,127 @@
+# Artifacts
+
+An artifact is a folder a person opens, reviews and shares: a manifest (`artifact.json`), the files of a page, and
+optionally a review, vendored libraries and code. Agents write artifacts with the `alta artifact` commands; the window
+shows them in a frame that is kept apart from the application; what leaves the computer goes through one gate that
+looks for secrets. The user guide is `site/docs/artifacts/`.
+
+| Part | Where |
+| --- | --- |
+| The format: manifest, upgrade steps, archive, names and forbidden paths, the secret scanner, the review record, the origin of a copy, the response policy and what a page may load | `src/CodeAlta.Artifacts.Format/` |
+| The engine: `ArtifactService` (operations, places, trust, pack, export, stores), the trust store, the index, the stores of this computer, the server of "Open in browser" | `src/CodeAlta.Artifacts/` |
+| The contracts of plugins: types, operations, exporters, stores | `src/CodeAlta.Plugins.Abstractions/Artifacts/` |
+| The page type, the export formats, the catalog canvas | `src/CodeAlta.Plugin.Artifacts/` (`builtin:artifacts`) |
+| Google Drive and Microsoft 365 | `src/CodeAlta.Plugin.ArtifactDrives/` (`builtin:artifact-drives`) |
+| `alta artifact` | `src/CodeAlta.LiveTool/BuiltInAltaCommandContributor.Artifacts*.cs` |
+| The host of the code an artifact carries, the confirmation of the person, the analysis by a model | `src/CodeAlta.Orchestration/` (`ArtifactPluginHost`, `ArtifactPresenceConfirmer`, `ArtifactAnalyst`) |
+| The views, the `artifacts` RPC service, the tab | `src/CodeAlta/Desktop/Artifacts/`, `Desktop/Rpc/ArtifactsRpc*.cs`, `frontend/src/artifacts/` |
+
+The engine references the format, the plugin contracts and the catalog, and no frontend: CodeAlta TUI and `altacli`
+compose the same `ArtifactService` (`CodeAltaHost`, `CliHost`), without the views.
+
+## Model
+
+- **The folder is the artifact.** Nothing about it is kept elsewhere that it needs to be read: a folder copied to
+  another computer is the same artifact. The manifest keeps the members a newer version wrote (`Extra`), a type keeps
+  its own data in `typeData`, and an artifact whose type is not installed is still listed, shown, packed and
+  installed byte for byte.
+- **Versions.** `schemaVersion` is the format of CodeAlta and `typeVersion` the one of the type. An older artifact is
+  read through upgrade steps in memory and rewritten only by `alta artifact upgrade`; a newer one is read and never
+  written. A change of several files is whole or not at all (`ArtifactFolderChange`).
+- **Where it is** decides what it may do (`ArtifactPlaces`): a folder a project map declares (`[artifacts.<key>]`, a
+  sub-project of kind `Artifact`), a draft a session keeps apart (under its attachments), or a copy that came from
+  outside (`<project>/.alta/artifacts/<name>/`, or under the folder of the user). A folder of a project is trusted as
+  the project is; a copy from outside is read and never changed, and its note of origin (`.source.json`) decides
+  nothing.
+- **One path for changes.** The window, an agent and the editor of a type change an artifact through the operations
+  of its type (`ArtifactService.RunOperationAsync`), each against the revision its caller read (`artifact.conflict`).
+  The catalog canvas runs the commands themselves, for the person.
+- **The index** (`ArtifactCatalogStore`, tables of the application database) is a cache of the folders for lists and
+  search, rebuilt from them; `altacli` reads the folders instead.
+
+## Showing a page
+
+A page is content the application did not write, also when an agent of the user wrote it. It is shown in a frame of
+its own origin and reaches the application through one message port.
+
+```mermaid
+flowchart LR
+  T[Artifact tab] -- artifacts RPC --> H[DesktopArtifactViews]
+  H -- "artifact://origin/v/token/..." --> F[Frame of the page]
+  F -- "message port (bridge 1.0)" --> T
+  S[ArtifactBrowserServer] -- "127.0.0.1, sandboxed frame" --> B[Web browser]
+```
+
+- **Origin.** `ArtifactOrigin` derives the origin of a copy from a secret of the profile and the physical folder, so
+  two copies never share storage and an origin cannot be guessed. A view is served under a token that a reload
+  replaces and a close ends; the window refuses any navigation of a frame outside the token of an open view.
+- **What a page may load** is decided in one place, `ArtifactContent.Resolve`, for the window and for the browser
+  server: never the code, the review, the note of origin, a file an artifact may not carry, or what a link reaches
+  outside the folder. The libraries of the host are served under `/_codealta/lib/<name>@<major>/`, the copy the
+  artifact carries first.
+- **Headers** come from `ArtifactResponsePolicy`: a content security policy with no network but the origins the
+  manifest names (and only for an artifact that is trusted), no peer connection, no embedding elsewhere.
+- **The bridge.** The helper the host adds to each document hands the tab a message port. The tab checks the frame
+  and the origin of every message; the page gets tweaks, the theme and the pick mode, and tells its errors, its
+  selection and the links to the web a reader clicked. A document that follows another starts on a new port.
+- **Live reload** has no file watcher: the tab that shows asks for the stamp of the files of its view and opens the
+  view again when it changed.
+- **In a web browser** (`ArtifactBrowserServer`, also the only view of the TUI and of `altacli`) the page runs in a
+  sandboxed frame without an origin, without storage and without the bridge. A copy from outside is not given to a
+  browser, whose peer connections the server cannot turn off.
+- **The session beside the tab** is told what the tab shows (`<artifact-view-context>`); what a copy from outside
+  says of itself is never part of that note.
+
+The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`, routed per window; see the
+[channel budget](desktop.md#limits-and-the-channel-budget).
+
+## Trust and code
+
+- A **trust** (`ArtifactTrustStore`, `~/.alta/artifacts/trust.json`) is a decision of a person about one copy: it
+  covers a hash of the code under `plugin/` and of what the manifest asks for, in one folder. A change of the page
+  keeps it; one byte of the code, a new capability or another folder loses it.
+- Only a person gives it. `ArtifactService.TrustAsync` records a trust for the hash the person was shown, after the
+  confirmation of the user of the system (`IArtifactConfirmer`, on `IUserPresenceVerifier`), which the tools that
+  drive the window neither see nor answer. Where the system has no such check, a copy is not trusted.
+- **Code** is built and loaded by `ArtifactPluginHost` only for a folder of a project or a trusted copy: from a copy
+  of exactly the files the trust covers, outside the folder of the artifact, in a context that unloads, with no
+  service of the application. Only the operations and page handlers it declares are kept. It stops when its hash
+  changes, when the trust ends, and when plugins are turned off.
+- The **analysis** (`alta artifact analyze`) is one request that belongs to no session, with no tool and nothing of
+  the project, on bounded text between marks drawn for the prompt. Its answer is kept beside the trust and grants
+  none.
+
+## What leaves
+
+`pack`, `export` and `push` share one path (`ArtifactService.PackStagedAsync`): a copy of the artifact is staged with
+the libraries it names, the zip or the exported file is written aside, and `ArtifactSecretScanner` scans those bytes
+for the secrets of the computer and for what has the shape of a credential. The bytes that were scanned are the bytes
+that leave, hashed again before a store gets them.
+
+A finding stops the operation. A command gives no consent (`artifact.secretsDetected`); in the window a person lets
+named findings leave after the same confirmation as a trust, bound to those bytes and that destination. When the
+secrets of the computer cannot be read, nothing leaves.
+
+## Stores
+
+A store (`IArtifactStore`) keeps an artifact as one zip with a revision: the two stores of this computer (a folder of
+folders, a folder of zips) and those plugins bring. The engine packs, scans and calls the store; the store compares
+the revision its caller read with the one it holds and refuses a stale write instead of overwriting.
+
+- A store reaches only what the user gave it. The stores of this computer read and write directly inside a connected
+  folder, never through a link. The drive plugin asks for the narrowest permission of each service (the files the
+  application created or was given, the folder of the application) and sends the token of the user to the API host
+  only.
+- Where an artifact is kept is recorded for the user (`ArtifactStoreConnections`,
+  `~/.alta/artifacts/connections.json`, by the canonical folder and the identity of the artifact), never in the
+  artifact.
+- Connecting a place, signing in and signing out are for the user alone: the commands refuse a session, and the
+  catalog canvas runs them for the person on a store and a place it listed. A sandboxed session runs no `artifact`
+  command.
+
+## Extending
+
+A plugin brings types (`GetArtifactTypes`: creation, operations, checks, upgrade, a skill, an editor script shown
+beside the page), export formats (`GetArtifactExporters`) and stores (`GetArtifactStores`); see [plugins](plugins.md).
+A type never draws in the frame of the page: its editor is a script of the plugin in a panel of the tab, whose calls
+are the operations of the type.

@@ -164,9 +164,14 @@ images.
 Channels are the exception, and the reason for the budget. A channel the host's limit refuses is refused after its
 handler ran, so the page cannot simply send it again. Channels are therefore few and long-lived: one per kind of
 push (a `watch`), or one per open pane, multiplexing what flows through it, never one per call. The services offer
-a fixed set of channel methods, counted against a budget of 36 by `RpcChannelBudgetTests`: a new channel takes room
-from it and is counted there. The answer of a side question streams on the channel of its panel, one at a time per session; a shell command of the prompt streams on a channel of its own while it runs, four at most per session. What a plugin canvas calls (`alta.rpc`) rides the single `canvases.watch` channel with
-a run-time NeoAstra host per instance ([plugins](plugins.md), "The carrier of `alta.rpc`"). The open channels stay
+a fixed set of channel methods, counted against a budget by `RpcChannelBudgetTests`, the one place where the budget
+and the count are written: a new channel takes room from it and is counted there. The answer of a side question
+streams on the channel of its panel, one at a time per session; a shell command of the prompt streams on a channel of
+its own while it runs, four at most per session; a measurement of the disk usage and a clean of build output each hold
+one while they run. What a plugin canvas calls (`alta.rpc`) rides the single `canvases.watch` channel with a run-time
+NeoAstra host per instance ([plugins](plugins.md), "The carrier of `alta.rpc`"). The tab of an artifact is no canvas
+of a plugin: the one thing the host pushes to it, "show this artifact", has a channel of its own, `artifacts.watch`,
+routed per window; its live reload is a question of the tab, not a push ([artifacts](artifacts.md)). The open channels stay
 far under the per-session limit, and at most two items of a channel wait for the page's acknowledgement: a slow page
 holds its stream back instead of letting it pile up.
 

@@ -1,0 +1,79 @@
+---
+title: Artifacts
+---
+
+# Artifacts
+
+An artifact is a page an agent writes for you to read, review and share: a report, a comparison, a dashboard, a small interactive tool. It is a folder of your project, by default `artifacts/<name>/`, with plain HTML, CSS and JavaScript, or Markdown. Nothing is compiled, so what you review in **Changes** and commit is what is shown.
+
+CodeAlta shows the page in a tab, apart from your code and without access to the network. You comment it where it is wrong, and the agent answers each comment. To give it to somebody else, [export it or keep it in a drive](stores-and-export.md).
+
+A plugin can add other types of artifact beside the page: see [Writing artifacts](developers.md).
+
+## Create an artifact
+
+In CodeAlta Desktop:
+
+- Ask a session for it, for example "make a page that compares the three options". The agent uses the skill `artifact-page`, creates the folder, declares it in the [project map](../monorepos.md) and opens it in a tab.
+- In the prompt of a session, open the actions of the composer and choose **New artifact**, then a type: the call of its skill (`/artifact-page`) is written in your prompt, and you say what the page is about.
+- Open **Artifacts** in the rail, or run `/artifacts`. A card per type starts a new artifact: give it a title, check its name and its project, and choose **Create**. The empty page opens in a tab; ask a session of the project to fill it.
+
+The catalog also lists the artifacts of a project, or of all of them. Find one by its words, narrow the list by type, and select a row to open it.
+
+In the Explorer, an artifact is listed under its project like any [sub-project](../monorepos.md), with its sessions. The button on its row shows its page.
+
+## Read it in its tab
+
+The tab follows the files of the artifact: an edit by the agent shows within two seconds. When an edit breaks the page, the page before stays in front and a strip says so; **Show the new page** shows what is broken, and the session beside the tab is told the problems the page reported.
+
+The bar of the tab has:
+
+- The state of the artifact: **Of the project**, or for a [copy from outside](#copies-from-outside) **Trusted**, **Not trusted** or **Its code cannot run**.
+- **Reload the artifact**, and the count of the problems of the page when it has some.
+- **Size of the page**: the width of the tab, or a desktop (1280), a tablet (768) or a phone (390), and a zoom from 50 % to 200 %.
+- **Comment this artifact**, **Tweaks**, and **Editor** for a type whose plugin brings one.
+- **Export the artifact** and **Open in the browser**, which shows the page in your web browser.
+
+A session that is open beside the tab knows which artifact and which document you look at, the element you selected and the problems of the page, so "fix this" needs no path.
+
+## Comment it
+
+Choose **Comment this artifact** to open the comments beside the page.
+
+- **Point at an element**, then click what is wrong in the page and write what should change. `Esc` leaves the mode.
+- **Whole artifact** comments the artifact as a whole.
+- Answer a thread, or resolve it when you agree with the result.
+- **Send the open comments to this session** gives the open threads to a session of the project.
+
+The agent does what a thread asks, replies with what it did and marks the thread addressed. Only you resolve it. The comments are files of the artifact (`review/`), so the next person and the next session read them too. They leave with an export only when you ask for it.
+
+## Tweaks
+
+A page can declare what its reader may adjust: an accent color, a density, a caption. **Tweaks** shows these controls beside the page, and a value you change applies at once. **Save** writes your values into the artifact; until then they are yours, in this tab.
+
+## Preview an HTML file
+
+An `.html` file of a project that is no artifact can be shown the same way: choose **Preview in an artifact tab** in the menu of the file, or of its tab in the code editor. The page runs without the network and follows its files. It has no comments, tweaks or export; ask a session to make it an artifact when it deserves them.
+
+## Drafts of a session
+
+An agent can keep an artifact apart, with its session, instead of adding it to the project: a draft, or a page you did not ask to add. It shows in a tab like any other, and it goes when the session does. Ask the agent to keep it (`alta artifact keep`) to move it into the project.
+
+## Copies from outside
+
+An artifact somebody gave you, as a `.alta-artifact.zip` file or from a [store](stores-and-export.md#stores), is installed as a copy: under `.alta/artifacts/<name>/` of a project, which git ignores, or for you alone. Ask a session to install it, or run `alta artifact unpack <zip>`.
+
+A copy is read, not changed. Its page is shown at once, without the network; to work on it, ask for a copy of the project (`alta artifact remix`).
+
+An artifact can carry code that runs on your computer with your rights, and can ask for more than a page gets, such as web addresses its page reaches. For a copy, none of this happens until you decide. The tab lists what the copy waits for, and **Trust this artifact…** asks your computer to confirm that it is you (Touch ID, Windows Hello or your password): an agent cannot answer in your place. The trust covers the code as it is. One changed byte of it ends the trust, and **Stop trusting** takes it back.
+
+> [!NOTE]
+> Where the computer has no such confirmation (Linux, Windows 10), a copy cannot be trusted yet: its page is shown, and its code does not run.
+
+Before you decide, you can ask a model what the code does: `alta artifact analyze <ref> --model <provider>:<model>` sends the text of the artifact to that provider and keeps the answer with the artifact. The answer informs you; it never grants the trust.
+
+A copy from outside is not given to a web browser, and its comments are not sent to a session.
+
+## CodeAlta TUI and the command line
+
+CodeAlta TUI and `altacli` have no catalog and no tab. Agents create, check, comment and export artifacts there with the same `alta artifact` commands, and `alta artifact open <ref>` shows the page in the web browser of the computer.
