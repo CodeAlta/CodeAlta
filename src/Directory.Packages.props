@@ -11,6 +11,10 @@
     <PackageVersion Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
     <!-- Reads the HTML page of an artifact that an export writes as one file (CodeAlta.Plugin.Artifacts). MIT. -->
     <PackageVersion Include="AngleSharp" Version="1.8.3" />
+    <!-- Write a page of an artifact as a Word document (CodeAlta.Plugin.Artifacts). MIT, as the Open XML SDK they bring. -->
+    <PackageVersion Include="OfficeIMO.Word" Version="3.6.2" />
+    <PackageVersion Include="OfficeIMO.Word.Html" Version="3.6.2" />
+    <PackageVersion Include="OfficeIMO.Word.Markdown" Version="3.6.2" />
     <PackageVersion Include="DiffPlex" Version="1.9.0" />
     <!-- Reads the enterprise managed settings of Copilot accounts; its runtime is pinned in CopilotPinnedRuntime, bumped with it. -->
     <PackageVersion Include="GitHub.Copilot.SDK" Version="1.0.34" />
