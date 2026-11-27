@@ -241,6 +241,25 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
         return null;
     }
 
+    /// <summary>
+    /// Tells whether a path is in a folder where artifacts that came from outside are installed (<c>.alta/artifacts</c>
+    /// of a project), or is that folder. The page of such an artifact is shown by the artifact's own server, under its
+    /// own policy, and never as a file of a project.
+    /// </summary>
+    /// <param name="path">A full path.</param>
+    /// <returns>Whether it is.</returns>
+    public static bool IsInArtifactStore(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var names = path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (var index = 0; index + 1 < names.Length; index++)
+        {
+            if (names[index].Equals(".alta", StringComparison.OrdinalIgnoreCase) && names[index + 1].Equals("artifacts", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Whether a path is a folder or inside it.</summary>
     public static bool IsWithin(string path, string root)
     {

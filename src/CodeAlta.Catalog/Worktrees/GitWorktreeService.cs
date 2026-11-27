@@ -309,6 +309,13 @@ public sealed class GitWorktreeService
             return new("not_repository");
         }
 
+        // An installed artifact is none of the files of git (its store is ignored): a worktree would hold an empty
+        // folder in its place, with nothing of what the artifact keeps from a session.
+        if (ProjectResourceRoots.IsInstalledArtifactFolder(projectFolder))
+        {
+            return new("not_repository", "An installed artifact is not among the files git follows: a session works in its folder, not in a worktree.");
+        }
+
         // Only the name and the worktree are made one at a time: the checkout of the files and the submodules, which take
         // long in a large repository, run beside those of the other creations.
         string root, path, branch, name, below;

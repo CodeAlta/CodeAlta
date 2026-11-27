@@ -4932,7 +4932,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         string?[] roots = [workingDirectory, worktree, .. projectRoots ?? []];
-        string?[] codeAlta = [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot];
+        // The folders of CodeAlta, and what an installed artifact keeps from the session that works in it.
+        string?[] codeAlta = [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot, .. roots.SelectMany(static root => ProjectResourceRoots.ProtectedIn(root))];
         return new Agent.Runtime.Tools.AgentWriteGuard(
             roots.Where(static root => !string.IsNullOrWhiteSpace(root))!,
             codeAlta.Where(static root => !string.IsNullOrWhiteSpace(root))!,

@@ -95,7 +95,7 @@ internal static class StartPage
             builder.Append("</ul>");
         }
 
-        if (folder is not null && HtmlFiles(folder) is { Count: > 0 } pages)
+        if (folder is not null && !BrowserFiles.IsInArtifactStore(BrowserFiles.RealPath(folder)) && HtmlFiles(folder) is { Count: > 0 } pages)
         {
             builder.Append("<h2>Pages of the project</h2><ul>");
             foreach (var file in pages)

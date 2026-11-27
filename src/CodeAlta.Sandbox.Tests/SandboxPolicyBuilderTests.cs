@@ -46,7 +46,7 @@ public sealed class SandboxPolicyBuilderTests
         CollectionAssert.Contains(policy.ReadWrite.ToList(), policy.Home);
         Assert.IsTrue(policy.Temp.StartsWith(temp.Folder("data"), StringComparison.OrdinalIgnoreCase));
         Assert.IsFalse(policy.ReadWrite.Any(path => path.Equals(temp.Folder("home"), StringComparison.OrdinalIgnoreCase)), "the user's home is not granted");
-        foreach (var entry in new[] { Path.Combine(".git", "hooks"), Path.Combine(".git", "config"), Path.Combine(".alta", "plugins"), Path.Combine(".alta", "config.toml"), ".vscode", ".mcp.json" })
+        foreach (var entry in new[] { Path.Combine(".git", "hooks"), Path.Combine(".git", "config"), Path.Combine(".alta", "plugins"), Path.Combine(".alta", "config.toml"), Path.Combine(".alta", "artifacts"), ".vscode", ".mcp.json" })
         {
             CollectionAssert.Contains(policy.Protected.ToList(), Path.Combine(project, entry), entry);
         }

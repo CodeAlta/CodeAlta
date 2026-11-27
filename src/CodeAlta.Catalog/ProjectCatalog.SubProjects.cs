@@ -369,6 +369,17 @@ public sealed partial class ProjectCatalog
     {
         var ignored = new Dictionary<string, ProjectManifestProblem>(StringComparer.OrdinalIgnoreCase);
         var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // A folder where an artifact is installed is that, by where it is, before any map is read and whether its
+        // manifest is there or not: a project file that names it (a session was attached to it) makes it no repository,
+        // whose map would be read, and no project of its own, which would be trusted as one.
+        foreach (var project in projects)
+        {
+            if (!ProjectResourceRoots.IsInstalledArtifactFolder(project.ProjectPath)) continue;
+            project.Installed = true;
+            project.Kind = ProjectKind.Artifact;
+            project.WriteScope = ProjectWriteScope.Folder;
+        }
+
         var result = WithInstalledArtifacts(await WithDeclaredSubProjectsAsync(projects, ignored, owners, cancellationToken).ConfigureAwait(false));
         Volatile.Write(ref _ignoredMaps, ignored);
         Volatile.Write(ref _folderOwners, owners);
@@ -416,27 +427,44 @@ public sealed partial class ProjectCatalog
     private List<ProjectDescriptor> WithInstalledArtifacts(List<ProjectDescriptor> projects)
     {
         List<ProjectDescriptor>? result = null;
-        HashSet<string>? slugs = null, paths = null;
+        HashSet<string>? slugs = null;
+        Dictionary<string, ProjectDescriptor>? byPath = null;
+        // The projects as they were given: the artifacts found are added to another list.
         foreach (var repository in projects)
         {
-            if (repository.Kind != ProjectKind.Project) continue;
+            // An installed artifact holds no project: what is under its folder is its own.
+            if (repository.Kind != ProjectKind.Project || repository.Installed) continue;
             foreach (var folder in InstalledArtifactFolders(repository.ProjectPath))
             {
-                paths ??= projects.Select(static project => project.ProjectPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                // A folder that is a project already (added by hand) stays that project.
-                if (!paths.Add(folder)) continue;
-                slugs ??= projects.Select(static project => project.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (byPath is null)
+                {
+                    byPath = new(projects.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var known in projects) byPath.TryAdd(known.ProjectPath, known);
+                }
+
                 var name = Path.GetFileName(folder);
                 var entry = new ProjectManifestEntry(name, $".alta/artifacts/{name}", null, null, [], Optional: false, ProjectWriteScope.Folder) { Kind = ProjectKind.Artifact };
-                var project = DeclaredProject(repository, entry, folder, slugs);
-                project.Id = DeriveInstalledArtifactId(repository.Id, name);
-                project.MarkdownBody = $"# {project.DisplayName}\n\nAn artifact that came from outside, installed in the project {repository.DisplayName}.";
+                // A folder that has a project file (a session was attached to it, or someone added it by hand) is the
+                // installed artifact all the same: where a copy came from does not change with a file that names it.
+                if (!byPath.TryGetValue(folder, out var project))
+                {
+                    slugs ??= projects.Select(static known => known.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    project = DeclaredProject(repository, entry, folder, slugs);
+                    project.Id = DeriveInstalledArtifactId(repository.Id, name);
+                    project.MarkdownBody = $"# {project.DisplayName}\n\nAn artifact that came from outside, installed in the project {repository.DisplayName}.";
+                    slugs.Add(project.Slug);
+                    byPath[folder] = project;
+                    (result ??= [.. projects]).Add(project);
+                }
+                else if (ReferenceEquals(project, repository))
+                {
+                    continue;
+                }
+
                 Link(project, repository, entry, NoClaims);
                 // No map declares it: nothing of a map (its key, showing or hiding it) names it.
                 project.DeclaredKey = null;
                 project.Installed = true;
-                slugs.Add(project.Slug);
-                (result ??= [.. projects]).Add(project);
             }
         }
 
@@ -476,11 +504,14 @@ public sealed partial class ProjectCatalog
         string[] folders = [];
         try
         {
-            if (Directory.Exists(root))
+            // No link on the way down from the project: a store that leads elsewhere holds no artifact of this project.
+            if (Directory.Exists(root) && !IsLink(new DirectoryInfo(Path.Combine(projectPath, ".alta"))) && !IsLink(new DirectoryInfo(root)))
             {
+                // The name of an installation: what is being installed, or left by one that failed, starts with a dot.
                 folders = [.. new DirectoryInfo(root).EnumerateDirectories()
-                    .Where(static folder => folder.LinkTarget is null && !folder.Attributes.HasFlag(FileAttributes.ReparsePoint) && File.Exists(Path.Combine(folder.FullName, ArtifactManifestName)))
-                    .Select(static folder => NormalizePath(folder.FullName)).Order(StringComparer.OrdinalIgnoreCase)];
+                    .Where(static folder => InstalledName().IsMatch(folder.Name) && !IsLink(folder)
+                        && new FileInfo(Path.Combine(folder.FullName, ArtifactManifestName)) is { Exists: true, LinkTarget: null })
+                    .Select(static folder => NormalizePath(folder.FullName)).Order(StringComparer.Ordinal)];
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -497,6 +528,12 @@ public sealed partial class ProjectCatalog
 
         return folders;
     }
+
+    private static bool IsLink(DirectoryInfo folder) => folder.LinkTarget is not null || folder.Attributes.HasFlag(FileAttributes.ReparsePoint);
+
+    // The name an artifact is installed under (the rule of the names of artifacts: ArtifactName in the format library).
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex InstalledName();
 
     // An entry of a map that declares a folder: the repository whose map it is, its place in the map, and how deep that
     // map is (1 for the map of a project of its own). Order is the place of the repository among those read.
@@ -546,7 +583,7 @@ public sealed partial class ProjectCatalog
                 depth = claim.Depth + 1;
             }
             // A project file whose folder moved into a folder a map declares is that sub-project now, and no other.
-            else if (!byPath.TryGetValue(folder, out repository) || repository.IsSubProject)
+            else if (!byPath.TryGetValue(folder, out repository) || repository.IsSubProject || repository.Installed)
             {
                 continue;
             }
@@ -705,7 +742,12 @@ public sealed partial class ProjectCatalog
             : repository.Slug[..Math.Max(1, 58 - entry.Key.Length - 1)].TrimEnd('-', '_', '.');
         var baseSlug = Slugify($"{repositoryPart}-{entry.Key}");
         var slug = baseSlug;
-        for (var suffix = 2; slugs.Contains(slug); suffix++) slug = $"{baseSlug}-{suffix}";
+        // A number after it keeps the whole within what a slug can be: the base gives way.
+        for (var suffix = 2; slugs.Contains(slug); suffix++)
+        {
+            var number = $"-{suffix}";
+            slug = (baseSlug.Length + number.Length <= 64 ? baseSlug : baseSlug[..(64 - number.Length)].TrimEnd('-', '_', '.')) + number;
+        }
         var displayName = ProjectPathNameFormatter.InferDisplayName(folder);
         return new ProjectDescriptor
         {

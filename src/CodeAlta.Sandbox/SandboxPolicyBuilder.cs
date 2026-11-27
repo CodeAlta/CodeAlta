@@ -15,6 +15,8 @@ public static class SandboxPolicyBuilder
         Path.Combine(".alta", "config.toml"), Path.Combine(".alta", "mcp.json"), Path.Combine(".alta", "plugins"),
         Path.Combine(".alta", "skills"), Path.Combine(".alta", "prompts"), Path.Combine(".alta", "plugin-data"),
         Path.Combine(".alta", "local"), Path.Combine(".alta", "issues.toml"), Path.Combine(".alta", "projects.toml"),
+        // The artifacts that came from outside: a session reaches one through `alta artifact`, or works in its folder.
+        Path.Combine(".alta", "artifacts"),
     ];
 
     // Below the home folder: what holds secrets of CodeAlta, of tools and of the user. They are outside every

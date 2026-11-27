@@ -106,7 +106,7 @@ public sealed class ArtifactBrowserIsolationTests
         }
 
         // A beacon is queued whatever becomes of it: what counts is that nothing arrived, of it or of anything else.
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        await Task.Delay(TimeSpan.FromSeconds(1)); // not a limit
         stop.Cancel();
         await accepting;
         Assert.AreEqual(0, Volatile.Read(ref connections), "Nothing of the page reached another origin.");
@@ -134,7 +134,7 @@ public sealed class ArtifactBrowserIsolationTests
     private static async Task<Dictionary<string, string>> ProbedAsync(Tools.BrowserSession session, Uri url)
     {
         await session.OkAsync("navigate_page", $$"""{"type":"url","url":"{{url}}"}""");
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        var deadline = DateTime.UtcNow + TestTime.Seconds(30);
         while (true)
         {
             var snapshot = await session.OkAsync("take_snapshot");

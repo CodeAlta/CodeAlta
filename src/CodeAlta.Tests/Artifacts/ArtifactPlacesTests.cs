@@ -24,6 +24,19 @@ public sealed class ArtifactPlacesTests
         var installed = await places.LocateAsync(Folder(".alta", "artifacts", "report"), CancellationToken.None);
         Assert.AreEqual((ArtifactCatalogScopes.Installed, contoso.Id, false), (installed.Scope, installed.Repository?.Id, installed.OfProject));
         Assert.AreEqual(Path.Combine(contoso.ProjectPath, ".alta", "artifacts"), ArtifactPlaces.InstalledRoot(contoso.ProjectPath));
+        // It stays so once a session was attached to it and its folder has a project file, with its manifest or without:
+        // a copy that came from outside is not trusted as a project because a file names it as one.
+        File.WriteAllText(Path.Combine(installed.Folder, "artifact.json"), "{}");
+        var attached = (await projects.LoadAsync()).Single(static project => project.Installed);
+        await projects.EnsurePersistedAsync(attached.Copy());
+        foreach (var manifest in new[] { true, false })
+        {
+            if (!manifest) File.Delete(Path.Combine(installed.Folder, "artifact.json"));
+            var again = await places.LocateAsync(installed.Folder, CancellationToken.None);
+            Assert.AreEqual((ArtifactCatalogScopes.Installed, contoso.Id, false, true), (again.Scope, again.Repository?.Id, again.OfProject, again.FromOutside), $"manifest: {manifest}");
+            Assert.IsFalse(ArtifactBrowserServer.Shows(again));
+        }
+
         // Nor is anything else under a folder of settings.
         Assert.IsFalse((await places.LocateAsync(Folder(".tools", "report"), CancellationToken.None)).OfProject);
         Assert.AreEqual(".tools", ArtifactPlaces.SettingsFolderBelow(contoso.ProjectPath, Folder(".tools", "report")));

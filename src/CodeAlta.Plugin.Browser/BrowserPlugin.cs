@@ -960,6 +960,12 @@ public sealed class BrowserPlugin : PluginBase
                 : Path.GetFullPath(target, folder ?? Environment.CurrentDirectory);
             // A page served from the folder could show files the sandbox of the session keeps it from, as a file: page could.
             if (session.Sandbox is { } sandbox) return Fail(context, "browser.sandboxed", $"A sandboxed session (profile '{sandbox.Profile}') opens no file of the project: serve it with a server of its own on a port the profile lists, and open that address.");
+            // The page of an artifact that came from outside is shown under the policy of artifacts, never as a file of a project.
+            if (BrowserFiles.IsInArtifactStore(BrowserFiles.RealPath(path)) || (folder is not null && BrowserFiles.IsInArtifactStore(BrowserFiles.RealPath(folder))))
+            {
+                return Fail(context, "browser.artifact", $"{path} is of an artifact installed from outside: show it with `alta artifact open`.");
+            }
+
             if (Directory.Exists(path)) path = Path.Combine(path, "index.html");
             if (!File.Exists(path)) return Fail(context, "browser.notFound", $"No file is at {path}, and {target} is not an http or https address.");
             if (folder is null || !BrowserFiles.IsWithin(BrowserFiles.RealPath(path), BrowserFiles.RealPath(folder)))

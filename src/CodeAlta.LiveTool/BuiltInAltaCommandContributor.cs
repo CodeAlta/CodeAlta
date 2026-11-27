@@ -2264,7 +2264,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             .Where(project => (includeArchived || !project.Archived) && (space is null || project.Spaces.Contains(space.Id, StringComparer.Ordinal))
                 && (labels is null || ProjectLabelIds(project).Any(labels.Contains))
                 && (parent is null || string.Equals(project.ParentId, parent.Id, StringComparison.OrdinalIgnoreCase))
-                && (!declared || project.IsSubProject))
+                && (!declared || project is { IsSubProject: true, Installed: false }))
             .OrderBy(static project => project.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (!detailed)

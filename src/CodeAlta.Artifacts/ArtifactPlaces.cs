@@ -56,8 +56,11 @@ public sealed class ArtifactPlaces
         if (IsInside(full, _options.SessionsRoot)) return new(full, ArtifactCatalogScopes.Scratch, null, false);
         if (IsInside(full, Path.Combine(_options.GlobalRoot, "artifacts"))) return new(full, ArtifactCatalogScopes.Global, null, false);
         // The project that holds the folder, the closest one first.
+        // A folder where an artifact is installed is never the project that holds it, whatever the catalog says of it:
+        // a copy that came from outside is not trusted as a project because a file names its folder as one.
         var projects = (await _projects.LoadAsync(cancellationToken).ConfigureAwait(false))
-            .Where(static project => project.Kind == ProjectKind.Project).OrderByDescending(static project => project.ProjectPath.Length).ToArray();
+            .Where(static project => project.Kind == ProjectKind.Project && !project.Installed && !ProjectResourceRoots.IsInstalledArtifactFolder(project.ProjectPath))
+            .OrderByDescending(static project => project.ProjectPath.Length).ToArray();
         if (projects.FirstOrDefault(project => IsInside(full, project.ProjectPath)) is { } repository) return Place(full, repository, repository.ProjectPath);
         // Another checkout of the repository of a project (a worktree of git) holds the folders of that project too.
         foreach (var project in projects)

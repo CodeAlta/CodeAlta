@@ -51,9 +51,40 @@ public static class ProjectResourceRoots
     /// <param name="project">The project; null for none.</param>
     /// <returns>The paths; empty for a project that is no installed artifact.</returns>
     public static IReadOnlyList<string> Protected(ProjectDescriptor? project)
-        => project is { Installed: true, ProjectPath: { Length: > 0 } folder }
-            ? [Path.Combine(folder, ArtifactCodeFolder), Path.Combine(folder, ArtifactSourceFile)]
-            : [];
+        => project is { ProjectPath: { Length: > 0 } folder } ? [.. ProtectedIn(folder).Concat(project.Installed ? ProtectedOf(folder) : []).Distinct(StringComparer.OrdinalIgnoreCase)] : [];
+
+    /// <summary>
+    /// Gets the same for a folder a session works in, by where the folder is and whatever the catalog says of it: a
+    /// folder <c>.alta/artifacts/&lt;name&gt;</c> is one of an installed artifact, also once its manifest is gone or a
+    /// project file names it. What is kept from a session does not depend on what the session can change.
+    /// </summary>
+    /// <param name="folder">The folder; null for none.</param>
+    /// <returns>The paths; empty for a folder that is not the one of an installed artifact.</returns>
+    public static IReadOnlyList<string> ProtectedIn(string? folder)
+        => IsInstalledArtifactFolder(folder) ? ProtectedOf(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!))) : [];
+
+    /// <summary>Tells whether a folder is, by where it is, the one of an installed artifact: <c>.alta/artifacts/&lt;name&gt;</c> of some folder.</summary>
+    /// <param name="folder">The folder; null for none.</param>
+    /// <returns>Whether it is.</returns>
+    public static bool IsInstalledArtifactFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return false;
+        try
+        {
+            var store = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)));
+            return string.Equals(Path.GetFileName(store), InstalledFolderName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFileName(Path.GetDirectoryName(store)), ".alta", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The folder of <c>.alta</c> of a project where the artifacts that came from outside are installed.</summary>
+    public const string InstalledFolderName = "artifacts";
+
+    private static string[] ProtectedOf(string folder) => [Path.Combine(folder, ArtifactCodeFolder), Path.Combine(folder, ArtifactSourceFile)];
 
     /// <summary>
     /// Gets the folders a session of a sub-project writes besides its own folder when it works in a git worktree: the

@@ -253,6 +253,20 @@ internal sealed partial class BuiltInAltaCommandContributor
         return holder is not null && ArtifactPlaces.IsProjectFolder(holder.ProjectPath, inMain) ? holder : null;
     }
 
+    // The protected path of an installed artifact that a path is, or is in (ProjectResourceRoots.ProtectedIn); null when it is none.
+    private static string? ProtectedOfInstalledArtifact(string path)
+    {
+        for (var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)); !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
+        {
+            foreach (var kept in ProjectResourceRoots.ProtectedIn(folder))
+            {
+                if (IsInsideFolder(path, kept)) return kept;
+            }
+        }
+
+        return null;
+    }
+
     // The full path of a plain HTML file a reference names, or null: a file that exists, named `.html` or `.htm`.
     private static string? PlainDocumentOf(AltaCommandContext context, string? reference)
     {
@@ -855,6 +869,12 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is null) return null;
         folder = LongPath(folder);
+        // What an installed artifact keeps from the session that works in it is kept from its commands too.
+        if (ProtectedOfInstalledArtifact(folder) is { } kept)
+        {
+            return PermissionDenied(context, "artifact.protected", $"'{kept}' is the code of an installed artifact, or the note of where it came from: this session cannot {what} there. Ask the user.");
+        }
+
         // What it keeps apart is its own.
         if (caller.ScratchRoot is { } scratch && IsInsideFolder(folder, scratch) && !SameArtifactFolder(folder, scratch))
         {
@@ -2198,6 +2218,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (target.MapRoot is null && !deleteFiles)
         {
             return UsageError(context, "artifact.notDeclared", $"No project map declares '{target.Folder}': there is nothing to take out of a map. `--delete-files` removes the folder.", CommandPath);
+        }
+
+        // A copy that came from outside is removed by the user: a session that works in it keeps its code and the note
+        // of where it came from, and does not take them away with the rest either.
+        if (target.Installed && NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
+        {
+            return PermissionDenied(context, "artifact.installed", $"'{target.Folder}' is an artifact that came from outside, installed for the user: a session does not remove it. Ask the user.");
         }
 
         if (RefuseArtifactChange(context, caller, target.Folder, "remove an artifact") is { } refused) return refused;

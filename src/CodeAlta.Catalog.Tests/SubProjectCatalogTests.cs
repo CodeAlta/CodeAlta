@@ -369,8 +369,10 @@ public sealed class SubProjectCatalogTests
         var installed = Directory.CreateDirectory(Path.Combine(repository.ProjectPath, ".alta", "artifacts")).FullName;
         var report = Directory.CreateDirectory(Path.Combine(installed, "billing")).FullName;
         await File.WriteAllTextAsync(Path.Combine(report, "artifact.json"), "{}");
-        // What is no artifact is no project: a folder without a manifest, a file.
+        // What is no artifact is no project: a folder without a manifest, a file, what an installation left unfinished.
         Directory.CreateDirectory(Path.Combine(installed, "leftover"));
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(installed, ".installing-1a2b3c4d")).FullName, "artifact.json"), "{}");
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(installed, "Not A Name")).FullName, "artifact.json"), "{}");
         await File.WriteAllTextAsync(Path.Combine(installed, ".gitignore"), "*");
 
         var projects = await fixture.Projects.LoadAsync();
@@ -388,9 +390,36 @@ public sealed class SubProjectCatalogTests
         Assert.AreEqual(0, ProjectResourceRoots.WriteRoots(artifact).Count);
         CollectionAssert.AreEqual(new[] { Path.Combine(artifact.ProjectPath, "plugin"), Path.Combine(artifact.ProjectPath, ".source.json") }, ProjectResourceRoots.Protected(artifact).ToArray());
         Assert.AreEqual(0, ProjectResourceRoots.Protected(repository).Count + ProjectResourceRoots.Protected(projects.Single(static project => project.DeclaredKey == "billing")).Count);
+        // What is kept from a session is told by where its folder is, whatever the catalog knows: a manifest that is gone changes nothing.
+        CollectionAssert.AreEqual(ProjectResourceRoots.Protected(artifact).ToArray(), ProjectResourceRoots.ProtectedIn(artifact.ProjectPath + Path.DirectorySeparatorChar).ToArray());
+        Assert.AreEqual(2, ProjectResourceRoots.ProtectedIn(Path.Combine(installed, "leftover")).Count);
+        Assert.AreEqual(0, ProjectResourceRoots.ProtectedIn(installed).Count + ProjectResourceRoots.ProtectedIn(Path.Combine(report, "assets")).Count
+            + ProjectResourceRoots.ProtectedIn(Path.Combine(repository.ProjectPath, "artifacts", "report")).Count + ProjectResourceRoots.ProtectedIn(null).Count);
         Assert.AreEqual(artifact.Id, (await fixture.Projects.LoadAsync()).Single(static project => project.Installed).Id, "Every load gives the same identifier.");
         // The map does not list it, and nothing of a map shows or hides it.
         Assert.IsFalse((await fixture.Projects.ReadRepositoryMapAsync(repository.Id))!.Entries.Any(entry => entry.Project?.Installed == true));
+
+        // A session attached to it gives it a project file: it is the installed artifact all the same, with its identifier.
+        var used = await fixture.Projects.EnsurePersistedAsync(artifact.Copy());
+        Assert.IsNotNull(used.SourcePath);
+        var kept = (await fixture.Projects.LoadAsync()).Single(static project => project.Installed);
+        Assert.AreEqual((artifact.Id, ProjectKind.Artifact, repository.Id, (string?)null, ProjectWriteScope.Folder), (kept.Id, kept.Kind, kept.ParentId, kept.DeclaredKey, kept.WriteScope));
+        Assert.AreEqual(2, ProjectResourceRoots.Protected(kept).Count);
+        Assert.AreEqual(1, (await fixture.Projects.LoadAsync()).Count(project => string.Equals(project.ProjectPath, artifact.ProjectPath, StringComparison.OrdinalIgnoreCase)));
+        // Its manifest gone (the session removed it), the folder a project file names is still the installed artifact:
+        // never a project of its own, whose map would be read and which would be trusted as one.
+        File.Move(Path.Combine(report, "artifact.json"), Path.Combine(report, "artifact.kept"));
+        Directory.CreateDirectory(Path.Combine(report, ".alta"));
+        await File.WriteAllTextAsync(Path.Combine(report, ".alta", "projects.toml"), "[projects.inner]\npath = \"assets\"\n");
+        Directory.CreateDirectory(Path.Combine(report, "assets"));
+        var orphan = (await fixture.Projects.LoadAsync()).Single(project => string.Equals(project.ProjectPath, artifact.ProjectPath, StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual((true, ProjectKind.Artifact, ProjectWriteScope.Folder), (orphan.Installed, orphan.Kind, orphan.WriteScope));
+        Assert.IsFalse((await fixture.Projects.LoadAsync()).Any(static project => project.DeclaredKey == "inner"), "It declares nothing.");
+        File.Move(Path.Combine(report, "artifact.kept"), Path.Combine(report, "artifact.json"));
+        File.Delete(used.SourcePath!);
+
+        // No worktree is made of one: git does not follow its files.
+        Assert.AreEqual("not_repository", (await new Worktrees.GitWorktreeService(fixture.Options, new CodeAltaConfigStore(fixture.Options)).CreateAsync(kept)).Status);
 
         // Another one is found once it is there, and one that is gone is listed no more.
         await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(installed, "notes")).FullName, "artifact.json"), "{}");
