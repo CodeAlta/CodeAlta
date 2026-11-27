@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, Tag } from "@blueprintjs/core";
+import { Button, HTMLSelect, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, type ArtifactsApi, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -224,6 +225,11 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     void host.browse(current).then(url => { if (url && open.current === current) openLink.current?.(url); });
   };
 
+  // The size the page is shown at: the width of the tab, or the one of a kind of screen, drawn smaller or larger.
+  const [viewport, setViewport] = useState<ArtifactViewport["id"]>("fit");
+  const [zoom, setZoom] = useState(1);
+  const box = artifactFrameBox(artifactViewports.find(candidate => candidate.id === viewport)?.width ?? null, zoom);
+
   const name = view?.title || title || t("Artifact");
   const trust = view ? trustLook(view.trust) : null;
   return <div className="artifact-tab" data-trust={view?.trust} onPointerDown={onActivate}>
@@ -238,6 +244,18 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
+      <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
+        onChange={event => setViewport(event.currentTarget.value as ArtifactViewport["id"])}>
+        {artifactViewports.map(candidate => <option key={candidate.id} value={candidate.id}>{t(candidate.label)}</option>)}
+      </HTMLSelect>
+      <span className="artifact-zoom">
+        <Button variant="minimal" size="small" disabled={!view || zoom <= artifactZooms[0]!} icon={<AppIcon name="zoomOut" size={16} />} aria-label={t("Zoom out")} title={t("Zoom out")}
+          onClick={() => setZoom(current => nextArtifactZoom(current, -1))} />
+        <Button variant="minimal" size="small" disabled={!view || zoom === 1} title={t("Zoom of the page: {percent}%. Click for 100%.", { percent: Math.round(zoom * 100) })} onClick={() => setZoom(1)}>
+          {Math.round(zoom * 100)}%</Button>
+        <Button variant="minimal" size="small" disabled={!view || zoom >= artifactZooms.at(-1)!} icon={<AppIcon name="zoomIn" size={16} />} aria-label={t("Zoom in")} title={t("Zoom in")}
+          onClick={() => setZoom(current => nextArtifactZoom(current, 1))} />
+      </span>
       <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
         title={t("Open in the browser")} onClick={browse} />
       <Button variant="minimal" size="small" disabled={(!view && !problem) || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
@@ -265,7 +283,11 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       : problem ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
-      : <iframe key={view.token} ref={frame} className="artifact-frame" src={view.url} title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow=""
-          referrerPolicy="no-referrer" />}
+      : <div className="artifact-stage" data-viewport={viewport}>
+          <div className="artifact-device" style={box.box}>
+            <iframe key={view.token} ref={frame} className="artifact-frame" style={box.frame} src={view.url} title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox}
+              allow="" referrerPolicy="no-referrer" />
+          </div>
+        </div>}
   </div>;
 }

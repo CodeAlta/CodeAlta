@@ -7,8 +7,18 @@
 .artifact-title h2, .artifact-title p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-title h2 { font-size: 13px; font-weight: 600; }
 .artifact-title p { color: var(--muted); font-family: var(--code-font); font-size: 11px; }
-/* The page brings its own background: until it paints, the frame is the white a browser shows a page on. */
-.artifact-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; }
+.artifact-viewport { flex: none; }
+.artifact-zoom { display: flex; align-items: center; flex: none; }
+.artifact-zoom > button:nth-child(2) { min-width: 46px; font-variant-numeric: tabular-nums; }
+/* The page, at the width it is shown at: the box has the size that is seen, and the frame the size the page is laid
+   out at, drawn smaller or larger from its corner. */
+/* The box is in the middle when it is narrower than the tab, and starts at its edge when it is wider: all of it is reached by scrolling. */
+.artifact-stage { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; background: var(--panel-2); }
+.artifact-device { position: relative; flex: none; height: 100%; margin: 0 auto; overflow: hidden; }
+.artifact-stage:not([data-viewport="fit"]) .artifact-device { box-shadow: 0 0 0 1px var(--line); }
+/* The page brings its own background. One that says nothing, or that it follows the system, is drawn as a browser draws
+   it: on the canvas of the scheme of the system, which is also the one its text has. */
+.artifact-frame { position: absolute; top: 0; left: 0; border: 0; background: Canvas; color-scheme: light dark; transform-origin: 0 0; }
 .artifact-notice { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 auto; margin: 0; padding: 24px; color: var(--muted); text-align: center; }
 /* What a copy from outside asks for, and the decision of the person, between the bar and the page. */
 .artifact-trust { display: flex; align-items: flex-start; gap: 12px; flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }

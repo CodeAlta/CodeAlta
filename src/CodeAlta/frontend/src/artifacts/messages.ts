@@ -4,6 +4,13 @@ export const artifactMessages = {
   "Artifact": ["Artefacto", "Artefact", "Artefakt", "アーティファクト", "工件"],
   "Opening the artifact…": ["Abriendo el artefacto…", "Ouverture de l’artefact…", "Artefakt wird geöffnet…", "アーティファクトを開いています…", "正在打开工件…"],
   "Open in the browser": ["Abrir en el navegador", "Ouvrir dans le navigateur", "Im Browser öffnen", "ブラウザーで開く", "在浏览器中打开"],
+  // The size the page is shown at, and its zoom.
+  "Size of the page": ["Tamaño de la página", "Taille de la page", "Größe der Seite", "ページのサイズ", "页面大小"],
+  "Width of the tab": ["Ancho de la pestaña", "Largeur de l’onglet", "Breite des Tabs", "タブの幅", "标签页宽度"],
+  "Desktop (1280)": ["Escritorio (1280)", "Ordinateur (1280)", "Desktop (1280)", "デスクトップ (1280)", "桌面 (1280)"],
+  "Tablet (768)": ["Tableta (768)", "Tablette (768)", "Tablet (768)", "タブレット (768)", "平板 (768)"],
+  "Phone (390)": ["Teléfono (390)", "Téléphone (390)", "Smartphone (390)", "スマートフォン (390)", "手机 (390)"],
+  "Zoom of the page: {percent}%. Click for 100%.": ["Zoom de la página: {percent}%. Haga clic para 100%.", "Zoom de la page : {percent} %. Cliquez pour 100 %.", "Zoom der Seite: {percent} %. Klicken für 100 %.", "ページのズーム: {percent}%。クリックで 100% に戻します。", "页面缩放：{percent}%。单击恢复为 100%。"],
   "Reload the artifact": ["Recargar el artefacto", "Recharger l’artefact", "Artefakt neu laden", "アーティファクトを再読み込み", "重新加载工件"],
   "There is no artifact in this folder.": ["No hay ningún artefacto en esta carpeta.", "Il n’y a pas d’artefact dans ce dossier.", "In diesem Ordner befindet sich kein Artefakt.", "このフォルダーにアーティファクトはありません。", "此文件夹中没有工件。"],
   "The manifest of this artifact cannot be read. Run `alta artifact check` on it.": [
