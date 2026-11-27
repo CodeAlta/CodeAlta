@@ -6,7 +6,7 @@ import { artifactFolderLimit, artifactTab, editorTab, emptyFileTabs, fileTabKey,
 import { fileTabLook } from "../fileTabLook";
 import { messages } from "../localization";
 import { fileTabRef, readTransfer, spaceBound, tabRefKind, transferOf } from "../windows/tabRefs";
-import { openProblem, trustLook } from "./ArtifactTab";
+import { asksLines, openProblem, trustLook, trustProblem } from "./ArtifactTab";
 
 const project = { id: "p", path: "/p" };
 const report = artifactTab({ folder: "/p/artifacts/report", title: "Report", project });
@@ -79,4 +79,22 @@ test("the trust of an artifact and a view that did not open are told with messag
   assert.equal(trustLook("something else"), null);
   for (const status of ["not_found", "invalid_artifact", "unavailable", "failed", "stale_epoch", "closed"]) assert.ok(openProblem(status) in messages, status);
   assert.notEqual(openProblem("not_found"), openProblem("failed"));
+});
+
+test("what a trust would cover is told thing by thing, and a trust that was not given says why when there is a why", () => {
+  const asks = { hash: "h", canBeTrusted: true, pluginFiles: ["plugin/plugin.cs", "plugin/helper.cs"], packages: ["Markdig@0.37.0"],
+    network: Array.from({ length: 8 }, (_, index) => `https://cdn${index}.example.com`), downloads: true, sessions: true, problems: [] };
+  const lines = asksLines(asks);
+  assert.deepEqual(lines.map(line => line.message), ["code that runs on this computer with your rights ({count} files)", "packages its code brings in: {list}", "the network: {list}",
+    "saving files on this computer", "starting sessions of an agent"]);
+  for (const line of lines) assert.ok(line.message in messages, line.message);
+  assert.deepEqual(lines[0].values, { count: 2 });
+  // A long list is cut, and says so.
+  assert.ok(String(lines[2].values?.list).endsWith("https://cdn5.example.com, …"));
+  // A copy that only asks for the network has one line.
+  assert.deepEqual(asksLines({ ...asks, pluginFiles: [], packages: [], downloads: false, sessions: false }).map(line => line.message), ["the network: {list}"]);
+
+  assert.equal(trustProblem("trusted"), null);
+  assert.equal(trustProblem("declined"), null, "A person who says no is told nothing more.");
+  for (const answer of ["unavailable", "changed", "failed"] as const) assert.ok(trustProblem(answer)! in messages, answer);
 });

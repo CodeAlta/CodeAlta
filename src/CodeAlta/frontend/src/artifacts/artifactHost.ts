@@ -4,7 +4,18 @@ export type ArtifactViewOpened = Readonly<{
   typeId?: string | null; revision: string; trust: string; hasCode: boolean; scope?: string | null; projectId?: string | null; network: readonly string[];
   /** What its files were when the view opened: see `ArtifactsHost.changed`. */
   stamp: string;
+  /** What a trust of this copy covers; null when nothing of it needs trust. */
+  asks?: ArtifactViewAsks | null;
 }>;
+
+/** What a trust of a copy of an artifact covers: what a person is shown before they decide. */
+export type ArtifactViewAsks = Readonly<{
+  hash: string; canBeTrusted: boolean; pluginFiles: readonly string[]; packages: readonly string[]; network: readonly string[]; downloads: boolean; sessions: boolean;
+  problems: readonly string[];
+}>;
+
+/** What became of a request to trust an artifact: the person confirmed, said no, could not be asked, or the artifact is no longer what was shown. */
+export type ArtifactTrustAnswer = "trusted" | "declined" | "unavailable" | "changed" | "failed";
 
 type ViewReply = Readonly<{ status: string; view?: ArtifactViewOpened | null }>;
 
@@ -14,6 +25,8 @@ export type ArtifactsApi = Readonly<{
   reload(request: { expectedEpoch: string; token: string }): Promise<ViewReply>;
   close(request: { expectedEpoch: string; token: string }): Promise<unknown>;
   stamp(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; stamp?: string | null }>>;
+  trust(request: { expectedEpoch: string; token: string; hash: string }): Promise<Readonly<{ status: string }>>;
+  revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
 }>;
 
 /** A view that opened, or why it did not: the status the host gave (`not_found`, `invalid_artifact`, `failed`…). */
@@ -27,6 +40,10 @@ export type ArtifactsHost = Readonly<{
   close(token: string): void;
   /** Whether the files of a view are no longer the ones it opened with. False when the host cannot say: the next question tells. */
   changed(view: ArtifactViewOpened): Promise<boolean>;
+  /** Asks the person at the computer to trust what a view showed: the system asks them, and the page cannot answer for them. */
+  trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
+  /** Takes back the trust of the artifact of a view; false when it could not be. */
+  revoke(view: ArtifactViewOpened): Promise<boolean>;
 }>;
 
 /** The host of the artifact views of a window of an owned host. */
@@ -39,6 +56,16 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
       return reply.status === "closed" ? result(await api.open({ expectedEpoch: epoch, folder: view.folder })) : result(reply);
     },
     close(token) { void api.close({ expectedEpoch: epoch, token }).catch(() => undefined); },
+    async trust(view) {
+      if (!view.asks) return "failed";
+      try {
+        const status = (await api.trust({ expectedEpoch: epoch, token: view.token, hash: view.asks.hash })).status;
+        return status === "trusted" || status === "declined" || status === "unavailable" || status === "changed" ? status : "failed";
+      } catch { return "failed"; }
+    },
+    async revoke(view) {
+      try { const status = (await api.revoke({ expectedEpoch: epoch, token: view.token })).status; return status === "ok" || status === "none"; } catch { return false; }
+    },
     async changed(view) {
       try {
         const reply = await api.stamp({ expectedEpoch: epoch, token: view.token });

@@ -5,7 +5,7 @@ import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
-import { createArtifactsHost, type ArtifactsApi, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, type ArtifactsApi, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -24,6 +24,25 @@ export function trustLook(trust: string): Readonly<{ label: MessageKey; detail: 
     case "refused": return { label: "Its code cannot run", detail: "The code of this artifact would build more than its own folder: it does not run.", warning: true };
     default: return null;
   }
+}
+
+/** What a trust of a copy would cover, one line for each thing: a message of the window and what it holds. */
+export function asksLines(asks: ArtifactViewAsks): readonly Readonly<{ message: MessageKey; values?: Readonly<Record<string, string | number>> }>[] {
+  const list = (values: readonly string[]) => values.slice(0, 6).join(", ") + (values.length > 6 ? ", …" : "");
+  return [
+    ...asks.pluginFiles.length > 0 ? [{ message: "code that runs on this computer with your rights ({count} files)" as const, values: { count: asks.pluginFiles.length } }] : [],
+    ...asks.packages.length > 0 ? [{ message: "packages its code brings in: {list}" as const, values: { list: list(asks.packages) } }] : [],
+    ...asks.network.length > 0 ? [{ message: "the network: {list}" as const, values: { list: list(asks.network) } }] : [],
+    ...asks.downloads ? [{ message: "saving files on this computer" as const }] : [],
+    ...asks.sessions ? [{ message: "starting sessions of an agent" as const }] : [],
+  ];
+}
+
+/** What to tell the user after they were asked to trust an artifact and it was not trusted; null when there is nothing to tell (they said no). */
+export function trustProblem(answer: ArtifactTrustAnswer): MessageKey | null {
+  return answer === "unavailable" ? "This computer has no way to check that you are the one who decides: the artifact stays as it is."
+    : answer === "changed" ? "The artifact changed since it was shown: look at it again before you decide."
+    : answer === "failed" ? "The trust could not be recorded." : null;
 }
 
 /** What to tell the user of a view that did not open, from the status the host gave. */
@@ -147,6 +166,25 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     return () => { window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); setErrors([]); };
   }, [view]);
 
+  // The decision of the person: the system asks them to confirm, and the view is opened again with what they decided.
+  const [deciding, setDeciding] = useState(false);
+  const [trustNote, setTrustNote] = useState<MessageKey | null>(null);
+  useEffect(() => { setTrustNote(null); }, [view?.asks?.hash]);
+  const decide = (action: "trust" | "revoke") => {
+    const current = open.current;
+    if (!host || !current || deciding) return;
+    setDeciding(true); setTrustNote(null);
+    // Trusted, taken back, or changed meanwhile: the view is read again, and says what it is now.
+    const decided = (again: boolean, note: MessageKey | null) => {
+      setDeciding(false);
+      if (open.current !== current) return;
+      if (again) reloadLatest.current();
+      setTrustNote(note);
+    };
+    if (action === "trust") void host.trust(current).then(answer => decided(answer === "trusted" || answer === "changed", trustProblem(answer)));
+    else void host.revoke(current).then(done => decided(done, done ? null : "The trust could not be recorded."));
+  };
+
   const name = view?.title || title || t("Artifact");
   const trust = view ? trustLook(view.trust) : null;
   return <div className="artifact-tab" data-trust={view?.trust} onPointerDown={onActivate}>
@@ -160,9 +198,22 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         title={errors.slice(-5).map(error => `${error.source ? `${error.source}${error.line ? `:${error.line}` : ""}: ` : ""}${error.message}`).join("\n")}>
         {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
+      {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
       <Button variant="minimal" size="small" disabled={!view || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={reload} />
     </header>
+    {view?.asks && (view.trust === "untrusted" || view.trust === "refused") && <section className="artifact-trust" data-refused={view.trust === "refused" || undefined}>
+      <AppIcon name={view.trust === "refused" ? "warning" : "shield"} size={18} />
+      <div>
+        {view.trust === "refused"
+          ? <><p>{t("The code of this artifact would build more than its own folder: it does not run.")}</p><ul>{view.asks.problems.map(problem => <li key={problem}>{problem}</li>)}</ul></>
+          : <><p>{t("This artifact came from outside your projects. Its page is shown; what follows waits for your decision:")}</p>
+            <ul>{asksLines(view.asks).map(line => <li key={line.message}>{t(line.message, line.values)}</li>)}</ul></>}
+        {deciding && <p className="artifact-trust-note">{t("Your computer asks you to confirm: nothing is trusted until you do.")}</p>}
+        {trustNote && <p className="artifact-trust-note" role="alert">{t(trustNote)}</p>}
+      </div>
+      {view.trust === "untrusted" && <Button intent="warning" variant="outlined" disabled={deciding || busy} onClick={() => decide("trust")}>{t("Trust this artifact…")}</Button>}
+    </section>}
     {epoch === null ? <p className="artifact-notice">{t("Artifacts are shown once CodeAlta has started.")}</p>
       : problem ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>

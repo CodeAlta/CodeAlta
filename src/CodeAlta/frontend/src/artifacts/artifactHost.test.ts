@@ -14,6 +14,7 @@ test("a view of an artifact opens for a folder, and what does not open says why"
     reload: async () => ({ status: "closed" }),
     close: async () => undefined,
     stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
   };
   const host = createArtifactsHost(api, "epoch-1");
 
@@ -33,6 +34,7 @@ test("a reload gives the view of an artifact a new token, and opens from the fol
     reload: async request => { calls.push(`reload ${request.token}`); return known ? { status: "ok", view: opened("b") } : { status: "closed" }; },
     close: async request => { calls.push(`close ${request.token}`); throw new Error("the host is gone"); },
     stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
   };
   const host = createArtifactsHost(api, "epoch-1");
 
@@ -49,6 +51,7 @@ test("the files of a view changed when their stamp is another one, and a host th
   let reply: { status: string; stamp?: string | null } | Error = { status: "ok", stamp: "s1" };
   const api: ArtifactsApi = {
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined,
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
     stamp: async request => { assert.deepEqual(request, { expectedEpoch: "epoch-1", token: "a" }); if (reply instanceof Error) throw reply; return reply; },
   };
   const host = createArtifactsHost(api, "epoch-1");
@@ -60,6 +63,41 @@ test("the files of a view changed when their stamp is another one, and a host th
     reply = unknown;
     assert.equal(await host.changed(opened("a")), false);
   }
+});
+
+test("a trust is asked for the hash the view showed, and only a confirmation of the person is one", async () => {
+  const requests: unknown[] = [];
+  let status: string | Error = "trusted";
+  const api: ArtifactsApi = {
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async request => { requests.push(request); if (status instanceof Error) throw status; return { status }; },
+    revoke: async request => { requests.push(request); if (status instanceof Error) throw status; return { status }; },
+  };
+  const host = createArtifactsHost(api, "epoch-1");
+  const asking = { ...opened("a"), trust: "untrusted", asks: { hash: "h1", canBeTrusted: true, pluginFiles: ["plugin/plugin.cs"], packages: [], network: [], downloads: false, sessions: false, problems: [] } };
+
+  assert.equal(await host.trust(asking), "trusted");
+  assert.deepEqual(requests, [{ expectedEpoch: "epoch-1", token: "a", hash: "h1" }]);
+  for (const [given, answer] of [["declined", "declined"], ["unavailable", "unavailable"], ["changed", "changed"], ["refused", "failed"], ["closed", "failed"], ["stale_epoch", "failed"]] as const) {
+    status = given;
+    assert.equal(await host.trust(asking), answer, given);
+  }
+  status = new Error("the host is gone");
+  assert.equal(await host.trust(asking), "failed");
+  // A view that asks for nothing has nothing to trust: the host is not even asked.
+  const before = requests.length;
+  assert.equal(await host.trust(opened("b")), "failed");
+  assert.equal(requests.length, before);
+
+  status = "ok";
+  assert.equal(await host.revoke(asking), true);
+  assert.deepEqual(requests.at(-1), { expectedEpoch: "epoch-1", token: "a" });
+  status = "none";
+  assert.equal(await host.revoke(asking), true);
+  status = "failed";
+  assert.equal(await host.revoke(asking), false);
+  status = new Error("the host is gone");
+  assert.equal(await host.revoke(asking), false);
 });
 
 test("a frame of an artifact shows only the documents under the prefix of its view", () => {

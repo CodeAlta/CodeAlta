@@ -116,6 +116,71 @@ internal sealed class ArtifactsService
         return await ShowAsync(view.Folder, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Records that the person at this computer trusts the artifact of a view: its code and what it asks for, as the
+    /// view showed them. The system asks the person to confirm; the page that asks cannot answer for them.
+    /// </summary>
+    /// <remarks>
+    /// The answer is <c>trusted</c>, <c>declined</c>, <c>unavailable</c> (nobody can be asked on this computer),
+    /// <c>changed</c> (the artifact is no longer what the view showed: open it again), <c>refused</c> (nothing of it
+    /// needs trust, or it cannot be trusted), <c>closed</c>, <c>invalid</c>, <c>failed</c> or <c>stale_epoch</c>.
+    /// </remarks>
+    [NeoRpcMethod("trust", TimeoutMilliseconds = 180_000)]
+    public async Task<ArtifactTrustResponse> TrustAsync(ArtifactTrustRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null || _views is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        if (request.Hash is not { Length: > 0 and <= 128 }) return new("invalid");
+        if (_views.Find(request.Token) is not { } view) return new("closed");
+        try
+        {
+            return new(await _artifacts.TrustAsync(view.Folder, request.Hash, cancellationToken).ConfigureAwait(false) switch
+            {
+                ArtifactTrustOutcome.Trusted => "trusted",
+                ArtifactTrustOutcome.Declined => "declined",
+                ArtifactTrustOutcome.Changed => "changed",
+                _ => "unavailable",
+            });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (InvalidOperationException)
+        {
+            return new("refused");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException or NotSupportedException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The trust of an artifact could not be recorded.");
+            return new("failed");
+        }
+    }
+
+    /// <summary>Takes back the trust a person gave to the artifact of a view: <c>ok</c>, <c>none</c> (it had none), <c>closed</c>, <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</summary>
+    [NeoRpcMethod("revoke")]
+    public async Task<ArtifactTrustResponse> RevokeAsync(ArtifactViewRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null || _views is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        if (_views.Find(request.Token) is not { } view) return new("closed");
+        try
+        {
+            return new(await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false) ? "ok" : "none");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException or InvalidOperationException or NotSupportedException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The trust of an artifact could not be taken back.");
+            return new("failed");
+        }
+    }
+
     /// <summary>Closes a view: its files are no longer served.</summary>
     [NeoRpcMethod("close")]
     public ArtifactViewCloseResponse Close(ArtifactViewRequest request)
@@ -140,9 +205,14 @@ internal sealed class ArtifactsService
             // The stamp of the files before the page is given: a change after it is one the page did not show.
             var stamp = ArtifactService.GetStamp(place.Folder);
             var view = _views!.Open(place.Folder, network);
+            // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.
+            var asks = trust.Subject is { NeedsTrust: true } covered
+                ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,
+                    [.. covered.Problems.Take(8).Select(static problem => problem.Message)])
+                : null;
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
-                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp));
+                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp, asks));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -192,8 +262,31 @@ internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? V
 /// <param name="ProjectId">The id of the project that holds it; null when none does.</param>
 /// <param name="Network">The network origins its page may reach in this view.</param>
 /// <param name="Stamp">The stamp of its files when the view opened (see <c>stamp</c>): the page is shown again when it changes.</param>
+/// <param name="Asks">What a trust of this copy covers; null when nothing of it needs trust.</param>
 internal sealed record ArtifactViewOpened(string Token, string Url, string Prefix, string Folder, string? Id, string? Title, string? Description, string? TypeId, string Revision,
-    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp);
+    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks);
+
+/// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>
+/// <param name="Hash">The hash of all of it: a trust is given to this value.</param>
+/// <param name="CanBeTrusted">Whether it can be trusted at all; false when its code would build more than its folder.</param>
+/// <param name="PluginFiles">The files of its code, as paths inside the artifact.</param>
+/// <param name="Packages">The packages its code brings in, each with its exact version.</param>
+/// <param name="Network">The network origins its page asks to reach.</param>
+/// <param name="Downloads">Whether its page asks to save files.</param>
+/// <param name="Sessions">Whether it asks to start sessions.</param>
+/// <param name="Problems">Why it cannot be trusted, when it cannot.</param>
+internal sealed record ArtifactViewAsks(string Hash, bool CanBeTrusted, IReadOnlyList<string> PluginFiles, IReadOnlyList<string> Packages, IReadOnlyList<string> Network, bool Downloads,
+    bool Sessions, IReadOnlyList<string> Problems);
+
+/// <summary>A request to trust the artifact of a view.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Token">The token of the view.</param>
+/// <param name="Hash">The hash the view showed (<see cref="ArtifactViewAsks.Hash"/>): what the person saw.</param>
+internal sealed record ArtifactTrustRequest(string ExpectedEpoch, string Token, string Hash);
+
+/// <summary>The answer to a request about the trust of an artifact.</summary>
+/// <param name="Status">What became of it: see the method.</param>
+internal sealed record ArtifactTrustResponse(string Status);
 
 /// <summary>A request to be told which artifacts to show.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>

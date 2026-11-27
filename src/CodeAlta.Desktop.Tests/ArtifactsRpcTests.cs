@@ -17,6 +17,7 @@ public sealed class ArtifactsRpcTests
     private ArtifactTrustStore _trust = null!;
     private DesktopArtifactViews _views = null!;
     private ArtifactsService _service = null!;
+    private readonly Person _person = new();
 
     [TestInitialize]
     public async Task CreateHost()
@@ -27,7 +28,8 @@ public sealed class ArtifactsRpcTests
         _contoso = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(_root, "code", "contoso")).FullName);
         _trust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(options.GlobalRoot));
         _views = new DesktopArtifactViews(static () => Secret);
-        _service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust }), new ArtifactPlaces(projects, options), _views, Epoch);
+        _service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(projects, options), _views, Epoch);
     }
 
     [TestCleanup]
@@ -142,6 +144,56 @@ public sealed class ArtifactsRpcTests
         await foreach (var _ in service.WatchAsync(new("epoch-0"), null, CancellationToken.None)) Assert.Fail("A page of another epoch watches nothing.");
         await foreach (var _ in _service.WatchAsync(new(Epoch), null, CancellationToken.None)) Assert.Fail("A host without tabs has nothing to tell.");
         await stop.CancelAsync();
+    }
+
+    [TestMethod]
+    public async Task ThePersonAtTheComputer_TrustsWhatTheViewShowed_AndTakesItBack()
+    {
+        var installed = Artifact(Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report"), "Report", network: "https://cdn.example.com", code: true);
+        var view = (await _service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+
+        // The view says what a trust covers, for the person who decides.
+        var asks = view.Asks!;
+        Assert.AreEqual(("untrusted", true, false, false), (view.Trust, asks.CanBeTrusted, asks.Downloads, asks.Sessions));
+        CollectionAssert.AreEqual(new[] { "plugin/plugin.cs" }, asks.PluginFiles.ToArray());
+        CollectionAssert.AreEqual(new[] { "https://cdn.example.com" }, asks.Network.ToArray());
+        Assert.IsNull((await _service.OpenAsync(new(Epoch, Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "page"), "Page")), CancellationToken.None)).View!.Asks, "A page alone asks for nothing.");
+
+        // They say no: nothing changes. They say yes: the trust is recorded, for the hash the view showed.
+        _person.Answer = ArtifactConfirmationResult.Declined;
+        Assert.AreEqual("declined", (await _service.TrustAsync(new(Epoch, view.Token, asks.Hash), CancellationToken.None)).Status);
+        Assert.AreEqual(0, _trust.List().Count);
+        _person.Answer = ArtifactConfirmationResult.Unavailable;
+        Assert.AreEqual("unavailable", (await _service.TrustAsync(new(Epoch, view.Token, asks.Hash), CancellationToken.None)).Status);
+        _person.Answer = ArtifactConfirmationResult.Confirmed;
+        Assert.AreEqual("changed", (await _service.TrustAsync(new(Epoch, view.Token, "another-hash"), CancellationToken.None)).Status, "Not what the view showed.");
+        Assert.AreEqual("trusted", (await _service.TrustAsync(new(Epoch, view.Token, asks.Hash), CancellationToken.None)).Status);
+        Assert.AreEqual(asks.Hash, _trust.List().Single().Hash);
+        // The view opened again is trusted, and reaches the network it asked for.
+        var trusted = (await _service.ReloadAsync(new(Epoch, view.Token), CancellationToken.None)).View!;
+        Assert.AreEqual(("trusted", 1), (trusted.Trust, trusted.Network.Count));
+
+        Assert.AreEqual("ok", (await _service.RevokeAsync(new(Epoch, trusted.Token), CancellationToken.None)).Status);
+        Assert.AreEqual("none", (await _service.RevokeAsync(new(Epoch, trusted.Token), CancellationToken.None)).Status);
+        Assert.AreEqual("untrusted", (await _service.ReloadAsync(new(Epoch, trusted.Token), CancellationToken.None)).View!.Trust);
+
+        // What is no request of this host, or names no view, trusts nothing.
+        Assert.AreEqual("stale_epoch", (await _service.TrustAsync(new("epoch-0", view.Token, asks.Hash), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await _service.TrustAsync(new(Epoch, view.Token, asks.Hash), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await _service.RevokeAsync(new(Epoch, view.Token), CancellationToken.None)).Status);
+        var page = (await _service.OpenAsync(new(Epoch, Path.Combine(_contoso.ProjectPath, "artifacts", "page")), CancellationToken.None)).View!;
+        Assert.AreEqual("refused", (await _service.TrustAsync(new(Epoch, page.Token, "any"), CancellationToken.None)).Status, "Nothing of a page needs trust.");
+        Assert.AreEqual("invalid", (await _service.TrustAsync(new(Epoch, page.Token, string.Empty), CancellationToken.None)).Status);
+        Assert.AreEqual("unavailable", (await new ArtifactsService().TrustAsync(new(Epoch, "t", "h"), CancellationToken.None)).Status);
+        Assert.AreEqual(0, _trust.List().Count);
+    }
+
+    // Stands for the person at the computer.
+    private sealed class Person : IArtifactConfirmer
+    {
+        public ArtifactConfirmationResult Answer { get; set; } = ArtifactConfirmationResult.Declined;
+
+        public ValueTask<ArtifactConfirmationResult> ConfirmAsync(ArtifactConfirmation request, CancellationToken cancellationToken) => new(Answer);
     }
 
     private static string Artifact(string folder, string title, string entry = "index.html", string? network = null, bool code = false)

@@ -16,6 +16,35 @@ export const artifactMessages = {
   "Page of the artifact {title}": ["Página del artefacto {title}", "Page de l’artefact {title}", "Seite des Artefakts {title}", "アーティファクト {title} のページ", "工件 {title} 的页面"],
   "{count} problem in the page": ["{count} problema en la página", "{count} problème dans la page", "{count} Problem auf der Seite", "ページに {count} 件の問題", "页面中有 {count} 个问题"],
   "{count} problems in the page": ["{count} problemas en la página", "{count} problèmes dans la page", "{count} Probleme auf der Seite", "ページに {count} 件の問題", "页面中有 {count} 个问题"],
+  // The banner of a copy that came from outside: what a trust of it would cover, and the decision of the person.
+  "This artifact came from outside your projects. Its page is shown; what follows waits for your decision:": [
+    "Este artefacto vino de fuera de sus proyectos. Se muestra su página; lo siguiente espera su decisión:",
+    "Cet artefact vient de l’extérieur de vos projets. Sa page est affichée ; ce qui suit attend votre décision :",
+    "Dieses Artefakt kam von außerhalb Ihrer Projekte. Seine Seite wird angezeigt; Folgendes wartet auf Ihre Entscheidung:",
+    "このアーティファクトはあなたのプロジェクトの外から来ました。ページは表示されています。次の項目はあなたの判断を待っています:",
+    "此工件来自您的项目之外。其页面已显示；以下内容等待您的决定："],
+  "code that runs on this computer with your rights ({count} files)": [
+    "código que se ejecuta en este equipo con sus derechos ({count} archivos)", "du code qui s’exécute sur cet ordinateur avec vos droits ({count} fichiers)",
+    "Code, der auf diesem Computer mit Ihren Rechten läuft ({count} Dateien)", "このコンピューターであなたの権限で実行されるコード ({count} ファイル)", "以您的权限在此计算机上运行的代码（{count} 个文件）"],
+  "packages its code brings in: {list}": ["paquetes que incorpora su código: {list}", "des paquets que son code apporte : {list}", "Pakete, die sein Code einbindet: {list}", "コードが取り込むパッケージ: {list}", "其代码引入的包：{list}"],
+  "the network: {list}": ["la red: {list}", "le réseau : {list}", "das Netzwerk: {list}", "ネットワーク: {list}", "网络：{list}"],
+  "saving files on this computer": ["guardar archivos en este equipo", "l’enregistrement de fichiers sur cet ordinateur", "das Speichern von Dateien auf diesem Computer", "このコンピューターへのファイルの保存", "在此计算机上保存文件"],
+  "starting sessions of an agent": ["iniciar sesiones de un agente", "le démarrage de sessions d’un agent", "das Starten von Sitzungen eines Agenten", "エージェントのセッションの開始", "启动代理会话"],
+  "Trust this artifact…": ["Confiar en este artefacto…", "Approuver cet artefact…", "Diesem Artefakt vertrauen…", "このアーティファクトを信頼…", "信任此工件…"],
+  "Stop trusting": ["Dejar de confiar", "Ne plus approuver", "Nicht mehr vertrauen", "信頼を解除", "停止信任"],
+  "Your computer asks you to confirm: nothing is trusted until you do.": [
+    "Su equipo le pide que confirme: no se confía en nada hasta que lo haga.", "Votre ordinateur vous demande de confirmer : rien n’est approuvé avant.",
+    "Ihr Computer bittet Sie um Bestätigung: Bis dahin wird nichts als vertrauenswürdig eingestuft.", "コンピューターが確認を求めています。確認するまで何も信頼されません。", "您的计算机要求您确认：在您确认之前不会信任任何内容。"],
+  "This computer has no way to check that you are the one who decides: the artifact stays as it is.": [
+    "Este equipo no tiene forma de comprobar que es usted quien decide: el artefacto queda como está.",
+    "Cet ordinateur n’a aucun moyen de vérifier que c’est vous qui décidez : l’artefact reste tel quel.",
+    "Dieser Computer kann nicht prüfen, dass Sie es sind, der entscheidet: Das Artefakt bleibt, wie es ist.",
+    "このコンピューターには、判断しているのがあなたであることを確認する手段がありません。アーティファクトはそのままです。",
+    "此计算机无法确认做决定的是您本人：工件保持原样。"],
+  "The artifact changed since it was shown: look at it again before you decide.": [
+    "El artefacto cambió desde que se mostró: revíselo de nuevo antes de decidir.", "L’artefact a changé depuis son affichage : regardez-le à nouveau avant de décider.",
+    "Das Artefakt hat sich seit der Anzeige geändert: Sehen Sie es sich erneut an, bevor Sie entscheiden.", "アーティファクトは表示後に変更されました。判断する前にもう一度確認してください。", "工件在显示后已更改：请在决定前再查看一次。"],
+  "The trust could not be recorded.": ["No se pudo registrar la confianza.", "L’approbation n’a pas pu être enregistrée.", "Das Vertrauen konnte nicht gespeichert werden.", "信頼を記録できませんでした。", "无法记录信任。"],
   // How far the code of an artifact, and what it asks for, is trusted.
   "Of the project": ["Del proyecto", "Du projet", "Des Projekts", "プロジェクトのもの", "属于项目"],
   "Trusted": ["De confianza", "De confiance", "Vertrauenswürdig", "信頼済み", "受信任"],

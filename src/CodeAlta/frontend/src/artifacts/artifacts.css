@@ -10,3 +10,12 @@
 /* The page brings its own background: until it paints, the frame is the white a browser shows a page on. */
 .artifact-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; }
 .artifact-notice { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 auto; margin: 0; padding: 24px; color: var(--muted); text-align: center; }
+/* What a copy from outside asks for, and the decision of the person, between the bar and the page. */
+.artifact-trust { display: flex; align-items: flex-start; gap: 12px; flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
+.artifact-trust > svg { flex: none; margin-top: 2px; color: var(--yellow); }
+.artifact-trust[data-refused] > svg { color: var(--red); }
+.artifact-trust > div { flex: 1 1 auto; min-width: 0; }
+.artifact-trust p { margin: 0; }
+.artifact-trust ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--muted); }
+.artifact-trust-note { margin-top: 6px !important; color: var(--muted); }
+.artifact-trust > button { flex: none; align-self: center; }
