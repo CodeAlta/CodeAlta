@@ -14,6 +14,8 @@ export const artifactMessages = {
   "The artifact could not be opened.": ["No se pudo abrir el artefacto.", "L’artefact n’a pas pu être ouvert.", "Das Artefakt konnte nicht geöffnet werden.", "アーティファクトを開けませんでした。", "无法打开工件。"],
   "Artifacts are shown once CodeAlta has started.": ["Los artefactos se muestran cuando CodeAlta ha iniciado.", "Les artefacts sont affichés une fois CodeAlta démarré.", "Artefakte werden angezeigt, sobald CodeAlta gestartet ist.", "アーティファクトは CodeAlta の起動後に表示されます。", "CodeAlta 启动后会显示工件。"],
   "Page of the artifact {title}": ["Página del artefacto {title}", "Page de l’artefact {title}", "Seite des Artefakts {title}", "アーティファクト {title} のページ", "工件 {title} 的页面"],
+  "{count} problem in the page": ["{count} problema en la página", "{count} problème dans la page", "{count} Problem auf der Seite", "ページに {count} 件の問題", "页面中有 {count} 个问题"],
+  "{count} problems in the page": ["{count} problemas en la página", "{count} problèmes dans la page", "{count} Probleme auf der Seite", "ページに {count} 件の問題", "页面中有 {count} 个问题"],
   // How far the code of an artifact, and what it asks for, is trusted.
   "Of the project": ["Del proyecto", "Du projet", "Des Projekts", "プロジェクトのもの", "属于项目"],
   "Trusted": ["De confianza", "De confiance", "Vertrauenswürdig", "信頼済み", "受信任"],

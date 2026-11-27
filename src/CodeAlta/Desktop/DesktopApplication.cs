@@ -374,7 +374,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The views of artifacts, on a scheme of their own too (DesktopArtifactViews.Scheme). The secret their origins
         // are made from is read, or made, when the first one opens.
         var artifactOrigins = new Lazy<byte[]>(() => CodeAlta.Artifacts.ArtifactOriginSecret.LoadOrCreate(options.CatalogRoot));
-        var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value);
+        var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value, Artifacts.DesktopArtifactViews.ShippedHelper());
         PluginUiService? pluginCommands = null;
         DesktopCanvases? canvases = null;
         WorkspaceService? workspace = null;

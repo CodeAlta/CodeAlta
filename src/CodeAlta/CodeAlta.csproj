@@ -99,6 +99,7 @@
   <ItemGroup>
     <!-- The catalog of the built-in settings: the page reads it for its search, the host for agents and the index. -->
     <EmbeddedResource Include="frontend/src/settings/builtInSettings.json" LogicalName="CodeAlta.Desktop.Settings.builtInSettings.json" />
+    <EmbeddedResource Include="Desktop/Artifacts/artifactHelper.js" LogicalName="CodeAlta.Desktop.Artifacts.artifactHelper.js" />
   </ItemGroup>
   <!-- The per-runtime builds of a pack run in parallel, and the page is the same for all of them. Only the
        build without a runtime restores and builds it: a per-runtime build takes frontend/dist as it is and

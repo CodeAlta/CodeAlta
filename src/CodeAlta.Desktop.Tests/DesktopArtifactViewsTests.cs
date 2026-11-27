@@ -45,12 +45,15 @@ public sealed class DesktopArtifactViewsTests
         var index = Get(view.UrlOf(string.Empty));
         Assert.AreEqual((200, "text/html; charset=utf-8"), (index.StatusCode, index.MimeType));
         // The helper of the host is added to the document as it is served, and the file is left as it is.
-        Assert.AreEqual("<h1>Report</h1>\n<script src=\"_codealta/helper.js\"></script>\n", Text(index));
+        Assert.AreEqual($"<script src=\"/v/{view.Token}/_codealta/helper.js\"></script>\n<h1>Report</h1>", Text(index));
         Assert.AreEqual("<h1>Report</h1>", File.ReadAllText(Path.Combine(_folder, "index.html")));
         StringAssert.Contains(index.Headers["Content-Security-Policy"], "frame-ancestors app://codealta");
         StringAssert.Contains(index.Headers["Content-Security-Policy"], "connect-src 'self';");
         Assert.AreEqual("no-store", index.Headers["Cache-Control"]);
-        Assert.AreEqual("<h1>Two</h1>\n<script src=\"_codealta/helper.js\"></script>\n", Text(Get(view.UrlOf("pages/two words.html"))));
+        // A document in a folder of the artifact names the helper from the root of the view, where it is served.
+        Assert.AreEqual($"<script src=\"/v/{view.Token}/_codealta/helper.js\"></script>\n<h1>Two</h1>", Text(Get(view.UrlOf("pages/two words.html"))));
+        // The helper that ships with the application is a script of the bridge, and says its version.
+        StringAssert.Contains(Encoding.UTF8.GetString(DesktopArtifactViews.ShippedHelper()), "bridgeVersion = \"1.0\"");
         var style = Get(view.UrlOf("assets/style.css"));
         Assert.AreEqual(("text/css; charset=utf-8", "h1 { color: red }"), (style.MimeType, Text(style)));
         Assert.AreEqual("/* helper */", Text(Get(view.Prefix + "_codealta/helper.js")));
@@ -62,6 +65,26 @@ public sealed class DesktopArtifactViewsTests
         var trusted = _views.Open(_folder, ["https://cdn.example.com"]);
         StringAssert.Contains(Get(trusted.UrlOf(string.Empty)).Headers["Content-Security-Policy"], "connect-src 'self' https://cdn.example.com;");
         Assert.ThrowsExactly<ArgumentException>(() => _views.Open(_folder, ["https://cdn.example.com; script-src *"]));
+    }
+
+    [TestMethod]
+    public void TheHelperOfTheHost_ComesBeforeEveryScriptOfThePage_AndNeverBeforeItsDoctype()
+    {
+        static string With(string document) => Encoding.UTF8.GetString(DesktopArtifactViews.WithHelper(Encoding.UTF8.GetBytes(document), "<script src=\"h.js\"></script>"));
+
+        // In the head, before what the head holds: a script of the page that fails as it starts is heard.
+        Assert.AreEqual("<!doctype html>\n<html lang=\"en\">\n<head>\n<script src=\"h.js\"></script><script>early()</script></head><body></body></html>",
+            With("<!doctype html>\n<html lang=\"en\">\n<head><script>early()</script></head><body></body></html>"));
+        Assert.AreEqual("<HTML><HEAD data-x=\"1\">\n<script src=\"h.js\"></script><TITLE>T</TITLE></HEAD></HTML>", With("<HTML><HEAD data-x=\"1\"><TITLE>T</TITLE></HEAD></HTML>"));
+        // Without a head: after the opening of html, else after the doctype, which nothing may come before.
+        Assert.AreEqual("<!doctype html><html>\n<script src=\"h.js\"></script><body><h1>T</h1></body></html>", With("<!doctype html><html><body><h1>T</h1></body></html>"));
+        Assert.AreEqual("<!DOCTYPE html>\n<script src=\"h.js\"></script><h1>T</h1>", With("<!DOCTYPE html><h1>T</h1>"));
+        // A piece of a page: first.
+        Assert.AreEqual("<script src=\"h.js\"></script>\n<h1>T</h1><header>not a head</header>", With("<h1>T</h1><header>not a head</header>"));
+        // A page in another encoding keeps its bytes, around the tag.
+        var utf8 = Encoding.UTF8.GetBytes("<!doctype html><head><title>Été — 日本</title></head>");
+        var served = DesktopArtifactViews.WithHelper(utf8, "<s>");
+        Assert.AreEqual("<!doctype html><head>\n<s><title>Été — 日本</title></head>", Encoding.UTF8.GetString(served));
     }
 
     [TestMethod]

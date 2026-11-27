@@ -35,7 +35,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
     private const string HelperPath = ArtifactPath.HostPrefix + "/helper.js";
     private const string LibraryPrefix = ArtifactPath.HostPrefix + "/lib/";
-    private static readonly byte[] HelperTag = Encoding.UTF8.GetBytes("\n<script src=\"" + ArtifactPath.HostPrefix + "/helper.js\"></script>\n");
+    private const string HelperResource = "CodeAlta.Desktop.Artifacts.artifactHelper.js";
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, DesktopArtifactView> _views = new(StringComparer.Ordinal);
@@ -55,6 +55,18 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         _profileSecret = profileSecret;
         _helper = helper;
         _vendorRoot = vendorRoot is null ? null : Path.GetFullPath(vendorRoot);
+    }
+
+    /// <summary>Reads the helper script that ships with the application (<c>artifactHelper.js</c>).</summary>
+    /// <returns>The script, in UTF-8.</returns>
+    /// <exception cref="InvalidOperationException">The application was built without it.</exception>
+    internal static byte[] ShippedHelper()
+    {
+        using var stream = typeof(DesktopArtifactViews).Assembly.GetManifestResourceStream(HelperResource)
+            ?? throw new InvalidOperationException($"The resource '{HelperResource}' is missing from the application.");
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return copy.ToArray();
     }
 
     /// <summary>Gets the number of open views.</summary>
@@ -173,14 +185,33 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         {
             if (head) return Answer(view, default, file.ContentType);
             var bytes = System.IO.File.ReadAllBytes(file.FullPath);
-            // The helper of the host is added to a document as it is served, never to its file.
-            if (file.IsDocument && !_helper.IsEmpty) bytes = [.. bytes, .. HelperTag];
+            // The helper of the host is added to a document as it is served, never to its file: by its address from
+            // the root of the view, so that a document in a folder of the artifact finds it too.
+            if (file.IsDocument && !_helper.IsEmpty) bytes = WithHelper(bytes, $"<script src=\"/v/{view.Token}/{HelperPath}\"></script>");
             return Answer(view, bytes, file.ContentType);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return NotFound();
         }
+    }
+
+    /// <summary>
+    /// Puts the script of the host in a document, before every script of the page: what goes wrong while the page
+    /// starts is then heard. It goes after the opening of <c>head</c>, else after the one of <c>html</c>, else after
+    /// the doctype (nothing comes before a doctype, or the page is drawn as an old one), else first.
+    /// </summary>
+    /// <param name="document">The bytes of the document.</param>
+    /// <param name="tag">The tag of the script.</param>
+    /// <returns>The document with the tag in it.</returns>
+    internal static byte[] WithHelper(byte[] document, string tag)
+    {
+        // The start of the document, one character for each byte: the tags that are looked for are ASCII in every
+        // encoding a page is written in, and a place found in this text is the same place in the bytes.
+        var start = Encoding.Latin1.GetString(document, 0, Math.Min(document.Length, 16 * 1024));
+        var at = (DocumentOpening().Match(start) is { Success: true } head ? head : DocumentType().Match(start)) is { Success: true } found ? found.Index + found.Length : 0;
+        var insert = Encoding.ASCII.GetBytes(at == 0 ? tag + "\n" : "\n" + tag);
+        return [.. document.AsSpan(0, at), .. insert, .. document.AsSpan(at)];
     }
 
     private static NeoResourceResponse Answer(DesktopArtifactView view, ReadOnlyMemory<byte> bytes, string contentType)
@@ -199,6 +230,14 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
     [GeneratedRegex("^/v/([0-9a-f]{32})/(.*)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex ViewPath();
+
+    // The opening of `head`, or of `html` when there is no `head` after it: the first of the two that a document has
+    // where its first script can be. And its doctype.
+    [GeneratedRegex(@"<head(\s[^>]*)?>|<html(\s[^>]*)?>(?![\s\S]*<head[\s>])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex DocumentOpening();
+
+    [GeneratedRegex(@"^\s*<!doctype[^>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex DocumentType();
 
     // `<name>@<major>/<file>`: a library by its name and its major version, then a file of it.
     [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]{0,63}@[0-9]{1,4}/.+$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]

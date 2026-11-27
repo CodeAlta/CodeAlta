@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ArtifactBridge, artifactBridgeVersion, originOfView, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+
+function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
+  const events: string[] = [];
+  const errors: ArtifactPageError[] = [];
+  const scrolls = new Map<string, ArtifactScroll>();
+  let time = 10_000;
+  const host: ArtifactBridgeHost = {
+    theme: () => "dark",
+    openLink: url => { events.push(`open ${url}`); return true; },
+    onDocument: path => { events.push(`document ${path}`); },
+    onError: error => { errors.push(error); },
+    onFocus: editable => { events.push(`focus ${editable}`); },
+    scrollOf: path => scrolls.get(path) ?? null,
+    onScroll: (path, scroll) => { scrolls.set(path, scroll); },
+    ...overrides,
+  };
+  const port = () => {
+    const posted: any[] = [];
+    const value: ArtifactPort & { posted: any[]; closed: boolean; say(data: unknown): void } = {
+      posted, closed: false, onmessage: null,
+      postMessage(message) { posted.push(message); }, close() { value.closed = true; },
+      say(data) { value.onmessage?.({ data }); },
+    };
+    return value;
+  };
+  const initialize = (path = "index.html", bridgeVersion: unknown = "1.0") => ({ jsonrpc: "2.0", id: 0, method: "artifact/initialize", params: { bridgeVersion, path } });
+  return { bridge: new ArtifactBridge(host, () => time), events, errors, scrolls, port, initialize, advance: (milliseconds: number) => { time += milliseconds; } };
+}
+
+test("the first message of a document starts the conversation on the port it hands over", () => {
+  const { bridge, events, port, initialize } = harness();
+  const first = port();
+
+  assert.equal(bridge.connect(initialize(), first), true);
+
+  assert.deepEqual(first.posted, [{ jsonrpc: "2.0", id: 0, result: { bridgeVersion: artifactBridgeVersion, theme: "dark", scroll: null } }]);
+  assert.deepEqual(events, ["document index.html"]);
+  // What is not that message starts nothing: another method, no port, another id, something that is no message.
+  for (const data of [{ jsonrpc: "2.0", id: 0, method: "artifact/error", params: {} }, { jsonrpc: "2.0", id: 1, method: "artifact/initialize", params: {} },
+    { id: 0, method: "artifact/initialize" }, "artifact/initialize", null, 4, []]) assert.equal(bridge.connect(data, port()), false, JSON.stringify(data));
+  assert.equal(bridge.connect(initialize(), null), false);
+  assert.deepEqual(events, ["document index.html"]);
+});
+
+test("a page written for another bridge is told so, and is heard no more", () => {
+  for (const version of ["2.0", "0.9", "1", 1, null, "1.0; drop"]) {
+    const { bridge, events, errors, port, initialize } = harness();
+    const first = port();
+    assert.equal(bridge.connect(initialize("index.html", version), first), true, String(version));
+    assert.equal(first.posted[0].error.code, -32600);
+    assert.equal(first.closed, true);
+    first.say({ jsonrpc: "2.0", method: "artifact/error", params: { kind: "error", message: "late" } });
+    assert.deepEqual([events, errors], [[], []]);
+  }
+  // A later minor version of this bridge is this bridge.
+  const { bridge, port, initialize } = harness();
+  const newer = port();
+  bridge.connect(initialize("index.html", "1.3"), newer);
+  assert.equal(newer.posted[0].result.bridgeVersion, "1.0");
+});
+
+test("what goes wrong in the page reaches the window, checked for its kind and its size", () => {
+  const { bridge, errors, port, initialize } = harness();
+  const page = port();
+  bridge.connect(initialize(), page);
+
+  page.say({ jsonrpc: "2.0", method: "artifact/error", params: { kind: "error", message: "x is not defined", source: "app.js", line: 3, column: 14 } });
+  page.say({ jsonrpc: "2.0", method: "artifact/error", params: { kind: "policy", message: "connect-src https://example.com/" } });
+  page.say({ jsonrpc: "2.0", method: "artifact/error", params: { kind: "console", message: "m".repeat(5000), line: -1, column: 1.5, source: 7 } });
+  // What is no problem of a page is not one for the window.
+  for (const params of [{ kind: "warning", message: "w" }, { kind: "error" }, { kind: "error", message: 4 }, null, "error"])
+    page.say({ jsonrpc: "2.0", method: "artifact/error", params });
+  page.say({ method: "artifact/error", params: { kind: "error", message: "not JSON-RPC" } });
+
+  assert.deepEqual(errors.slice(0, 2), [
+    { kind: "error", message: "x is not defined", source: "app.js", line: 3, column: 14 },
+    { kind: "policy", message: "connect-src https://example.com/" },
+  ]);
+  assert.deepEqual([errors.length, errors[2].message.length, Object.keys(errors[2]).sort()], [3, 2000, ["kind", "message"]]);
+});
+
+test("a link to the web opens outside when the user clicks it, one at a time, and nothing else opens", () => {
+  const { bridge, events, port, initialize, advance } = harness();
+  const page = port();
+  bridge.connect(initialize(), page);
+  const ask = (id: number, url: unknown) => { page.say({ jsonrpc: "2.0", id, method: "artifact/open-link", params: { url } }); return page.posted.at(-1); };
+
+  assert.deepEqual(ask(1, "https://example.com/docs?page=2"), { jsonrpc: "2.0", id: 1, result: { opened: true } });
+  // A second one at once is a page that opens links by itself.
+  assert.deepEqual(ask(2, "https://example.com/again").result, { opened: false });
+  advance(1000);
+  for (const [id, url] of [[3, "file:///etc/hosts"], [4, "javascript:alert(1)"], [5, "artifact://other/v/x/"], [6, "app://codealta/index.html"], [7, "https://" + "a".repeat(5000)], [8, 4], [9, undefined]] as const)
+    assert.deepEqual(ask(id, url).result, { opened: false }, String(url));
+  assert.deepEqual(ask(10, "http://localhost:8080/").result, { opened: true });
+  assert.deepEqual(events, ["document index.html", "open https://example.com/docs?page=2", "open http://localhost:8080/"]);
+  // A notification asks for nothing, and a method the window does not have is answered so.
+  const posted = page.posted.length;
+  page.say({ jsonrpc: "2.0", method: "artifact/open-link", params: { url: "https://example.com/" } });
+  assert.equal(page.posted.length, posted);
+  page.say({ jsonrpc: "2.0", id: 11, method: "artifact/session.start", params: { prompt: "do this" } });
+  assert.equal(page.posted.at(-1).error.code, -32601);
+  page.say({ jsonrpc: "2.0", method: "artifact/unknown" });
+  assert.equal(page.posted.length, posted + 1);
+});
+
+test("a document that follows another one in the frame starts again, and finds where it was scrolled", () => {
+  const { bridge, events, errors, scrolls, port, initialize } = harness();
+  const first = port(), second = port(), third = port();
+  bridge.connect(initialize("index.html"), first);
+  first.say({ jsonrpc: "2.0", method: "artifact/scroll", params: { x: 0, y: 640.4 } });
+  first.say({ jsonrpc: "2.0", method: "artifact/focus", params: { editable: true } });
+  for (const params of [{ x: -1, y: 2 }, { x: "0", y: 2 }, { x: 0, y: Number.NaN }, {}]) first.say({ jsonrpc: "2.0", method: "artifact/scroll", params });
+  assert.deepEqual(scrolls.get("index.html"), { x: 0, y: 640 });
+
+  // The page goes to another document of its artifact: a new port, and the one before is closed and heard no more.
+  bridge.connect(initialize("pages/two.html"), second);
+  assert.equal(first.closed, true);
+  first.say({ jsonrpc: "2.0", method: "artifact/error", params: { kind: "error", message: "from the document before" } });
+  assert.deepEqual(errors, []);
+  assert.equal(second.posted[0].result.scroll, null);
+  // Shown again after an edit, the first document is told where it was.
+  bridge.connect(initialize("index.html"), third);
+  assert.deepEqual(third.posted[0].result.scroll, { x: 0, y: 640 });
+  assert.deepEqual(events, ["document index.html", "focus true", "document pages/two.html", "document index.html"]);
+
+  bridge.contextChanged();
+  assert.deepEqual(third.posted.at(-1), { jsonrpc: "2.0", method: "host/context-changed", params: { theme: "dark" } });
+  bridge.stop();
+  assert.equal(third.closed, true);
+  bridge.contextChanged();
+  third.say({ jsonrpc: "2.0", method: "artifact/focus", params: { editable: false } });
+  assert.equal(events.length, 4);
+});
+
+test("the origin of a view is what a message of its frame names", () => {
+  assert.equal(originOfView("artifact://5048220c133b70f340a62a97d2c02147/v/3fa557262aacc87d329e5737934ba88e/"), "artifact://5048220c133b70f340a62a97d2c02147");
+});

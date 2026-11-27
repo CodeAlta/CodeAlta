@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
+import { ArtifactBridge, maximumPageErrors, originOfView, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { createArtifactsHost, type ArtifactsApi, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -37,7 +38,7 @@ export function openProblem(status: string): MessageKey {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle }: {
+export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink }: {
   api: ArtifactsApi;
   /** The epoch of the host of the window; null in a window without a host of its own, undefined while it is not known. */
   epoch: string | null | undefined;
@@ -49,6 +50,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   onActivate: () => void;
   /** The artifact was read: its title, for the tab. */
   onTitle?: (title: string) => void;
+  /** Opens a link to the web the user clicked in the page, outside the window; false when it is not opened. */
+  onOpenLink?: (url: string) => boolean;
 }) {
   const { t } = useShellLanguage();
   const host = useMemo(() => epoch ? createArtifactsHost(api, epoch) : null, [api, epoch]);
@@ -114,6 +117,36 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     return () => { stopped = true; clearInterval(timer); };
   }, [host, view, visible]);
 
+  // The conversation with the page (ArtifactBridge): what goes wrong in it, the links it opens, where it is scrolled.
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [errors, setErrors] = useState<readonly ArtifactPageError[]>([]);
+  const scrolls = useRef(new Map<string, ArtifactScroll>());
+  const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
+  // A layout effect: the listener is there before the document of the frame can speak, in the task that inserts it.
+  useLayoutEffect(() => {
+    if (!view) return;
+    const origin = originOfView(view.prefix);
+    const bridge = new ArtifactBridge({
+      theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
+      openLink: url => openLink.current?.(url) ?? false,
+      // The problems are those of the document that shows: another document starts with none.
+      onDocument: () => setErrors([]),
+      onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
+      onFocus: () => undefined,
+      scrollOf: path => scrolls.current.get(path) ?? null,
+      onScroll: (path, scroll) => { scrolls.current.set(path, scroll); },
+    });
+    // Only the frame of this view starts a conversation, and only from the origin of the view.
+    const received = (event: MessageEvent) => {
+      if (event.source !== frame.current?.contentWindow || event.origin !== origin) return;
+      bridge.connect(event.data, event.ports[0]);
+    };
+    window.addEventListener("message", received);
+    const themed = new MutationObserver(() => bridge.contextChanged());
+    themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => { window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); setErrors([]); };
+  }, [view]);
+
   const name = view?.title || title || t("Artifact");
   const trust = view ? trustLook(view.trust) : null;
   return <div className="artifact-tab" data-trust={view?.trust} onPointerDown={onActivate}>
@@ -123,6 +156,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         <h2 title={name}>{name}</h2>
         <p title={view?.folder ?? folder}>{view?.folder ?? folder}</p>
       </div>
+      {errors.length > 0 && <Tag minimal intent="danger" icon={<AppIcon name="error" size={14} />} className="artifact-errors"
+        title={errors.slice(-5).map(error => `${error.source ? `${error.source}${error.line ? `:${error.line}` : ""}: ` : ""}${error.message}`).join("\n")}>
+        {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
       <Button variant="minimal" size="small" disabled={!view || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={reload} />
@@ -131,7 +167,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       : problem ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
-      : <iframe key={view.token} className="artifact-frame" src={view.url} title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow=""
+      : <iframe key={view.token} ref={frame} className="artifact-frame" src={view.url} title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow=""
           referrerPolicy="no-referrer" />}
   </div>;
 }
