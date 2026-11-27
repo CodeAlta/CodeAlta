@@ -68,6 +68,30 @@ public sealed class DesktopArtifactViewsTests
     }
 
     [TestMethod]
+    public void AMarkdownFile_IsShownAsAPageToTheFrameThatGoesToIt_AndReadAsTextByThePage()
+    {
+        Write(_folder, "docs/notes.md", "# Notes\n\n<b>bold</b>\n");
+        var view = _views.Open(_folder, []);
+        var url = view.UrlOf("docs/notes.md");
+
+        // The frame goes to the file: a page of the host, with its helper, the text, and the libraries of the view.
+        var shown = _views.GetResponse(Request(url, "GET"))!;
+        Assert.AreEqual((200, "text/html; charset=utf-8"), (shown.StatusCode, shown.MimeType));
+        StringAssert.StartsWith(Text(shown), $"<!doctype html>\n<html>\n<head>\n<script src=\"/v/{view.Token}/_codealta/helper.js\"></script>");
+        StringAssert.Contains(Text(shown), "<pre id=\"source\">\n# Notes\n\n&lt;b&gt;bold&lt;/b&gt;\n</pre>");
+        StringAssert.Contains(Text(shown), $"<script src=\"/v/{view.Token}/_codealta/lib/markdown-it@15/markdown-it.min.js\"></script>");
+        StringAssert.Contains(Text(shown), "<title>notes.md</title>");
+        StringAssert.Contains(shown.Headers["Content-Security-Policy"], "frame-ancestors app://codealta");
+        // An engine that does not say what a request is for says what it takes.
+        var accepted = _views.GetResponse(Request(url, "GET", NeoResourceKind.Other, "text/html,application/xhtml+xml,*/*;q=0.8"))!;
+        Assert.AreEqual(("text/html; charset=utf-8", Text(shown)), (accepted.MimeType, Text(accepted)));
+        Assert.AreEqual("text/html; charset=utf-8", _views.GetResponse(Request(url, "HEAD"))!.MimeType);
+        // A script of the page that reads the file gets its text.
+        var read = _views.GetResponse(Request(url, "GET", NeoResourceKind.Other, "*/*"))!;
+        Assert.AreEqual((200, "text/markdown; charset=utf-8", "# Notes\n\n<b>bold</b>\n"), (read.StatusCode, read.MimeType, Text(read)));
+    }
+
+    [TestMethod]
     public void TheHelperOfTheHost_ComesBeforeEveryScriptOfThePage_AndNeverBeforeItsDoctype()
     {
         static string With(string document) => Encoding.UTF8.GetString(DesktopArtifactViews.WithHelper(Encoding.UTF8.GetBytes(document), "<script src=\"h.js\"></script>"));
@@ -219,8 +243,8 @@ public sealed class DesktopArtifactViewsTests
         return response;
     }
 
-    private static NeoResourceRequest Request(string url, string method)
-        => new(new Uri(url), method, new Dictionary<string, string>(), null, NeoResourceKind.Document, false, ReadOnlyMemory<byte>.Empty);
+    private static NeoResourceRequest Request(string url, string method, NeoResourceKind kind = NeoResourceKind.Document, string? accept = null)
+        => new(new Uri(url), method, accept is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["Accept"] = accept }, null, kind, false, ReadOnlyMemory<byte>.Empty);
 
     private static string Text(NeoResourceResponse response) => Encoding.UTF8.GetString(response.Bytes.Span);
 

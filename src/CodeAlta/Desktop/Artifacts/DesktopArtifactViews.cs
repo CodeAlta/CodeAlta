@@ -198,15 +198,19 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
             return ArtifactContent.ResolveLibrary(view.Folder, path[ArtifactContent.LibraryPrefix.Length..], _vendorRoot) is { } library ? File(view, library, head) : NotFound();
         }
 
-        return ArtifactContent.Resolve(view.Folder, path) is { } file ? File(view, file, head) : NotFound();
+        // A frame that goes to a Markdown file shows it as a page; a script that reads one gets its text.
+        var shown = ArtifactMarkdownPage.IsShown(path, request.Kind == NeoResourceKind.Document ? "text/html" : request.Headers.GetValueOrDefault("Accept"));
+        return ArtifactContent.Resolve(view.Folder, path) is { } file ? File(view, file, head, shown) : NotFound();
     }
 
-    private NeoResourceResponse File(DesktopArtifactView view, ArtifactServedFile file, bool head)
+    private NeoResourceResponse File(DesktopArtifactView view, ArtifactServedFile file, bool head, bool shown = false)
     {
         try
         {
+            if (shown) file = file with { ContentType = ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument), IsDocument = true };
             if (head) return Answer(view, default, file.ContentType);
             if (ArtifactContent.Read(view.Folder, file) is not { } bytes) return NotFound();
+            if (shown) bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/v/{view.Token}/{ArtifactContent.LibraryPrefix}");
             // The helper of the host is added to a document as it is served, never to its file: by its address from
             // the root of the view, so that a document in a folder of the artifact finds it too.
             if (file.IsDocument && !_helper.IsEmpty) bytes = WithHelper(bytes, $"<script src=\"/v/{view.Token}/{HelperPath}\"></script>");

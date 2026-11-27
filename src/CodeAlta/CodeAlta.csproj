@@ -119,6 +119,28 @@
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="NeoAstraPrepareFrontend" RemoveProperties="RuntimeIdentifier"
              Properties="UseCurrentRuntimeIdentifier=false;UseDefaultPublishRuntimeIdentifier=false" />
   </Target>
+  <!-- The libraries CodeAlta gives the pages of artifacts: the build of the page makes them (frontend/artifact-vendor,
+       scripts/build-artifact-vendor.mjs), and they ship beside the application, as content/artifact-vendor. -->
+  <Target Name="CodeAltaReadArtifactVendor" DependsOnTargets="NeoAstraPrepareFrontend">
+    <ItemGroup>
+      <_CodeAltaArtifactVendorFile Include="$(MSBuildProjectDirectory)/frontend/artifact-vendor/**/*" />
+    </ItemGroup>
+    <Error Condition="'@(_CodeAltaArtifactVendorFile)' == ''" Text="The libraries of the artifact pages are missing: run `npm run artifact-vendor` in frontend." />
+  </Target>
+  <Target Name="CodeAltaCopyArtifactVendorToOutput" AfterTargets="CopyFilesToOutputDirectory" DependsOnTargets="CodeAltaReadArtifactVendor">
+    <Copy SourceFiles="@(_CodeAltaArtifactVendorFile)" DestinationFiles="@(_CodeAltaArtifactVendorFile->'$(OutDir)content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <FileWrites Include="@(_CodeAltaArtifactVendorFile->'$(OutDir)content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CodeAltaAddArtifactVendorToPublish" BeforeTargets="ComputeFilesToPublish" DependsOnTargets="CodeAltaReadArtifactVendor">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_CodeAltaArtifactVendorFile)">
+        <RelativePath>content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
   <Target Name="CodeAltaExcludeNativeSymbols" AfterTargets="ComputeResolvedFilesToPublishList">
     <!-- SkiaSharp and HarfBuzzSharp ship the symbols of their Windows libraries: 100 MB the application never reads. -->
     <ItemGroup>

@@ -68,6 +68,28 @@ public sealed class ArtifactBrowserServerTests
     }
 
     [TestMethod]
+    public async Task AMarkdownFile_IsShownAsAPageToTheBrowserThatGoesToIt_AndReadAsTextByThePage()
+    {
+        Write(_folder, "docs/notes.md", "# Notes\n\n<b>bold</b>\n");
+        await using var server = new ArtifactBrowserServer(Path.Combine(_root, "host-libraries"));
+        using var client = new HttpClient();
+        var address = new Uri(server.Show(_folder), "page/docs/notes.md");
+
+        using var going = new HttpRequestMessage(HttpMethod.Get, address) { Headers = { { "Accept", "text/html,application/xhtml+xml,*/*;q=0.8" } } };
+        using var shown = await client.SendAsync(going);
+        var page = await shown.Content.ReadAsStringAsync();
+        Assert.AreEqual((HttpStatusCode.OK, "text/html; charset=utf-8"), (shown.StatusCode, shown.Content.Headers.ContentType?.ToString()));
+        StringAssert.Contains(page, "<pre id=\"source\">\n# Notes\n\n&lt;b&gt;bold&lt;/b&gt;\n</pre>");
+        // The libraries of the host, under the address of this view: the page has no bridge, and no helper.
+        StringAssert.Contains(page, $"<script src=\"{address.AbsolutePath[..^"docs/notes.md".Length]}_codealta/lib/markdown-it@15/markdown-it.min.js\"></script>");
+        Assert.IsFalse(page.Contains("helper.js", StringComparison.Ordinal));
+        StringAssert.EndsWith(Header(shown, "Content-Security-Policy")!, "; sandbox allow-scripts allow-forms");
+
+        using var read = await client.GetAsync(address);
+        Assert.AreEqual(("text/markdown; charset=utf-8", "# Notes\n\n<b>bold</b>\n"), (read.Content.Headers.ContentType?.ToString(), await read.Content.ReadAsStringAsync()));
+    }
+
+    [TestMethod]
     public async Task TheBrowserGetsNothingElse_AndNothingOnceAViewIsClosed()
     {
         await using var server = new ArtifactBrowserServer();

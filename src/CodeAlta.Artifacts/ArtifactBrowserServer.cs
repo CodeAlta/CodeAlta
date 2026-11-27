@@ -241,6 +241,14 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
                 return;
             }
 
+            // A browser that goes to a Markdown file is shown a page; a script that reads one gets its text.
+            var contentType = file.ContentType;
+            if (ArtifactMarkdownPage.IsShown(file.Path, request.Headers["Accept"]))
+            {
+                bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/a/{match.Groups[1].Value}/{PagePrefix}{ArtifactContent.LibraryPrefix}");
+                contentType = ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument);
+            }
+
             foreach (var (name, value) in ArtifactResponsePolicy.Build([], origin))
             {
                 // The page has no origin: a rule that keeps a file to the origin of the server would keep the page from
@@ -255,7 +263,7 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             // of a site says its own, and is not answered that it may read.
             response.Headers["Vary"] = "Origin";
             if (request.Headers["Origin"] == "null") response.Headers["Access-Control-Allow-Origin"] = "null";
-            response.ContentType = file.ContentType;
+            response.ContentType = contentType;
             response.ContentLength64 = bytes.Length;
             if (!head) response.OutputStream.Write(bytes);
         }

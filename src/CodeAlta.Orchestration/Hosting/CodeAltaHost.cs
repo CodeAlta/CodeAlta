@@ -72,7 +72,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         PluginRuntime = pluginRuntime;
         ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
         ArtifactPlaces = new ArtifactPlaces(projectCatalog, catalogOptions);
-        ArtifactBrowser = new ArtifactBrowserServer();
+        ArtifactBrowser = new ArtifactBrowserServer(ArtifactLibraries.ShippedFolder());
         ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {

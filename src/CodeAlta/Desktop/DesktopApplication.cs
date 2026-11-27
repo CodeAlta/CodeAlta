@@ -376,7 +376,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // are made from is read, or made, when the first one opens.
         // Read once it was read: a failure to read it (the file is held for a moment) is tried again by the next view.
         var artifactOrigins = new Lazy<byte[]>(() => CodeAlta.Artifacts.ArtifactOriginSecret.LoadOrCreate(options.CatalogRoot), LazyThreadSafetyMode.PublicationOnly);
-        var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value, Artifacts.DesktopArtifactViews.ShippedHelper());
+        var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value, Artifacts.DesktopArtifactViews.ShippedHelper(), CodeAlta.Artifacts.ArtifactLibraries.ShippedFolder());
         PluginUiService? pluginCommands = null;
         DesktopCanvases? canvases = null;
         WorkspaceService? workspace = null;

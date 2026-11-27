@@ -1,0 +1,103 @@
+// Builds the set of libraries CodeAlta gives the pages of artifacts: `artifact-vendor/<name>@<major>/`, served to a
+// page at `/_codealta/lib/<name>@<major>/`. The files are those the packages of this frontend ship for a browser, at
+// the versions `package-lock.json` pins, and `artifact-vendor.lock.json` holds the SHA-256 of each: a set that differs
+// from it stops the build. After a change of one of these packages, look at what changed and run
+// `npm run artifact-vendor -- --update`.
+import { createHash } from "node:crypto";
+import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "vite";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const modules = join(root, "node_modules");
+const output = join(root, "artifact-vendor");
+const lockPath = join(root, "artifact-vendor.lock.json");
+const update = process.argv.includes("--update");
+
+// What each library gives a page: `from` in its package, `to` in its folder of the set. `bundle` is for a package
+// that ships no file for a browser: its entry is built into one script that sets a global.
+const libraries = [
+  { name: "markdown-it", files: [["dist/browser/markdown-it.umd.min.js", "markdown-it.min.js"]] },
+  { name: "dompurify", files: [["dist/purify.min.js", "purify.min.js"]] },
+  {
+    name: "katex",
+    files: [["dist/katex.min.js", "katex.min.js"], ["dist/katex.min.css", "katex.min.css"], ["dist/contrib/auto-render.min.js", "auto-render.min.js"], ["dist/contrib/mhchem.min.js", "mhchem.min.js"]],
+    // The fonts the style sheet names first: every engine CodeAlta runs on reads them.
+    folders: [["dist/fonts", "fonts", name => name.endsWith(".woff2")]],
+  },
+  {
+    name: "highlight.js",
+    files: [["styles/github.min.css", "github.min.css"], ["styles/github-dark.min.css", "github-dark.min.css"]],
+    bundle: { entry: "es/common.js", global: "hljs", to: "highlight.min.js" },
+  },
+  { name: "echarts", files: [["dist/echarts.min.js", "echarts.min.js"], ["NOTICE", "NOTICE"]] },
+  { name: "vega", files: [["build/vega.min.js", "vega.min.js"]] },
+  { name: "vega-lite", files: [["build/vega-lite.min.js", "vega-lite.min.js"]] },
+];
+
+const sha256 = async path => createHash("sha256").update(await readFile(path)).digest("hex");
+
+async function filesOf(folder) {
+  const found = [];
+  for (const entry of await readdir(folder, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile()) found.push(relative(folder, join(entry.parentPath, entry.name)).split(sep).join("/"));
+  }
+  return found.sort();
+}
+
+await rm(output, { recursive: true, force: true });
+const manifest = { libraries: {} };
+for (const library of libraries) {
+  const source = join(modules, library.name);
+  const about = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
+  const id = `${library.name}@${about.version.split(".")[0]}`;
+  const target = join(output, id);
+  await mkdir(target, { recursive: true });
+  for (const [from, to] of [...library.files, ["LICENSE", "LICENSE"]]) await cp(join(source, from), join(target, to));
+  for (const [from, to, keep] of library.folders ?? []) {
+    await mkdir(join(target, to), { recursive: true });
+    for (const name of (await readdir(join(source, from))).filter(keep)) await cp(join(source, from, name), join(target, to, name));
+  }
+
+  if (library.bundle) {
+    // The global is what the package exports by default, as the script it ships elsewhere for a browser sets it.
+    const entry = join(target, ".entry.mjs");
+    await writeFile(entry, `import library from ${JSON.stringify(join(source, library.bundle.entry))};\nexport default library;\n`);
+    await build({
+      configFile: false, root, logLevel: "warn", publicDir: false,
+      build: {
+        outDir: target, emptyOutDir: false, minify: true, sourcemap: false, copyPublicDir: false,
+        lib: { entry, formats: ["iife"], name: library.bundle.global, fileName: () => library.bundle.to },
+      },
+    });
+    await rm(entry);
+  }
+
+  const files = {};
+  for (const file of await filesOf(target)) files[file] = await sha256(join(target, file));
+  manifest.libraries[id] = { version: about.version, license: about.license, files };
+}
+
+const text = JSON.stringify(manifest, null, 2) + "\n";
+// The set says what it is: the host reads it to copy a library into an artifact that leaves.
+await writeFile(join(output, "manifest.json"), text);
+if (update) {
+  await writeFile(lockPath, text);
+  console.log(`artifact-vendor.lock.json: ${Object.keys(manifest.libraries).join(", ")}`);
+} else {
+  const locked = await readFile(lockPath, "utf8").catch(() => "");
+  if (locked.replaceAll("\r\n", "\n") !== text) {
+    const before = locked ? JSON.parse(locked).libraries : {};
+    const changed = [];
+    for (const id of new Set([...Object.keys(before), ...Object.keys(manifest.libraries)])) {
+      const [was, is] = [before[id]?.files ?? {}, manifest.libraries[id]?.files ?? {}];
+      for (const file of new Set([...Object.keys(was), ...Object.keys(is)])) if (was[file] !== is[file]) changed.push(`${id}/${file}`);
+      if (before[id]?.version !== manifest.libraries[id]?.version) changed.push(`${id}: ${before[id]?.version ?? "none"} -> ${manifest.libraries[id]?.version ?? "none"}`);
+    }
+
+    console.error(`The libraries given to the pages of artifacts are not the ones artifact-vendor.lock.json pins:\n  ${changed.join("\n  ")}\n`
+      + "Look at what changed, then run: npm run artifact-vendor -- --update");
+    process.exit(1);
+  }
+}
