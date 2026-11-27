@@ -91,9 +91,11 @@ public static partial class ArtifactSecretScanner
                 }
             }
 
-            // The name of a file leaves with it.
-            findings.AddRange(ScanName(entry.FullName, knownSecrets));
-            findings.AddRange(Scan(entry.FullName, content.GetBuffer().AsSpan(0, (int)content.Length), knownSecrets));
+            // The name of a file leaves with it. A file whose name holds a secret is not named by what is found in it
+            // either: a finding never shows what it is about.
+            var inName = ScanName(entry.FullName, knownSecrets);
+            findings.AddRange(inName);
+            findings.AddRange(Scan(inName.Count > 0 ? NamePath : entry.FullName, content.GetBuffer().AsSpan(0, (int)content.Length), knownSecrets));
         }
 
         return findings;

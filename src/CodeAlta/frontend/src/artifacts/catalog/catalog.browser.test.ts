@@ -95,7 +95,8 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       assert.equal(await page.value(`!!${button("acme-drive", "Sign in")} && !${button("acme-drive", "Sign out")}`), true);
       // A drive is signed out of whenever it keeps a sign-in: one whose account has no name, and one whose sign-in cannot be read now.
       assert.equal(await page.value(`!!${button("nameless-drive", "Connect a place")} && !!${button("nameless-drive", "Sign out")} && !${store("nameless-drive")}.querySelector(".bp6-tag")`), true);
-      assert.equal(await page.value(`!!${button("locked-drive", "Sign in")} && !!${button("locked-drive", "Sign out")}`), true);
+      // What cannot be connected as it is offers no way to: the one thing to do with it is to sign out.
+      assert.equal(await page.value(`!${button("locked-drive", "Sign in")} && !${button("locked-drive", "Connect a place")} && !!${button("locked-drive", "Sign out")}`), true);
       assert.equal(await page.value(`${store("locked-drive")}.querySelector(".artifact-catalog-empty code").textContent`), "alta artifact store signout");
       // A long sentence of a store wraps: its buttons stay in the tab, and what it names between backquotes is drawn as code.
       assert.equal(await page.value(`(() => { const catalog = document.querySelector(".artifact-catalog").getBoundingClientRect();
@@ -186,6 +187,14 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
         "A copy that came from outside has no changes to show.");
       assert.deepEqual(await page.value(inspect("billing")), { artifact: null, title: null, show: false, open: null, changes: true });
       assert.deepEqual(await page.value(inspect("contoso")), { artifact: null, title: null, show: false, open: null, changes: true });
+      // The icon and the color of its card, when the artifact or its type has them; the look of every artifact otherwise.
+      const look = (id: string) => `(() => { const icon = ${row(id)}.querySelector("[data-artifact]"); return {
+        tone: icon.getAttribute("data-file-tone"), color: getComputedStyle(icon).color, drawn: !!icon.querySelector("svg, .plugin-icon") }; })()`;
+      await page.until(`!!${row("report")}.querySelector("[data-artifact] svg, [data-artifact] .plugin-icon")`);
+      assert.deepEqual(await page.value(look("report")), { tone: null, color: "rgb(143, 63, 113)", drawn: true });
+      const plain = await page.value<{ tone: string | null; color: string; drawn: boolean }>(look("deck"));
+      assert.equal(plain.tone, "blue");
+      assert.notEqual(plain.color, "rgb(143, 63, 113)");
       await page.evaluate(`${row("deck")}.parentElement.querySelector(".project-artifact-trigger").click()`);
       assert.deepEqual(await page.value(`${fixture}.shows`), ["deck"]);
     });

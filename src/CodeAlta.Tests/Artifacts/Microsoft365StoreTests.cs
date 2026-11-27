@@ -89,7 +89,7 @@ public sealed class Microsoft365StoreTests
             await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None), reference);
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "x", LocationId = "Documents" }, new MemoryStream(First), CancellationToken.None));
         // The revision a writer read is one tag, as Microsoft gave it: not "whatever the file is", not one of several.
-        foreach (var revision in new string?[] { null, "", "*", "\"a\", \"b\"", "W/\"a\"", "\"a\"\r\nX-Other: 1", "a,b", "\"", "\"a\\\"b\"" })
+        foreach (var revision in new[] { "", "*", "\"a\", \"b\"", "W/\"a\"", "\"a\"\r\nX-Other: 1", "a,b", "\"", "\"a\\\"b\"" })
         {
             await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
                 await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = revision }, new MemoryStream(First), CancellationToken.None), $"revision `{revision}`");
@@ -209,7 +209,19 @@ public sealed class Microsoft365StoreTests
         graph.ReceiptOf = "item-2";
         var mine = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(First), CancellationToken.None);
         Assert.AreEqual((item.Reference, file.Tag, false), (mine.Item!.Reference, mine.Item.Revision, mine.Conflict));
+        // The same for a new artifact: nothing is bound to the file such an answer names. The file that was made is
+        // found where it was written.
+        var roadmap = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "roadmap" }, new MemoryStream(First), CancellationToken.None);
         graph.ReceiptOf = null;
+        var made = graph.Files.Single(static kept => kept.Value.Name == "roadmap.alta-artifact.zip");
+        Assert.AreEqual(("roadmap", false, made.Value.Tag), (roadmap.Item!.Name, roadmap.Conflict, roadmap.Item.Revision));
+        StringAssert.EndsWith(roadmap.Item.Reference, "/" + made.Key);
+
+        // A writer who names no revision read none, as after a write whose revision could not be told: nothing is
+        // written over the file, and the revision it has is said.
+        var versions = file.Versions.Count;
+        var blind = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, file.Tag, versions), (blind.Conflict, blind.CurrentRevision, file.Versions.Count));
 
         // Somebody writes once the upload of a small zip has started, before its one part: nothing is written over.
         var ended = graph.SessionsEnded;

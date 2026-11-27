@@ -13,8 +13,10 @@ namespace CodeAlta.Tests.Artifacts;
 /// with a personal account and once with a work account of each drive. It signs nobody in and opens no browser. Each
 /// run leaves one small zip named <c>live-…</c> in the drive, which a store has no way to remove.
 /// <c>CODEALTA_DRIVE_LIVE_FOREIGN</c> can name a file of the drive the application was not given (its reference, as the
-/// store writes one): the run then checks that it is not reached.
-/// A case the drive does not hold ends the run as inconclusive, with what it did instead: it is never counted as passed.
+/// store writes one): the run then checks that it is not reached, and that the sign-in still reads its own file.
+/// The zips it writes are bytes drawn at random, not artifacts: a store keeps bytes, and the host is what reads an archive.
+/// A case the drive does not hold, or that could not be tried, ends the run as inconclusive once everything else was
+/// tried, with what happened instead: it is never counted as passed.
 /// </summary>
 [TestClass]
 public sealed class DriveLiveTests
@@ -49,37 +51,12 @@ public sealed class DriveLiveTests
         Assert.IsTrue((await first.Store.WriteAsync(new ArtifactStoreWrite { Name = name }, new MemoryStream(two), CancellationToken.None)).Conflict, "The same name again is refused.");
         CollectionAssert.AreEqual(one, await ReadAsync(first.Store, item.Reference, null));
 
-        // A new revision from the one that was read; a writer who read the one before is refused, and nothing changes.
-        var written = await first.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(two), CancellationToken.None);
-        Assert.IsFalse(written.Conflict);
-        var stale = await second.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(one), CancellationToken.None);
-        Assert.IsTrue(stale.Conflict, "A writer who read an older revision is refused.");
-        CollectionAssert.AreEqual(two, await ReadAsync(second.Store, item.Reference, null));
-
-        // Two writers who read the same revision write at the same moment: at most one of them is told that nobody else wrote.
-        var head = written.Item!.Revision;
-        var both = await Task.WhenAll(
-            first.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = head }, new MemoryStream(one), CancellationToken.None).AsTask(),
-            second.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = head }, new MemoryStream(two), CancellationToken.None).AsTask());
-        var unaware = both.Count(static result => !result.Conflict);
-        if (unaware == 2) Assert.Inconclusive($"UNSUPPORTED by {which}: two writers of one revision were both told that nobody else wrote.");
-        Assert.IsTrue(unaware <= 1);
-
-        // Its revisions, the latest first; an older one is read while the drive keeps it.
-        var revisions = await first.Store.ListRevisionsAsync(item.Reference, 10, CancellationToken.None);
-        Assert.IsTrue(revisions.Count >= 2, $"{revisions.Count} revisions");
-        try
-        {
-            Assert.IsTrue((await ReadAsync(first.Store, item.Reference, revisions[^1].Id)).Length > 0);
-        }
-        catch (FileNotFoundException exception)
-        {
-            Assert.Inconclusive($"UNSUPPORTED by {which}: an older revision is not given ({exception.Message})");
-        }
-
         Assert.IsNotNull(await first.Store.GetLinkAsync(item.Reference, null, CancellationToken.None));
+        // (Where a drive keeps an older revision only when it is asked to, it is asked to keep this one.)
+        await first.Store.PinRevisionAsync(item.Reference, item.Revision!, CancellationToken.None);
 
-        // What the application was not given is not reached.
+        // What the application was not given is not reached: the drive says there is no such thing, or refuses it. (An
+        // answer that the sign-in ended would say nothing of the file, and is a failure here.)
         if (Environment.GetEnvironmentVariable("CODEALTA_DRIVE_LIVE_FOREIGN") is { Length: > 0 } foreign)
         {
             try
@@ -87,10 +64,61 @@ public sealed class DriveLiveTests
                 await ReadAsync(first.Store, foreign, null);
                 Assert.Fail("A file the application was not given was read.");
             }
-            catch (Exception exception) when (exception is FileNotFoundException or UnauthorizedAccessException)
+            catch (FileNotFoundException)
             {
             }
+            catch (UnauthorizedAccessException exception) when (!exception.Message.Contains("no longer takes the sign-in", StringComparison.Ordinal))
+            {
+            }
+
+            // (The sign-in still reads what it was given: the refusal above was of that file.)
+            CollectionAssert.AreEqual(one, await ReadAsync(first.Store, item.Reference, null));
         }
+
+        // A new revision from the one that was read; a writer who read the one before is refused, and nothing changes.
+        var written = await first.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(two), CancellationToken.None);
+        Assert.IsFalse(written.Conflict);
+        var stale = await second.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(one), CancellationToken.None);
+        Assert.IsTrue(stale.Conflict, "A writer who read an older revision is refused.");
+        CollectionAssert.AreEqual(two, await ReadAsync(second.Store, item.Reference, null));
+
+        // What the drive does not hold is told at the end, once everything else was tried: the run is then inconclusive.
+        var unsupported = new List<string>();
+
+        // Two writers who read the same revision write at the same moment: at most one of them is told that nobody
+        // else wrote. (A drive may refuse one of them outright, as a file that is being written: that is no answer.)
+        var head = written.Item!.Revision;
+        var three = RandomNumberGenerator.GetBytes(4096);
+        async Task<bool?> WriteAsync(IArtifactStore store, byte[] bytes)
+        {
+            try
+            {
+                return !(await store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = head }, new MemoryStream(bytes), CancellationToken.None)).Conflict;
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+
+        var both = await Task.WhenAll(WriteAsync(first.Store, one), WriteAsync(second.Store, three));
+        var unaware = both.Count(static alone => alone == true);
+        if (unaware == 2) unsupported.Add("two writers of one revision were both told that nobody else wrote");
+        else if (unaware == 0) unsupported.Add($"neither of two writers of one revision was told that it wrote ({string.Join(", ", both.Select(static alone => alone is null ? "failed" : "conflict"))}): the case was not tried");
+
+        // Its revisions, the latest first; the first one is read again, with its bytes, while the drive keeps it.
+        try
+        {
+            var revisions = await first.Store.ListRevisionsAsync(item.Reference, 10, CancellationToken.None);
+            if (revisions.Count < 2) unsupported.Add($"{revisions.Count} revision(s) are listed after several writes");
+            else CollectionAssert.AreEqual(one, await ReadAsync(first.Store, item.Reference, revisions[^1].Id), "The first revision holds what was first written.");
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or UnauthorizedAccessException)
+        {
+            unsupported.Add($"the revisions are not given ({exception.Message})");
+        }
+
+        if (unsupported.Count > 0) Assert.Inconclusive($"UNSUPPORTED by {which}: {string.Join("; ", unsupported)}.");
     }
 
     private static async Task<byte[]> ReadAsync(IArtifactStore store, string reference, string? revision)

@@ -189,7 +189,8 @@ public sealed class PageArtifactType : IArtifactType
     private static double? Number(JsonElement element, string name)
         => element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.Number ? property.GetDouble() : null;
 
-    // The page a new artifact starts with: its title, readable in the light and in the dark theme of who opens it.
+    // The page a new artifact starts with: its title, readable in the light and in the dark theme of who opens it: the
+    // theme of the window that shows it (`data-codealta-theme`, which the helper of the host sets), else the one of the system.
     private static string Skeleton(string title)
     {
         var encoded = WebUtility.HtmlEncode(title);
@@ -202,6 +203,8 @@ public sealed class PageArtifactType : IArtifactType
               <title>{{encoded}}</title>
               <style>
                 :root { color-scheme: light dark; }
+                :root[data-codealta-theme="light"] { color-scheme: light; }
+                :root[data-codealta-theme="dark"] { color-scheme: dark; }
                 body { margin: 2rem; font: 16px/1.5 system-ui, sans-serif; }
               </style>
             </head>

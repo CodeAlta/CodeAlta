@@ -44,7 +44,8 @@ public sealed class PrintedExportTests
 
         Assert.AreEqual("%PDF-", Encoding.ASCII.GetString(pdf.ToArray(), 0, 5));
         // A document with a page in it, not only the mark of one.
-        StringAssert.Contains(Encoding.Latin1.GetString(pdf.ToArray()), "/Type /Page");
+        // (A page of the document, not the list of its pages, which every PDF has.)
+        StringAssert.Matches(Encoding.Latin1.GetString(pdf.ToArray()), new System.Text.RegularExpressions.Regex(@"/Type\s*/Page\b"));
         // What the page names on the web is not in the document, and is said.
         CollectionAssert.AreEqual(new[] { ("export.external", (string?)"https://example.com/remote.png") }, losses.Select(static loss => (loss.Code, loss.Path)).ToArray());
 

@@ -38,6 +38,8 @@ export type CatalogStore = Readonly<{
   account: string | null;
   /** Whether the store keeps a sign-in the person can end: somebody is signed in, with a name or without, or a sign-in is kept that cannot be read now. */
   signedIn: boolean;
+  /** Whether connecting does something now: a sign-in, or one more place. Not so for a build the drive does not know, a sign-in that cannot be read, or a store that has every place it can have. */
+  canConnect: boolean;
   places: readonly CatalogPlace[];
 }>;
 
@@ -99,7 +101,7 @@ export function projectsOf(answer: CatalogAnswer | null | undefined): CatalogPro
 export function storesOf(answer: CatalogAnswer | null | undefined): CatalogStore[] {
   return recordsOf(answer).filter(record => record.type === "alta.artifact.store" && text(record.id)).map(record => ({
     id: record.id as string, name: text(record.name) ?? record.id as string, description: text(record.description) ?? "", local: !text(record.plugin),
-    ready: record.ready === true, message: text(record.message), account: text(record.account), signedIn: record.signedIn === true,
+    ready: record.ready === true, message: text(record.message), account: text(record.account), signedIn: record.signedIn === true, canConnect: record.canConnect !== false,
     places: (Array.isArray(record.locations) ? record.locations as unknown[] : []).flatMap(place => {
       const value = place && typeof place === "object" ? place as Wire : null;
       const id = text(value?.id);

@@ -105,7 +105,7 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
           <span className="artifact-catalog-store-actions">
             {store.local
               ? <Button size="small" disabled={!!action} onClick={() => { setSaid(null); setDraft({ store: store.id, folder: "" }); }}>{t("Connect a folder")}</Button>
-              : <Button size="small" disabled={!!action && !doing(store, "connect")} loading={doing(store, "connect")} onClick={() => connect(store, null)}>
+              : store.canConnect && <Button size="small" disabled={!!action && !doing(store, "connect")} loading={doing(store, "connect")} onClick={() => connect(store, null)}>
                 {store.ready ? t("Connect a place") : t("Sign in")}
               </Button>}
             {!store.local && store.signedIn && <Button size="small" variant="minimal" disabled={!!action} loading={doing(store, "signOut")} onClick={() => signOut(store)}>{t("Sign out")}</Button>}

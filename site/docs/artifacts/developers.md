@@ -37,7 +37,7 @@ Change the manifest with the commands (`alta artifact update` and the operations
 - **Made to be shared.** No token, key, password or private path: what the page shows is what its reader gets.
 - **Both themes, any width.** `color-scheme: light dark`, and a layout that fits a phone and a desktop.
 
-An artifact never holds a file or a folder whose name starts with a dot, a file agents read as instructions (`AGENTS.md`, `CLAUDE.md`), the files of a .NET build (`Directory.Build.props`, a `.csproj`), a key or a certificate, or a program or a system script. A file holds 32 MiB at most, and an artifact 2000 files and 128 MiB. `alta artifact check <ref>` says what is wrong.
+An artifact never holds a file or a folder whose name starts with a dot, a file agents read as instructions (`AGENTS.md`, `CLAUDE.md`), the files of a .NET build (`Directory.Build.props`, a `.csproj`), or a file whose name or extension is the one of a key, of a certificate store, of a program or of a system script. The list is one of names: what a file holds is not looked at for this. A file holds 32 MiB at most, and an artifact 2000 files and 128 MiB. `alta artifact check <ref>` says what is wrong.
 
 ## Libraries
 
@@ -51,7 +51,7 @@ alta artifact update q4-metrics --library echarts@6
 <script src="_codealta/lib/echarts@6/echarts.min.js"></script>
 ```
 
-The set is ECharts 6, Vega 6 with Vega-Lite 6 and the Vega interpreter, KaTeX, highlight.js 11, markdown-it 15 and DOMPurify 3. The manifest locks the version the page was written with, and a pack or an export carries the libraries in `vendor/`, so the artifact shows the same on a later CodeAlta and without one.
+The set is ECharts 6, Vega 6 with Vega-Lite 6 and the Vega interpreter, KaTeX, highlight.js 11, markdown-it 15 and DOMPurify 3. The manifest locks the version the page was written with, and the zip of a pack carries the libraries in `vendor/`, so the artifact shows the same on a later CodeAlta; a single HTML file has them written into it.
 
 ## What the page gets from the tab
 
@@ -59,12 +59,12 @@ CodeAlta adds a small helper to each document it shows. A page works without it,
 
 - **Tweaks.** Declare the controls with the operation `set-tweaks` (`number`, `boolean`, `select`, `color`, `text`). Each value reaches the page as a custom property `--tweak-<id>`; read it with its default as the fallback, `color: var(--tweak-accent, #2d72d2)`. A script listens to `codealta:tweaks` on `window`.
 - **Selection.** An element the markup names with `data-alta-id` is selected when the reader clicks it. The selected elements carry `data-alta-selected`, the page is told with `codealta:selection`, and the session beside the tab knows what is selected.
-- **Theme.** The page follows the theme of the window through `prefers-color-scheme`.
+- **Theme.** The window sets `data-codealta-theme` (`light` or `dark`) on the `<html>` element of the page, and changes it with its theme. Follow it first, and `prefers-color-scheme` where no window says: in a web browser, or in a single HTML file. The page a new artifact starts with does both.
 - **Links.** A link to another document of the artifact loads it. A link to the web asks the reader before it opens in their web browser.
 
 ## Agents and commands
 
-The built-in skill `artifact-page` teaches an agent the rules above; `/artifact-page` calls it. Every action of the window is an `alta artifact` command, so an agent, a script in Code Mode and a person in a terminal do the same things:
+The built-in skill `artifact-page` teaches an agent the rules above. In a prompt, `/artifact-page` calls it, and so does `/page`, the command of the type: the command of a type is another name of its skill. What the window does to an artifact is an `alta artifact` command, so an agent, a script in Code Mode and a person in a terminal do the same things. The two decisions that are yours alone, trusting a copy and letting a secret leave, are made in the window only:
 
 | Commands | Use |
 | --- | --- |
@@ -89,14 +89,14 @@ A [plugin](../plugins/developers.md) extends artifacts by overriding methods of 
 | `GetArtifactExporters()` | A format of export for the types it names. |
 | `GetArtifactStores()` | A store: a place where artifacts are kept, with revisions and links. |
 
-The page, the export formats and the two stores of this computer come with CodeAlta (the built-in plugin `artifacts`); Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
+The page and the export formats come with CodeAlta, in the built-in plugin `artifacts`; the two stores of this computer are part of CodeAlta itself; Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
 
 ## Code of an artifact
 
 An artifact can carry C# code in `plugin/plugin.cs`, written as a plugin: it adds operations to this artifact (`GetArtifactOperations()`), which `alta artifact op` runs beside those of its type. What the artifact asks for besides, such as the origins its page reaches, is in its manifest (`capabilities`), and a trust covers both.
 
-In an artifact of a project, the code runs as the code of the project does. In a copy from outside it is neither built nor run until the user [trusts it](readme.md#copies-from-outside). The code gets no service of the application, is built outside the folder of the artifact, and stops when one byte of it changes. `CODEALTA_DISABLE_PLUGINS=1` and `--no-plugins` turn it off with the other plugins.
+In an artifact of a project, the code runs as the code of the project does. In a copy from outside it is neither built nor run until the user [trusts it](readme.md#copies-from-outside). The code gets no service of the application and is built outside the folder of the artifact. When one byte of it changes, it is not used again: the trust is checked each time the code is asked for. `CODEALTA_DISABLE_PLUGINS=1` turns it off with the other plugins, as `--no-plugins` does for `altatui` and `altacli`.
 
 ## How a page is kept apart
 
-Each artifact is shown in a frame of its own origin, which nothing else shares: it cannot read the window, another artifact, or your files. It reaches no network but the origins its manifest names, and its code, its review and the files an artifact may not carry are never served to it. In a web browser, the page runs in a sandboxed frame of a local address, without storage. These rules hold for every artifact; the trust of a copy only adds what its manifest asks for.
+Each artifact is shown in a frame of its own origin, which nothing else shares: it cannot read the window, another artifact, or your files. It reaches no network but the origins its manifest names (on Windows, a peer connection is not blocked: see [copies from outside](readme.md#copies-from-outside)), and its code, its review and the files an artifact may not carry are never served to it. In a web browser, the page runs in a sandboxed frame of a local address, without storage. These rules hold for every artifact; the trust of a copy only adds what its manifest asks for.

@@ -66,23 +66,27 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     /// <inheritdoc />
     public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
-        if (!Account.IsRegistered) return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Google: Google Drive cannot be used with it."));
-        // (A sign-in that cannot be read is still one the user can end.)
-        if (Account.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true });
+        // (A sign-in that cannot be read is still one the user can end, and so is one a build that is not registered finds.)
+        if (Account.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true, CanConnect = false });
+        if (!Account.IsRegistered)
+            return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Google: Google Drive cannot be used with it.") { SignedIn = Account.IsSignedIn, CanConnect = false });
         if (!Account.IsSignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Google on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
-        return new(new ArtifactStoreStatus(true) { Account = Account.Account, Locations = Places(), SignedIn = true });
+        // (A folder is given in the Picker of Google: a build without its key has the top of the drive only.)
+        return new(new ArtifactStoreStatus(true) { Account = Account.Account, Locations = Places(), SignedIn = true, CanConnect = _picker is not null });
     }
 
-    // The places an artifact goes to: the top of the drive, where CodeAlta sees the files it created, then the folders the user gave it.
-    private IReadOnlyList<ArtifactStoreLocation> Places() => [new(Root, "My Drive (what CodeAlta put there)") { Permanent = true }, .. Account.Locations];
+    // The places an artifact goes to: the top of the drive, where CodeAlta sees the files it created, then the folders
+    // the user gave it, under the sign-in of the operation that runs.
+    private IReadOnlyList<ArtifactStoreLocation> Places() => [new(Root, "My Drive (what CodeAlta put there)") { Permanent = true }, .. _http.Locations];
 
     /// <inheritdoc />
     public async ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken)
     {
         if (location is not null && location != Root) throw new ArgumentException("A folder of Google Drive is chosen by the user in the Picker of Google: give no place, or `root` to sign in only.", nameof(location));
         using var operation = _http.Operation();
-        // The user signs in, in the browser; then chooses a folder, when this build can show the Picker.
-        var token = await Account.GetAccessTokenAsync(interactive: true, cancellationToken).ConfigureAwait(false);
+        // The user signs in, in the browser; then chooses a folder, when this build can show the Picker. What is chosen
+        // is looked at, and kept, under the sign-in the Picker was shown for.
+        var token = await _http.TokenAsync(interactive: true, cancellationToken).ConfigureAwait(false);
         if (location == Root || _picker is null) return Places()[0];
         if (await _picker.PickAsync(token, folders: true, cancellationToken).ConfigureAwait(false) is not { } picked) return null;
         // What the page sent is an id: what it names is asked of Google, which says whether it is a folder CodeAlta was given.
@@ -90,7 +94,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
         using var folder = await GetAsync(id, cancellationToken).ConfigureAwait(false);
         if (DriveHttp.Text(folder.RootElement, "mimeType") != FolderType || IsTrashed(folder.RootElement)) throw new ArgumentException("What was chosen in Google Drive is not a folder.", nameof(location));
         var place = new ArtifactStoreLocation(id, DriveHttp.Text(folder.RootElement, "name") ?? picked.Name);
-        await Account.ConnectAsync(place, cancellationToken).ConfigureAwait(false);
+        await Account.ConnectAsync(place, _http.SignIn, cancellationToken).ConfigureAwait(false);
         return place;
     }
 
@@ -113,7 +117,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     {
         if (_picker is null) throw new IOException("This build of CodeAlta has no key for the Picker of Google: a file of the drive cannot be chosen with it.");
         using var operation = _http.Operation();
-        var token = await Account.GetAccessTokenAsync(interactive: true, cancellationToken).ConfigureAwait(false);
+        var token = await _http.TokenAsync(interactive: true, cancellationToken).ConfigureAwait(false);
         if (await _picker.PickAsync(token, folders: false, cancellationToken).ConfigureAwait(false) is not { } picked) return null;
         return await ItemAsync(Id(picked.Id, "reference"), cancellationToken).ConfigureAwait(false);
     }
@@ -121,9 +125,9 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken)
     {
+        using var operation = _http.Operation();
         var places = Places();
         if (locationId is not null && !places.Any(place => place.Id == locationId)) throw new ArgumentException($"`{locationId}` is not a place of Google Drive the user connected.", nameof(locationId));
-        using var operation = _http.Operation();
         // The files of each place, by the folder they are in. What `drive.file` lets CodeAlta see there is what the
         // user gave it; a name is looked at here, since Google Drive searches names by their start, not by their end.
         var items = new List<ArtifactStoreItem>();
@@ -284,6 +288,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     /// <inheritdoc />
     public async ValueTask<Uri?> GetLinkAsync(string reference, string? revision, CancellationToken cancellationToken)
     {
+        using var operation = _http.Operation();
         // Google Drive has one address for a file, and none for a revision of it.
         if (revision is not null) return null;
         using var file = await GetAsync(Id(reference, nameof(reference)), cancellationToken).ConfigureAwait(false);
@@ -293,6 +298,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     /// <inheritdoc />
     public async ValueTask<bool> PinRevisionAsync(string reference, string revision, CancellationToken cancellationToken)
     {
+        using var operation = _http.Operation();
         var address = $"{Api}/{Uri.EscapeDataString(Id(reference, nameof(reference)))}/revisions/{Uri.EscapeDataString(Id(revision, nameof(revision)))}?fields=id,keepForever";
         using var pinned = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Patch, address) { Content = Json(static writer => writer.WriteBoolean("keepForever", true)) },
             $"keeping the revision `{revision}`", cancellationToken).ConfigureAwait(false);
@@ -359,11 +365,13 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
         var rootId = await RootIdAsync(cancellationToken).ConfigureAwait(false);
         var item = Item(file.RootElement, rootId, null) ?? throw new InvalidDataException($"The file `{id}` of Google Drive is not the zip of an artifact.");
         if (item.LocationId is not null || rootId is not null || DriveHttp.Text(file.RootElement, "name") is not { } name) return item;
+        // (A file that tells no folder, as one of a shared drive somebody else owns, is not at the top of this drive.)
+        if (!file.RootElement.TryGetProperty("parents", out var folders) || folders.ValueKind != JsonValueKind.Array || folders.GetArrayLength() == 0) return item;
         foreach (var listed in await QueryAsync($"trashed = false and name = '{Quote(name)}' and '{Root}' in parents", "id,parents", first: false, cancellationToken).ConfigureAwait(false))
         {
-            if (DriveHttp.Text(listed, "id") != id) continue;
+            // Whatever is listed at the top tells what the top is.
             Learn(listed);
-            return item with { LocationId = Root };
+            if (DriveHttp.Text(listed, "id") == id) return item with { LocationId = Root };
         }
 
         return item;
@@ -374,31 +382,41 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     // listed or written there.
     private async Task<string?> RootIdAsync(CancellationToken cancellationToken)
     {
-        var signIn = Account.SignIn;
-        if (Volatile.Read(ref _root) is { } root && root.SignIn == signIn) return root.Id;
+        if (Volatile.Read(ref _root) is { } root && root.SignIn == _http.SignIn) return root.Id;
         string? id = null;
         using (var top = await _http.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Api}/root?fields=id"), cancellationToken, headersOnly: true).ConfigureAwait(false))
         {
             if (top.IsSuccessStatusCode)
             {
                 using var json = await _http.TryReadJsonAsync(top, AfterWrite, cancellationToken).ConfigureAwait(false);
-                id = json is not null && DriveHttp.Text(json.RootElement, "id") is { Length: > 0 } given ? given : null;
+                // (An answer that cannot be read says nothing: it is not kept as "the top is not given".)
+                id = json is not null && DriveHttp.Text(json.RootElement, "id") is { Length: > 0 } given ? given : throw new IOException("Google Drive did not say what the top of the drive is: run it again.");
             }
-            else if (top.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.Forbidden))
+            else if (await RefusesAsync(top, "reading the top of the drive", cancellationToken).ConfigureAwait(false) is { } failure)
             {
-                // Only a refusal of the top itself means that it is not given: a sign-in that ended, or a drive that fails, is said.
-                throw await _http.FailureAsync(top, "reading the top of the drive", cancellationToken).ConfigureAwait(false);
+                throw failure;
             }
         }
 
-        Volatile.Write(ref _root, new(signIn, id));
+        // (Kept under the sign-in the request was made under, which is the one of the operation.)
+        Volatile.Write(ref _root, new(_http.SignIn, id));
         return id;
+    }
+
+    // What an answer that did not succeed means for something Google gives some applications and not others: nothing
+    // (null) when it refuses that thing itself, which is then done without; else the failure to throw. A sign-in that
+    // ended, a request to wait and a drive that fails are failures: they say nothing of what the application is given.
+    private async Task<Exception?> RefusesAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        var failure = await _http.FailureAsync(response, what, cancellationToken).ConfigureAwait(false);
+        return response.StatusCode == HttpStatusCode.Forbidden && failure is UnauthorizedAccessException ? null : failure;
     }
 
     // The folder of a file that is at the top of the drive is the top of the drive: learnt when Google did not give it.
     private void Learn(JsonElement file)
     {
-        var signIn = Account.SignIn;
+        var signIn = _http.SignIn;
         if (Volatile.Read(ref _root) is { Id: not null } known && known.SignIn == signIn) return;
         if (file.TryGetProperty("parents", out var parents) && parents.ValueKind == JsonValueKind.Array && parents.GetArrayLength() > 0 && parents[0].GetString() is { Length: > 0 } top)
             Volatile.Write(ref _root, new(signIn, top));
@@ -408,13 +426,19 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     private async Task<string?> NewIdAsync(CancellationToken cancellationToken)
     {
         using var made = await _http.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Api}/generateIds?count=1&space=drive&type=files"), cancellationToken, headersOnly: true).ConfigureAwait(false);
-        if (made.StatusCode == HttpStatusCode.Unauthorized) throw await _http.FailureAsync(made, "starting to write the artifact", cancellationToken).ConfigureAwait(false);
-        if (!made.IsSuccessStatusCode) return null;
+        if (!made.IsSuccessStatusCode)
+        {
+            // Only a refusal to make ids means that Google makes none for this application: nothing is written yet, and
+            // a request to wait or a drive that fails is said, not worked around with a weaker way to find the file.
+            return await RefusesAsync(made, "starting to write the artifact", cancellationToken).ConfigureAwait(false) is { } failure ? throw failure : null;
+        }
+
         using var json = await _http.TryReadJsonAsync(made, AfterWrite, cancellationToken).ConfigureAwait(false);
-        return json is not null && json.RootElement.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array && ids.GetArrayLength() > 0 && ids[0].GetString() is { Length: > 0 and <= 512 } id
+        return json is not null && json.RootElement.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array && ids.GetArrayLength() > 0
+            && ids[0].ValueKind == JsonValueKind.String && ids[0].GetString() is { Length: > 0 and <= 512 } id && id is not ("." or "..")
             && !id.Any(static character => character is '/' or '\\' or '?' or '#' or '%' || char.IsWhiteSpace(character) || char.IsControl(character))
             ? id
-            : null;
+            : throw new IOException("Google Drive did not give the id of the file it is about to make: run it again.");
     }
 
     // Writes a file in two requests, as Google Drive takes a file of any size: what it is, then its bytes at the address the first
@@ -455,8 +479,15 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
         {
             if (written is not null && Item(written.RootElement, rootId, place) is { } told && (id is null || told.Reference == id))
             {
-                if (place == Root) Learn(written.RootElement);
-                return (told, true);
+                // The answer is taken when it tells the revision that was made and, for a file whose place is not
+                // known from its caller, the folder it is in. One that names the file and no more is completed below.
+                if (told.Revision is { Length: > 0 } && (place is not null || written.RootElement.TryGetProperty("parents", out _)))
+                {
+                    if (place == Root) Learn(written.RootElement);
+                    return (told, true);
+                }
+
+                id ??= told.Reference;
             }
         }
 
@@ -470,7 +501,13 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
             if (id is not null)
             {
                 using var file = await GetAsync(id, time.Token).ConfigureAwait(false);
-                if (Item(file.RootElement, rootId, place) is { } now) return (now, DriveHttp.Text(file.RootElement, "md5Checksum") == sum);
+                // (The file that was asked for, and no other. One that tells no revision is not known to be this write.)
+                if (Item(file.RootElement, rootId, place) is { } now && now.Reference == id)
+                {
+                    var ours = now.Revision is { Length: > 0 } && DriveHttp.Text(file.RootElement, "md5Checksum") == sum;
+                    if (ours && place == Root) Learn(file.RootElement);
+                    return (now, ours);
+                }
             }
             else if (sameName is not null)
             {
@@ -549,7 +586,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
         return new(id, name)
         {
             Revision = DriveHttp.Text(file, "headRevisionId"),
-            LocationId = place ?? (parent is null ? null : parent == rootId ? Root : Account.Locations.Any(connected => connected.Id == parent) ? parent : null),
+            LocationId = place ?? (parent is null ? null : parent == rootId ? Root : _http.Locations.Any(connected => connected.Id == parent) ? parent : null),
             ModifiedAt = Time(file),
             Size = long.TryParse(DriveHttp.Text(file, "size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : null,
             ArtifactId = DriveHttp.Text(properties, "codealtaArtifactId"),

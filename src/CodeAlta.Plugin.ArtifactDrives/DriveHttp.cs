@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.ArtifactDrives;
 
@@ -37,6 +38,17 @@ internal sealed class DriveHttp
     public DriveAccount Account => _account;
 
     /// <summary>
+    /// Gets what names the sign-in the operation that runs is made under: what a store keeps of the drive of one
+    /// sign-in is kept under it, and is never taken for the drive of another. Outside an operation, and in one that made
+    /// no request yet while nobody is signed in, it is the sign-in the file holds now.
+    /// </summary>
+    public string SignIn => _operation.Value is { } pinned && Settled(pinned) is { } held ? held : _account.SignIn;
+
+    /// <summary>Gets the places of the drive the user connected, for the sign-in of the operation that runs.</summary>
+    /// <exception cref="IOException">The sign-in changed since the operation started.</exception>
+    public IReadOnlyList<ArtifactStoreLocation> Locations => _account.LocationsOf(_operation.Value is { } pinned ? Settled(pinned) : null);
+
+    /// <summary>
     /// Starts an operation of a store, which may make several requests: all of them are made under the sign-in of the
     /// first one. Another CodeAlta that signs the user in as somebody else in the middle of it ends it, so that what
     /// was looked at in the drive of one account is never written in the drive of another.
@@ -61,14 +73,7 @@ internal sealed class DriveHttp
     {
         for (var attempt = 0; ; attempt++)
         {
-            var (token, signIn) = await _account.GetTokenAsync(interactive, cancellationToken).ConfigureAwait(false);
-            if (_operation.Value is { } pinned)
-            {
-                // (A request that may sign the user in makes the sign-in of the operation.)
-                if (pinned.SignIn is null || interactive) pinned.SignIn = signIn;
-                else if (pinned.SignIn != signIn) throw new IOException($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
-            }
-
+            var token = await TokenAsync(interactive, cancellationToken).ConfigureAwait(false);
             using var request = make();
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             HttpResponseMessage response;
@@ -92,6 +97,32 @@ internal sealed class DriveHttp
             _account.Invalidate(token);
         }
     }
+
+    /// <summary>
+    /// Gives a token for what is not a request of this class (the page where the user chooses in the drive), as part
+    /// of the operation that runs: what follows is made under the same sign-in, or fails.
+    /// </summary>
+    /// <param name="interactive">Whether the browser of the user may be opened to sign in.</param>
+    /// <param name="cancellationToken">A token to give up.</param>
+    /// <returns>The access token.</returns>
+    /// <exception cref="IOException">The sign-in changed since the operation started, or the provider could not be reached.</exception>
+    /// <exception cref="UnauthorizedAccessException">Nobody is signed in and no person can answer, or the provider refused.</exception>
+    public async Task<string> TokenAsync(bool interactive, CancellationToken cancellationToken)
+    {
+        var (token, signIn) = await _account.GetTokenAsync(interactive, cancellationToken).ConfigureAwait(false);
+        if (_operation.Value is { } pinned)
+        {
+            // The first that looks at the account makes the sign-in of the operation, which nothing replaces: not a
+            // request that signs the user in either.
+            if (Settled(pinned) is null) pinned.SignIn = signIn;
+            else if (pinned.SignIn != signIn) throw new IOException($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
+        }
+
+        return token;
+    }
+
+    // The sign-in of an operation, taken from the file when the operation first looks at the account and somebody is signed in.
+    private string? Settled(Pinned pinned) => pinned.SignIn ??= _account.SettledSignIn;
 
     /// <summary>
     /// Sends a request to an address the drive gave for the bytes of one file, which is good for a short time and

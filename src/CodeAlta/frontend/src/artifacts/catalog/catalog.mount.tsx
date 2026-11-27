@@ -38,7 +38,8 @@ const stores: Wire[] = [
   // A drive whose account has no name the store can show, and one whose sign-in cannot be read now: both are signed out of.
   { type: "alta.artifact.store", id: "nameless-drive", name: "Nameless Drive", description: "A drive.", plugin: "acme", ready: true, message: null, account: null, signedIn: true,
     locations: [{ id: "root", name: "My Drive", permanent: true }] },
-  { type: "alta.artifact.store", id: "locked-drive", name: "Locked Drive", description: "A drive.", plugin: "acme", ready: false, account: null, signedIn: true, locations: [],
+  // (Nobody can sign in to it as it is: it is signed out of first.)
+  { type: "alta.artifact.store", id: "locked-drive", name: "Locked Drive", description: "A drive.", plugin: "acme", ready: false, account: null, signedIn: true, canConnect: false, locations: [],
     message: "The sign-in kept on this computer cannot be read now: sign out (`alta artifact store signout`) and connect it again." },
 ];
 
@@ -127,7 +128,7 @@ function Choice() {
 
 const project = (id: string, name: string, more: Partial<WorkspaceProject> = {}): WorkspaceProject => ({ id, name, path: `/code/${id}`, archived: false, ...more });
 const rows = [project("contoso", "Contoso"),
-  project("report", "Q3 report", { parentId: "contoso", subPath: "artifacts/q3-report", artifact: "declared" }),
+  project("report", "Q3 report", { parentId: "contoso", subPath: "artifacts/q3-report", artifact: "declared", artifactIcon: "kanban", artifactColor: "#8f3f71" }),
   project("deck", "Vendor deck", { parentId: "contoso", subPath: ".alta/artifacts/vendor-deck", artifact: "installed" }),
   project("billing", "Billing", { parentId: "contoso", subPath: "services/billing" })];
 const nothing = () => { };

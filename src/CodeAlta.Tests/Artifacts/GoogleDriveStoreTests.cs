@@ -409,6 +409,34 @@ public sealed class GoogleDriveStoreTests
         (google.MakesIds, google.LoseTheAnswer) = (false, true);
         var named = await later.Store.WriteAsync(new ArtifactStoreWrite { Name = "notes" }, new MemoryStream(First), CancellationToken.None);
         Assert.AreEqual(("notes", GoogleDriveArtifactStore.Root, false), (named.Item!.Name, named.Item.LocationId, named.Conflict));
+
+        // With an id made before the file, a new artifact whose answer is lost is found by that id.
+        (google.MakesIds, google.LoseTheAnswer) = (true, true);
+        var made = await later.Store.WriteAsync(new ArtifactStoreWrite { Name = "made" }, new MemoryStream(Second), CancellationToken.None);
+        StringAssert.StartsWith(made.Item!.Reference, "made-");
+        Assert.AreEqual((false, GoogleDriveArtifactStore.Root, google.Files[made.Item.Reference].Revisions[^1].Id), (made.Conflict, made.Item.LocationId, made.Item.Revision));
+        // An answer that names the file and no more is not a revision to keep: the file is asked for, and is this write
+        // with its revision and its place, for a new artifact and for a new revision of one.
+        google.BareAnswer = true;
+        var bare = await later.Store.WriteAsync(new ArtifactStoreWrite { Name = "bare" }, new MemoryStream(First), CancellationToken.None);
+        Assert.AreEqual((false, GoogleDriveArtifactStore.Root, google.Files[bare.Item!.Reference].Revisions[^1].Id), (bare.Conflict, bare.Item.LocationId, bare.Item.Revision));
+        google.BareAnswer = true;
+        var again = await later.Store.WriteAsync(new ArtifactStoreWrite { Reference = bare.Item.Reference, ExpectedRevision = bare.Item.Revision }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((false, GoogleDriveArtifactStore.Root, google.Files[bare.Item.Reference].Revisions[^1].Id), (again.Conflict, again.Item!.LocationId, again.Item.Revision));
+
+        // Google asks to wait when it is asked the top of the drive, or an id: that is said, nothing is written, and
+        // it is not kept as "Google does not give it": the next request asks again.
+        using var fresh = new Drive(temp.Path, google);
+        google.Busy = true;
+        var roots = google.RootRequests;
+        var busy = await Assert.ThrowsExactlyAsync<IOException>(async () => await fresh.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None));
+        StringAssert.Contains(busy.Message, "asks to wait");
+        busy = await Assert.ThrowsExactlyAsync<IOException>(async () => await fresh.Store.WriteAsync(new ArtifactStoreWrite { Name = "waits" }, new MemoryStream(First), CancellationToken.None));
+        StringAssert.Contains(busy.Message, "asks to wait");
+        Assert.IsFalse(google.Files.Values.Any(static kept => kept.Name == "waits.alta-artifact.zip"));
+        google.Busy = false;
+        Assert.AreEqual(GoogleDriveArtifactStore.Root, (await fresh.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None)).LocationId);
+        Assert.AreEqual(roots + 2, google.RootRequests);
     }
 
     [TestMethod]
@@ -469,6 +497,48 @@ public sealed class GoogleDriveStoreTests
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.DisconnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None));
         // Its artifact is then in no place the user connected.
         Assert.IsNull((await drive.Store.ReadAsync(created.Item.Reference, null, new MemoryStream(), CancellationToken.None)).LocationId);
+
+        // Who signs in again keeps the places of the sign-in before as the same account only: by what Google names it
+        // by for good, whatever it is called now. (Google no longer takes what was kept: the user signs in anew.)
+        async Task SignInAnewAsync(string claims)
+        {
+            (google.Claims, google.RefuseRefresh) = (claims, true);
+            drive.Time.Advance(TimeSpan.FromHours(2));
+            await drive.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None);
+            google.RefuseRefresh = false;
+        }
+
+        drive.Picked = word => $$"""{ "word": "{{word}}", "id": "{{folder}}", "name": "Shared artifacts" }""";
+        await drive.Store.ConnectAsync(null, CancellationToken.None);
+        await SignInAnewAsync("""{ "email": "renamed@example.com", "sub": "subject-1" }""");
+        var renamed = await drive.Store.GetStatusAsync(CancellationToken.None);
+        Assert.AreEqual("renamed@example.com", renamed.Account);
+        CollectionAssert.AreEqual(new[] { GoogleDriveArtifactStore.Root, folder }, renamed.Locations.Select(static location => location.Id).ToArray());
+        // Another account that is called the same has none of them.
+        await SignInAnewAsync("""{ "email": "renamed@example.com", "sub": "subject-2" }""");
+        CollectionAssert.AreEqual(new[] { GoogleDriveArtifactStore.Root }, (await drive.Store.GetStatusAsync(CancellationToken.None)).Locations.Select(static location => location.Id).ToArray());
+
+        // While the Picker is open, another CodeAlta signs the user out, and in again. What is chosen is then neither
+        // looked at nor kept: the Picker was shown for another sign-in.
+        using var elsewhere = new Drive(temp.Path, google);
+        var (requests, pickedUnder) = (0, drive.Account.SignIn);
+        drive.Picked = word =>
+        {
+            elsewhere.Store.SignOutAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            elsewhere.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            requests = google.ApiRequests;
+            return $$"""{ "word": "{{word}}", "id": "{{folder}}", "name": "Shared artifacts" }""";
+        };
+        var switched = await Assert.ThrowsAsync<IOException>(async () => await drive.Store.ConnectAsync(null, CancellationToken.None));
+        StringAssert.Contains(switched.Message, "changed while it was used");
+        Assert.AreEqual(requests, google.ApiRequests, "Nothing is asked of Google under the other sign-in.");
+        CollectionAssert.AreEqual(new[] { GoogleDriveArtifactStore.Root }, (await drive.Store.GetStatusAsync(CancellationToken.None)).Locations.Select(static location => location.Id).ToArray());
+        // A place that was looked at under one sign-in is not recorded once the file holds another, nor once it holds none.
+        var chosen = new ArtifactStoreLocation(folder, "Shared artifacts");
+        await Assert.ThrowsAsync<IOException>(async () => await drive.Account.ConnectAsync(chosen, pickedUnder, CancellationToken.None));
+        await drive.Store.SignOutAsync(CancellationToken.None);
+        await Assert.ThrowsAsync<IOException>(async () => await drive.Account.ConnectAsync(chosen, pickedUnder, CancellationToken.None));
+        Assert.IsFalse(File.Exists(Path.Combine(temp.Path, "state", "google-drive.bin")));
     }
 
     // The store with what stands for the user: a browser that answers the sign-in and the Picker, a clock, a folder.
@@ -493,6 +563,8 @@ public sealed class GoogleDriveStoreTests
         public FakeGoogle Google { get; }
 
         public GoogleDriveArtifactStore Store { get; }
+
+        public DriveAccount Account => _account;
 
         public ManualClock Time { get; } = new();
 
@@ -621,6 +693,15 @@ public sealed class GoogleDriveStoreTests
         /// <summary>Whether the top of the drive is refused to the application, which is given single files.</summary>
         public bool RefuseRoot { get; init; }
 
+        /// <summary>Gets or sets whether Google asks to wait when it is asked the top of the drive, or an id for a file to make.</summary>
+        public bool Busy { get; set; }
+
+        /// <summary>Gets or sets whether the answer to the next upload names the file and no more.</summary>
+        public bool BareAnswer { get; set; }
+
+        /// <summary>Gets or sets what Google says of who signs in: the account as it is shown, and what names it for good.</summary>
+        public string Claims { get; set; } = """{ "email": "person@example.com", "sub": "subject-1" }""";
+
         /// <summary>The times the top of the drive was asked for.</summary>
         public int RootRequests { get; private set; }
 
@@ -691,6 +772,7 @@ public sealed class GoogleDriveStoreTests
             if (parts.Length == 0) return List(query);
             if (parts is ["generateIds"])
             {
+                if (Busy) return Error(HttpStatusCode.Forbidden, "userRateLimitExceeded", "User Rate Limit Exceeded.");
                 if (!MakesIds) return Error(HttpStatusCode.Forbidden, "insufficientPermissions", "Insufficient Permission.");
                 return Json(writer =>
                 {
@@ -704,6 +786,7 @@ public sealed class GoogleDriveStoreTests
             if (parts is ["root"])
             {
                 RootRequests++;
+                if (Busy) return Error(HttpStatusCode.Forbidden, "userRateLimitExceeded", "User Rate Limit Exceeded.");
                 return RefuseRoot ? Error(HttpStatusCode.NotFound, "notFound", "File not found: root.") : Json(static writer => writer.WriteString("id", RootId));
             }
 
@@ -802,7 +885,7 @@ public sealed class GoogleDriveStoreTests
 
             var access = $"access-{++_ids}";
             _tokens.Add(access);
-            var claims = Convert.ToBase64String(Encoding.UTF8.GetBytes("""{ "email": "person@example.com" }""")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var claims = Convert.ToBase64String(Encoding.UTF8.GetBytes(Claims)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
             return Json(writer =>
             {
                 writer.WriteString("access_token", access);
@@ -841,6 +924,16 @@ public sealed class GoogleDriveStoreTests
                 {
                     LoseTheAnswer = false;
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                }
+
+                if (BareAnswer)
+                {
+                    BareAnswer = false;
+                    return Json(writer =>
+                    {
+                        writer.WriteString("id", id);
+                        writer.WriteString("name", file.Name);
+                    });
                 }
 
                 return Json(writer => Write(writer, id, file, mine));

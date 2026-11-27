@@ -157,6 +157,14 @@ public sealed record ArtifactStoreStatus(bool Ready, string? Message = null)
     /// </summary>
     public bool SignedIn { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether connecting does something now (<see cref="IArtifactStore.ConnectAsync"/>): the user
+    /// can sign in, or add a place. False for a store nobody can sign in to as it is (a build its provider does not
+    /// know, a sign-in that cannot be read) and for one that has every place it can have. What shows the stores offers
+    /// no way to connect then.
+    /// </summary>
+    public bool CanConnect { get; init; } = true;
+
     /// <summary>Gets the places of the store the user connected.</summary>
     public IReadOnlyList<ArtifactStoreLocation> Locations { get; init; } = [];
 }

@@ -31,8 +31,8 @@ compose the same `ArtifactService` (`CodeAltaHost`, `CliHost`), without the view
 - **Where it is** decides what it may do (`ArtifactPlaces`): a folder a project map declares (`[artifacts.<key>]`, a
   sub-project of kind `Artifact`), a draft a session keeps apart (under its attachments), or a copy that came from
   outside (`<project>/.alta/artifacts/<name>/`, or under the folder of the user). A folder of a project is trusted as
-  the project is; a copy from outside is read and never changed, and its note of origin (`.source.json`) decides
-  nothing.
+  the project is; a copy from outside is not given to a session to change (a person can comment it), and its note of
+  origin (`.source.json`) decides nothing.
 - **One path for changes.** The window, an agent and the editor of a type change an artifact through the operations
   of its type (`ArtifactService.RunOperationAsync`), each against the revision its caller read (`artifact.conflict`).
   The catalog canvas runs the commands themselves, for the person.
@@ -60,9 +60,10 @@ flowchart LR
   outside the folder. The libraries of the host are served under `/_codealta/lib/<name>@<major>/`, the copy the
   artifact carries first.
 - **Headers** come from `ArtifactResponsePolicy`: a content security policy with no network but the origins the
-  manifest names (and only for an artifact that is trusted), no peer connection, no embedding elsewhere.
+  manifest names (and only for an artifact that is trusted), no peer connection, no embedding elsewhere. A peer
+  connection is kept off by the switch of the engine, which WebView2 does not have: on Windows it is not blocked.
 - **The bridge.** The helper the host adds to each document hands the tab a message port. The tab checks the frame
-  and the origin of every message; the page gets tweaks, the theme and the pick mode, and tells its errors, its
+  and the origin of the message that hands the port over; the page gets tweaks, the theme and the pick mode, and tells its errors, its
   selection and the links to the web a reader clicked. A document that follows another starts on a new port.
 - **Live reload** has no file watcher: the tab that shows asks for the stamp of the files of its view and opens the
   view again when it changed.
@@ -85,18 +86,21 @@ The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`
   drive the window neither see nor answer. Where the system has no such check, a copy is not trusted.
 - **Code** is built and loaded by `ArtifactPluginHost` only for a folder of a project or a trusted copy: from a copy
   of exactly the files the trust covers, outside the folder of the artifact, in a context that unloads, with no
-  service of the application. Only the operations and page handlers it declares are kept. It stops when its hash
-  changes, when the trust ends, and when plugins are turned off.
+  service of the application. Only the operations and page handlers it declares are kept. Its hash is checked each
+  time the code is asked for: code that changed, or whose trust ended, is not used again and is unloaded after that;
+  nothing is loaded when plugins are turned off.
 - The **analysis** (`alta artifact analyze`) is one request that belongs to no session, with no tool and nothing of
   the project, on bounded text between marks drawn for the prompt. Its answer is kept beside the trust and grants
   none.
 
 ## What leaves
 
-`pack`, `export` and `push` share one path (`ArtifactService.PackStagedAsync`): a copy of the artifact is staged with
-the libraries it names, the zip or the exported file is written aside, and `ArtifactSecretScanner` scans those bytes
-for the secrets of the computer and for what has the shape of a credential. The bytes that were scanned are the bytes
-that leave, hashed again before a store gets them.
+`pack` and `push` share one path (`ArtifactService.PackStagedAsync`): a copy of the artifact is staged with the
+libraries it names, the zip is written aside, and `ArtifactSecretScanner` scans those bytes for the secrets of the
+computer and for what has the shape of a credential. The bytes that were scanned are the bytes that leave, hashed
+again before a store gets them. `export` to another format stages a copy the same way, scans the staged files before
+the exporter runs, then scans the file the exporter wrote before it is moved into place. What a store is told beside
+the zip (the name, the title, the type, the identity) is scanned too; a finding never shows a name that holds a secret.
 
 A finding stops the operation. A command gives no consent (`artifact.secretsDetected`); in the window a person lets
 named findings leave after the same confirmation as a trust, bound to those bytes and that destination. When the
@@ -106,7 +110,10 @@ secrets of the computer cannot be read, nothing leaves.
 
 A store (`IArtifactStore`) keeps an artifact as one zip with a revision: the two stores of this computer (a folder of
 folders, a folder of zips) and those plugins bring. The engine packs, scans and calls the store; the store compares
-the revision its caller read with the one it holds and refuses a stale write instead of overwriting.
+the revision its caller read with the one it holds, and a stale write is refused before anything is written. A store
+that cannot refuse and write in one step (Google Drive) compares, writes, then reads its history: it keeps both
+revisions and reports the conflict with the write (`ArtifactStoreWriteResult.Conflict`). A write whose answer was
+lost is told as a conflict with no revision. The stores of this computer keep the current content only.
 
 - A store reaches only what the user gave it. The stores of this computer read and write directly inside a connected
   folder, never through a link. The drive plugin asks for the narrowest permission of each service (the files the

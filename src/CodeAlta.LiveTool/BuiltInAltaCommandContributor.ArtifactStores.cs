@@ -164,7 +164,10 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["message"] = status.Message,
                 ["account"] = status.Account,
                 // Whether a sign-in is kept that the user can end, also one without a name or one that cannot be read now.
-                ["signedIn"] = status.SignedIn,
+                // (A store that names an account and says no more keeps one.)
+                ["signedIn"] = status.SignedIn || status.Account is { Length: > 0 },
+                // Whether `store connect` does something now: a sign-in, or one more place.
+                ["canConnect"] = status.CanConnect,
                 ["locations"] = status.Locations.Select(static location => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["id"] = location.Id,

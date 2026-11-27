@@ -185,13 +185,26 @@ internal sealed class DriveOAuth
     /// <param name="idToken">The token; null for none.</param>
     /// <returns>The account, or <see langword="null"/> when the token says none.</returns>
     public static string? AccountOf(string? idToken)
+        => Claims(idToken, static claims => Text(claims, "email") ?? Text(claims, "preferred_username") ?? Text(claims, "name"));
+
+    /// <summary>
+    /// Gives what a provider names the account of a sign-in by, from its signed token (<c>sub</c>): it never changes for
+    /// an account, and two accounts never share one. It tells one sign-in of an account from one of another on this
+    /// computer, and proves nothing.
+    /// </summary>
+    /// <param name="idToken">The token; null for none.</param>
+    /// <returns>The subject, or <see langword="null"/> when the token says none.</returns>
+    public static string? SubjectOf(string? idToken)
+        => Claims(idToken, static claims => Text(claims, "sub") is { Length: > 0 and <= 512 } subject ? subject : null);
+
+    private static string? Claims(string? idToken, Func<JsonElement, string?> read)
     {
         if (idToken?.Split('.') is not { Length: 3 } parts) return null;
         try
         {
             var payload = parts[1].Replace('-', '+').Replace('_', '/');
             using var json = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight(payload.Length + ((4 - (payload.Length % 4)) % 4), '=')));
-            return Text(json.RootElement, "email") ?? Text(json.RootElement, "preferred_username") ?? Text(json.RootElement, "name");
+            return read(json.RootElement);
         }
         catch (Exception exception) when (exception is FormatException or JsonException)
         {

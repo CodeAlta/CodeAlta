@@ -4,7 +4,7 @@ title: Stores and export
 
 # Stores and export
 
-An artifact leaves your computer in one of three ways: as a file in a format anybody opens, as one zip that another CodeAlta installs, or in a store, where it is kept with its revisions for the people you share it with. In each case CodeAlta first [looks for secrets](#the-secret-check) in what leaves.
+An artifact leaves your computer in one of three ways: as a file in a format anybody opens, as one zip that another CodeAlta installs, or in a store, where it is kept as one file for the people you share it with, with its older revisions where the store keeps them. In each case CodeAlta first [looks for secrets](#the-secret-check) in what leaves.
 
 ## Export a file
 
@@ -12,13 +12,15 @@ In CodeAlta Desktop, choose **Export the artifact** in the bar of its tab, then 
 
 | Format | What it is |
 | --- | --- |
-| Artifact (`.alta-artifact.zip`) | The artifact as it is, for another CodeAlta: `alta artifact unpack` installs it as a [copy from outside](readme.md#copies-from-outside). |
+| CodeAlta artifact (`.alta-artifact.zip`) | The artifact as it is, for another CodeAlta: `alta artifact unpack` installs it as a [copy from outside](readme.md#copies-from-outside). |
 | Single HTML file | The page in one file that opens in any web browser, without a network: its styles, scripts and images are written into it. |
 | Word document | The headings, text, lists, tables, links and images of the page. What a script draws and a layout made with CSS are not kept. |
 | PDF document | The page as a web browser prints it. |
 | PNG image | A picture of the whole page. |
 
 PDF and PNG need a Chromium browser on the computer (Edge, Chrome). A plugin can add formats.
+
+The zip is the one format that carries the artifact whole, with its files and the libraries it uses; the others are what the page shows. A page written in Markdown exports as the zip or as a Word document: the single HTML file, the PDF and the PNG are made from a page of HTML. A script that the page imports as a module from another file is not written into the single HTML file, and is listed as lost.
 
 After an export, **What this format did not keep** lists what the file lost, such as a chart a script draws in a Word document.
 
@@ -30,9 +32,9 @@ An agent exports with `alta artifact export <ref> --format <id> --out <file>`, a
 
 Before a file is written or an artifact is sent to a store, CodeAlta scans the bytes that leave for the [secrets of this computer](../secrets/readme.md) and for what has the shape of a key or of a token.
 
-When it finds one, nothing is written. The answer says where each one is, never what it is. Remove them from the artifact and export again.
+When it finds one, nothing is written. The answer says where each one is, never what it is; a command lists the first 100. Remove them from the artifact and export again.
 
-In the tab, **Let them leave…** lets these findings leave after your computer asked you to confirm that it is you. A command never can: `alta artifact pack`, `export` and `push` stop with `artifact.secretsDetected`, so an agent cannot let a secret out.
+In the tab, **Let them leave…** lets these findings leave, 500 at most, after your computer asked you to confirm that it is you. A command never can: `alta artifact pack`, `export` and `push` stop with `artifact.secretsDetected`, so an agent cannot let a secret out.
 
 While the secrets of the computer cannot be read, for example with a locked key store, nothing leaves.
 
@@ -52,8 +54,8 @@ A store keeps an artifact as one file where you already keep and share files. Co
 In CodeAlta Desktop, open **Artifacts** in the rail and go to **Stores**.
 
 - For a store of this computer, choose **Connect a folder** and give the full path of the folder.
-- For a drive, choose **Sign in**. You sign in and, for Google Drive, choose a folder in your web browser while CodeAlta waits. **Connect a place** adds another folder later.
-- The button beside a place forgets it. Nothing in the place is removed.
+- For a drive, choose **Sign in**. You sign in and, for Google Drive, choose a folder in your web browser while CodeAlta waits. **Connect a place** adds another folder of Google Drive later; Microsoft 365 has one place, the folder of CodeAlta.
+- The button beside a place forgets it. Nothing in the place is removed. The place a drive has of itself (the top of your Google Drive, the folder of CodeAlta in OneDrive) stays until you sign out.
 - **Sign out** signs you out of a drive on this computer and forgets its places.
 
 Only you connect a place or sign in: an agent that runs `alta artifact store connect` is refused. From a terminal, `alta artifact stores` lists the stores and their places, and `alta artifact store connect|disconnect|signout` change them.
@@ -70,10 +72,18 @@ Ask a session to keep an artifact in a store, or run the commands yourself:
 | `alta artifact store list <store>` | Lists the artifacts of the connected places. `ref` of each is what `pull` takes. |
 | `alta artifact store pick <store>` | Lets you give the store one artifact somebody shared with you, in the store's own way. Only you do. |
 | `alta artifact pull <store>:<reference>` | Installs the artifact as a copy from outside, in the project or with `--global` for you alone. |
-| `alta artifact revisions <ref>` | Lists the revisions the store keeps. |
+| `alta artifact revisions <ref>` | Lists the revisions the store keeps: a drive keeps the older ones, a folder of this computer only the current one. |
 | `alta artifact link <ref>` | Gives the address where a person who has access opens the artifact in the store. It changes no access. |
 
-Each write names the revision it started from. When somebody else saved a newer one, the store refuses the write (`artifact.conflict`) and nothing is overwritten: pull that revision, bring the changes together, then push with `--base-revision`. A folder of zips compares revisions within one CodeAlta only: two computers that write the same zip through a synced folder get what the drive makes of it.
+Each write names the revision it started from, so that what somebody else saved meanwhile is not lost:
+
+- **Microsoft 365** and the stores of this computer compare the revision before they write. A write that started from an older one is refused (`artifact.conflict`) and nothing is written: pull that revision, bring the changes together, then push with `--base-revision`.
+- **Google Drive** has no write that is refused. CodeAlta compares, writes, then reads the history of the file. When somebody saved in between, the push succeeds and says so (`conflict`, with the revision of the other writer): the drive keeps both revisions, and you bring them together.
+
+> [!WARNING]
+> Two writes at the same moment can both pass the comparison: in Microsoft 365 while the last part of an upload travels, and in a folder of this computer that two computers write through a synced folder, which get what the drive makes of it.
+
+When a drive took a write and its answer was lost, CodeAlta says so and records no revision for the artifact. The next push then stops with the revision the store has now: look at it, and push with `--base-revision`.
 
 Where an artifact is kept is recorded for you on this computer, not in the artifact: a copy you give away says nothing of your drive.
 

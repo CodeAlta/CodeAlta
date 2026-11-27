@@ -229,10 +229,27 @@ public sealed partial class AltaSpaceCommandsTests
         // leave, and the answer does not show it, not even in the folder it names.
         const string Secret = "correct-horse-battery-staple";
         fixture.KnownSecrets.Add(Secret);
-        await fixture.OkAsync(["artifact", "create", Secret, "--type", "page", "--project", contoso.Slug, "--title", "Notes", "--stdin"], stdin: PageInput);
+        var secretFolder = fixture.Single(await fixture.OkAsync(["artifact", "create", Secret, "--type", "page", "--project", contoso.Slug, "--title", "Notes", "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
         var withSecret = await fixture.RunAsync("artifact", "push", Secret, "--store", "fixture.drive");
         Assert.AreEqual((AltaExitCodes.PolicyDenied, "(a name)"), (withSecret.ExitCode, fixture.Single(withSecret, "alta.artifact.secrets").GetProperty("findings")[0].GetProperty("path").GetString()));
         Assert.IsFalse(withSecret.Stdout.Contains(Secret, StringComparison.Ordinal), "The answer never shows what was found.");
+        // Another secret, of the same length, in a file of the artifact: a finding shows a kind and a length, so the
+        // two look the same. The name is said all the same, and the folder is still not shown; and a file whose name
+        // holds a secret is not named by what is found in it.
+        const string Other = "another-horse-battery-staple";
+        Assert.AreEqual(Secret.Length, Other.Length);
+        fixture.KnownSecrets.Add(Other);
+        await File.WriteAllTextAsync(Path.Combine(secretFolder, "index.html"), $"<!doctype html><title>Notes</title><p>{Other}</p>");
+        await File.WriteAllTextAsync(Path.Combine(secretFolder, $"{Secret}.txt"), $"The key is {Other}.");
+        var withBoth = await fixture.RunAsync("artifact", "push", Secret, "--store", "fixture.drive");
+        var paths = fixture.Single(withBoth, "alta.artifact.secrets").GetProperty("findings").EnumerateArray().Select(static finding => finding.GetProperty("path").GetString()).ToArray();
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, withBoth.ExitCode);
+        CollectionAssert.Contains(paths, "index.html");
+        // The name of the file, what is in that file, and the name of the artifact.
+        Assert.AreEqual(3, paths.Count(static path => path == "(a name)"), string.Join(" | ", paths));
+        Assert.IsFalse(withBoth.Stdout.Contains(Secret, StringComparison.Ordinal) || withBoth.Stdout.Contains(Other, StringComparison.Ordinal), "The answer never shows what was found.");
+        File.Delete(Path.Combine(secretFolder, $"{Secret}.txt"));
         // Nor does a title the manifest writes with an escape, which the store would be given in clear.
         var titled = fixture.Single(await fixture.OkAsync(["artifact", "create", "roadmap", "--type", "page", "--project", contoso.Slug, "--title", "Roadmap", "--stdin"], stdin: PageInput), "alta.artifact.created")
             .GetProperty("path").GetString()!;

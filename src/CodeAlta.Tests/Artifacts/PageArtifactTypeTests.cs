@@ -39,6 +39,8 @@ public sealed class PageArtifactTypeTests
         Assert.Contains("<h1>Q4 &lt;Metrics&gt;</h1>", html);
         // It follows the theme of who opens it, as the skill asks of a page.
         Assert.Contains("color-scheme: light dark", html);
+        // (The theme of the window that shows it comes before the one of the system.)
+        Assert.Contains(":root[data-codealta-theme=\"dark\"] { color-scheme: dark; }", html);
         Assert.IsFalse(File.ReadAllBytes(Path.Combine(_folder, "index.html")).AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }), "A page has no byte order mark.");
 
         var markdown = await type.CreateAsync(new ArtifactCreateContext(_folder, Manifest) { Input = Json("""{ "format": "markdown", "content": "# Notes\n" }""") }, CancellationToken.None);
