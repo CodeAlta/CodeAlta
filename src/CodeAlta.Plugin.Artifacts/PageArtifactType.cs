@@ -189,19 +189,24 @@ public sealed class PageArtifactType : IArtifactType
     private static double? Number(JsonElement element, string name)
         => element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.Number ? property.GetDouble() : null;
 
+    // The page a new artifact starts with: its title, readable in the light and in the dark theme of who opens it.
     private static string Skeleton(string title)
     {
         var encoded = WebUtility.HtmlEncode(title);
-        return $"""
+        return $$"""
             <!doctype html>
             <html lang="en">
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
-              <title>{encoded}</title>
+              <title>{{encoded}}</title>
+              <style>
+                :root { color-scheme: light dark; }
+                body { margin: 2rem; font: 16px/1.5 system-ui, sans-serif; }
+              </style>
             </head>
             <body>
-              <h1>{encoded}</h1>
+              <h1>{{encoded}}</h1>
             </body>
             </html>
 
