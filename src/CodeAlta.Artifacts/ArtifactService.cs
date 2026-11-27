@@ -1441,6 +1441,30 @@ public sealed class ArtifactService
         SafeFile.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName), content);
     }
 
+    /// <summary>
+    /// Gives what lets an artifact in which secrets were found leave on the word of the person at this computer: for
+    /// the findings they were shown and no others, and after the system asked them to confirm
+    /// (<see cref="IArtifactConfirmer"/>), in a way no agent answers. On a host where nobody can be asked, the answer is no.
+    /// </summary>
+    /// <param name="shown">What was found, as the person was shown it: where each secret is.</param>
+    /// <returns>The consent to give to <see cref="PackAsync"/> or <see cref="ExportAsync"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="shown"/> is null.</exception>
+    public ArtifactSecretConsent ConsentOfThePerson(IReadOnlyList<ArtifactSecretFinding> shown)
+    {
+        ArgumentNullException.ThrowIfNull(shown);
+        var seen = shown.Select(static finding => (finding.Path, finding.Line, finding.Rule)).ToArray();
+        return async (findings, digest, destination, cancellationToken) =>
+        {
+            // What is found now is what they read: a secret that appeared since is one they did not let leave.
+            if (_options.Confirmer is not { } confirmer || !findings.Select(static finding => (finding.Path, finding.Line, finding.Rule)).SequenceEqual(seen)) return false;
+            var message = findings.Count == 1
+                ? $"Let the secret found in this artifact leave with \u201c{Path.GetFileName(destination)}\u201d?"
+                : $"Let the {findings.Count} secrets found in this artifact leave with \u201c{Path.GetFileName(destination)}\u201d?";
+            return await confirmer.ConfirmAsync(new ArtifactConfirmation(ArtifactConfirmation.Secrets, message, digest, destination), cancellationToken).ConfigureAwait(false)
+                == ArtifactConfirmationResult.Confirmed;
+        };
+    }
+
     /// <summary>Gets the secrets this computer knows, as their plain values: what is looked for in what an artifact keeps or lets leave.</summary>
     /// <returns>The secrets; none for a host that knows none.</returns>
     public IReadOnlyCollection<string> GetKnownSecrets() => _options.KnownSecrets?.Invoke() ?? [];

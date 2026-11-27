@@ -225,6 +225,70 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task AnArtifactLeavesFromItsTab_AndASecretInItLeavesOnlyOnTheWordOfThePerson()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 report");
+        File.WriteAllText(Path.Combine(report, "notes.md"), "The password is correct-horse-battery-staple.\n");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var person = new Person();
+        var asked = new List<(string Name, string Kind, string Extension)>();
+        string? chosen = null;
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [], KnownSecrets = static () => ["correct-horse-battery-staple"], Confirmer = person });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch)
+        {
+            ChooseSavePath = (_, name, kind, extension, _) =>
+            {
+                asked.Add((name, kind, extension));
+                return Task.FromResult(chosen);
+            },
+        };
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        // Without a plugin that brings a format, the artifact leaves as it is.
+        var formats = await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None);
+        Assert.AreEqual(("ok", "artifact", "CodeAlta artifact", ".alta-artifact.zip"), (formats.Status, formats.Formats.Single().Id, formats.Formats.Single().Name, formats.Formats.Single().Extension));
+
+        // The person chooses no file: nothing happens.
+        Assert.AreEqual("cancelled", (await service.ExportAsync(new(Epoch, view.Token, "artifact", false, null), CancellationToken.None)).Status);
+        Assert.AreEqual(("q4-report.alta-artifact.zip", "CodeAlta artifact", "zip"), asked.Single());
+
+        // A secret is found in what would leave: nothing is written, and the answer says where it is, never what it is.
+        var zip = chosen = Path.Combine(_root, "out", "q4-report.alta-artifact.zip");
+        var found = await service.ExportAsync(new(Epoch, view.Token, "artifact", false, null), CancellationToken.None);
+        Assert.AreEqual(("secrets", (string?)null, "notes.md", 1), (found.Status, found.File, found.Findings.Single().Path, found.Findings.Single().Line));
+        Assert.IsFalse(File.Exists(zip) || (found.Findings.Single().Preview ?? string.Empty).Contains("correct-horse-battery-staple", StringComparison.Ordinal));
+
+        // The person read the list and asks again with it: the system asks them, and they say no.
+        var declined = await service.ExportAsync(new(Epoch, view.Token, "artifact", false, found.Findings), CancellationToken.None);
+        Assert.AreEqual(("declined", false, 2), (declined.Status, File.Exists(zip), asked.Count), "The file is the one that was asked for: the person is not asked where again.");
+        // Another secret appeared since they read the list: it is shown first, whatever they would answer.
+        person.Answer = ArtifactConfirmationResult.Confirmed;
+        File.WriteAllText(Path.Combine(report, "more.md"), "And correct-horse-battery-staple again.\n");
+        var changed = await service.ExportAsync(new(Epoch, view.Token, "artifact", false, found.Findings), CancellationToken.None);
+        Assert.AreEqual(("secrets", 2, false), (changed.Status, changed.Findings.Count, File.Exists(zip)));
+        // They confirm what they were shown: the file is written.
+        var written = await service.ExportAsync(new(Epoch, view.Token, "artifact", false, changed.Findings), CancellationToken.None);
+        Assert.AreEqual(("ok", zip, true, 2), (written.Status, written.File, File.Exists(zip), written.Findings.Count));
+        // An answer to no question lets nothing leave.
+        Assert.AreEqual("invalid", (await service.ExportAsync(new(Epoch, view.Token, "artifact", false, changed.Findings), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.ExportAsync(new(Epoch, view.Token, "pdf", false, null), CancellationToken.None)).Status);
+
+        // An artifact without a secret leaves at once; a file the person names over another replaces it.
+        File.Delete(Path.Combine(report, "notes.md"));
+        File.Delete(Path.Combine(report, "more.md"));
+        var clean = await service.ExportAsync(new(Epoch, view.Token, "artifact", true, null), CancellationToken.None);
+        Assert.AreEqual(("ok", zip, 0), (clean.Status, clean.File, clean.Findings.Count));
+        // A name that is not one of the format writes nothing.
+        chosen = Path.Combine(_root, "out", "My Report.zip");
+        Assert.AreEqual("invalid_name", (await service.ExportAsync(new(Epoch, view.Token, "artifact", false, null), CancellationToken.None)).Status);
+        Assert.IsFalse(File.Exists(chosen));
+        // A host without a dialog exports nothing; a view that is closed, nothing either.
+        Assert.AreEqual("unavailable", (await _service.ExportAsync(new(Epoch, (await _service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!.Token, "artifact", false, null), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await service.ExportAsync(new(Epoch, new string('0', 32), "artifact", false, null), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await service.FormatsAsync(new(Epoch, new string('0', 32)), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
     public void ThePromptOfAReview_KeepsWhatAThreadNamesOnOneLine()
     {
         // A thread a file names with line breaks, as somebody else may have written it.

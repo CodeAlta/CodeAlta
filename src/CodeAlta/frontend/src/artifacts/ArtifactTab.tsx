@@ -5,9 +5,10 @@ import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactExport } from "./ArtifactExport";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, type ArtifactExportFormat, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -309,6 +310,15 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   };
 
   const [browseNote, setBrowseNote] = useState<MessageKey | null>(null);
+  // The export of the artifact: its formats are read when the person asks to export.
+  const [exporting, setExporting] = useState(false);
+  const [formats, setFormats] = useState<readonly ArtifactExportFormat[] | null>(null);
+  const startExport = () => {
+    const current = open.current;
+    if (!host || !current) return;
+    setExporting(true); setFormats(null);
+    void host.formats(current).then(read => { if (open.current?.folder === current.folder) setFormats(read); });
+  };
   // The same page in the web browser of the computer, where it has no window around it and keeps nothing.
   const browse = () => {
     const current = open.current;
@@ -354,6 +364,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         <Button variant="minimal" size="small" disabled={!view || zoom >= artifactZooms.at(-1)!} icon={<AppIcon name="zoomIn" size={16} />} aria-label={t("Zoom in")} title={t("Zoom in")}
           onClick={() => setZoom(current => nextArtifactZoom(current, 1))} />
       </span>
+      <Button variant="minimal" size="small" active={exporting} disabled={!view} icon={<AppIcon name="download" size={16} />} aria-label={t("Export the artifact")}
+        title={t("Export the artifact")} onClick={() => exporting ? setExporting(false) : startExport()} />
       <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
         title={t("Open in the browser")} onClick={browse} />
       <Button variant="minimal" size="small" disabled={(!view && !problem) || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
@@ -372,6 +384,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     </section>}
     {trustNote && <p className="artifact-strip" role="alert">{t(trustNote)}</p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
+    {exporting && view && host && <ArtifactExport formats={formats} onClose={() => setExporting(false)}
+      onExport={(format, includeReview, shown) => host.export(open.current ?? view, format, includeReview, shown)} />}
     {proposed && <div className="artifact-strip artifact-link">
       <AppIcon name="openExternal" size={16} />
       <span title={proposed}>{t("This page asks to open {url}", { url: proposed })}</span>

@@ -54,6 +54,15 @@
 .artifact-trust ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--muted); }
 .artifact-trust-note { margin-top: 6px !important; color: var(--muted); }
 .artifact-trust > button { flex: none; align-self: center; }
+/* The export of the artifact, between the bar and the page: what leaves, and what was found in it. */
+.artifact-export { display: flex; align-items: flex-start; gap: 12px; flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
+.artifact-export > svg { flex: none; margin-top: 4px; color: var(--muted); }
+.artifact-export-body { flex: 1 1 auto; min-width: 0; }
+.artifact-export-body p { margin: 0; }
+.artifact-export-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.artifact-export-choice .bp6-checkbox { margin: 0; }
+.artifact-export-findings { max-height: 140px; margin: 4px 0; padding-inline-start: 18px; overflow: auto; color: var(--muted); font-family: var(--code-font); font-size: 12px; }
+.artifact-export-actions { display: flex; flex: none; gap: 6px; align-self: center; }
 /* A line between the bar and the page: a decision that failed, or a link the page proposes. */
 .artifact-strip { display: flex; align-items: center; gap: 10px; flex: none; margin: 0; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
 .artifact-link > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -32,6 +32,15 @@ export type ArtifactThread = Readonly<{
 /** What a comment is about: an element of a document of the artifact, as its page described it. */
 export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
 
+/** A format an artifact is exported to. */
+export type ArtifactExportFormat = Readonly<{ id: string; name: string; extension: string }>;
+
+/** A secret found in what would leave: where it is, never the secret. */
+export type ArtifactExportFinding = Readonly<{ path: string; line: number; rule: string; preview?: string | null }>;
+
+/** What became of an export: `ok` with the file, `cancelled`, `secrets` with where they are, `declined`, `invalid_name`, `failed`… */
+export type ArtifactExportResult = Readonly<{ status: string; file?: string | null; findings: readonly ArtifactExportFinding[]; losses: readonly string[] }>;
+
 /** What a tab shows of an artifact: the document, whether the person comments, what they point at, what went wrong in the page. */
 export type ArtifactShown = Readonly<{ page: string | null; commenting: boolean; selector: string | null; text: string | null; problems: readonly string[] }>;
 
@@ -54,6 +63,9 @@ export type ArtifactsApi = Readonly<{
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
   context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
     problemCount: number; problems: string[] | null }): Promise<unknown>;
+  formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null }>>;
+  export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; shown: { path: string; line: number; rule: string; preview: string | null }[] | null }):
+    Promise<Readonly<{ status: string; file?: string | null; findings?: readonly ArtifactExportFinding[] | null; losses?: readonly string[] | null }>>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -87,6 +99,13 @@ export type ArtifactsHost = Readonly<{
    * shows beside none (the tab is hidden, or the user is in no session). Nothing is waited for: the host is told.
    */
   shows(view: ArtifactViewOpened, sessionId: string | null, shown?: ArtifactShown): void;
+  /** The formats the artifact of a view can leave in; none when the host cannot say. */
+  formats(view: ArtifactViewOpened): Promise<readonly ArtifactExportFormat[]>;
+  /**
+   * Writes the artifact of a view to a file the person chooses. When secrets are found in what would leave, nothing is
+   * written and the answer says where they are; asked again with that list, the system asks the person to confirm.
+   */
+  export(view: ArtifactViewOpened, format: string, includeReview: boolean, shown: readonly ArtifactExportFinding[] | null): Promise<ArtifactExportResult>;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -117,6 +136,18 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
         text: shown?.text || null, problemCount: shown?.problems.length ?? 0,
         problems: shown && shown.problems.length > 0 ? shown.problems.slice(-shownProblems).map(problem => problem.slice(0, shownProblemLength)) : null,
       }).catch(() => undefined);
+    },
+    async formats(view) {
+      try { const reply = await api.formats({ expectedEpoch: epoch, token: view.token }); return reply.status === "ok" ? reply.formats ?? [] : []; } catch { return []; }
+    },
+    async export(view, format, includeReview, shown) {
+      try {
+        const reply = await api.export({
+          expectedEpoch: epoch, token: view.token, format, includeReview,
+          shown: shown ? shown.map(finding => ({ path: finding.path, line: finding.line, rule: finding.rule, preview: null })) : null,
+        });
+        return { status: reply.status, file: reply.file ?? null, findings: reply.findings ?? [], losses: reply.losses ?? [] };
+      } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     comments: view => threads(() => api.comments({ expectedEpoch: epoch, token: view.token })),
     comment: (view, anchor, body) => threads(() => api.comment({
