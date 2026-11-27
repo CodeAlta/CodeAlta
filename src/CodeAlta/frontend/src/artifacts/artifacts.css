@@ -82,6 +82,10 @@
 .artifact-link > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-link > svg { flex: none; color: var(--muted); }
 
+/* The choice of a type of artifact beside the prompt: its name, then what it is. */
+.artifact-type-choice { max-width: 420px; }
+.artifact-type-choice-description { display: block; color: var(--muted); font-size: 12px; white-space: normal; }
+
 /* The catalog of artifacts: the cards of the types, then the artifacts of the projects. */
 .artifact-catalog { display: flex; flex-direction: column; gap: 20px; height: 100%; min-height: 0; padding: 16px 20px; overflow: auto; font-size: 13px; }
 .artifact-catalog h2 { margin: 0; font-size: 14px; font-weight: 600; }

@@ -63,6 +63,24 @@ internal sealed partial class ArtifactsService
     }
 
     /// <summary>
+    /// Lists the types of artifact the running plugins bring, for the choice of a type beside the prompt: those every
+    /// project uses, and those of the plugins of the project whose folder is given.
+    /// </summary>
+    [NeoRpcMethod("types")]
+    public ArtifactTypesResponse Types(ArtifactTypesRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null) return new("unavailable", []);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", []);
+        if (request.ProjectPath is { Length: 0 or > 4096 }) return new("invalid", []);
+        return new("ok", [.. _artifacts.GetTypes(request.ProjectPath).Take(MaximumListedTypes).Select(static type => type.Contribution).Select(static type =>
+            new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName))]);
+    }
+
+    /// <summary>The most types of artifact the window is told of.</summary>
+    internal const int MaximumListedTypes = 64;
+
+    /// <summary>
     /// Runs an operation of the type of the artifact of a view, for the editor of that type: the operation an agent
     /// runs with <c>alta artifact op</c>, with the same input, always at the revision the editor shows. Only the
     /// operations of the type are run, never code the artifact carries, and only in an artifact whose view has an
@@ -121,6 +139,26 @@ internal sealed partial class ArtifactsService
         }
     }
 }
+
+/// <summary>Asks for the types of artifact.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="ProjectPath">The folder of the project whose plugins bring types of their own; null for the types every project uses.</param>
+internal sealed record ArtifactTypesRequest(string ExpectedEpoch, string? ProjectPath);
+
+/// <summary>The types of artifact.</summary>
+/// <param name="Status"><c>ok</c>, <c>invalid</c>, <c>stale_epoch</c> or <c>unavailable</c>.</param>
+/// <param name="Types">The types, one per id.</param>
+internal sealed record ArtifactTypesResponse(string Status, IReadOnlyList<ArtifactTypeCard> Types);
+
+/// <summary>A type of artifact, as its card shows it.</summary>
+/// <param name="Id">Its id.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="Description">What it is, in a sentence.</param>
+/// <param name="Icon">Its icon: the name of one, or the path of an image of its plugin; null for none.</param>
+/// <param name="Color">Its color, as <c>#rgb</c> or <c>#rrggbb</c>; null for none.</param>
+/// <param name="Command">Its command, without the slash.</param>
+/// <param name="Skill">The skill an agent activates before it writes an artifact of the type; null for none.</param>
+internal sealed record ArtifactTypeCard(string Id, string Name, string Description, string? Icon, string? Color, string Command, string? Skill);
 
 /// <summary>The editor of the type of an artifact: the script of its plugin the window shows beside the page.</summary>
 /// <param name="Path">The path of its module on the origin of the application.</param>

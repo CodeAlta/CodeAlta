@@ -504,6 +504,12 @@ public sealed class ArtifactsRpcTests
         var report = Path.Combine(_contoso.ProjectPath, "artifacts", "report");
         await artifacts.CreateAsync(new ArtifactCreateRequest { Folder = report, Type = "page", Title = "Report" }, CancellationToken.None);
 
+        // The types, for the choice of one beside the prompt.
+        var listed = service.Types(new(Epoch, null));
+        Assert.AreEqual(("ok", "page", "artifact-page", "page"), (listed.Status, listed.Types.Single().Id, listed.Types.Single().Skill, listed.Types.Single().Command));
+        Assert.AreEqual("stale_epoch", service.Types(new("other", null)).Status);
+        Assert.AreEqual("invalid", service.Types(new(Epoch, string.Empty)).Status);
+
         var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
         Assert.AreEqual(new ArtifactViewEditor("/plugin/key/1/editor.js", "builtin:artifacts"), view.Editor);
         CollectionAssert.AreEqual(new[] { "builtin:artifacts" }, published, "The very plugin that brings the type, by its key.");

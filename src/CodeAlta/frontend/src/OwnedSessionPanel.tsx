@@ -1,4 +1,5 @@
 import { Button, HTMLSelect } from "@blueprintjs/core";
+import { ArtifactTypeChoice } from "./artifacts/ArtifactTypeChoice";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { createPortal } from "react-dom";
 import { AttachMenu, AttachMenuItems, PromptImageAttachments } from "./PromptImageAttachments";
@@ -990,6 +991,14 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   });
   // Writes `/name` and what goes with it at the caret of the prompt, as a skill chosen in the search of the window: the
   // caret goes after it, where the user goes on typing.
+  // Writes plain text at the caret of the prompt, where the user goes on typing.
+  function insertTextAtCaret(value: string) {
+    const input = promptInput.current, current = latestText.current;
+    const caret = input?.isConnected && input.value === current ? Math.min(input.selectionEnd, current.length) : current.length;
+    const next = current.slice(0, caret) + value + current.slice(caret);
+    editText(next);
+    if (latestText.current === next) caretAfterEdit(promptInput, caret + value.length);
+  }
   function insertAtCaret(value: string): boolean {
     // Not where the prompt names no skill: a command for a shell, a session whose prompts are not read for skills.
     if (shell.mode || !skillChoices) return false;
@@ -1799,6 +1808,8 @@ ${value}` : value);
       <Button id={active ? "insert-equation" : `insert-equation-${sessionId}`} variant="minimal" icon={<AppIcon name="sigma" size={16} />} disabled={!!pending || invalidEpoch || expanded}
         aria-label={t("Insert equation")} title={t("Write an equation and insert it in the prompt (Alt+=)")} onClick={() => promptInput.current?.editEquation()}
         endIcon={<kbd>{equationKey}</kbd>}>{t("Insert equation")}</Button>
+      {/* A type of artifact starts the prompt for one: a command of a shell names none. */}
+      {!shell.mode && <ArtifactTypeChoice projectPath={referenceScope?.projectPath ?? null} disabled={!!pending || invalidEpoch || expanded} onSkill={insertAtCaret} onText={insertTextAtCaret} />}
       {(!activeChoices?.models.length || choicesNotice.includes("could not")) && <Button variant="minimal" icon={<AppIcon name="refresh" size={16} />}
         disabled={invalidEpoch || !!pending || loadingChoices} aria-label={t("Refresh composer choices")} title={t("Refresh composer choices")} onClick={loadModelChoices}>{t("Refresh composer choices")}</Button>}
       <ActiveProviderStatus epoch={epoch} onOpen={() => onOpenCatalog?.("providers")} onState={setProviderState} providers={activeChoices?.spaceProviders ?? null} />

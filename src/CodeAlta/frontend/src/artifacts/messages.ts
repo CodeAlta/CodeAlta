@@ -10,6 +10,8 @@ export const artifactMessages = {
   "Show the artifact {name}": ["Mostrar el artefacto {name}", "Afficher l’artefact {name}", "Artefakt {name} anzeigen", "アーティファクト {name} を表示", "显示工件 {name}"],
   // An HTML file of a project, shown as its page from the files of the editor.
   "Preview in an artifact tab": ["Vista previa en una pestaña de artefacto", "Aperçu dans un onglet d’artefact", "Vorschau in einem Artefakt-Tab", "アーティファクトのタブでプレビュー", "在工件标签页中预览"],
+  // The choice of a type of artifact beside the prompt.
+  "Start an artifact: choose its type": ["Empezar un artefacto: elija su tipo", "Commencer un artefact : choisissez son type", "Ein Artefakt beginnen: Typ wählen", "アーティファクトを始める: 種類を選択", "开始一个工件：选择类型"],
   // The catalog of artifacts, a canvas of the built-in plugin.
   "Artifacts": ["Artefactos", "Artefacts", "Artefakte", "アーティファクト", "工件"],
   "New artifact": ["Nuevo artefacto", "Nouvel artefact", "Neues Artefakt", "新しいアーティファクト", "新建工件"],
