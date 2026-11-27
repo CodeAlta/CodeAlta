@@ -43,11 +43,19 @@ public sealed class PrintedExportTests
         }
 
         Assert.AreEqual("%PDF-", Encoding.ASCII.GetString(pdf.ToArray(), 0, 5));
+        // A document with a page in it, not only the mark of one.
+        StringAssert.Contains(Encoding.Latin1.GetString(pdf.ToArray()), "/Type /Page");
         // What the page names on the web is not in the document, and is said.
         CollectionAssert.AreEqual(new[] { ("export.external", (string?)"https://example.com/remote.png") }, losses.Select(static loss => (loss.Code, loss.Path)).ToArray());
 
         using var png = new MemoryStream();
         await PrintedArtifactExporter.Png.Handler.ExportAsync(new(folder, manifest), png, CancellationToken.None);
         CollectionAssert.AreEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.ToArray().Take(8).ToArray());
+        // The picture is the page as a browser draws it, with the files it names: on the background its style sheet gives it.
+        using var picture = SkiaSharp.SKBitmap.Decode(png.ToArray());
+        Assert.IsNotNull(picture, "The picture is one a program reads.");
+        Assert.IsTrue(picture is { Width: >= 320, Height: >= 100 }, $"{picture.Width}x{picture.Height}");
+        var corner = picture.GetPixel(picture.Width - 3, 2);
+        Assert.IsTrue(Math.Abs(corner.Red - 0x2d) <= 3 && Math.Abs(corner.Green - 0x72) <= 3 && Math.Abs(corner.Blue - 0xd2) <= 3, $"The top right of the picture is {corner}, not the background of the page.");
     }
 }
