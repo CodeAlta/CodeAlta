@@ -107,6 +107,20 @@ export function skillCallAtCaret(input: PromptInput | null, current: string, cal
   return parts && insertSkillCall(current, caret, caret, parts[1], parts[2]);
 }
 
+/**
+ * What a prompt becomes when plain text is written at its caret, in place of what is selected: the text and where the
+ * caret goes, or null for a prompt longer than one can be. Without the editor (`input`), or when it holds another
+ * text, the text goes at the end.
+ */
+export function textAtCaret(input: PromptInput | null, current: string, value: string) {
+  const known = !!input?.isConnected && input.value === current;
+  const end = known ? Math.min(input.selectionEnd, current.length) : current.length;
+  const start = known ? Math.min(input.selectionStart, end) : end;
+  const text = current.slice(0, start) + value + current.slice(end);
+  // No longer than a prompt can be: the editor would take the text back.
+  return text.length <= 32768 ? { text, caret: start + value.length } : null;
+}
+
 /** Puts the caret of the prompt at `caret` once its editor has taken the new text, where the user goes on typing. */
 export function caretAfterEdit(input: RefObject<PromptInput | null>, caret: number) {
   requestAnimationFrame(() => {

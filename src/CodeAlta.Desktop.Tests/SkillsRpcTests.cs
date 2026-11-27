@@ -54,6 +54,16 @@ public sealed class SkillsRpcTests
         Assert.AreEqual("stale_epoch", (await service.OfferedAsync(new("another", null), default)).Status);
         Assert.AreNotEqual("ok", (await service.OfferedAsync(new(Epoch, "no-such-project"), default)).Status);
         Assert.HasCount(2, asked, "A refused request lists nothing.");
+
+        // Another name of a skill, as the command of a type of artifact is one, is offered with the skills and says what it is.
+        var named = new SkillsService(fixture.Projects, catalog, null, Epoch)
+        {
+            PromptSkills = service.PromptSkills,
+            PromptSkillAliases = static (_, _, _) => Task.FromResult<IReadOnlyList<CodeAlta.Orchestration.Runtime.PromptSkillAlias>>([new("page", "alpha", "Page", "A page of the project.")]),
+        };
+        var withName = (await named.OfferedAsync(new(Epoch, null), default)).Skills;
+        CollectionAssert.AreEqual(new[] { "alpha", "page" }, withName.Select(static skill => skill.Name).ToArray());
+        Assert.AreEqual(("Page", "A page of the project.", SkillsService.AliasSource), (withName[1].Title, withName[1].Description, withName[1].Source));
     }
 
     [TestMethod]

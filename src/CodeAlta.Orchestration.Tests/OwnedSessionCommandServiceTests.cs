@@ -1943,6 +1943,33 @@ public sealed class OwnedSessionCommandServiceTests
     });
 
     [TestMethod]
+    public Task SkillSend_AnotherNameOfASkill_GivesThatSkill_AndLeadsNowhereElse() => Fixture.RunAsync(async f =>
+    {
+        // The host gives other names for skills, as the command of a type of artifact is one. A name that is the name
+        // of a skill, that leads to no skill a prompt can name, or that a prompt cannot write, is none.
+        f.Host.RuntimeService.PromptSkillAliases = static _ =>
+        [
+            new("page", "fixture-builtin", "Page", "A page."), new("fixture-builtin", "fixture-builtin", "Itself", "The name of a skill."),
+            new("nowhere", "no-such-skill", "Nowhere", "Leads to no skill."), new("two words", "fixture-builtin", "No name", "Not a name of a prompt."),
+        ];
+        var project = await f.Observe(f.Host.ProjectCatalog.GetByPathAsync(f.ProjectRoot, CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { "page" }, (await f.Observe(f.Host.RuntimeService.ListPromptSkillAliasesAsync(project, null))).Select(static alias => alias.Name).ToArray());
+
+        // Named by its other name, once: the skill is given as when it is named by its own, and the text stays what was typed.
+        const string Typed = "/page for the quarter, /PAGE again, and /nowhere";
+        var admission = f.AdmitSend(new OwnedTextSendRequest("alias-send", f.SessionId, Typed) { Skills = true });
+        Assert.IsNotNull(admission.Receipt);
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, admission.Receipt, "alias send");
+        var items = f.Provider.Input!.Items;
+        var notes = items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind).ToArray();
+        Assert.HasCount(1, notes);
+        StringAssert.Contains(notes[0].Value, "<skill_content name=\"fixture-builtin\"");
+        Assert.AreEqual(Typed, items.OfType<AgentInputItem.Text>().Single().Value);
+        f.Provider.ReleaseAll();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);
+    });
+
+    [TestMethod]
     public Task SkillSteer_GivesTheNamedSkillBeforeTheTypedText() => Fixture.RunAsync(async f =>
     {
         var send = f.Send();

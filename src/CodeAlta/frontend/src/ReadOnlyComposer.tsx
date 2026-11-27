@@ -18,8 +18,9 @@ import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { ExpandedPromptEditor } from "./ExpandedPromptEditor";
 import { ProjectReferencePicker } from "./ProjectReferencePicker";
 import { ReferencePicker } from "./ReferencePicker";
+import { ArtifactTypeChoice } from "./artifacts/ArtifactTypeChoice";
 import { SkillPromptPicker } from "./SkillPromptPicker";
-import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext } from "./skillMentions";
+import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
 import { pluginComposerEvent, type PluginComposerRequest } from "./pluginUi";
 import { promptKeysHint } from "./promptKeys";
 import { MicButton } from "./speech/MicButton";
@@ -110,6 +111,13 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
   }));
   const attachActions = localDraft && localImages ? { onFolder: () => void addFolder(), onIssues: referenceScope ? () => setIssueRequest(value => value + 1) : null } : null;
   useLayoutEffect(() => { draftIndicators.clear(sessionId); }, [draftIndicators, sessionId]);
+  // Writes what a choice gives at the caret of the prompt of a session to start; false when there is nothing to write.
+  const write = (next: { text: string; caret: number } | null) => {
+    if (!next || !localDraft || localDraft.busy) return false;
+    localDraft.edit(next.text);
+    caretAfterEdit(promptInput, next.caret);
+    return true;
+  };
   // A skill chosen in the search of the window, for the prompt of a session to start: it is written at the caret.
   useEffect(() => {
     if (!localDraft || localDraft.busy) return;
@@ -119,11 +127,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       request.handled = true;
       // Not where the prompt names no skill: a command for a shell, a session to start on another machine or in the cloud.
       if (shellPrompt.mode || !skillChoices) return;
-      const next = skillCallAtCaret(promptInput.current, localDraft.read(), request.text ?? "");
-      if (!next) return;
-      localDraft.edit(next.text);
-      caretAfterEdit(promptInput, next.caret);
-      request.result = true;
+      if (write(skillCallAtCaret(promptInput.current, localDraft.read(), request.text ?? ""))) request.result = true;
     };
     window.addEventListener(pluginComposerEvent, run);
     return () => window.removeEventListener(pluginComposerEvent, run);
@@ -155,6 +159,10 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       {localDraft && <Button id={active ? "insert-equation" : `insert-equation-${sessionId}`} variant="minimal" icon={<AppIcon name="sigma" size={16} />} disabled={expanded || localDraft.busy}
         aria-label={t("Insert equation")} title={t("Write an equation and insert it in the prompt (Alt+=)")} onClick={() => promptInput.current?.editEquation()}
         endIcon={<kbd>{equationKey}</kbd>}>{t("Insert equation")}</Button>}
+      {/* A type of artifact starts the prompt for one, also the prompt of a session to start: a command of a shell names none. */}
+      {localDraft && !shellPrompt.mode && <ArtifactTypeChoice projectPath={folder} disabled={expanded || localDraft.busy}
+        onSkill={call => write(skillChoices ? skillCallAtCaret(promptInput.current, localDraft.read(), call) : null)}
+        onText={value => { write(textAtCaret(promptInput.current, localDraft.read(), value)); }} />}
       {localDraft?.surface && <ActiveProviderStatus epoch={localDraft.surface.epoch} onOpen={localDraft.surface.onOpenProviders} />}
     </> }}
     editor={{ id: active ? "catalog-prompt" : `catalog-prompt-${sessionId}`, ref: promptInput, onPaste: refuseImagePaste, onType: shellPrompt.takeText, label: t("Message"), disabled: expanded,

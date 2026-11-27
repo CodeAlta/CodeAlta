@@ -85,6 +85,15 @@ internal sealed partial class SkillsService
     /// </summary>
     internal Func<ProjectDescriptor?, string?, CancellationToken, Task<IReadOnlyList<SkillDescriptor>>>? PromptSkills { get; init; }
 
+    /// <summary>
+    /// Gets what lists the other names a prompt can call a skill by, such as the command of a type of artifact
+    /// (<c>/page</c>), as a send reads them; null where there is none.
+    /// </summary>
+    internal Func<ProjectDescriptor?, string?, CancellationToken, Task<IReadOnlyList<CodeAlta.Orchestration.Runtime.PromptSkillAlias>>>? PromptSkillAliases { get; init; }
+
+    /// <summary>The source a name that is no skill itself is listed under: the command of a type of artifact.</summary>
+    internal const string AliasSource = "ArtifactType";
+
     /// <summary>Finds the folders of the skills this service lists; null without an owned host.</summary>
     internal SkillFolders? Folders => _folders;
 
@@ -134,8 +143,16 @@ internal sealed partial class SkillsService
         try
         {
             var skills = await PromptSkills(scope.Project, request.SpaceId, cancellationToken).ConfigureAwait(false);
-            return new("ok", [.. skills.Take(MaximumSkills).Select(static skill => new SkillsOffered(
-                Bound(skill.Name, MaximumNameLength), Bound(skill.Title, MaximumNameLength), Bound(skill.Description, MaximumDescriptionLength), skill.SourceKind.ToString()))]);
+            // The other names of skills are offered with them, and shown as what they are: the composer names a skill by either.
+            var aliases = PromptSkillAliases is null ? [] : await PromptSkillAliases(scope.Project, request.SpaceId, cancellationToken).ConfigureAwait(false);
+            return new("ok",
+            [
+                .. skills.Select(static skill => new SkillsOffered(
+                    Bound(skill.Name, MaximumNameLength), Bound(skill.Title, MaximumNameLength), Bound(skill.Description, MaximumDescriptionLength), skill.SourceKind.ToString()))
+                .Concat(aliases.Select(static alias => new SkillsOffered(
+                    Bound(alias.Name, MaximumNameLength), Bound(alias.Title, MaximumNameLength), Bound(alias.Description, MaximumDescriptionLength), AliasSource)))
+                .Take(MaximumSkills),
+            ]);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

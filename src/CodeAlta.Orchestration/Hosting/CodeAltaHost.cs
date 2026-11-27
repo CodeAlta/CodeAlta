@@ -104,6 +104,13 @@ public sealed class CodeAltaHost : IAsyncDisposable
             ApplicationVersion = ApplicationVersion(),
             Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),
         });
+        // The command of a type of artifact is another name of its skill in a prompt: `/page` calls the skill that writes a page.
+        runtimeService.PromptSkillAliases = projectPath =>
+        [
+            .. Artifacts.GetTypes(projectPath).Select(static type => type.Contribution)
+                .Where(static type => type.SkillName is { Length: > 0 } skill && !string.Equals(type.Command, skill, StringComparison.OrdinalIgnoreCase))
+                .Select(static type => new Runtime.PromptSkillAlias(type.Command, type.SkillName!, type.DisplayName, type.Description)),
+        ];
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;
         ApplicationDatabase = applicationDatabase;

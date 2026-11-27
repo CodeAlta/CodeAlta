@@ -29,6 +29,8 @@ export const artifactMessages = {
   "The artifact could not be shown.": ["No se pudo mostrar el artefacto.", "L’artefact n’a pas pu être affiché.", "Das Artefakt konnte nicht angezeigt werden.", "アーティファクトを表示できませんでした。", "无法显示工件。"],
   "There are more artifacts than are listed here: narrow the search.": ["Hay más artefactos de los que se muestran aquí: acote la búsqueda.", "Il y a plus d’artefacts que ceux listés ici : affinez la recherche.", "Es gibt mehr Artefakte, als hier aufgelistet sind: Suche eingrenzen.", "ここに表示されている以上のアーティファクトがあります。検索を絞り込んでください。", "工件多于此处所列：请缩小搜索范围。"],
   "From a newer CodeAlta": ["De un CodeAlta más reciente", "D’un CodeAlta plus récent", "Von einem neueren CodeAlta", "新しい CodeAlta のもの", "来自较新的 CodeAlta"],
+  // The command of a type of artifact, listed with the skills a prompt can name (`/page`).
+  "Type of artifact": ["Tipo de artefacto", "Type d’artefact", "Artefakttyp", "アーティファクトの種類", "工件类型"],
   // The stores of artifacts, in the catalog: where an artifact is kept as one file.
   "Stores": ["Almacenes", "Emplacements de stockage", "Speicherorte", "保存先", "存储位置"],
   "Where an artifact is kept as one file, to share it and to keep its revisions: a folder of this computer, or a drive. CodeAlta reaches only the places you connect.": [

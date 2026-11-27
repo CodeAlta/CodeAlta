@@ -18,7 +18,7 @@ import { ProjectReferenceContext, ProjectReferencePicker } from "./ProjectRefere
 import { ReferencePicker } from "./ReferencePicker";
 import { PluginPromptPickers } from "./PluginPromptPicker";
 import { SkillPromptPicker } from "./SkillPromptPicker";
-import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext } from "./skillMentions";
+import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
 import { pluginComposerEvent, type PluginComposerRequest } from "./pluginUi";
 import { desktopShell, markdownLinks, modelCatalog, toolCalls, sessionOperations as sessions, sessionPermissions, sandboxSettings as sandboxSessions, type ConfigurationSnapshot, type SessionPromptImage, type SessionReceiptPage, type SessionReceiptView, type SessionSteerRequest, type SessionChoicesResponse, type SessionSelection, type ReminderListRequest, type ReminderListResponse, type SessionOptionsChoice } from "#neoastra";
 import { SessionOptionsFields } from "./sessionSettings/SessionOptionsFields";
@@ -995,16 +995,10 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   function insertTextAtCaret(value: string) {
     // Not in a command for a shell, and not while the prompt takes nothing.
     if (shell.mode || pending || invalidEpoch || expanded) return;
-    const input = promptInput.current, current = latestText.current;
-    const known = !!input?.isConnected && input.value === current;
-    // What is selected is replaced; without the editor, or when it holds another text, the text goes at the end.
-    const end = known ? Math.min(input.selectionEnd, current.length) : current.length;
-    const start = known ? Math.min(input.selectionStart, end) : end;
-    const next = current.slice(0, start) + value + current.slice(end);
-    // No longer than a prompt can be: the editor would take the text back.
-    if (next.length > 32768) return;
-    editText(next);
-    if (latestText.current === next) caretAfterEdit(promptInput, start + value.length);
+    const next = textAtCaret(promptInput.current, latestText.current, value);
+    if (!next) return;
+    editText(next.text);
+    if (latestText.current === next.text) caretAfterEdit(promptInput, next.caret);
   }
   function insertAtCaret(value: string): boolean {
     // Not where the prompt names no skill: a command for a shell, a session whose prompts are not read for skills.

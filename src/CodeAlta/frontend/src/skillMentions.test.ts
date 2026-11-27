@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeSkillReference, insertSkillCall, skillTokenAllowed, skillCallAtCaret, skillMentionSpans, skillNames, typedSkillQuery } from "./skillMentions";
+import { activeSkillReference, insertSkillCall, skillTokenAllowed, skillCallAtCaret, skillMentionSpans, skillNames, textAtCaret, typedSkillQuery } from "./skillMentions";
+import type { PromptInput } from "./PromptEditor";
 
 const known = skillNames([{ name: "grilling", title: "", description: "", source: "UserCommon" }, { name: "code-review", title: "", description: "", source: "Builtin" }]);
 
@@ -64,4 +65,15 @@ test("the host is asked whether a / may open the picker only where Markdown coul
   assert.equal(asked.length, 7);
   // What follows the `/` does not matter: it is not typed yet, or it is what the picker replaces.
   assert.equal(skillTokenAllowed(choices, "ask / `later`", 4), true);
+});
+
+test("plain text is written at the caret of a prompt, in place of what is selected, or at its end without the editor", () => {
+  const editor = (value: string, selectionStart: number, selectionEnd: number) => ({ isConnected: true, value, selectionStart, selectionEnd }) as unknown as PromptInput;
+  assert.deepEqual(textAtCaret(editor("make a chart", 5, 5), "make a chart", "new "), { text: "make new a chart", caret: 9 });
+  assert.deepEqual(textAtCaret(editor("make a chart", 5, 6), "make a chart", "one"), { text: "make one chart", caret: 8 });
+  // An editor that is not there, or that holds another text than the prompt: at the end.
+  assert.deepEqual(textAtCaret(null, "make", " it"), { text: "make it", caret: 7 });
+  assert.deepEqual(textAtCaret(editor("stale", 0, 0), "make", " it"), { text: "make it", caret: 7 });
+  // No longer than a prompt can be.
+  assert.equal(textAtCaret(null, "a".repeat(32768), "b"), null);
 });

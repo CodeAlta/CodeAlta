@@ -3309,6 +3309,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var space = await AwaitRetentionAwareAsync(GetSpaceFilterAsync(session.SpaceId, project, cancellationToken)).ConfigureAwait(false);
             // The catalog is read once, whatever the number of names: a pasted text can hold thousands of `/word`.
             var (query, offered) = await AwaitRetentionAwareAsync(OfferedPromptSkillsAsync(project, space, cancellationToken)).ConfigureAwait(false);
+            // The other names of skills (the command of a type of artifact), read once as the skills are.
+            var aliases = AliasesOf(project, offered);
             var notes = new List<AgentInputItem>();
             var given = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in names)
@@ -3316,7 +3318,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 // More skills than a message shows (PromptSkillHistory) are not given: their names stay text.
                 if (notes.Count == PromptSkillHistory.MaximumSkills) break;
                 var descriptor = offered.FirstOrDefault(skill => string.Equals(skill.Name, name, StringComparison.OrdinalIgnoreCase))
-                    ?? offered.FirstOrDefault(skill => string.Equals(skill.NormalizedName, name, StringComparison.OrdinalIgnoreCase));
+                    ?? offered.FirstOrDefault(skill => string.Equals(skill.NormalizedName, name, StringComparison.OrdinalIgnoreCase))
+                    ?? (aliases.FirstOrDefault(alias => string.Equals(alias.Name, name, StringComparison.OrdinalIgnoreCase)) is { } other
+                        ? offered.FirstOrDefault(skill => string.Equals(skill.Name, other.Skill, StringComparison.OrdinalIgnoreCase))
+                        : null);
                 if (descriptor is null || !given.Add(descriptor.Name)) continue;
                 SkillActivation? activation;
                 try
