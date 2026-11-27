@@ -1,3 +1,4 @@
+import type { ArtifactOperated } from "./artifactEditorCalls";
 /** An open view of an artifact, as the host returns it: the address of its frame, and what the artifact is. */
 export type ArtifactViewOpened = Readonly<{
   token: string; url: string; prefix: string; folder: string; id?: string | null; title?: string | null; description?: string | null;
@@ -8,6 +9,8 @@ export type ArtifactViewOpened = Readonly<{
   asks?: ArtifactViewAsks | null;
   /** The tweaks its manifest declares, with the values its page starts with. */
   tweaks?: readonly ArtifactViewTweak[] | null;
+  /** The editor of its type, a script of the plugin of the type shown beside the page; null when the type has none or the copy is not changed here. */
+  editor?: Readonly<{ path: string; pluginKey: string }> | null;
   /**
    * The name of the document in `folder`, when the view shows a plain HTML file of a project and no artifact: nothing
    * of it is commented, exported or saved.
@@ -86,6 +89,7 @@ export type ArtifactsApi = Readonly<{
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean }): Promise<ExportReply>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
+  operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string | null }): Promise<ArtifactOperated>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -130,6 +134,8 @@ export type ArtifactsHost = Readonly<{
   exportDecide(view: ArtifactViewOpened, exportId: string, allow: boolean): Promise<ArtifactExportResult>;
   /** Saves values of the tweaks of the artifact of a view: `ok`, or why not (`invalid`, `read_only`, `failed`…). */
   saveTweaks(view: ArtifactViewOpened, values: readonly { id: string; value: string }[]): Promise<string>;
+  /** Runs an operation of the type of the artifact of a view, for the editor of that type, when the artifact still has the revision given. */
+  operate(view: ArtifactViewOpened, operation: string, input: unknown, revision: string): Promise<ArtifactOperated>;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -177,6 +183,11 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     },
     async exportDecide(view, exportId, allow) {
       try { return exported(await api.exportDecide({ expectedEpoch: epoch, token: view.token, exportId, allow })); } catch { return { status: "failed", findings: [], losses: [] }; }
+    },
+    async operate(view, operation, input, revision) {
+      try {
+        return await api.operate({ expectedEpoch: epoch, token: view.token, operation, input: input === null || input === undefined ? null : JSON.stringify(input), expectedRevision: revision || null });
+      } catch { return { status: "failed" }; }
     },
     async saveTweaks(view, values) {
       try { return (await api.saveTweaks({ expectedEpoch: epoch, token: view.token, values: values.map(value => ({ id: value.id, value: value.value })) })).status; } catch { return "failed"; }

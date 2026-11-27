@@ -5,6 +5,8 @@ import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactEditor } from "./ArtifactEditor";
+import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
 import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type ArtifactBroken, type ArtifactKeptFrame } from "./artifactRecovery";
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
@@ -210,6 +212,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The tweaks of the artifact: the values the person set in this tab, which its page is given. What they changed and
   // did not save is kept when the view is opened again (its files changed), and written only when they save.
   const [tweaking, setTweaking] = useState(false);
+  // The editor of the type, shown beside the page until the person closes it.
+  const [editing, setEditing] = useState(true);
   const [tweakValues, setTweakValues] = useState<ArtifactTweakValues>({});
   const [tweaksNote, setTweaksNote] = useState<MessageKey | null>(null);
   const [tweaksBusy, setTweaksBusy] = useState(false);
@@ -357,6 +361,21 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const timer = setTimeout(() => host.shows(view, sessionId, shownLatest.current), artifactShownMilliseconds);
     return () => clearTimeout(timer);
   }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty, selection]);
+  // The editor of the type: its calls run operations at the revision the tab shows, or the one its last operation gave.
+  const revisionOf = useRef("");
+  useLayoutEffect(() => { revisionOf.current = view?.revision ?? ""; }, [view]);
+  const editorShown = useRef<Omit<ArtifactEditorState, "revision">>({ id: null, type: null, folder, page: null, selection: [] });
+  editorShown.current = { id: view?.id ?? null, type: view?.typeId ?? null, folder: view?.folder ?? folder, page, selection };
+  // The calls live as long as the editor does: a view opened again after a change is the same artifact, and its panel stays.
+  const viewShown = useRef(view); viewShown.current = view;
+  const editorPath = view?.editor?.path ?? null;
+  const editorCalls = useMemo(() => !host || !editorPath ? null : createArtifactEditorCalls({
+    state: () => ({ ...editorShown.current, revision: revisionOf.current }),
+    operate: async (operation, input, revision) => viewShown.current ? host.operate(viewShown.current, operation, input, revision) : { status: "closed" },
+    revised: revision => { revisionOf.current = revision; },
+    select: ids => { bridgeOf.current?.select(ids); setSelection([...ids]); },
+  }), [host, editorPath]);
+  useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view]);
   const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
   // Escape leaves the mode from the window too: the keys go to the page only while it has them.
   useEffect(() => {
@@ -459,6 +478,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
       {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
         onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
+      {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
+        onClick={() => { const shown = editing && !commenting && !tweaking; setEditing(!shown); if (!shown) { setTweaking(false); if (commenting) closeComments(); } }} />}
       {tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
         onClick={() => { setTweaking(shown => !shown); if (!tweaking && commenting) closeComments(); }} />}
       <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
@@ -520,6 +541,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
                 title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
             </div>
           </div>
+          {view?.editor && editorCalls && editing && !commenting && !tweaking && <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
+            artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} />}
           {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={tweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
             onReset={resetTweaks} onSave={saveTweaks} />}
           {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}

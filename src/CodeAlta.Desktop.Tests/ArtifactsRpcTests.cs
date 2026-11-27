@@ -481,6 +481,68 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task TheEditorOfAType_IsGivenWithTheView_AndRunsTheOperationsOfTheType_AtTheRevisionItShows()
+    {
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        // The type "page" with an editor, as a plugin would declare one.
+        var type = CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution with { Editor = CodeAlta.Plugins.Abstractions.PluginScript.Inline("export function mount() {}") };
+        Assert.IsNull(type.Validate());
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = () => [new(type, "artifacts")] });
+        var places = new ArtifactPlaces(new ProjectCatalog(catalog), catalog);
+        var published = new List<string>();
+        var service = new ArtifactsService(artifacts, places, _views, Epoch)
+        {
+            PublishEditor = (pluginId, script) => { published.Add(pluginId); return script.HasEntry ? ("/plugin/key/1/editor.js", "builtin:" + pluginId) : null; },
+        };
+        var report = Path.Combine(_contoso.ProjectPath, "artifacts", "report");
+        await artifacts.CreateAsync(new ArtifactCreateRequest { Folder = report, Type = "page", Title = "Report" }, CancellationToken.None);
+
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        Assert.AreEqual(new ArtifactViewEditor("/plugin/key/1/editor.js", "builtin:artifacts"), view.Editor);
+        CollectionAssert.AreEqual(new[] { "artifacts" }, published);
+
+        // An operation of the type, as `alta artifact op` runs it: at the revision the editor shows.
+        const string input = """{ "tweaks": [ { "id": "gap", "label": "Gap", "kind": "number", "default": 8 } ] }""";
+        var done = await service.OperateAsync(new(Epoch, view.Token, "set-tweaks", input, view.Revision), CancellationToken.None);
+        Assert.AreEqual("ok", done.Status, done.Message);
+        Assert.AreNotEqual(view.Revision, done.Revision);
+        Assert.AreEqual(done.Revision, artifacts.Open(report, null).Revision);
+        Assert.AreEqual("gap", artifacts.Open(report, null).Manifest.Manifest!.Tweaks!.Single().Id);
+        // The artifact changed since: nothing runs, and the answer says which revision it has.
+        var stale = await service.OperateAsync(new(Epoch, view.Token, "set-tweaks", """{ "tweaks": [] }""", view.Revision), CancellationToken.None);
+        Assert.AreEqual(("changed", done.Revision), (stale.Status, stale.Revision));
+        Assert.AreEqual(1, artifacts.Open(report, null).Manifest.Manifest!.Tweaks!.Count);
+
+        // What is no operation of the type, and what is no request.
+        Assert.AreEqual("read_only", (await service.OperateAsync(new(Epoch, view.Token, "add-slide", null, null), CancellationToken.None)).Status);
+        foreach (var bad in new ArtifactOperateRequest[]
+        {
+            new(Epoch, view.Token, "Set Tweaks", null, null), new(Epoch, view.Token, "set-tweaks", "{ not json", null), new(Epoch, view.Token, "set-tweaks", input, string.Empty),
+            new(Epoch, view.Token, "set-tweaks", new string(' ', ArtifactsService.MaximumOperationJsonLength + 1), null),
+        })
+        {
+            Assert.AreEqual("invalid", (await service.OperateAsync(bad, CancellationToken.None)).Status, bad.Operation + " " + bad.Input?.Length);
+        }
+
+        Assert.AreEqual("closed", (await service.OperateAsync(new(Epoch, new string('0', 32), "set-tweaks", input, null), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.OperateAsync(new("other", view.Token, "set-tweaks", input, null), CancellationToken.None)).Status);
+
+        // A copy that came from outside has no editor and runs nothing; a host that serves no script shows none.
+        var installed = Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report");
+        Directory.CreateDirectory(installed);
+        foreach (var file in Directory.GetFiles(report)) File.Copy(file, Path.Combine(installed, Path.GetFileName(file)));
+        var outside = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        Assert.IsNull(outside.Editor);
+        var kept = File.ReadAllText(Path.Combine(installed, "artifact.json"));
+        Assert.AreEqual("read_only", (await service.OperateAsync(new(Epoch, outside.Token, "set-tweaks", """{ "tweaks": [] }""", null), CancellationToken.None)).Status);
+        Assert.AreEqual(kept, File.ReadAllText(Path.Combine(installed, "artifact.json")), "Nothing of the copy changed.");
+        var bare = new ArtifactsService(artifacts, places, _views, Epoch);
+        Assert.IsNull((await bare.OpenAsync(new(Epoch, report), CancellationToken.None)).View!.Editor);
+        // A type without an editor, and an editor whose script names nothing.
+        Assert.IsNotNull((CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution with { Editor = new CodeAlta.Plugins.Abstractions.PluginScript() }).Validate());
+    }
+
+    [TestMethod]
     public async Task TheTweaksOfAnArtifact_AreShownWithTheirValues_AndSavedThroughTheOperationOfItsType()
     {
         var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };

@@ -144,6 +144,24 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
     /// <summary>The server of the scripts that canvases and other HTML of plugins bring: it answers the page from the plugins that are active.</summary>
     internal DesktopPluginModules Modules { get; }
 
+    /// <summary>
+    /// Makes a script of an active plugin loadable by the window, outside a canvas: the editor of a type of artifact.
+    /// </summary>
+    /// <param name="pluginId">The id of the plugin, as its contributions name it.</param>
+    /// <param name="script">The script.</param>
+    /// <returns>The path of its module and the key of the plugin; null when the plugin is not active or the script cannot be served.</returns>
+    internal (string Path, string PluginKey)? PublishScriptOf(string pluginId, PluginScript script)
+    {
+        ArgumentNullException.ThrowIfNull(pluginId);
+        ArgumentNullException.ThrowIfNull(script);
+        PluginRuntimeManager? runtime;
+        lock (_gate) runtime = _runtime;
+        var plugin = runtime?.ActivePlugins.FirstOrDefault(candidate => candidate.Instance is not null
+            && string.Equals(PluginContributionRegistry.PluginIdOf(candidate.Descriptor.RuntimeKey, candidate.SourcePackage?.PackageId), pluginId, StringComparison.OrdinalIgnoreCase));
+        if (plugin is null) return null;
+        return Modules.Publish(DesktopPluginModules.OwnerOf(plugin), script) is { Length: > 0 } path ? (path, plugin.Descriptor.RuntimeKey) : null;
+    }
+
     private IReadOnlyList<PluginModuleOwner> ActivePlugins()
     {
         PluginRuntimeManager? runtime;

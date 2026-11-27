@@ -270,7 +270,7 @@ internal sealed partial class ArtifactsService
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp, asks,
-                TweaksOf(manifest)));
+                TweaksOf(manifest)) { Editor = EditorOf(artifact, place) });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -416,7 +416,11 @@ internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? V
 /// no artifact: it has no id, no type and no revision, and nothing of it is commented, exported or saved. Null for an artifact.
 /// </param>
 internal sealed record ArtifactViewOpened(string Token, string Url, string Prefix, string Folder, string? Id, string? Title, string? Description, string? TypeId, string Revision,
-    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks, IReadOnlyList<ArtifactViewTweak> Tweaks, string? Document = null);
+    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks, IReadOnlyList<ArtifactViewTweak> Tweaks, string? Document = null)
+{
+    /// <summary>Gets the editor of its type, which the window shows beside the page; null when the type has none or the copy is not changed here.</summary>
+    public ArtifactViewEditor? Editor { get; init; }
+};
 
 /// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>
 /// <param name="Hash">The hash of all of it: a trust is given to this value.</param>

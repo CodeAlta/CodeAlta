@@ -42,6 +42,15 @@ public sealed record ArtifactTypeContribution
     public string? Banner { get; init; }
 
     /// <summary>
+    /// Gets the editor of the type: a script of the plugin that CodeAlta Desktop shows in a panel beside the page of an
+    /// artifact of the type; null for a type without one. Its <c>alta.rpc.invoke(name, input)</c> runs the operation
+    /// <c>name</c> of the type on the artifact, at the revision the tab shows, as <c>alta artifact op</c> does;
+    /// <c>artifact.state</c> gives the artifact and what is selected in its page, <c>artifact.select</c> sets that
+    /// selection, and <c>alta.rpc.subscribe("artifact.state", ...)</c> follows both.
+    /// </summary>
+    public PluginScript? Editor { get; init; }
+
+    /// <summary>
     /// Gets the command that starts an artifact of the type from the prompt, without its slash, such as <c>slides</c> for
     /// <c>/slides</c>; null for <see cref="Command"/>, made from the id.
     /// </summary>
@@ -79,6 +88,7 @@ public sealed record ArtifactTypeContribution
         if (SchemaProblem(CreateInputSchema) is { } schema) return "has a creation input whose schema " + schema;
         if (!ArtifactName.IsValid(Command) || Command.Length > 32) return $"has a command '{Command}' that is not 1 to 32 lowercase letters, digits and hyphens";
         if (MinTypeVersion < 1 || CurrentTypeVersion < MinTypeVersion) return "has versions that are not 1 or more, the oldest first";
+        if (Editor is { HasEntry: false }) return "has an editor whose script names no entry";
         if (Handler is null) return "has no handler";
         var operations = Handler.Operations;
         if (operations is null) return "has no list of operations";

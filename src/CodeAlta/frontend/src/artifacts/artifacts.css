@@ -56,6 +56,9 @@
 .artifact-trust ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--muted); }
 .artifact-trust-note { margin-top: 6px !important; color: var(--muted); }
 .artifact-trust > button { flex: none; align-self: center; }
+/* The editor of the type, beside the page: what the script of its plugin draws. */
+.artifact-editor-content { min-height: 0; overflow: auto; }
+
 /* The tweaks of the artifact, beside its page: a control for each. */
 .artifact-tweak { display: grid; gap: 4px; }
 .artifact-tweak > label { color: var(--muted); font-size: 12px; }
