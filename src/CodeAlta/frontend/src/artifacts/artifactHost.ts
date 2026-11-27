@@ -60,7 +60,7 @@ export type ArtifactExportResult = Readonly<{ status: string; file?: string | nu
  * What a tab shows of an artifact: the document, whether the person comments, what they point at, what went wrong in
  * the page, and whether they try values of tweaks that are not saved.
  */
-export type ArtifactShown = Readonly<{ page: string | null; commenting: boolean; selector: string | null; text: string | null; problems: readonly string[]; dirty?: boolean }>;
+export type ArtifactShown = Readonly<{ page: string | null; commenting: boolean; selector: string | null; text: string | null; problems: readonly string[]; dirty?: boolean; selection?: readonly string[] }>;
 
 /** The most problems of a page the host is told of, and the most characters of each: the host looks at them whole, then keeps less. */
 const shownProblems = 3, shownProblemLength = 2000;
@@ -81,7 +81,7 @@ export type ArtifactsApi = Readonly<{
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
   context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
-    problemCount: number; problems: string[] | null; dirty: boolean }): Promise<unknown>;
+    problemCount: number; problems: string[] | null; dirty: boolean; selection: string[] | null }): Promise<unknown>;
   formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null }>>;
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean }): Promise<ExportReply>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
@@ -166,7 +166,7 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
         expectedEpoch: epoch, token: view.token, sessionId, page: shown?.page ?? null, commenting: shown?.commenting ?? false, selector: shown?.selector || null,
         text: shown?.text || null, problemCount: shown?.problems.length ?? 0,
         problems: shown && shown.problems.length > 0 ? shown.problems.slice(-shownProblems).map(problem => problem.slice(0, shownProblemLength)) : null,
-        dirty: shown?.dirty === true,
+        dirty: shown?.dirty === true, selection: shown?.selection && shown.selection.length > 0 ? [...shown.selection] : null,
       }).catch(() => undefined);
     },
     async formats(view) {

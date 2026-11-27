@@ -14,6 +14,8 @@ const linkInterval = 1000;
 const pickSelectorLimit = 512, pickTextLimit = 300;
 /** The longest id of a request a page gives, which the answer carries back. */
 const idLimit = 64;
+/** The most elements of a page that are selected at once. */
+export const maximumSelection = 32;
 
 /** Something that went wrong in the page: an uncaught error, a rejected promise, what its policy refused, `console.error`. */
 export type ArtifactPageError = Readonly<{ kind: "error" | "rejection" | "policy" | "console"; message: string; source?: string; line?: number; column?: number }>;
@@ -46,6 +48,8 @@ export type ArtifactBridgeHost = Readonly<{
   tweaks?(): Readonly<Record<string, string>>;
   /** The person pointed at an element while the window asked them to; null when they left the mode in the page (Escape). */
   onPick?(pick: ArtifactPick | null): void;
+  /** The elements selected in the document that shows, by the ids its markup gives them (`data-alta-id`); none for a document that starts. */
+  onSelection?(ids: readonly string[]): void;
 }>;
 
 /** The end of the port a page hands over, as much of it as the bridge uses: a `MessagePort` is one. */
@@ -96,7 +100,14 @@ export class ArtifactBridge {
     // A document that follows another one ends the pointing: the person asked to point at the page they saw, and a
     // port that is handed over while they point is not told that they do.
     if (this.picking) { this.picking = false; this.host.onPick?.(null); }
+    // What was selected was selected in the document before.
+    this.host.onSelection?.([]);
     return true;
+  }
+
+  /** Sets what is selected in the page: the page marks those elements, and does not say it back. */
+  select(ids: readonly string[]): void {
+    this.port?.postMessage({ jsonrpc: "2.0", method: "host/selection.set", params: { ids: selectionOf(ids) } });
   }
 
   /** Gives the page the values of the tweaks of its artifact, as the person set them. */
@@ -162,6 +173,7 @@ export class ArtifactBridge {
         });
         return;
       }
+      case "artifact/selection.changed": this.host.onSelection?.(selectionOf(params.ids)); return;
       case "artifact/pick.cancelled": {
         if (!this.picking) return;
         this.picking = false;
@@ -186,6 +198,15 @@ export class ArtifactBridge {
   private answer(id: unknown, result: unknown): void {
     this.port?.postMessage({ jsonrpc: "2.0", id, result });
   }
+}
+
+/** The ids of the elements a page says are selected: those that can be the id of one, once each, and no more than a selection holds. */
+export function selectionOf(ids: unknown): string[] {
+  const kept: string[] = [];
+  for (const id of Array.isArray(ids) ? ids.slice(0, maximumSelection) : []) {
+    if (typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/u.test(id) && !kept.includes(id)) kept.push(id);
+  }
+  return kept;
 }
 
 /**

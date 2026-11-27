@@ -201,6 +201,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The conversation with the page (ArtifactBridge): what goes wrong in it, the links it opens, where it is scrolled.
   const frame = useRef<HTMLIFrameElement>(null);
   const [errors, setErrors] = useState<readonly ArtifactPageError[]>([]);
+  // The elements selected in the document that shows, by the ids its type gives them.
+  const [selection, setSelection] = useState<readonly string[]>([]);
   const scrolls = useRef(new Map<string, ArtifactScroll>());
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
   // A link the page proposed: the bar shows where it goes, and the user opens it or not.
@@ -265,6 +267,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const origin = originOfView(view.prefix);
     const bridge = bridgeOf.current = new ArtifactBridge({
       // The person pointed at an element, or left the mode in the page.
+      onSelection: ids => setSelection(known => known.length === ids.length && known.every((id, index) => id === ids[index]) ? known : ids),
       onPick: pick => {
         setPointing(false);
         if (pick) setDraft({ anchor: { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect } });
@@ -297,7 +300,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
-      setErrors([]); setProposed(null); setPointing(false); setPage(null);
+      setErrors([]); setProposed(null); setPointing(false); setPage(null); setSelection([]);
     };
   }, [view]);
 
@@ -341,7 +344,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // What they point at is told while its document shows: a selection made in one document is not one of the next.
   const anchor = draft?.anchor && draft.anchor.page === page ? draft.anchor : null;
   const problemCount = errors.length, lastProblem = errors.at(-1)?.message, dirty = changedTweaks(tweaks, tweakValues).length > 0;
-  const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty };
+  const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty, selection };
   const shownLatest = useRef(shownNow); shownLatest.current = shownNow;
   // Which session the tab shows beside is said at once: a run of the session before is not told of this tab any more.
   useEffect(() => {
@@ -353,7 +356,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     if (!host || !view || !visible || !sessionId) return;
     const timer = setTimeout(() => host.shows(view, sessionId, shownLatest.current), artifactShownMilliseconds);
     return () => clearTimeout(timer);
-  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty]);
+  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty, selection]);
   const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
   // Escape leaves the mode from the window too: the keys go to the page only while it has them.
   useEffect(() => {

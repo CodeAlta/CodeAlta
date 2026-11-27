@@ -36,7 +36,8 @@ internal sealed partial class ArtifactsService
         }
 
         if (request.SessionId.Length is 0 or > 128 || request.SessionId.Any(static character => !char.IsAsciiLetterOrDigit(character) && character != '-')
-            || (request.Page is not null && !ArtifactPath.IsSafe(request.Page)) || request.Problems is { Count: > MaximumReportedProblems })
+            || (request.Page is not null && !ArtifactPath.IsSafe(request.Page)) || request.Problems is { Count: > MaximumReportedProblems }
+            || request.Selection is { Count: > DesktopArtifactContexts.MaximumSelection })
         {
             // A report that is none leaves no session told of this view.
             _contexts.ForgetView(view.Token);
@@ -46,7 +47,7 @@ internal sealed partial class ArtifactsService
         // What the page says is kept only for a copy of the user's own, and only as far as it can be checked: a document
         // the view serves, an element named as the helper names one, nothing that looks like a secret.
         string? page = null, selector = null, text = null;
-        string[] problems = [];
+        string[] problems = [], selection = [];
         if (!view.FromOutside)
         {
             page = request.Page is { } named && ArtifactContent.Resolve(view.Folder, named, plain: view.Document is not null) is not null ? named : null;
@@ -55,9 +56,12 @@ internal sealed partial class ArtifactsService
             // Looked at whole, then cut: a secret is not passed on by its first characters.
             problems = [.. (request.Problems ?? []).Where(static problem => !string.IsNullOrWhiteSpace(problem)).TakeLast(DesktopArtifactContexts.MaximumProblems)
                 .Where(problem => problem.Length <= MaximumProblemLength && !LooksSecret(problem)).Select(static problem => OneLine(problem, DesktopArtifactContexts.MaximumProblemLength))];
+            // The ids a type gives its elements, as the helper takes them.
+            selection = [.. (request.Selection ?? []).Where(id => DesktopArtifactContexts.IsSelectionId(id) && !LooksSecret(id)).Distinct(StringComparer.Ordinal)];
         }
 
-        _contexts.Report(view.Token, request.SessionId, new(page, request.Commenting, selector, text, Math.Clamp(request.ProblemCount, problems.Length, 9999), problems, request.Dirty));
+        _contexts.Report(view.Token, request.SessionId,
+            new(page, request.Commenting, selector, text, Math.Clamp(request.ProblemCount, problems.Length, 9999), problems, request.Dirty) { Selection = selection });
         return new("ok");
     }
 
@@ -342,8 +346,9 @@ internal sealed partial class ArtifactsService
 /// <param name="ProblemCount">How many problems the page reported.</param>
 /// <param name="Problems">The latest of them.</param>
 /// <param name="Dirty">Whether the person changed tweaks they did not save: the page they see is not what the files of the artifact give.</param>
+/// <param name="Selection">The elements selected in the page, by the ids its markup gives them; null for none.</param>
 internal sealed record ArtifactContextRequest(string ExpectedEpoch, string Token, string? SessionId, string? Page, bool Commenting, string? Selector, string? Text, int ProblemCount,
-    IReadOnlyList<string>? Problems, bool Dirty = false);
+    IReadOnlyList<string>? Problems, bool Dirty = false, IReadOnlyList<string>? Selection = null);
 
 /// <summary>The threads of the review of an artifact.</summary>
 /// <param name="Status">

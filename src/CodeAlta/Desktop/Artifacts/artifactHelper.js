@@ -5,7 +5,8 @@
 // over with its first message. It tells the window what goes wrong in the page (an uncaught error, a rejected
 // promise, what the content security policy refused, `console.error`), asks it to open a link to the web outside,
 // keeps files from being dropped or pasted into the page, gives back the scroll position after a reload, and lets the
-// person point at an element they comment (Comment mode).
+// person point at an element they comment (Comment mode). It keeps the selection of the page: the elements a type
+// names with `data-alta-id`, which the person clicks and the window can set.
 // A page works the same without a window that answers.
 (() => {
   "use strict";
@@ -83,6 +84,7 @@
     if (message.method === "host/context-changed") applyContext(message.params);
     if (message.method === "host/pick-mode") pickMode(!!(message.params && message.params.on));
     if (message.method === "host/tweaks-apply") applyTweaks(message.params && message.params.values);
+    if (message.method === "host/selection.set") select(message.params && message.params.ids, false);
   };
 
   // Comment mode: the window asks the person to point at an element. The pointer shows which one it is on, a click
@@ -158,6 +160,29 @@
   const follow = () => { if (marked && frame) show(marked.isConnected ? marked : null); };
   addEventListener("scroll", follow, { passive: true, capture: true });
   addEventListener("resize", follow, { passive: true });
+
+  // The selection: the elements the markup names with `data-alta-id`. A click of the person on one selects it, a
+  // click elsewhere selects nothing, and the window can set it. The elements selected carry `data-alta-selected`, and
+  // the page is told (`codealta:selection`, with the ids) so that it shows them its own way.
+  const selectable = id => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(id);
+  let selected = [];
+  const select = (ids, tell) => {
+    const next = [];
+    for (const id of Array.isArray(ids) ? ids.slice(0, 32) : []) if (selectable(id) && !next.includes(id)) next.push(id);
+    if (next.length === selected.length && next.every((id, index) => id === selected[index])) return;
+    selected = next;
+    for (const element of document.querySelectorAll("[data-alta-selected]")) element.removeAttribute("data-alta-selected");
+    for (const element of document.querySelectorAll("[data-alta-id]")) if (next.includes(element.getAttribute("data-alta-id"))) element.setAttribute("data-alta-selected", "");
+    window.dispatchEvent(new CustomEvent("codealta:selection", { detail: { ids: next.slice() } }));
+    if (tell) notify("artifact/selection.changed", { ids: next });
+  };
+  // (While the person points at an element to comment, the click never gets here.)
+  addEventListener("click", event => {
+    if (!event.isTrusted || event.button !== 0) return;
+    const element = event.target instanceof Element ? event.target.closest("[data-alta-id]") : null;
+    if (element) select([element.getAttribute("data-alta-id")], true);
+    else if (selected.length > 0) select([], true);
+  });
 
   // What goes wrong in the page, for the bar of its tab and for the agent that wrote it.
   addEventListener("error", event => notify("artifact/error", {

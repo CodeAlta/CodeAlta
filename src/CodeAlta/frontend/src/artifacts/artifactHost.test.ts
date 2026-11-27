@@ -216,17 +216,17 @@ test("the host is told what a tab shows beside a session, and that it shows besi
   const view = opened("a");
 
   // The latest problems of the page, each cut to what the host keeps, with how many there were.
-  host.shows(view, "s1", { page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problems: ["one", "two", "x".repeat(3000), "four"], dirty: true });
+  host.shows(view, "s1", { page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problems: ["one", "two", "x".repeat(3000), "four"], dirty: true, selection: ["slide-2"] });
   host.shows(view, "s1", { page: "index.html", commenting: false, selector: "", text: "", problems: [] });
   host.shows(view, null);
   // A host that does not answer changes nothing for the tab.
   host.shows(view, "gone");
   await Promise.resolve();
   assert.deepEqual(requests, [
-    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(2000), "four"], dirty: true },
-    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false },
-    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false },
-    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(2000), "four"], dirty: true, selection: ["slide-2"] },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null },
+    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null },
+    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null },
   ]);
 });
 

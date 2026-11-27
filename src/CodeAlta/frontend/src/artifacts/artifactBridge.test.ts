@@ -243,3 +243,26 @@ test("a document says when it was read and ran its scripts, each one for itself"
   second.say({ jsonrpc: "2.0", method: "artifact/loaded", params: {} });
   assert.deepEqual(events, ["document index.html", "loaded", "document pages/more.html", "loaded"]);
 });
+
+test("what is selected in a page is told by the ids of its elements, bounded, and a document that follows starts with none", () => {
+  const selections: (readonly string[])[] = [];
+  const { bridge, port, initialize } = harness({ onSelection: ids => { selections.push(ids); } });
+  const page = port();
+  bridge.connect(initialize(), page);
+  assert.deepEqual(selections, [[]], "A document starts with nothing selected.");
+
+  page.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: ["slide-2", "slide-2", "title.main", "not an id", 4, "x".repeat(65), ...Array.from({ length: 40 }, (_, index) => `n${index}`)] } });
+  const told = selections.at(-1)!;
+  assert.deepEqual(told.slice(0, 2), ["slide-2", "title.main"], "Once each, and only what can be the id of an element.");
+  assert.ok(told.length <= 32);
+  page.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: "slide-2" } });
+  assert.deepEqual(selections.at(-1), []);
+
+  // The window sets it: the page is told, with the same checks.
+  bridge.select(["slide-3", "<script>"]);
+  assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/selection.set", params: { ids: ["slide-3"] } });
+
+  const next = port();
+  bridge.connect(initialize("pages/next.html"), next);
+  assert.deepEqual(selections.at(-1), []);
+});
