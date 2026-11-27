@@ -2816,6 +2816,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
                 // And the folder it works in, once it changed: what it read and ran before names the old one.
                 sendOptions = WithWorkFolderNote(session.SessionId, sendOptions, out var workFolderNoted);
+                // And the artifact the user has open beside it, when that differs from what it was told.
+                sendOptions = WithArtifactViewNote(session.SessionId, sendOptions, out var artifactViewNoted);
 
                 Task<AgentRunId>? runOriginal = null;
                 runInvocation.Launch(() => runOriginal = RunCapturedAsync(sessionHandleId, sendOptions, execution.Token));
@@ -2823,6 +2825,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 runId = await runOriginal!.ConfigureAwait(false);
                 askSubmission?.RecordRunReturned(runId);
                 WorkFolderNoted(session.SessionId, workFolderNoted);
+                ArtifactViewNoted(session.SessionId, artifactViewNoted);
                 if (reviewNote is { } noted)
                 {
                     await RecordReviewNotedAsync(session, candidate, noted).ConfigureAwait(false);

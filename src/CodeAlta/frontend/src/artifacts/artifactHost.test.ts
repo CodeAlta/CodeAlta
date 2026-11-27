@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, type ArtifactsApi, type ArtifactViewOpen
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
@@ -152,6 +152,7 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   const thread = { id: "t1", status: "open", kind: "element", page: "index.html", selector: "main > h1", text: "Start", stamp: "s-t1",
     comments: [{ id: "c1", author: "user", authorKind: "user", createdAt: "2026-11-27T08:00:00Z", body: "Too long." }] };
   const api: ArtifactsApi = {
+    ...others,
     open: async () => ({ status: "ok", view: opened("a") }), reload: async () => ({ status: "closed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
     trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
     comments: async request => { requests.push(["comments", request]); return { status: "ok", threads: [thread] }; },
@@ -184,4 +185,30 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   const asked = requests.length;
   assert.deepEqual(await host.sendReview(view, "s1", shown.slice(1)), { sent: 0, error: "nothing" });
   assert.equal(requests.length, asked);
+});
+
+test("the host is told what a tab shows beside a session, and that it shows beside none", async () => {
+  const requests: unknown[] = [];
+  const api: ArtifactsApi = {
+    ...others,
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
+    context: async request => { requests.push(request); if (request.sessionId === "gone") throw new Error("the host is gone"); return { status: "ok" }; },
+  };
+  const host = createArtifactsHost(api, "e1");
+  const view = opened("a");
+
+  // The latest problems of the page, each cut to what the host keeps, with how many there were.
+  host.shows(view, "s1", { page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problems: ["one", "two", "x".repeat(300), "four"] });
+  host.shows(view, "s1", { page: "index.html", commenting: false, selector: "", text: "", problems: [] });
+  host.shows(view, null);
+  // A host that does not answer changes nothing for the tab.
+  host.shows(view, "gone");
+  await Promise.resolve();
+  assert.deepEqual(requests, [
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(200), "four"] },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null },
+    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null },
+    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null },
+  ]);
 });

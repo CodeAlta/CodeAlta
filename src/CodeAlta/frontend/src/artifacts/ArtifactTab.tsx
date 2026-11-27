@@ -4,7 +4,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import { ArtifactBridge, maximumPageErrors, originOfView, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
@@ -22,6 +22,8 @@ export const artifactHiddenRefreshMilliseconds = 5000;
 export const artifactRetryMilliseconds = 3000;
 /** How often the panel of the comments reads them again while it shows, in milliseconds: an agent answers meanwhile. */
 export const artifactCommentsMilliseconds = 3000;
+/** How long the tab waits before it tells the host what it shows, in milliseconds: what changes at once is told once. */
+export const artifactShownMilliseconds = 400;
 /** The most documents of one artifact whose scroll position the tab keeps. */
 export const maximumScrolls = 64;
 
@@ -70,7 +72,7 @@ export function openProblem(status: string): MessageKey {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink, sessionsOf }: {
+export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink, sessionsOf, sessionId = null }: {
   api: ArtifactsApi;
   /** The epoch of the host of the window; null in a window without a host of its own, undefined while it is not known. */
   epoch: string | null | undefined;
@@ -86,6 +88,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   onOpenLink?: (url: string) => boolean;
   /** The sessions the comments of an artifact of a project can be sent to (null: of no project), the one the user is in first. */
   sessionsOf?: (projectId: string | null) => readonly ArtifactReviewSession[];
+  /** The session the user is in while the tab shows: its runs are told what the tab shows. Null for none. */
+  sessionId?: string | null;
 }) {
   const { t } = useShellLanguage();
   const host = useMemo(() => epoch ? createArtifactsHost(api, epoch) : null, [api, epoch]);
@@ -175,6 +179,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
   // A link the page proposed: the bar shows where it goes, and the user opens it or not.
   const [proposed, setProposed] = useState<string | null>(null);
+  // The document the frame shows, as a path inside the artifact.
+  const [page, setPage] = useState<string | null>(null);
   // The review of the artifact: its threads, the element the person points at, and the comment they write.
   const [commenting, setCommenting] = useState(false);
   const [threads, setThreads] = useState<readonly ArtifactThread[] | null>(null);
@@ -197,7 +203,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       proposeLink: url => { if (!openLink.current) return false; setProposed(url); return true; },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
-      onDocument: () => { setErrors([]); setProposed(null); },
+      onDocument: path => { setErrors([]); setProposed(null); setPage(pageOfPath(path)); },
       onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
       onFocus: () => undefined,
       scrollOf: path => scrolls.current.get(path) ?? null,
@@ -237,6 +243,18 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const timer = commenting && visible ? setInterval(read, artifactCommentsMilliseconds) : null;
     return () => { stopped = true; if (timer) clearInterval(timer); };
   }, [host, token, commenting, visible]);
+  // The session the user is in is told what the tab shows while it shows: the document, whether they comment, what
+  // they point at, what went wrong in the page. A tab that hides, or closes, shows beside no session.
+  const anchor = draft?.anchor ?? null, problemCount = errors.length, lastProblem = errors.at(-1)?.message;
+  useEffect(() => {
+    if (!host || !view) return;
+    if (!visible || !sessionId) { host.shows(view, null); return; }
+    // A page that reports problem after problem is told of once it stops.
+    const timer = setTimeout(() => host.shows(view, sessionId, {
+      page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message),
+    }), artifactShownMilliseconds);
+    return () => clearTimeout(timer);
+  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem]);
   const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
   // Escape leaves the mode from the window too: the keys go to the page only while it has them.
   useEffect(() => {

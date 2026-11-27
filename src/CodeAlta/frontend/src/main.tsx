@@ -6913,6 +6913,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
                 onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))}
                 onOpenLink={url => { openMessageLink(url, null); return true; }}
+                sessionId={selectedSession && !selectedSession.archived ? selectedSession.id : null}
                 sessionsOf={projectId => !snapshot ? [] : projectId ? reviewSessions(snapshot.sessions, projectId, null, selectedSession?.id ?? null)
                   : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : []} />
               : isTerminalTab(tab)

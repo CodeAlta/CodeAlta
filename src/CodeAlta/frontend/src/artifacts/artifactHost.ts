@@ -32,6 +32,12 @@ export type ArtifactThread = Readonly<{
 /** What a comment is about: an element of a document of the artifact, as its page described it. */
 export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
 
+/** What a tab shows of an artifact: the document, whether the person comments, what they point at, what went wrong in the page. */
+export type ArtifactShown = Readonly<{ page: string | null; commenting: boolean; selector: string | null; text: string | null; problems: readonly string[] }>;
+
+/** The most problems of a page the host is told of, and the most characters of each: it keeps no more. */
+const shownProblems = 3, shownProblemLength = 200;
+
 /** The threads of a review, or why they are not there: the status the host gave (`read_only`, `failed`…). */
 export type ArtifactThreadsResult = { threads: readonly ArtifactThread[]; error?: undefined } | { threads?: undefined; error: string };
 
@@ -46,6 +52,8 @@ export type ArtifactsApi = Readonly<{
   trust(request: { expectedEpoch: string; token: string; hash: string }): Promise<Readonly<{ status: string }>>;
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
+  context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
+    problemCount: number; problems: string[] | null }): Promise<unknown>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -74,6 +82,11 @@ export type ArtifactsHost = Readonly<{
   revoke(view: ArtifactViewOpened): Promise<boolean>;
   /** The address at which a web browser of this computer shows the artifact of a view, or why there is none (`from_outside`, `failed`…). */
   browse(view: ArtifactViewOpened): Promise<Readonly<{ url: string; error?: undefined } | { url?: undefined; error: string }>>;
+  /**
+   * Says what the tab of a view shows beside a session, for the note the runs of that session carry; null when it
+   * shows beside none (the tab is hidden, or the user is in no session). Nothing is waited for: the host is told.
+   */
+  shows(view: ArtifactViewOpened, sessionId: string | null, shown?: ArtifactShown): void;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -98,6 +111,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     } catch { return { error: "failed" }; }
   };
   return {
+    shows(view, sessionId, shown) {
+      void api.context({
+        expectedEpoch: epoch, token: view.token, sessionId, page: shown?.page ?? null, commenting: shown?.commenting ?? false, selector: shown?.selector || null,
+        text: shown?.text || null, problemCount: shown?.problems.length ?? 0,
+        problems: shown && shown.problems.length > 0 ? shown.problems.slice(-shownProblems).map(problem => problem.slice(0, shownProblemLength)) : null,
+      }).catch(() => undefined);
+    },
     comments: view => threads(() => api.comments({ expectedEpoch: epoch, token: view.token })),
     comment: (view, anchor, body) => threads(() => api.comment({
       expectedEpoch: epoch, token: view.token, page: anchor?.page ?? null, selector: anchor?.selector || null, text: anchor?.text || null, rect: anchor?.rect ?? null, body,

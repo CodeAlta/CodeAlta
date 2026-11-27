@@ -30,6 +30,7 @@ internal sealed partial class ArtifactsService
     private readonly DesktopArtifactTabs? _tabs;
     private readonly ArtifactBrowserServer? _browser;
     private readonly Func<string, string, CancellationToken, Task<string?>>? _send;
+    private readonly DesktopArtifactContexts? _contexts;
     private readonly string _epoch = string.Empty;
 
     /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
@@ -45,10 +46,11 @@ internal sealed partial class ArtifactsService
     /// <param name="tabs">Where a command asks to show an artifact; null for a host whose commands ask for none.</param>
     /// <param name="browser">What shows an artifact in a web browser of this computer; null for a host that does not.</param>
     /// <param name="send">Sends a prompt of the person to a session, by its id, and gives what went wrong or null; null for a host that sends none.</param>
+    /// <param name="contexts">What records the artifact shown beside a session, for the note of its runs; null for a host that tells none.</param>
     internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch, DesktopArtifactTabs? tabs = null,
-        ArtifactBrowserServer? browser = null, Func<string, string, CancellationToken, Task<string?>>? send = null)
+        ArtifactBrowserServer? browser = null, Func<string, string, CancellationToken, Task<string?>>? send = null, DesktopArtifactContexts? contexts = null)
     {
-        _send = send;
+        (_send, _contexts) = (send, contexts);
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentNullException.ThrowIfNull(places);
         ArgumentNullException.ThrowIfNull(views);
@@ -230,6 +232,7 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(request);
         if (_views is null) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        _contexts?.ForgetView(request.Token);
         return new(_views.Close(request.Token) ? "ok" : "closed");
     }
 

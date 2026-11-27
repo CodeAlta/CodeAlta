@@ -18,6 +18,36 @@ internal sealed partial class ArtifactsService
     // The most threads one prompt carries.
     private const int MaximumSentThreads = 200;
 
+    /// <summary>
+    /// Records what the tab of a view shows beside a session, for the note the runs of that session carry
+    /// (<see cref="DesktopArtifactContexts"/>): the document, whether the person comments, what they point at, and
+    /// what went wrong in the page. Without a session, the view is shown beside none.
+    /// </summary>
+    [NeoRpcMethod("context")]
+    public async Task<ArtifactViewCloseResponse> ContextAsync(ArtifactContextRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (_contexts is null) return new("unavailable");
+        if (request.SessionId is null)
+        {
+            _contexts.ForgetView(view.Token);
+            return new("ok");
+        }
+
+        if (request.SessionId.Length is 0 or > 128 || request.SessionId.Any(static character => !char.IsAsciiLetterOrDigit(character) && character != '-')
+            || (request.Page is not null && !ArtifactPath.IsSafe(request.Page))) return new("invalid");
+        var outside = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).FromOutside;
+        // What the page says: an element named as the helper names one, and nothing that looks like a secret.
+        var selector = request.Selector is { Length: > 0 } named && IsElementSelector(named) && !LooksSecret(named) ? named : null;
+        var problems = (request.Problems ?? []).Where(static problem => !string.IsNullOrWhiteSpace(problem)).TakeLast(DesktopArtifactContexts.MaximumProblems)
+            .Select(static problem => OneLine(problem, DesktopArtifactContexts.MaximumProblemLength)).Where(problem => !LooksSecret(problem)).ToArray();
+        // A view shows beside one session: the one the tab names now.
+        _contexts.ForgetView(view.Token);
+        _contexts.Report(request.SessionId, new(view.Token, outside, request.Page, request.Commenting, selector, selector is null ? null : Quote(request.Text), Math.Clamp(request.ProblemCount, problems.Length, 9999), problems));
+        return new("ok");
+    }
+
     /// <summary>Lists the threads of the review of the artifact of a view.</summary>
     [NeoRpcMethod("comments")]
     public ArtifactCommentsResponse Comments(ArtifactViewRequest request)
@@ -275,6 +305,19 @@ internal sealed partial class ArtifactsService
                 comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty))],
             StampOf(thread)))];
 }
+
+/// <summary>What the tab of a view shows beside a session.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Token">The token of the view.</param>
+/// <param name="SessionId">The session the tab shows beside; null when it shows beside none (it is hidden, or no session is shown).</param>
+/// <param name="Page">The document shown, as a path inside the artifact.</param>
+/// <param name="Commenting">Whether the person comments the artifact.</param>
+/// <param name="Selector">The element the person points at, as the page names it; null for none.</param>
+/// <param name="Text">What that element reads, as the page says; null for none.</param>
+/// <param name="ProblemCount">How many problems the page reported.</param>
+/// <param name="Problems">The latest of them.</param>
+internal sealed record ArtifactContextRequest(string ExpectedEpoch, string Token, string? SessionId, string? Page, bool Commenting, string? Selector, string? Text, int ProblemCount,
+    IReadOnlyList<string>? Problems);
 
 /// <summary>The threads of the review of an artifact.</summary>
 /// <param name="Status">
