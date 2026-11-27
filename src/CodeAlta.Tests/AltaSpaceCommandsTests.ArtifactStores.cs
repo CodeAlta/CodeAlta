@@ -39,7 +39,10 @@ public sealed partial class AltaSpaceCommandsTests
         // The place is the folder under its one spelling, whichever path named it.
         var shared = connected.GetProperty("location").GetString()!;
         Assert.AreEqual((true, CodeAlta.Core.IO.PhysicalPath.Canonical(given)), (connected.GetProperty("connected").GetBoolean(), shared));
-        Assert.AreEqual(shared, StoreOf(await fixture.OkAsync("artifact", "stores"), "zip").GetProperty("locations")[0].GetProperty("id").GetString());
+        var place = StoreOf(await fixture.OkAsync("artifact", "stores"), "zip").GetProperty("locations")[0];
+        Assert.AreEqual((shared, false), (place.GetProperty("id").GetString(), place.GetProperty("permanent").GetBoolean()));
+        // The place a drive has of itself says so: it is not one to disconnect.
+        Assert.IsTrue(stores[2].GetProperty("locations")[0].GetProperty("permanent").GetBoolean());
 
         // An artifact that is in no store names one; then it is where the store keeps it.
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "q4-metrics");
@@ -142,12 +145,13 @@ public sealed partial class AltaSpaceCommandsTests
         // An artifact is not written onto itself, nor inside itself.
         await fixture.OkAsync("artifact", "store", "connect", "folder", "--location", Path.GetDirectoryName(folder)!);
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "other", "--store", "folder", "--location", Path.GetDirectoryName(folder)!);
-        await fixture.OkAsync("artifact", "store", "connect", "zip", "--location", other);
+        // The catalog of the window names a place as the value of its option (`--location=<place>`).
+        await fixture.OkAsync("artifact", "store", "connect", "zip", "--location=" + other);
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "other", "--store", "zip", "--location", other);
 
         // The user forgets the folder: its zips stay, and nothing is written there any more.
         await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "disconnect", "zip", "--location", given], caller: session);
-        await fixture.OkAsync("artifact", "store", "disconnect", "zip", "--location", given);
+        await fixture.OkAsync("artifact", "store", "disconnect", "zip", "--location=" + given);
         Assert.IsTrue(File.Exists(zip));
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", copy, "--base-revision", merged);
 
@@ -253,7 +257,7 @@ public sealed partial class AltaSpaceCommandsTests
         public string? Announces { get; set; }
 
         public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
-            => Offline ? throw new IOException("The drive cannot be reached.") : new(new ArtifactStoreStatus(true) { Account = "person@example.com", Locations = [new("root", "My Drive")] });
+            => Offline ? throw new IOException("The drive cannot be reached.") : new(new ArtifactStoreStatus(true) { Account = "person@example.com", Locations = [new("root", "My Drive") { Permanent = true }] });
 
         public ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken)
             => new([.. _files.Keys.Order(StringComparer.Ordinal).Select(reference => Item(reference, null))]);

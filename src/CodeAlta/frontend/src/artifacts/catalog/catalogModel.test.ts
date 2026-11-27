@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, typesOf, type CatalogAnswer } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -80,4 +80,26 @@ test("what a creation made is read from its record, and a list that was cut says
   assert.equal(isPartial(answer([{ type: "alta.artifact.item", path: "/a" }])), false);
   assert.equal(isPartial({ ...answer([{ type: "alta.artifact.item", path: "/a" }]), truncated: true }), true);
   assert.equal(isPartial(answer([{ type: "alta.artifact.summary", count: 500, truncated: true }])), true);
+});
+
+test("the stores are what the command lists, with the places a person connected and those a store has of itself", () => {
+  assert.deepEqual(storesOf(answer([
+    { type: "alta.result" },
+    { type: "alta.artifact.store", id: "zip", name: "Folder of zips", description: "A zip per artifact.", plugin: null, ready: true, message: null, account: null,
+      locations: [{ id: "/Users/me/Drive", name: "Drive", permanent: false }, { name: "No id" }, "text", null] },
+    { type: "alta.artifact.store", id: "google-drive", plugin: "artifact-drives", ready: false, message: "Nobody is signed in.", locations: "none" },
+    { type: "alta.artifact.store", id: "microsoft-365", name: "Microsoft 365", plugin: "artifact-drives", ready: true, account: "me@example.com", locations: [{ id: "approot", permanent: true }] },
+    { type: "alta.artifact.store", name: "No id" },
+    { type: "alta.artifact.stores.summary", count: 3 },
+  ])), [
+    { id: "zip", name: "Folder of zips", description: "A zip per artifact.", local: true, ready: true, message: null, account: null, places: [{ id: "/Users/me/Drive", name: "Drive", permanent: false }] },
+    { id: "google-drive", name: "google-drive", description: "", local: false, ready: false, message: "Nobody is signed in.", account: null, places: [] },
+    { id: "microsoft-365", name: "Microsoft 365", description: "", local: false, ready: true, message: null, account: "me@example.com", places: [{ id: "approot", name: "approot", permanent: true }] },
+  ]);
+  assert.deepEqual(storesOf(null), []);
+});
+
+test("a folder to connect is named by its full path, on any system", () => {
+  for (const path of ["/Users/me/Drive", "/", "C:\\Users\\me\\Drive", "d:/drive", "\\\\server\\share\\artifacts"]) assert.equal(isFullPath(path), true, path);
+  for (const path of ["", "Drive/Artifacts", "~/Drive", "C:", "C:drive", "\\\\server", "./here", "--all", "/Users/me\nelsewhere"]) assert.equal(isFullPath(path), false, path);
 });

@@ -58,7 +58,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
 
     private DriveAccount Account => _http.Account;
 
-    private static IReadOnlyList<ArtifactStoreLocation> Places { get; } = [new(AppFolder, "Apps/CodeAlta (the folder of CodeAlta in OneDrive)")];
+    private static IReadOnlyList<ArtifactStoreLocation> Places { get; } = [new(AppFolder, "Apps/CodeAlta (the folder of CodeAlta in OneDrive)") { Permanent = true }];
 
     /// <inheritdoc />
     public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)

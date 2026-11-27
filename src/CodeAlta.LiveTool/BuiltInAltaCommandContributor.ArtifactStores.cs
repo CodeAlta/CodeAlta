@@ -20,6 +20,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         AddHelpText(command,
             "A store keeps an artifact as one zip, where people keep their files: `zip` is a folder of this computer (one a drive keeps in sync is a way to share), and a plugin brings a drive.",
             "`ready` says whether the store can be read and written now, and `message` what the user has to do when it cannot.",
+            "A place that is `permanent` is one the store has of itself: it is not disconnected.",
             "Example: `alta artifact stores`.");
         return command;
     }
@@ -162,7 +163,13 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["ready"] = status.Ready,
                 ["message"] = status.Message,
                 ["account"] = status.Account,
-                ["locations"] = status.Locations.Select(static location => new Dictionary<string, object?>(StringComparer.Ordinal) { ["id"] = location.Id, ["name"] = location.DisplayName }).ToArray(),
+                ["locations"] = status.Locations.Select(static location => new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["id"] = location.Id,
+                    ["name"] = location.DisplayName,
+                    // A place the store has of itself is not one `store disconnect` forgets.
+                    ["permanent"] = location.Permanent,
+                }).ToArray(),
             });
         }
 

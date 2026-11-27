@@ -20,6 +20,25 @@ export type CatalogArtifact = Readonly<{
   labels: readonly string[];
 }>;
 
+/** A place of a store: a folder of this computer, or what a drive names. */
+export type CatalogPlace = Readonly<{
+  id: string; name: string;
+  /** A place the store has of itself, such as the folder a drive gives CodeAlta: it is not disconnected. */
+  permanent: boolean;
+}>;
+
+/** A store an artifact can be kept in, as one zip: a folder of this computer, or a drive a plugin brings. */
+export type CatalogStore = Readonly<{
+  id: string; name: string; description: string;
+  /** A store of this computer: its places are folders the person names. Another one signs the person in and lets them choose in its own way. */
+  local: boolean;
+  /** Whether the store can be read and written now; `message` says what to do when it cannot. */
+  ready: boolean; message: string | null;
+  /** The account the store is signed in with; null for a store without one, and for one nobody is signed in to. */
+  account: string | null;
+  places: readonly CatalogPlace[];
+}>;
+
 /** A project of the catalog; `parentId` names the repository whose map declares it, for a folder inside one. */
 export type CatalogProject = Readonly<{ id: string; name: string; path: string; parentId?: string | null }>;
 
@@ -72,6 +91,28 @@ export function projectsOf(answer: CatalogAnswer | null | undefined): CatalogPro
     .map(record => ({ id: record.projectId as string, name: text(record.displayName) ?? text(record.name) ?? record.projectId as string, path: record.projectPath as string,
       parentId: text(record.parentId) }))
     .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** The stores of an answer of `alta artifact stores`, in the order the command gave them. */
+export function storesOf(answer: CatalogAnswer | null | undefined): CatalogStore[] {
+  return recordsOf(answer).filter(record => record.type === "alta.artifact.store" && text(record.id)).map(record => ({
+    id: record.id as string, name: text(record.name) ?? record.id as string, description: text(record.description) ?? "", local: !text(record.plugin),
+    ready: record.ready === true, message: text(record.message), account: text(record.account),
+    places: (Array.isArray(record.locations) ? record.locations as unknown[] : []).flatMap(place => {
+      const value = place && typeof place === "object" ? place as Wire : null;
+      const id = text(value?.id);
+      return id ? [{ id, name: text(value!.name) ?? id, permanent: value!.permanent === true }] : [];
+    }),
+  }));
+}
+
+/**
+ * Whether a text is the full path of a folder, on any system: from the root (`/…`), from a drive (`C:\…`) or from a
+ * share (`\\server\share`). The host decides for the system it runs on; this only keeps a name or a relative path
+ * from being sent.
+ */
+export function isFullPath(path: string): boolean {
+  return /^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(path) && !/[\u0000-\u001f\u007f]/u.test(path);
 }
 
 /** The projects an artifact can be created in: those of their own, not a folder a map declares inside one. */

@@ -71,7 +71,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     }
 
     // The places an artifact goes to: the top of the drive, where CodeAlta sees the files it created, then the folders the user gave it.
-    private IReadOnlyList<ArtifactStoreLocation> Places() => [new(Root, "My Drive (what CodeAlta put there)"), .. Account.Locations];
+    private IReadOnlyList<ArtifactStoreLocation> Places() => [new(Root, "My Drive (what CodeAlta put there)") { Permanent = true }, .. Account.Locations];
 
     /// <inheritdoc />
     public async ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken)

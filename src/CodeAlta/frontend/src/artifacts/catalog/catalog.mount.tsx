@@ -29,6 +29,14 @@ const artifacts: Wire[] = [
   { type: "alta.artifact.item", id: "a3", title: "Vendor deck", typeId: "page", state: "current", path: "/code/fabrikam/.alta/artifacts/vendor-deck", repositoryId: "fabrikam", scope: "installed" },
 ];
 
+// The stores as `alta artifact stores` writes them: a store of this computer has no plugin, a drive has one.
+const stores: Wire[] = [
+  { type: "alta.artifact.store", id: "zip", name: "Folder of zips", plugin: null,
+    description: "Artifacts kept as `<name>.alta-artifact.zip` files in a folder of this computer the user connected, such as one a drive keeps in sync, which is a long sentence for a narrow tab.", ready: true, message: null, account: null,
+    locations: [{ id: "/Users/me/Drive/Artifacts", name: "Artifacts", permanent: false }] },
+  { type: "alta.artifact.store", id: "acme-drive", name: "Acme Drive", description: "A drive.", plugin: "acme", ready: false, message: "Nobody is signed in to Acme on this computer.", account: null, locations: [] },
+];
+
 /** What the page asked of the commands, and what the test makes them answer. */
 const fixture = {
   calls: [] as { name: string; input: unknown }[],
@@ -38,6 +46,10 @@ const fixture = {
   partial: false,
   skills: [] as string[], texts: [] as string[], shows: [] as string[],
   setDisabled: (_: boolean) => { },
+  /** What the person does in the web browser a drive waits in: it ends the sign-in, with a folder chosen or not. */
+  browser: null as ((chosen: boolean) => void) | null,
+  /** Whether the wait of a drive was ended from the catalog. */
+  abandoned: false,
 };
 (window as unknown as { catalogFixture: typeof fixture }).catalogFixture = fixture;
 
@@ -59,6 +71,39 @@ const api: CatalogApi = {
     return answer([{ type: "alta.artifact.created", ...made }]);
   }),
   open: folder => call("open", { folder }, () => answer([{ type: "alta.artifact.opened", path: folder }])),
+  stores: () => call("stores", null, () => answer([...stores, { type: "alta.artifact.stores.summary", count: stores.length }])),
+  storeConnect: (request, signal) => {
+    fixture.calls.push({ name: "storeConnect", input: request });
+    const store = stores.find(candidate => candidate.id === request.store)!;
+    const places = store.locations as Wire[];
+    if (request.location !== null) {
+      // The command refuses what is no folder, as the host does.
+      if (request.location.endsWith("missing")) return Promise.resolve(answer([{ type: "alta.error", code: "artifact.notFound", message: "There is no such folder." }], 2));
+      places.push({ id: request.location, name: request.location.split("/").at(-1), permanent: false });
+      return Promise.resolve(answer([{ type: "alta.artifact.store.connected", store: store.id, connected: true, location: request.location }]));
+    }
+
+    // A drive waits for the person in a web browser, until they are done there or the catalog ends the wait.
+    return new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => { fixture.abandoned = true; fixture.browser = null; reject(new Error("aborted")); });
+      fixture.browser = chosen => {
+        fixture.browser = null;
+        Object.assign(store, { ready: true, message: null, account: "me@example.com" });
+        if (places.length === 0) places.push({ id: "root", name: "My Drive", permanent: true });
+        if (chosen) places.push({ id: "-team_1", name: "Team", permanent: false });
+        resolve(answer([{ type: "alta.artifact.store.connected", store: store.id, connected: chosen, location: chosen ? "-team_1" : null }]));
+      };
+    });
+  },
+  storeDisconnect: request => call("storeDisconnect", request, () => {
+    const store = stores.find(candidate => candidate.id === request.store)!;
+    store.locations = (store.locations as Wire[]).filter(place => place.id !== request.location);
+    return answer([{ type: "alta.artifact.store.disconnected", store: store.id, location: request.location }]);
+  }),
+  storeSignOut: store => call("storeSignOut", { store }, () => {
+    Object.assign(stores.find(candidate => candidate.id === store)!, { ready: false, message: "Nobody is signed in to Acme on this computer.", account: null, locations: [] });
+    return answer([{ type: "alta.artifact.store.signedOut", store }]);
+  }),
 };
 
 const cards: ArtifactTypeCard[] = [

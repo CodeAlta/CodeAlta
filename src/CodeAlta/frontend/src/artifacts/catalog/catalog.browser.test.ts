@@ -85,6 +85,69 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`${rowTitles}.includes("Q4 — Résultats")`, rowTitles);
     });
 
+    await t.test("the stores list their places, connect a folder or a drive, forget a place and sign out", async () => {
+      const store = (id: string) => `document.querySelector('.artifact-catalog-store[data-store="${id}"]')`;
+      const places = (id: string) => `[...${store(id)}.querySelectorAll(".artifact-catalog-place")].map(place => [place.querySelector("span").textContent, !!place.querySelector("button")])`;
+      const button = (id: string, label: string) => `[...${store(id)}.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === ${JSON.stringify(label)})`;
+      await page.until(`${store("zip")} && ${store("acme-drive")}`);
+      assert.deepEqual(await page.value(places("zip")), [["/Users/me/Drive/Artifacts", true]]);
+      assert.equal(await page.value(`${store("acme-drive")}.querySelector(".artifact-catalog-empty").textContent`), "Nobody is signed in to Acme on this computer.");
+      assert.equal(await page.value(`!!${button("acme-drive", "Sign in")} && !${button("acme-drive", "Sign out")}`), true);
+      // A long sentence of a store wraps: its buttons stay in the tab, and what it names between backquotes is drawn as code.
+      assert.equal(await page.value(`(() => { const catalog = document.querySelector(".artifact-catalog").getBoundingClientRect();
+        return [...document.querySelectorAll(".artifact-catalog-store button")].every(element => element.getBoundingClientRect().right <= catalog.right); })()`), true);
+      assert.equal(await page.value(`${store("zip")}.querySelector(".artifact-catalog-store-description code").textContent`), "<name>.alta-artifact.zip");
+
+      // A folder of this computer is named by its full path; what the command refuses is said, and the form stays.
+      await page.evaluate(`${button("zip", "Connect a folder")}.click()`);
+      const form = `.artifact-catalog-store[data-store="zip"] .artifact-catalog-draft`;
+      await page.until(`document.querySelector('${form} input')`);
+      await page.evaluate(type(`${form} input`, "Drive/Shared"));
+      await page.until(`document.querySelector('${form} input').getAttribute("aria-invalid") === "true" && document.querySelector('${form} button[type="submit"]').disabled`);
+      await page.evaluate(type(`${form} input`, "/Users/me/missing"));
+      await page.until(`!document.querySelector('${form} button[type="submit"]').disabled`);
+      await page.evaluate(`document.querySelector('${form} button[type="submit"]').click()`);
+      await page.until(`${store("zip")}.querySelector(".artifact-catalog-problem")?.textContent.includes("There is no such folder.")`);
+      await page.evaluate(type(`${form} input`, " /Users/me/Drive/Shared "));
+      await page.until(`!document.querySelector('${form} button[type="submit"]').disabled`);
+      await page.evaluate(`document.querySelector('${form} button[type="submit"]').click()`);
+      await page.until(`!document.querySelector('${form}') && ${places("zip")}.length === 2`, places("zip"));
+      assert.deepEqual((await page.value<unknown[]>(calls("storeConnect"))).at(-1), { store: "zip", location: "/Users/me/Drive/Shared" });
+
+      // A place is forgotten: the one the person chose, by its id.
+      await page.evaluate(`${store("zip")}.querySelector(".artifact-catalog-place button").click()`);
+      await page.until(`${places("zip")}.length === 1`, places("zip"));
+      assert.deepEqual(await page.value(`[${calls("storeDisconnect")}, ${places("zip")}]`), [[{ store: "zip", location: "/Users/me/Drive/Artifacts" }], [["/Users/me/Drive/Shared", true]]]);
+
+      // A drive signs the person in, in a web browser: the catalog waits, and the person can end the wait.
+      await page.evaluate(`${button("acme-drive", "Sign in")}.click()`);
+      await page.until(`${store("acme-drive")}.querySelector(".artifact-catalog-store-waiting") && ${fixture}.browser`);
+      assert.equal(await page.value(`${button("zip", "Connect a folder")}.disabled`), true, "One change at a time.");
+      await page.evaluate(`${store("acme-drive")}.querySelector(".artifact-catalog-store-waiting button").click()`);
+      await page.until(`${fixture}.abandoned && !${store("acme-drive")}.querySelector(".artifact-catalog-store-waiting")`);
+      assert.equal(await page.value(`${store("acme-drive")}.querySelector(".artifact-catalog-problem")`), null, "Ending the wait is no failure.");
+
+      // Signed in without a folder chosen: the drive has the place it has of itself, which is not one to forget.
+      await page.evaluate(`${button("acme-drive", "Sign in")}.click()`);
+      await page.until(`${fixture}.browser`);
+      await page.evaluate(`${fixture}.browser(false)`);
+      await page.until(`${places("acme-drive")}.length === 1`, places("acme-drive"));
+      assert.deepEqual(await page.value(places("acme-drive")), [["My Drive", false]]);
+      assert.equal(await page.value(`${store("acme-drive")}.querySelector(".bp6-tag").textContent`), "me@example.com");
+      await page.until(`[...${store("acme-drive")}.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent.includes("No place was chosen"))`);
+
+      // A folder chosen there is a place of the drive; signing out forgets them all.
+      await page.evaluate(`${button("acme-drive", "Connect a place")}.click()`);
+      await page.until(`${fixture}.browser`);
+      await page.evaluate(`${fixture}.browser(true)`);
+      await page.until(`${places("acme-drive")}.length === 2`, places("acme-drive"));
+      assert.deepEqual(await page.value(places("acme-drive")), [["My Drive", false], ["Team", true]]);
+      assert.deepEqual((await page.value<unknown[]>(calls("storeConnect"))).at(-1), { store: "acme-drive", location: null });
+      await page.evaluate(`${button("acme-drive", "Sign out")}.click()`);
+      await page.until(`${places("acme-drive")}.length === 0 && !!${button("acme-drive", "Sign in")}`);
+      assert.deepEqual(await page.value(calls("storeSignOut")), [{ store: "acme-drive" }]);
+    });
+
     await t.test("choosing a type beside the prompt writes the call of its skill, or the id of the type, and nothing of the name a plugin gives it", async () => {
       const trigger = `document.querySelector("#choice button")`;
       const items = `[...document.querySelectorAll(".artifact-type-choice .bp6-menu-item")]`;

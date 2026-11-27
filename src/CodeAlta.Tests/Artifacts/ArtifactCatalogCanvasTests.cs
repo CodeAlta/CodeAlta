@@ -1,4 +1,7 @@
+using System.Text.Json;
 using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugins;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Tests.Artifacts;
 
@@ -73,5 +76,232 @@ public sealed class ArtifactCatalogCanvasTests
         // The projects listed again take the place of those before.
         listed.Projects(new(0, """{"type":"alta.project.item","projectId":"fabrikam","archived":false}"""));
         Assert.IsTrue(listed.HoldsProject("fabrikam") && !listed.HoldsProject("contoso"));
+    }
+
+    [TestMethod]
+    public void ATabOfTheCatalog_ConnectsAStoreItListed_AndForgetsOnlyAPlaceThePersonConnected()
+    {
+        var listed = new ArtifactsPlugin.CatalogListed();
+        Assert.AreEqual(ArtifactsPlugin.CatalogStoreKind.None, listed.HoldsStore("zip"));
+        CollectionAssert.AreEqual(new[] { "artifact", "stores" }, ArtifactsPlugin.StoresArguments.ToArray());
+
+        // The stores as `alta artifact stores` writes them: one of this computer has no plugin, and a place a store
+        // has of itself is not one to forget.
+        listed.Stores(new(0, string.Join('\n',
+            """{"type":"alta.result","exitCode":0}""",
+            """{"type":"alta.artifact.store","id":"zip","plugin":null,"ready":true,"locations":[{"id":"/Users/me/Drive/Artifacts","name":"Artifacts","permanent":false}]}""",
+            """{"type":"alta.artifact.store","id":"google-drive","plugin":"artifact-drives","ready":true,"account":"me@example.com","locations":[{"id":"root","name":"My Drive","permanent":true},{"id":"-folder_1","name":"Team"}]}""",
+            """{"type":"alta.artifact.stores.summary","id":"summary","count":2}""")));
+        Assert.AreEqual((ArtifactsPlugin.CatalogStoreKind.Local, ArtifactsPlugin.CatalogStoreKind.Drive, ArtifactsPlugin.CatalogStoreKind.None),
+            (listed.HoldsStore("zip"), listed.HoldsStore(" google-drive "), listed.HoldsStore("summary")));
+        Assert.IsTrue(listed.HoldsPlace("zip", "/Users/me/Drive/Artifacts") && listed.HoldsPlace("google-drive", "-folder_1"));
+        Assert.IsFalse(listed.HoldsPlace("google-drive", "root") || listed.HoldsPlace("zip", "-folder_1") || listed.HoldsPlace("zip", "/Users/me") || listed.HoldsPlace("zip", null));
+
+        // A store of this computer is given a folder by its full path; a drive is given no place: the person chooses there.
+        var folder = OperatingSystem.IsWindows() ? @"C:\Drive\Shared artifacts" : "/Users/me/Drive/Shared artifacts";
+        CollectionAssert.AreEqual(new[] { "artifact", "store", "connect", "zip", "--location=" + folder },
+            ArtifactsPlugin.StoreConnectArguments(new() { Store = "zip", Location = folder }, ArtifactsPlugin.CatalogStoreKind.Local).ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact", "store", "connect", "google-drive" },
+            ArtifactsPlugin.StoreConnectArguments(new() { Store = "google-drive" }, ArtifactsPlugin.CatalogStoreKind.Drive).ToArray());
+        foreach (var (call, kind) in new (ArtifactCatalogCall, ArtifactsPlugin.CatalogStoreKind)[]
+        {
+            (new() { Store = "zip", Location = folder }, ArtifactsPlugin.CatalogStoreKind.None),
+            (new() { Store = "zip" }, ArtifactsPlugin.CatalogStoreKind.Local),
+            (new() { Store = "zip", Location = "Drive/Artifacts" }, ArtifactsPlugin.CatalogStoreKind.Local),
+            (new() { Store = "zip", Location = folder + "\n--all" }, ArtifactsPlugin.CatalogStoreKind.Local),
+            (new() { Store = "--help", Location = folder }, ArtifactsPlugin.CatalogStoreKind.Local),
+            (new() { Store = "google-drive", Location = "root" }, ArtifactsPlugin.CatalogStoreKind.Drive),
+            (new() { Location = folder }, ArtifactsPlugin.CatalogStoreKind.Local),
+        })
+        {
+            Assert.AreEqual(0, ArtifactsPlugin.StoreConnectArguments(call, kind).Count, $"{call.Store} {call.Location} {kind}");
+        }
+
+        // The place to forget is the value of its option, whatever its first character: it is never read as an option.
+        CollectionAssert.AreEqual(new[] { "artifact", "store", "disconnect", "google-drive", "--location=-folder_1" },
+            ArtifactsPlugin.StoreDisconnectArguments(new() { Store = "google-drive", Location = "-folder_1" }).ToArray());
+        Assert.AreEqual(0, ArtifactsPlugin.StoreDisconnectArguments(new() { Store = "google-drive" }).Count);
+        Assert.AreEqual(0, ArtifactsPlugin.StoreDisconnectArguments(new() { Store = "-x", Location = "root" }).Count);
+        CollectionAssert.AreEqual(new[] { "artifact", "store", "signout", "google-drive" }, ArtifactsPlugin.StoreSignOutArguments(new() { Store = "google-drive" }).ToArray());
+        Assert.AreEqual(0, ArtifactsPlugin.StoreSignOutArguments(new()).Count);
+
+        // The stores listed again take the place of those before.
+        listed.Stores(new(0, """{"type":"alta.artifact.store","id":"folder","locations":[]}"""));
+        Assert.AreEqual((ArtifactsPlugin.CatalogStoreKind.Local, ArtifactsPlugin.CatalogStoreKind.None), (listed.HoldsStore("folder"), listed.HoldsStore("zip")));
+        Assert.IsFalse(listed.HoldsPlace("zip", "/Users/me/Drive/Artifacts"));
+    }
+
+    [TestMethod]
+    public async Task TheCanvas_OpensWithCallsTheWindowTakes_AndItsStoreCallsRunTheCommandsOfTheUser()
+    {
+        // The plugin as the window attaches it, over commands the test answers.
+        var alta = new PlayedAlta();
+        var plugin = new ArtifactsPlugin();
+        var services = new Services(alta);
+        plugin.AttachRuntimeContext(new PluginRuntimeContext
+        {
+            Plugin = PluginDescriptorFactory.FromType(typeof(ArtifactsPlugin)),
+            Host = new PluginHostInfo { ApplicationName = "CodeAlta", Version = "test", HostApiVersion = "1", UserDataDirectory = Path.GetTempPath(), Frontend = PluginFrontends.Desktop, HasInteractiveUi = true },
+            Logger = services.Logger,
+            Services = services,
+            PackageDirectory = Path.GetTempPath(),
+        });
+        await plugin.InitializeAsync();
+        Assert.AreEqual(ArtifactsPlugin.CatalogCanvasId, plugin.GetCanvases().Single().Id);
+
+        // Every call is registered under a name the window takes (the registry of the window refuses any other), once.
+        var rpc = new StrictRpc();
+        var view = await plugin.OpenCatalogAsync(new Canvas(rpc), CancellationToken.None);
+        Assert.IsNotNull(view.Script);
+        CollectionAssert.AreEquivalent(
+            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.list", "artifacts.create", "artifacts.open", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
+            rpc.Names.ToArray());
+
+        // Nothing of a store is changed before the tab listed it: a connection is answered as a command that failed, and nothing ran.
+        var folder = OperatingSystem.IsWindows() ? @"C:\Drive\Artifacts" : "/Users/me/Drive/Artifacts";
+        var refused = await rpc.StreamAsync("artifacts.store-connect", new() { Store = "zip", Location = folder });
+        Assert.AreNotEqual(0, refused.Single().ExitCode);
+        await Assert.ThrowsExactlyAsync<PluginRpcException>(async () => await rpc.InvokeAsync("artifacts.store-signout", new() { Store = "acme-drive" }));
+        Assert.AreEqual(0, alta.Calls.Count);
+
+        alta.Answer = string.Join('\n',
+            """{"type":"alta.artifact.store","id":"zip","plugin":null,"locations":[{"id":"/old","name":"old","permanent":false}]}""",
+            """{"type":"alta.artifact.store","id":"acme-drive","plugin":"acme","account":"me@example.com","locations":[{"id":"root","name":"My Drive","permanent":true}]}""");
+        Assert.AreEqual(alta.Answer, (await rpc.InvokeAsync("artifacts.stores", new())).Records);
+
+        // Each is the command of the user, run for the person; a connection is given the time a sign-in takes.
+        Assert.AreEqual(0, (await rpc.StreamAsync("artifacts.store-connect", new() { Store = "zip", Location = folder })).Single().ExitCode);
+        Assert.AreEqual(0, (await rpc.StreamAsync("artifacts.store-connect", new() { Store = "acme-drive" })).Single().ExitCode);
+        await rpc.InvokeAsync("artifacts.store-disconnect", new() { Store = "zip", Location = "/old" });
+        await rpc.InvokeAsync("artifacts.store-signout", new() { Store = "acme-drive" });
+        CollectionAssert.AreEqual(new[]
+        {
+            "artifact stores", $"artifact store connect zip --location={folder}", "artifact store connect acme-drive", "artifact store disconnect zip --location=/old", "artifact store signout acme-drive",
+        }, alta.Calls.Select(static call => string.Join(' ', call.Arguments)).ToArray());
+        Assert.IsTrue(alta.Calls.All(static call => call.Options is { OnBehalfOfUser: true, SourceSessionId: null }));
+        CollectionAssert.AreEqual(new TimeSpan?[] { null, ArtifactsPlugin.StoreConnectPatience, ArtifactsPlugin.StoreConnectPatience, null, null },
+            alta.Calls.Select(static call => call.Options.Timeout).ToArray());
+
+        // The place a store has of itself is not forgotten, a store of this computer is not signed out of, and neither runs anything.
+        await Assert.ThrowsExactlyAsync<PluginRpcException>(async () => await rpc.InvokeAsync("artifacts.store-disconnect", new() { Store = "acme-drive", Location = "root" }));
+        await Assert.ThrowsExactlyAsync<PluginRpcException>(async () => await rpc.InvokeAsync("artifacts.store-signout", new() { Store = "zip" }));
+        Assert.AreEqual(5, alta.Calls.Count);
+    }
+
+    // The commands of the application, as the test answers them.
+    private sealed class PlayedAlta : IPluginAltaService
+    {
+        public List<(IReadOnlyList<string> Arguments, PluginAltaInvocationOptions Options)> Calls { get; } = [];
+
+        public string Answer { get; set; } = string.Empty;
+
+        public ValueTask<PluginAltaCommandResult> InvokeAsync(IReadOnlyList<string> args, string? stdin = null, PluginAltaInvocationOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Calls.Add((args, options ?? new()));
+            return new(new PluginAltaCommandResult { ExitCode = 0, TranscriptJsonl = Answer });
+        }
+    }
+
+    private sealed class Services(IPluginAltaService alta) : IPluginServices
+    {
+        private readonly IPluginServices _inner = NoopPluginServices.Create();
+
+        public XenoAtom.Logging.Logger Logger => _inner.Logger;
+
+        public IPluginUiService Ui => _inner.Ui;
+
+        public IPluginStateStore State => _inner.State;
+
+        public IPluginDatabase Database => _inner.Database;
+
+        public IPluginWorkspaceService Workspace => _inner.Workspace;
+
+        public IPluginSessionService Sessions => _inner.Sessions;
+
+        public IPluginPromptService Prompts => _inner.Prompts;
+
+        public IPluginAgentService Agents => _inner.Agents;
+
+        public IPluginTaskService Tasks => _inner.Tasks;
+
+        public IPluginAltaService Alta { get; } = alta;
+    }
+
+    // The registry of the calls of a canvas, with the two rules of the one of the window: a name it takes, registered once.
+    private sealed class StrictRpc : IPluginCanvasRpc
+    {
+        private readonly Dictionary<string, Delegate> _handlers = new(StringComparer.Ordinal);
+
+        public IReadOnlyCollection<string> Names => _handlers.Keys;
+
+        public bool IsAvailable => true;
+
+        public JsonSerializerOptions JsonOptions { get; set; } = new(JsonSerializerDefaults.Web);
+
+        public void Handle<TRequest, TResult>(string name, PluginRpcHandler<TRequest, TResult> handler) => Add(name, handler);
+
+        public void Handle<TRequest>(string name, PluginRpcVoidHandler<TRequest> handler) => Add(name, handler);
+
+        public void Stream<TRequest, TItem>(string name, PluginRpcStreamHandler<TRequest, TItem> handler) => Add(name, handler);
+
+        public ValueTask PublishAsync<T>(string name, T value, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask<ArtifactCatalogAnswer> InvokeAsync(string name, ArtifactCatalogCall call)
+            => ((PluginRpcHandler<ArtifactCatalogCall, ArtifactCatalogAnswer>)_handlers[name])(Sent(call), CancellationToken.None);
+
+        public async Task<List<ArtifactCatalogAnswer>> StreamAsync(string name, ArtifactCatalogCall call)
+        {
+            var items = new List<ArtifactCatalogAnswer>();
+            await foreach (var item in ((PluginRpcStreamHandler<ArtifactCatalogCall, ArtifactCatalogAnswer>)_handlers[name])(Sent(call), CancellationToken.None)) items.Add(item);
+            return items;
+        }
+
+        // A call as the window reads it: from the JSON the page sent, with the options the plugin set.
+        private ArtifactCatalogCall Sent(ArtifactCatalogCall call)
+        {
+            var info = JsonOptions.GetTypeInfo(typeof(ArtifactCatalogCall));
+            return (ArtifactCatalogCall)JsonSerializer.Deserialize(JsonSerializer.Serialize(call, info), info)!;
+        }
+
+        private void Add(string name, Delegate handler)
+        {
+            if (!PluginRpc.IsValidName(name)) throw new ArgumentException($"'{name}' is no name of a call.", nameof(name));
+            if (!_handlers.TryAdd(name, handler)) throw new ArgumentException($"'{name}' is registered twice.", nameof(name));
+        }
+    }
+
+    private sealed class Canvas(IPluginCanvasRpc rpc) : PluginCanvasContext
+    {
+        public override string InstanceId => "instance";
+
+        public override string CanvasId => ArtifactsPlugin.CatalogCanvasId;
+
+        public override string? SpaceId => null;
+
+        public override string? ProjectId => null;
+
+        public override string? SessionId => null;
+
+        public override string? Key => null;
+
+        public override JsonElement? Input => null;
+
+        public override bool IsVisible => true;
+
+        public override bool IsOpen => true;
+
+        public override CancellationToken Closed => CancellationToken.None;
+
+        public override event Action<bool>? VisibilityChanged { add { } remove { } }
+
+        public override IPluginCanvasRpc Rpc { get; } = rpc;
+
+        public override ValueTask SetTitleAsync(string? title, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public override ValueTask SetStatusAsync(string? status, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public override ValueTask UpdateAsync(string html, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public override ValueTask InvalidateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }
 }

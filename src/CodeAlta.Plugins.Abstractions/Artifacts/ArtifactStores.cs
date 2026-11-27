@@ -157,7 +157,14 @@ public sealed record ArtifactStoreStatus(bool Ready, string? Message = null)
 /// <summary>A place of a store the user connected, such as a folder of a drive.</summary>
 /// <param name="Id">The id of the place, as the store names it.</param>
 /// <param name="DisplayName">The name of the place, as the user knows it.</param>
-public sealed record ArtifactStoreLocation(string Id, string DisplayName);
+public sealed record ArtifactStoreLocation(string Id, string DisplayName)
+{
+    /// <summary>
+    /// Gets a value indicating whether the store has this place of itself, such as the folder a drive gives the
+    /// application: the user did not connect it, and it is not disconnected.
+    /// </summary>
+    public bool Permanent { get; init; }
+}
 
 /// <summary>An artifact in a store.</summary>
 /// <param name="Reference">The artifact, as the store names it: what its other members take.</param>

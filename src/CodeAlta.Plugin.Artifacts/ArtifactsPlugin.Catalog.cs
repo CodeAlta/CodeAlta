@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Plugins.Abstractions;
@@ -11,8 +12,9 @@ internal sealed partial class ArtifactCatalogJsonContext : JsonSerializerContext
 
 /// <content>
 /// The catalog of artifacts: a canvas of CodeAlta Desktop that lists the artifacts of the projects, finds one by its
-/// words, starts a new one from a card of its type, and opens one in a tab. It does nothing an agent cannot: every
-/// action is a command of <c>alta artifact</c>, run for the person who clicked.
+/// words, starts a new one from a card of its type, and opens one in a tab; and the stores an artifact can be kept
+/// in, whose places the person connects there. Every action is a command of <c>alta artifact</c>, run for the person
+/// who clicked: the catalog lists and creates as an agent does, and connects a store as only the user may.
 /// </content>
 public sealed partial class ArtifactsPlugin
 {
@@ -34,6 +36,13 @@ public sealed partial class ArtifactsPlugin
     /// records, and the canvas says that there is more.
     /// </summary>
     internal const int MaximumCatalogAnswerBytes = 512 * 1024;
+
+    /// <summary>
+    /// How long a store is given to connect a place: a drive signs the person in and lets them choose in a web
+    /// browser, which waits for them. The store has limits of its own for each of the two; this one ends a command
+    /// that nothing else ends.
+    /// </summary>
+    internal static readonly TimeSpan StoreConnectPatience = TimeSpan.FromMinutes(15);
 
     // Only the window has canvases: the terminal and the command line list and create artifacts with the commands.
     // Known once the host attached the plugin: before that it brings no catalog.
@@ -84,7 +93,7 @@ public sealed partial class ArtifactsPlugin
         };
     }
 
-    private ValueTask<PluginCanvasView> OpenCatalogAsync(PluginCanvasContext canvas, CancellationToken cancellationToken)
+    internal ValueTask<PluginCanvasView> OpenCatalogAsync(PluginCanvasContext canvas, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(canvas);
         // The calls of the script are registered before the view that names the script is returned.
@@ -102,6 +111,14 @@ public sealed partial class ArtifactsPlugin
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.create", async (call, token) =>
             listed.Artifacts(await RunAsync(listed.HoldsProject(call.ProjectId) ? CreateArguments(call) : [], token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.open", (call, token) => RunAsync(listed.HoldsArtifact(call.Folder) ? OpenArguments(call) : [], token));
+        // The stores: a place is connected to, or forgotten of, a store this tab listed, and the place forgotten is one it listed.
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.stores", async (_, token) => listed.Stores(await RunAsync(StoresArguments, token).ConfigureAwait(false)));
+        // Connecting a drive waits for the person in a web browser, longer than a call may last: the answer is the one item of a stream.
+        canvas.Rpc.Stream<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.store-connect", (call, token) => ConnectStoreAsync(listed, call, token));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.store-disconnect", (call, token) =>
+            RunAsync(listed.HoldsPlace(call.Store, call.Location) ? StoreDisconnectArguments(call) : [], token));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.store-signout", (call, token) =>
+            RunAsync(listed.HoldsStore(call.Store) == CatalogStoreKind.Drive ? StoreSignOutArguments(call) : [], token));
         return new(new PluginCanvasView
         {
             Fragment = "<div class=\"alta-muted\">Loading the artifacts…</div>",
@@ -152,6 +169,51 @@ public sealed partial class ArtifactsPlugin
     internal static IReadOnlyList<string> OpenArguments(ArtifactCatalogCall call)
         => Text(call.Folder, out var folder) && folder is not null && Path.IsPathFullyQualified(folder) ? ["artifact", "open", folder] : [];
 
+    /// <summary>The arguments of <c>alta artifact stores</c> for the canvas.</summary>
+    internal static IReadOnlyList<string> StoresArguments { get; } = ["artifact", "stores"];
+
+    /// <summary>
+    /// The arguments of <c>alta artifact store connect</c> for a call of the canvas: a folder for a store of this
+    /// computer, named by its full path, and no place for a drive, which lets the person choose in its own way. An empty
+    /// list for a store the tab did not list, or a call that is not valid.
+    /// </summary>
+    internal static IReadOnlyList<string> StoreConnectArguments(ArtifactCatalogCall call, CatalogStoreKind kind)
+    {
+        if (kind == CatalogStoreKind.None || !Text(call.Store, out var store) || store is null) return [];
+        if (kind == CatalogStoreKind.Drive) return string.IsNullOrWhiteSpace(call.Location) ? ["artifact", "store", "connect", store] : [];
+        return Place(call.Location) is { } folder && Path.IsPathFullyQualified(folder) ? ["artifact", "store", "connect", store, "--location=" + folder] : [];
+    }
+
+    /// <summary>The arguments of <c>alta artifact store disconnect</c> for a call of the canvas; an empty list when the call names no store or no place, or is not valid.</summary>
+    internal static IReadOnlyList<string> StoreDisconnectArguments(ArtifactCatalogCall call)
+        => Text(call.Store, out var store) && store is not null && Place(call.Location) is { } place ? ["artifact", "store", "disconnect", store, "--location=" + place] : [];
+
+    /// <summary>The arguments of <c>alta artifact store signout</c> for a call of the canvas; an empty list when the call names no store, or is not valid.</summary>
+    internal static IReadOnlyList<string> StoreSignOutArguments(ArtifactCatalogCall call)
+        => Text(call.Store, out var store) && store is not null ? ["artifact", "store", "signout", store] : [];
+
+    // The place of a store as the value of `--location=`, which no place is read as an option through, whatever its
+    // first character (the id a drive gives a folder may start with a hyphen): as it was given, for a store compares
+    // its ids by their characters. Null for none, and for one a command is not given.
+    private static string? Place(string? value)
+        => !string.IsNullOrWhiteSpace(value) && value.Length <= MaximumPlaceLength && !value.Any(char.IsControl) ? value : null;
+
+    private const int MaximumPlaceLength = 4096;
+
+    private async IAsyncEnumerable<ArtifactCatalogAnswer> ConnectStoreAsync(CatalogListed listed, ArtifactCatalogCall call, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        // A stream carries no error of a call to the page: a call that names nothing is answered as a command that failed.
+        var arguments = StoreConnectArguments(call, listed.HoldsStore(call.Store));
+        yield return arguments.Count == 0
+            ? new ArtifactCatalogAnswer(InvalidCallExitCode, string.Empty) { Error = InvalidCall }
+            : await RunAsync(arguments, cancellationToken, StoreConnectPatience).ConfigureAwait(false);
+    }
+
+    private const string InvalidCall = "The call names nothing the command can act on.";
+
+    // The exit code of a command that was given a wrong argument.
+    private const int InvalidCallExitCode = 2;
+
     // A value of a call as an argument of a command: null when the call gives none, the value without the spaces around
     // it otherwise. False for a value a command is not given: more than a line, too long, or one a command would read
     // as an option.
@@ -161,11 +223,69 @@ public sealed partial class ArtifactsPlugin
         return text is null || (text.Length <= 1024 && !text.StartsWith('-') && !text.Any(char.IsControl));
     }
 
-    /// <summary>What a tab of the catalog listed: the projects an artifact can be created in, and the folders of the artifacts.</summary>
+    /// <summary>What a store is to a tab of the catalog that listed it.</summary>
+    internal enum CatalogStoreKind
+    {
+        /// <summary>The tab did not list the store.</summary>
+        None,
+
+        /// <summary>A store of this computer: its places are folders the person names.</summary>
+        Local,
+
+        /// <summary>A store a plugin brings, such as a drive: the person signs in and chooses in the store's own way.</summary>
+        Drive,
+    }
+
+    /// <summary>What a tab of the catalog listed: the projects an artifact can be created in, the folders of the artifacts, and the stores with their places.</summary>
     internal sealed class CatalogListed
     {
         private readonly HashSet<string> _projects = new(StringComparer.Ordinal);
         private readonly HashSet<string> _folders = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (CatalogStoreKind Kind, HashSet<string> Places)> _stores = new(StringComparer.Ordinal);
+
+        /// <summary>Tells what a store is to this tab: <see cref="CatalogStoreKind.None"/> for one it did not list.</summary>
+        public CatalogStoreKind HoldsStore(string? storeId)
+        {
+            lock (_stores) return storeId is not null && _stores.TryGetValue(storeId.Trim(), out var store) ? store.Kind : CatalogStoreKind.None;
+        }
+
+        /// <summary>Tells whether a place was listed as one the person connected to a store, which can be forgotten.</summary>
+        public bool HoldsPlace(string? storeId, string? place)
+        {
+            lock (_stores) return storeId is not null && place is not null && _stores.TryGetValue(storeId.Trim(), out var store) && store.Places.Contains(place);
+        }
+
+        /// <summary>Keeps the stores of an answer of <c>alta artifact stores</c> and the places the person connected to each, in place of those before.</summary>
+        public ArtifactCatalogAnswer Stores(ArtifactCatalogAnswer answer)
+        {
+            var found = new Dictionary<string, (CatalogStoreKind, HashSet<string>)>(StringComparer.Ordinal);
+            foreach (var record in Records(answer))
+            {
+                if (Value(record, "type") != "alta.artifact.store" || Value(record, "id") is not { } id) continue;
+                var places = new HashSet<string>(StringComparer.Ordinal);
+                if (record.TryGetProperty("locations", out var locations) && locations.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var location in locations.EnumerateArray())
+                    {
+                        if (location.ValueKind == JsonValueKind.Object && Value(location, "id") is { } place
+                            && !(location.TryGetProperty("permanent", out var permanent) && permanent.ValueKind == JsonValueKind.True))
+                        {
+                            places.Add(place);
+                        }
+                    }
+                }
+
+                found[id] = (Value(record, "plugin") is null ? CatalogStoreKind.Local : CatalogStoreKind.Drive, places);
+            }
+
+            lock (_stores)
+            {
+                _stores.Clear();
+                foreach (var (id, store) in found) _stores[id] = store;
+            }
+
+            return answer;
+        }
 
         /// <summary>Tells whether a project was listed as one that can hold a new artifact: one of its own, not archived.</summary>
         public bool HoldsProject(string? projectId)
@@ -245,10 +365,10 @@ public sealed partial class ArtifactsPlugin
         }
     }
 
-    private async ValueTask<ArtifactCatalogAnswer> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private async ValueTask<ArtifactCatalogAnswer> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken, TimeSpan? patience = null)
     {
-        if (arguments.Count == 0) throw new PluginRpcException("invalid_request", "The call names nothing the command can act on.", retryable: false);
-        var result = await Services.Alta.InvokeAsync(arguments, options: new PluginAltaInvocationOptions { OnBehalfOfUser = true, MaxOutputBytes = MaximumCatalogAnswerBytes },
+        if (arguments.Count == 0) throw new PluginRpcException("invalid_request", InvalidCall, retryable: false);
+        var result = await Services.Alta.InvokeAsync(arguments, options: new PluginAltaInvocationOptions { OnBehalfOfUser = true, MaxOutputBytes = MaximumCatalogAnswerBytes, Timeout = patience },
             cancellationToken: cancellationToken).ConfigureAwait(false);
         return new ArtifactCatalogAnswer(result.ExitCode, result.TranscriptJsonl) { Truncated = result.Truncated ? true : null, Error = result.Error };
     }
@@ -272,6 +392,12 @@ internal sealed record ArtifactCatalogCall
     public string? Description { get; init; }
 
     public string? Folder { get; init; }
+
+    /// <summary>Gets the id of a store, for the calls of the stores.</summary>
+    public string? Store { get; init; }
+
+    /// <summary>Gets a place of a store: a folder to connect, or the id of a place to forget.</summary>
+    public string? Location { get; init; }
 }
 
 /// <summary>What a command answered: its exit code and its records, one JSON object per line, as an agent reads them.</summary>

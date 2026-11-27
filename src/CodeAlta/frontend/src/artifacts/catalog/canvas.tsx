@@ -16,6 +16,13 @@ export default function Canvas() {
     return {
       context: () => call("context"), projects: () => call("projects"), types: projectId => call("types", { projectId }),
       list: request => call("list", request), create: request => call("create", request), open: folder => call("open", { folder }),
+      stores: () => call("stores"), storeDisconnect: request => call("store-disconnect", request), storeSignOut: store => call("store-signout", { store }),
+      // A drive waits for the person in a web browser, longer than a call may last: the answer is the one item of a stream.
+      storeConnect: async (request, signal) => {
+        const answers = await alta.rpc.stream("artifacts.store-connect", request, { signal: AbortSignal.any([alta.closed, signal]) });
+        for await (const answer of answers) return answer as CatalogAnswer;
+        throw new Error("The store gave no answer.");
+      },
     };
   }, [alta]);
   return <ArtifactCatalog api={api} visible={visible} pluginKey={alta.context.pluginKey} />;

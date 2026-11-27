@@ -4,6 +4,7 @@ import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
+import { ArtifactStores, type CatalogStoresApi } from "./ArtifactStores";
 import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
@@ -14,7 +15,7 @@ export type CatalogApi = Readonly<{
   list(request: { projectId: string | null; type: string | null; query: string | null }): Promise<CatalogAnswer>;
   create(request: { name: string; type: string; title: string; projectId: string }): Promise<CatalogAnswer>;
   open(folder: string): Promise<CatalogAnswer>;
-}>;
+}> & CatalogStoresApi;
 
 /** How long the catalog waits after a key before it searches, in milliseconds. */
 export const catalogSearchMilliseconds = 250;
@@ -23,7 +24,7 @@ const allProjects = "";
 
 /**
  * The catalog of artifacts: a card per type to start a new one, then the artifacts of a project or of all of them,
- * found by their words and their type. A row opens the artifact in a tab.
+ * found by their words and their type, then the stores an artifact can be kept in. A row opens the artifact in a tab.
  */
 export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; visible: boolean; pluginKey?: string | null }) {
   const { t } = useShellLanguage();
@@ -191,5 +192,6 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           </ul>
         </div>)}
     </section>
+    <ArtifactStores api={api} visible={visible} />
   </div>;
 }
