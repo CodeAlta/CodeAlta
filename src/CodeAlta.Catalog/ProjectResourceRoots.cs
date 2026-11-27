@@ -37,6 +37,24 @@ public static class ProjectResourceRoots
         => project is { IsSubProject: true, WriteScope: ProjectWriteScope.Repository, RepositoryPath: { } repository, SubPath: { } subPath }
             && ProjectManifest.ResolveFolder(repository, subPath).State == ProjectManifestFolderState.Ok ? [repository] : [];
 
+    /// <summary>The folder of the code of an artifact, in its folder.</summary>
+    public const string ArtifactCodeFolder = "plugin";
+
+    /// <summary>The note of where an installed artifact came from, in its folder.</summary>
+    public const string ArtifactSourceFile = ".source.json";
+
+    /// <summary>
+    /// Gets what a session attached to an installed artifact never writes inside the folder it works in: the code of
+    /// the artifact, which a person trusted as it was or did not, and the note of where it came from. The folder is
+    /// under <c>.alta</c> of its project, whose protection does not reach it once it is the folder of the session.
+    /// </summary>
+    /// <param name="project">The project; null for none.</param>
+    /// <returns>The paths; empty for a project that is no installed artifact.</returns>
+    public static IReadOnlyList<string> Protected(ProjectDescriptor? project)
+        => project is { Installed: true, ProjectPath: { Length: > 0 } folder }
+            ? [Path.Combine(folder, ArtifactCodeFolder), Path.Combine(folder, ArtifactSourceFile)]
+            : [];
+
     /// <summary>
     /// Gets the folders a session of a sub-project writes besides its own folder when it works in a git worktree: the
     /// folder of its repository in that checkout, as <see cref="WriteRoots"/> gives it in the folder of the project. A

@@ -147,6 +147,8 @@ public sealed class ArtifactCatalogIndex
         {
             // What the user did not add to the list (an optional sub-project, an archived project) is not found by a search either.
             if (project.Archived) continue;
+            // An installed artifact is found with the others of its project, below: it is a copy that came from outside.
+            if (project.Installed) continue;
             if (project.Kind == ProjectKind.Artifact)
             {
                 Look(project.ProjectPath, ArtifactCatalogScopes.Repository, project.Id, project.DeclaredKey, project.ParentId is { } parent ? byId.GetValueOrDefault(parent) : null);

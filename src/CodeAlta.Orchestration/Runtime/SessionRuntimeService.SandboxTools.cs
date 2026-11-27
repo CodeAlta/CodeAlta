@@ -340,6 +340,7 @@ public sealed partial class SessionRuntimeService
         {
             WorkingDirectory = Path.GetFullPath(workingDirectory),
             Writable = writable,
+            Protected = await SandboxProtectedOfProjectAsync(sessionId, cancellationToken).ConfigureAwait(false),
             ProjectFolders = projectFolders,
             Repositories = [.. projectRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(Path.GetFullPath)],
             Scratchpad = SandboxScratchpadOf(sessionId),
@@ -350,6 +351,26 @@ public sealed partial class SessionRuntimeService
         };
         var (withValues, problem) = await SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
         return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard) { VariableProblem = problem };
+    }
+
+    // What the project of a session keeps from it inside the folder it works in: the code of an installed artifact and
+    // the note of where it came from (ProjectResourceRoots.Protected). A catalog that cannot be read protects the same
+    // names in the folder the session works in when that folder is one of installed artifacts: nothing is left open.
+    private async Task<IReadOnlyList<string>> SandboxProtectedOfProjectAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await GetSessionSpaceAsync(sessionId, cancellationToken).ConfigureAwait(false) is not { ProjectId: { } projectId }) return [];
+            var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
+            return ProjectResourceRoots.Protected(projects.FirstOrDefault(candidate => string.Equals(candidate.Id, projectId, StringComparison.OrdinalIgnoreCase)));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            return _entries.TryGetValue(sessionId, out var entry) && entry.WorkingDirectory is { Length: > 0 } folder
+                && string.Equals(Path.GetFileName(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(folder))), "artifacts", StringComparison.OrdinalIgnoreCase)
+                    ? [Path.Combine(folder, ProjectResourceRoots.ArtifactCodeFolder), Path.Combine(folder, ProjectResourceRoots.ArtifactSourceFile)]
+                    : [];
+        }
     }
 
     // The secrets the project of an attached session gives its sandbox: the variables whose secrets only the project gets, as

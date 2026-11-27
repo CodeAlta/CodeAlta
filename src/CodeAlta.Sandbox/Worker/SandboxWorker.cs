@@ -119,7 +119,7 @@ public static class SandboxWorker
                 CommandGuard = init.CommandGuard ? CheckCommandAsync : null,
                 // The file tools keep the rules of a session without shell inside the sandbox too: what the container
                 // already refuses, and the settings of git, CodeAlta and the coding agents inside the working tree.
-                WriteGuard = new AgentWriteGuard(init.WritableRoots is { Count: > 0 } roots ? roots : [workingDirectory], [], OwnFolders(init), init.Home)
+                WriteGuard = new AgentWriteGuard(init.WritableRoots is { Count: > 0 } roots ? roots : [workingDirectory], init.ProtectedRoots ?? [], OwnFolders(init), init.Home)
                 {
                     InSandbox = true,
                     Scratchpad = init.Scratchpad,

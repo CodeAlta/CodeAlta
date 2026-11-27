@@ -145,6 +145,15 @@ public sealed class ProjectDescriptor
     public ProjectKind Kind { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the sub-project is an artifact that came from outside, installed under <c>.alta/artifacts</c>
+    /// of its project: no map declares it (<see cref="DeclaredKey"/> is null), and a session attached to it writes its
+    /// folder but neither its code nor the note of where it came from (<see cref="ProjectResourceRoots.Protected"/>).
+    /// Computed, never written.
+    /// </summary>
+    [JsonPropertyName("installed")]
+    public bool Installed { get; set; }
+
+    /// <summary>
     /// Gets or sets the folders a sub-project inherits its setup from, the nearest first: the declared sub-projects
     /// whose folder holds its own, then the folder of its repository. Empty for a project that is no sub-project.
     /// Computed, never written.
@@ -265,6 +274,7 @@ public sealed class ProjectDescriptor
         DeclaredLabels = [.. DeclaredLabels],
         DeclaredOptional = DeclaredOptional,
         Kind = Kind,
+        Installed = Installed,
         WriteScope = WriteScope,
         InheritedRoots = [.. InheritedRoots],
         InheritedProjectIds = [.. InheritedProjectIds],

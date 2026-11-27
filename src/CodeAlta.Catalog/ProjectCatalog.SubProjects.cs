@@ -369,7 +369,7 @@ public sealed partial class ProjectCatalog
     {
         var ignored = new Dictionary<string, ProjectManifestProblem>(StringComparer.OrdinalIgnoreCase);
         var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var result = await WithDeclaredSubProjectsAsync(projects, ignored, owners, cancellationToken).ConfigureAwait(false);
+        var result = WithInstalledArtifacts(await WithDeclaredSubProjectsAsync(projects, ignored, owners, cancellationToken).ConfigureAwait(false));
         Volatile.Write(ref _ignoredMaps, ignored);
         Volatile.Write(ref _folderOwners, owners);
         var inherited = new Dictionary<string, (IReadOnlyList<string> Roots, IReadOnlyList<string> Ids)>(StringComparer.OrdinalIgnoreCase);
@@ -390,6 +390,112 @@ public sealed partial class ProjectCatalog
         Volatile.Write(ref _inheritance, inherited);
         Volatile.Write(ref _inheritedRootsOfFolders, ofFolders);
         return result;
+    }
+
+    // The manifest of an artifact, in its folder: the catalog reads no artifact, it finds the folders that hold one.
+    private const string ArtifactManifestName = "artifact.json";
+
+    // The installed artifacts of each project, as its `.alta/artifacts` folder held them when it was last listed: the
+    // folder is listed again when its date changed, and from time to time, so that a load lists no folder each time.
+    private readonly Dictionary<string, (DateTime Written, string[] Folders, long CheckedAt)> _installed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Works out the identifier of an installed artifact of a project from the project and the name it was installed under.</summary>
+    /// <param name="projectId">The identifier of the project.</param>
+    /// <param name="name">The name of its folder under <c>.alta/artifacts</c>.</param>
+    /// <returns>A GUID that is the same on every load; never the one of a sub-project a map declares, whatever its key.</returns>
+    /// <exception cref="ArgumentException">An argument is blank.</exception>
+    public static string DeriveInstalledArtifactId(string projectId, string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        // A key of a map holds no slash: this one is no key.
+        return DeriveSubProjectId(projectId, "installed/" + name);
+    }
+
+    // The projects of a load with the artifacts that came from outside and are installed under `.alta/artifacts` of a
+    // project: sub-projects of it, each an artifact, that no map declares. A session is attached to one as to any project.
+    private List<ProjectDescriptor> WithInstalledArtifacts(List<ProjectDescriptor> projects)
+    {
+        List<ProjectDescriptor>? result = null;
+        HashSet<string>? slugs = null, paths = null;
+        foreach (var repository in projects)
+        {
+            if (repository.Kind != ProjectKind.Project) continue;
+            foreach (var folder in InstalledArtifactFolders(repository.ProjectPath))
+            {
+                paths ??= projects.Select(static project => project.ProjectPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                // A folder that is a project already (added by hand) stays that project.
+                if (!paths.Add(folder)) continue;
+                slugs ??= projects.Select(static project => project.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var name = Path.GetFileName(folder);
+                var entry = new ProjectManifestEntry(name, $".alta/artifacts/{name}", null, null, [], Optional: false, ProjectWriteScope.Folder) { Kind = ProjectKind.Artifact };
+                var project = DeclaredProject(repository, entry, folder, slugs);
+                project.Id = DeriveInstalledArtifactId(repository.Id, name);
+                project.MarkdownBody = $"# {project.DisplayName}\n\nAn artifact that came from outside, installed in the project {repository.DisplayName}.";
+                Link(project, repository, entry, NoClaims);
+                // No map declares it: nothing of a map (its key, showing or hiding it) names it.
+                project.DeclaredKey = null;
+                project.Installed = true;
+                slugs.Add(project.Slug);
+                (result ??= [.. projects]).Add(project);
+            }
+        }
+
+        return result ?? projects;
+    }
+
+    private static readonly IReadOnlyDictionary<string, MapClaim> NoClaims = new Dictionary<string, MapClaim>();
+
+    // The folders of the artifacts installed in a project: those of its `.alta/artifacts` that hold a manifest and are
+    // no link, in the order of their names.
+    private string[] InstalledArtifactFolders(string projectPath)
+    {
+        var root = Path.Combine(projectPath, ".alta", "artifacts");
+        var now = Environment.TickCount64;
+        DateTime written;
+        try
+        {
+            // The date of a folder that is not there is one no folder has: nothing is listed.
+            written = Directory.GetLastWriteTimeUtc(root);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return [];
+        }
+
+        lock (_foldersGate)
+        {
+            // A folder written a moment ago is listed again: a file system that dates to the second would give the same
+            // date to what was installed just after.
+            if (_installed.TryGetValue(root, out var kept) && kept.Written == written && now - kept.CheckedAt <= FolderRecheckMilliseconds
+                && DateTime.UtcNow - written > TimeSpan.FromSeconds(2))
+            {
+                return kept.Folders;
+            }
+        }
+
+        string[] folders = [];
+        try
+        {
+            if (Directory.Exists(root))
+            {
+                folders = [.. new DirectoryInfo(root).EnumerateDirectories()
+                    .Where(static folder => folder.LinkTarget is null && !folder.Attributes.HasFlag(FileAttributes.ReparsePoint) && File.Exists(Path.Combine(folder.FullName, ArtifactManifestName)))
+                    .Select(static folder => NormalizePath(folder.FullName)).Order(StringComparer.OrdinalIgnoreCase)];
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A folder that cannot be listed now holds nothing to attach a session to: the next load looks again.
+            return [];
+        }
+
+        lock (_foldersGate)
+        {
+            if (_installed.Count >= 256 && !_installed.ContainsKey(root)) _installed.Clear();
+            _installed[root] = (written, folders, now);
+        }
+
+        return folders;
     }
 
     // An entry of a map that declares a folder: the repository whose map it is, its place in the map, and how deep that

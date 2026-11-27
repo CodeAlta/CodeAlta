@@ -361,6 +361,43 @@ public sealed class SubProjectCatalogTests
         Assert.AreEqual("file.invalid", map.Problems.Single().Code);
     }
 
+    [TestMethod]
+    public async Task AnArtifactInstalledInAProject_IsASubProjectOfIt_ThatNoMapDeclares()
+    {
+        using var fixture = new Fixture();
+        var repository = await fixture.RepositoryAsync(Map, spaces: ["work"]);
+        var installed = Directory.CreateDirectory(Path.Combine(repository.ProjectPath, ".alta", "artifacts")).FullName;
+        var report = Directory.CreateDirectory(Path.Combine(installed, "billing")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(report, "artifact.json"), "{}");
+        // What is no artifact is no project: a folder without a manifest, a file.
+        Directory.CreateDirectory(Path.Combine(installed, "leftover"));
+        await File.WriteAllTextAsync(Path.Combine(installed, ".gitignore"), "*");
+
+        var projects = await fixture.Projects.LoadAsync();
+        var artifact = projects.Single(static project => project.Installed);
+        Assert.AreEqual((ProjectKind.Artifact, repository.Id, ".alta/artifacts/billing", (string?)null, ProjectWriteScope.Folder),
+            (artifact.Kind, artifact.ParentId, artifact.SubPath, artifact.DeclaredKey, artifact.WriteScope));
+        Assert.AreEqual(Path.GetFullPath(report), Path.GetFullPath(artifact.ProjectPath));
+        // Its name is the one of a sub-project the map declares: they are two projects, with two identifiers.
+        Assert.AreEqual(ProjectCatalog.DeriveInstalledArtifactId(repository.Id, "billing"), artifact.Id);
+        Assert.AreNotEqual(projects.Single(static project => project.DeclaredKey == "billing").Id, artifact.Id);
+        Assert.AreEqual(projects.Count, projects.Select(static project => project.Slug).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        // It is set up as its project is, and a session attached to it writes its folder only, but not its code nor where it came from.
+        CollectionAssert.AreEqual(new[] { "work" }, artifact.Spaces);
+        CollectionAssert.AreEqual(new[] { repository.ProjectPath }, artifact.InheritedRoots);
+        Assert.AreEqual(0, ProjectResourceRoots.WriteRoots(artifact).Count);
+        CollectionAssert.AreEqual(new[] { Path.Combine(artifact.ProjectPath, "plugin"), Path.Combine(artifact.ProjectPath, ".source.json") }, ProjectResourceRoots.Protected(artifact).ToArray());
+        Assert.AreEqual(0, ProjectResourceRoots.Protected(repository).Count + ProjectResourceRoots.Protected(projects.Single(static project => project.DeclaredKey == "billing")).Count);
+        Assert.AreEqual(artifact.Id, (await fixture.Projects.LoadAsync()).Single(static project => project.Installed).Id, "Every load gives the same identifier.");
+        // The map does not list it, and nothing of a map shows or hides it.
+        Assert.IsFalse((await fixture.Projects.ReadRepositoryMapAsync(repository.Id))!.Entries.Any(entry => entry.Project?.Installed == true));
+
+        // Another one is found once it is there, and one that is gone is listed no more.
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(installed, "notes")).FullName, "artifact.json"), "{}");
+        Directory.Delete(report, recursive: true);
+        CollectionAssert.AreEqual(new[] { "notes" }, (await fixture.Projects.LoadAsync()).Where(static project => project.Installed).Select(static project => Path.GetFileName(project.ProjectPath)).ToArray());
+    }
+
     private sealed class Fixture : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "codealta-subprojects-" + Guid.NewGuid().ToString("N"));

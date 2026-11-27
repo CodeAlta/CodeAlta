@@ -732,7 +732,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         // In a worktree, the map of the checkout says what its repository declares: a branch can rename a key, move an
         // artifact or drop one, and the catalog, which reads the folder of the project, does not know.
         var ownMap = caller is { InWorktree: true, CheckoutRoot: not null, MainRoot: not null };
-        foreach (var project in projects.Where(static project => project.Kind == ProjectKind.Artifact))
+        // The artifacts a map declares: an installed one, which no map declares, is listed with the copies that came from outside.
+        foreach (var project in projects.Where(static project => project is { Kind: ProjectKind.Artifact, Installed: false }))
         {
             if (ownMap && IsInsideFolder(project.ProjectPath, caller.MainRoot!)) continue;
             var repository = projects.FirstOrDefault(candidate => candidate.Id == project.ParentId);
@@ -749,7 +750,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 var (folder, state) = ProjectManifest.ResolveFolder(checkout, entry.Path);
                 if (state != ProjectManifestFolderState.Ok) continue;
                 // The same artifact in the folder of the project, when it is there, for the id the catalog gives it.
-                var known = projects.FirstOrDefault(project => project.Kind == ProjectKind.Artifact && project.DeclaredKey == entry.Key && SameArtifactFolder(project.ProjectPath, caller.InMain(folder)));
+                var known = projects.FirstOrDefault(project => project is { Kind: ProjectKind.Artifact, Installed: false } && project.DeclaredKey == entry.Key && SameArtifactFolder(project.ProjectPath, caller.InMain(folder)));
                 targets.Add(new(NormalizePath(folder), entry.Key, checkout, known, repository, caller.InMain(folder)));
             }
         }
