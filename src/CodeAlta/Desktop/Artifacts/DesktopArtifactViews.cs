@@ -193,6 +193,11 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
             return _helper.IsEmpty ? NotFound() : Answer(view, head ? default : _helper, "text/javascript; charset=utf-8");
         }
 
+        if (path.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
+        {
+            return ArtifactContent.ResolveHostLibrary(path[ArtifactContent.HostLibraryPrefix.Length..], _vendorRoot) is { } own ? File(view, own, head) : NotFound();
+        }
+
         if (path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
         {
             return ArtifactContent.ResolveLibrary(view.Folder, path[ArtifactContent.LibraryPrefix.Length..], _vendorRoot) is { } library ? File(view, library, head) : NotFound();
@@ -200,7 +205,9 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
         // A frame that goes to a Markdown file shows it as a page; a script that reads one gets its text.
         var shown = ArtifactMarkdownPage.IsShown(path, request.Kind == NeoResourceKind.Document ? "text/html" : request.Headers.GetValueOrDefault("Accept"));
-        return ArtifactContent.Resolve(view.Folder, path) is { } file ? File(view, file, head, shown) : NotFound();
+        if (ArtifactContent.Resolve(view.Folder, path) is not { } file) return NotFound();
+        // A text too large to be a page is given as the text it is.
+        return File(view, file, head, shown && new FileInfo(file.FullPath) is { Exists: true, Length: <= ArtifactMarkdownPage.MaximumBytes });
     }
 
     private NeoResourceResponse File(DesktopArtifactView view, ArtifactServedFile file, bool head, bool shown = false)
@@ -210,14 +217,21 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
             if (shown) file = file with { ContentType = ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument), IsDocument = true };
             if (head) return Answer(view, default, file.ContentType);
             if (ArtifactContent.Read(view.Folder, file) is not { } bytes) return NotFound();
-            if (shown) bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/v/{view.Token}/{ArtifactContent.LibraryPrefix}");
+            if (shown)
+            {
+                // The file grew since it was measured: it is the text it is.
+                if (bytes.Length > ArtifactMarkdownPage.MaximumBytes) return NotFound();
+                bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/v/{view.Token}/{ArtifactContent.HostLibraryPrefix}");
+            }
+
             // The helper of the host is added to a document as it is served, never to its file: by its address from
             // the root of the view, so that a document in a folder of the artifact finds it too.
             if (file.IsDocument && !_helper.IsEmpty) bytes = WithHelper(bytes, $"<script src=\"/v/{view.Token}/{HelperPath}\"></script>");
             return Answer(view, bytes, file.ContentType);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            // A file that cannot be read, or a document too large for an answer of the window once the host added to it.
             return NotFound();
         }
     }

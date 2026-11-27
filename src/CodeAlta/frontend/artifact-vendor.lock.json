@@ -74,6 +74,14 @@
         "vega.min.js": "8f6a3587cf8d4f42c7e08120e3eb05d067e746d554e39d2dcf52acc0bd5ba28f"
       }
     },
+    "vega-interpreter@2": {
+      "version": "2.3.2",
+      "license": "BSD-3-Clause",
+      "files": {
+        "LICENSE": "63727832aaf62004a2b249c933e327f3c90caf49e41a72f4bf436edf632cbda8",
+        "vega-interpreter.min.js": "aabf57e830fc50e4fea334185fe1f928234651767773b482a99e38c8b6daa3cf"
+      }
+    },
     "vega-lite@6": {
       "version": "6.5.0",
       "license": "BSD-3-Clause",

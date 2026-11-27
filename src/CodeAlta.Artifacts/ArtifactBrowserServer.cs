@@ -51,6 +51,29 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     /// </summary>
     public Func<Uri, bool> Launcher { get; set; } = OpenInBrowser;
 
+    /// <summary>
+    /// Tells whether a copy of an artifact is one this server shows: a folder of a project, or what a session keeps
+    /// apart. A copy that came from outside is shown in the window of CodeAlta, which keeps its page apart by itself;
+    /// the web browser of the user is not known to hold the same rules, so such a copy is not given to it.
+    /// </summary>
+    /// <param name="place">Where the copy is (<see cref="ArtifactPlaces.LocateAsync"/>).</param>
+    /// <returns><see langword="true"/> when it is shown.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="place"/> is null.</exception>
+    public static bool Shows(ArtifactPlace place)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        return !place.FromOutside;
+    }
+
+    /// <summary>Tells the same of a copy by what is known of it.</summary>
+    /// <param name="ofProject">Whether it is a folder of a project.</param>
+    /// <param name="scratch">Whether a session keeps it apart.</param>
+    /// <returns><see langword="true"/> when it is shown.</returns>
+    public static bool Shows(bool ofProject, bool scratch) => ofProject || scratch;
+
+    /// <summary>What a person is told of a copy that is not shown in a web browser.</summary>
+    public const string FromOutside = "This copy of the artifact came from outside your projects: it is not given to a web browser, which is not known to keep its page apart as the window of CodeAlta does. Show it in the window, or copy it into a project first (`alta artifact remix`).";
+
     /// <summary>Gets the number of artifacts shown.</summary>
     public int Count { get { lock (_gate) return _views.Count; } }
 
@@ -226,27 +249,34 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
                 return;
             }
 
-            var file = path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
-                ? ArtifactContent.ResolveLibrary(folder, path[ArtifactContent.LibraryPrefix.Length..], _hostLibraries)
-                : ArtifactContent.Resolve(folder, path);
+            var file = path.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal)
+                ? ArtifactContent.ResolveHostLibrary(path[ArtifactContent.HostLibraryPrefix.Length..], _hostLibraries)
+                : path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
+                    ? ArtifactContent.ResolveLibrary(folder, path[ArtifactContent.LibraryPrefix.Length..], _hostLibraries)
+                    : ArtifactContent.Resolve(folder, path);
             if (file is null)
             {
                 response.StatusCode = 404;
                 return;
             }
 
-            if (ArtifactContent.Read(folder, file) is not { } bytes)
+            // A browser that goes to a Markdown file is shown a page; a script that reads one gets its text, and so
+            // does whoever asks for a text too large to be a page.
+            var size = new FileInfo(file.FullPath).Length;
+            var shown = ArtifactMarkdownPage.IsShown(file.Path, request.Headers["Accept"]) && size <= ArtifactMarkdownPage.MaximumBytes;
+            var contentType = shown ? ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument) : file.ContentType;
+            // A question about a file reads none of it.
+            byte[]? bytes = null;
+            if (!head)
             {
-                response.StatusCode = 404;
-                return;
-            }
+                bytes = ArtifactContent.Read(folder, file);
+                if (bytes is null || (shown && bytes.Length > ArtifactMarkdownPage.MaximumBytes))
+                {
+                    response.StatusCode = 404;
+                    return;
+                }
 
-            // A browser that goes to a Markdown file is shown a page; a script that reads one gets its text.
-            var contentType = file.ContentType;
-            if (ArtifactMarkdownPage.IsShown(file.Path, request.Headers["Accept"]))
-            {
-                bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/a/{match.Groups[1].Value}/{PagePrefix}{ArtifactContent.LibraryPrefix}");
-                contentType = ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument);
+                if (shown) bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/a/{match.Groups[1].Value}/{PagePrefix}{ArtifactContent.HostLibraryPrefix}");
             }
 
             foreach (var (name, value) in ArtifactResponsePolicy.Build([], origin))
@@ -264,8 +294,10 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             response.Headers["Vary"] = "Origin";
             if (request.Headers["Origin"] == "null") response.Headers["Access-Control-Allow-Origin"] = "null";
             response.ContentType = contentType;
-            response.ContentLength64 = bytes.Length;
-            if (!head) response.OutputStream.Write(bytes);
+            // The length of a page that is made for the answer is known once it is made.
+            if (bytes is not null) response.ContentLength64 = bytes.Length;
+            else if (!shown) response.ContentLength64 = size;
+            if (bytes is not null) response.OutputStream.Write(bytes);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or HttpListenerException or InvalidOperationException or ArgumentException)
         {

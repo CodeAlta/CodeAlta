@@ -124,13 +124,17 @@ test("the address of an artifact in the browser is one of this computer, as the 
   };
   const host = createArtifactsHost(api, "epoch-1");
 
-  assert.equal(await host.browse(opened("a")), "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/");
+  assert.deepEqual(await host.browse(opened("a")), { url: "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/" });
   for (const other of [{ status: "unavailable" }, { status: "closed", url: null }, { status: "ok" }, { status: "ok", url: "https://example.com/a/20ca62d1670c68cb711d4df41abb3e9e/" },
     { status: "ok", url: "http://localhost:54961/a/20ca62d1670c68cb711d4df41abb3e9e/" }, { status: "ok", url: "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/page/../../x" },
     { status: "ok", url: "file:///etc/hosts" }, new Error("the host is gone")]) {
     reply = other;
-    assert.equal(await host.browse(opened("a")), null);
+    // Why there is no address: what the host said, or that what it gave is no address to open.
+    const expected = other instanceof Error || other.status === "ok" ? "failed" : other.status;
+    assert.deepEqual(await host.browse(opened("a")), { error: expected });
   }
+  reply = { status: "from_outside", url: null };
+  assert.deepEqual(await host.browse(opened("a")), { error: "from_outside" });
 });
 
 test("a frame of an artifact shows only the documents under the prefix of its view", () => {
@@ -145,7 +149,8 @@ test("a frame of an artifact shows only the documents under the prefix of its vi
 
 test("the person comments an artifact, answers and resolves its threads, and sends what is open to a session", async () => {
   const requests: unknown[] = [];
-  const thread = { id: "t1", status: "open", kind: "element", page: "index.html", selector: "main > h1", text: "Start", comments: [{ id: "c1", author: "user", authorKind: "user", createdAt: "2026-11-27T08:00:00Z", body: "Too long." }] };
+  const thread = { id: "t1", status: "open", kind: "element", page: "index.html", selector: "main > h1", text: "Start", stamp: "s-t1",
+    comments: [{ id: "c1", author: "user", authorKind: "user", createdAt: "2026-11-27T08:00:00Z", body: "Too long." }] };
   const api: ArtifactsApi = {
     open: async () => ({ status: "ok", view: opened("a") }), reload: async () => ({ status: "closed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
     trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
@@ -170,6 +175,13 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   assert.deepEqual(await host.comment(view, null, ""), { error: "invalid" });
   assert.deepEqual(await host.reply(view, "t1", "Shorter."), { error: "read_only" });
   assert.deepEqual(await host.resolve(view, "t1"), { error: "failed" });
-  assert.deepEqual(await host.sendReview(view, "s1"), { sent: 2 });
-  assert.deepEqual(await host.sendReview(view, "s2"), { sent: 0, error: "send_failed" });
+  // What is sent is what was shown: the open threads, each with the stamp it was read with. One that is not open, or
+  // that the host gave no stamp for, is not sent, and nothing is asked of the host when none is left.
+  const shown = [thread, { ...thread, id: "t2", status: "resolved", stamp: "s-t2" }, { ...thread, id: "t3", stamp: null }];
+  assert.deepEqual(await host.sendReview(view, "s1", shown), { sent: 2 });
+  assert.deepEqual(requests.at(-1), ["sendReview", { expectedEpoch: "e1", token: "a", sessionId: "s1", threads: [{ id: "t1", stamp: "s-t1" }] }]);
+  assert.deepEqual(await host.sendReview(view, "s2", shown), { sent: 0, error: "send_failed" });
+  const asked = requests.length;
+  assert.deepEqual(await host.sendReview(view, "s1", shown.slice(1)), { sent: 0, error: "nothing" });
+  assert.equal(requests.length, asked);
 });

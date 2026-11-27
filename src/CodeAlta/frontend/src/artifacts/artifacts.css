@@ -28,6 +28,8 @@
 .artifact-comment-form { display: grid; gap: 6px; }
 .artifact-comments > .artifact-comment-form { flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .artifact-comment-about { margin: 0; }
+/* The element a comment names, as the page gave it: shown whole, since it goes with the comment. */
+.artifact-comment-selector { display: block; padding: 2px 5px; overflow-wrap: anywhere; border-radius: 3px; background: var(--panel-2); color: var(--muted); font-family: var(--code-font); font-size: 11px; }
 .artifact-comment-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .artifact-comments > footer { display: flex; flex-direction: column; gap: 6px; flex: none; padding: 8px 10px; border-top: 1px solid var(--line); }
 .artifact-comments > footer p { margin: 0; color: var(--muted); }

@@ -35,13 +35,23 @@ export function openThreads(threads: readonly ArtifactThread[]): number {
 export function sendProblem(error: string | undefined): MessageKey | null {
   return error === undefined ? null
     : error === "nothing" ? "No comment is open: there is nothing to send."
+    : error === "changed" ? "The comments changed since they were shown. Read them again, then send them."
+    : error === "secrets" ? "The comments hold what looks like a secret: nothing was sent."
+    : error === "from_outside" ? "This copy came from outside your projects: its comments are read here, and not sent to a session."
     : error === "send_failed" ? "The session did not take the comments."
     : "The comments could not be sent.";
 }
 
-/** Why a comment was not kept, in words. */
+/** Why a comment was not kept, or why the comments are not shown, in words. */
 export function commentProblem(error: string): MessageKey {
-  return error === "read_only" ? "This artifact is shown, not changed: its comments are read only." : "The comment could not be saved.";
+  return error === "read_only" ? "This artifact is shown, not changed: its comments are read only."
+    : error === "invalid_review" ? "The comments of this artifact cannot be read."
+    : "The comment could not be saved.";
+}
+
+/** Who wrote a comment, as the review of the artifact records it: a file somebody else may have written. */
+export function commentAuthor(comment: Pick<ArtifactThread["comments"][number], "author" | "authorKind">): Readonly<{ label: MessageKey | null; text: string }> {
+  return comment.authorKind === "user" ? { label: "A person", text: "" } : { label: null, text: comment.author || "agent" };
 }
 
 // Ctrl+Enter (Cmd+Enter on macOS) saves; Esc cancels. Typing that composes a character is left alone.
@@ -72,7 +82,8 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   onWhole: () => void;
   onCancelDraft: () => void;
   onAdd: (body: string) => void;
-  onReply: (thread: string, body: string) => void;
+  /** Adds a comment to a thread; resolves to whether it was kept. */
+  onReply: (thread: string, body: string) => Promise<boolean>;
   onResolve: (thread: string) => void;
   onSend: (sessionId: string) => void;
 }) {
@@ -87,7 +98,11 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   const target = sessions.some(session => session.id === to) ? to : sessions[0]?.id ?? "";
   const open = threads ? openThreads(threads) : 0;
   const add = () => { if (body.trim() && !busy) onAdd(body.trim()); };
-  const answer = (thread: string) => { if (reply.trim() && !busy) { onReply(thread, reply.trim()); setReplying(null); setReply(""); } };
+  // What the person wrote stays until it is kept: a reply that could not be saved is not lost.
+  const answer = (thread: string) => {
+    if (!reply.trim() || busy) return;
+    void onReply(thread, reply.trim()).then(kept => { if (kept) { setReplying(current => current === thread ? null : current); setReply(""); } });
+  };
 
   return <aside className="artifact-comments" aria-label={t("Comments")}>
     <header>
@@ -100,7 +115,9 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
     {note ? <p className="artifact-comments-hint" role="status">{t(note === 1 ? "{count} comment was sent to the session." : "{count} comments were sent to the session.", { count: note })}</p> : null}
     {draft && <form className="artifact-comment-form" onSubmit={event => { event.preventDefault(); add(); }}>
-      <p className="artifact-comment-about" title={anchor?.selector}>{anchor ? anchor.text || anchor.selector : t("The artifact as a whole")}</p>
+      {/* What the comment will name, all of it: the page said it, and the person sees it before they write. */}
+      <p className="artifact-comment-about">{anchor ? anchor.text || anchor.selector || anchor.page : t("The artifact as a whole")}</p>
+      {anchor?.selector && <code className="artifact-comment-selector">{anchor.page !== "index.html" ? `${anchor.page} · ` : ""}{anchor.selector}</code>}
       <TextArea fill autoFocus autoResize value={body} maxLength={maximumArtifactComment} aria-label={t("Comment")} placeholder={t("What should change here?")}
         onChange={event => setBody(event.currentTarget.value)} onKeyDown={event => editorKey(event, add, onCancelDraft)} />
       <div className="artifact-comment-actions">
@@ -116,12 +133,16 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
           return <article key={thread.id} className="artifact-thread" data-status={thread.status}>
             <header>
               <Tag minimal intent={look.intent}>{t(look.label)}</Tag>
-              <span className="artifact-thread-about" title={thread.selector ?? undefined}>{about.label ? t(about.label) : about.text}</span>
+              <span className="artifact-thread-about">{about.label ? t(about.label) : about.text}</span>
             </header>
-            {thread.comments.map(comment => <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind}>
-              <strong>{comment.authorKind === "user" ? t("You") : comment.author}</strong>
-              <p>{comment.body}</p>
-            </div>)}
+            {thread.selector && <code className="artifact-comment-selector">{thread.selector}</code>}
+            {thread.comments.map(comment => {
+              const author = commentAuthor(comment);
+              return <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind}>
+                <strong>{author.label ? t(author.label) : author.text}</strong>
+                <p>{comment.body}</p>
+              </div>;
+            })}
             {replying === thread.id
               ? <div className="artifact-comment-form">
                 <TextArea fill autoFocus autoResize value={reply} maxLength={maximumArtifactComment} aria-label={t("Reply")} onChange={event => setReply(event.currentTarget.value)}

@@ -140,7 +140,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser).ConfigureAwait(false));
         AddHelpText(command,
             "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
-            "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next.",
+            "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
             "Example: `alta artifact open q4-metrics`.");
         return command;
     }
@@ -183,6 +183,12 @@ internal sealed partial class BuiltInAltaCommandContributor
             if (read.Manifest is null || read.State == ArtifactManifestState.Invalid)
             {
                 return ArtifactFailure(context, new InvalidDataException("The manifest of this artifact cannot be read: there is no page to show. Run `alta artifact check` on it."), CommandPath);
+            }
+
+            if (!ArtifactBrowserServer.Shows(IsOfProject(target), target.Scratch))
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.fromOutside", AltaExitCodes.PolicyDenied, ArtifactBrowserServer.FromOutside, CommandPath);
+                return AltaExitCodes.PolicyDenied;
             }
 
             Uri address;
@@ -1801,6 +1807,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["sha256"] = entry.Sha256,
             }).ToArray();
             AltaJsonlWriter.WriteRecord(context.Stdout, record);
+            if (vendored.Copied.Count > 0) NotifyArtifactsChanged(context);
             return AltaExitCodes.Success;
         }
         catch (Exception exception) when (IsArtifactFailure(exception))

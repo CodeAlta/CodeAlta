@@ -600,7 +600,7 @@ public sealed class ArtifactService
         if (libraries is not null)
         {
             // A page names a library to load it: one that is nowhere would not be served.
-            if (libraries.FirstOrDefault(id => !ArtifactLibraryFiles.IsId(id) || (_options.Libraries?.Libraries.ContainsKey(id) != true && ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is null)) is { } unknown)
+            if (libraries.FirstOrDefault(id => !ArtifactLibraryFiles.IsId(id) || (_options.Libraries?.Libraries.ContainsKey(id) != true && !ArtifactLibraryFiles.IsCarried(full, id))) is { } unknown)
             {
                 throw new ArgumentException(_options.Libraries is { Libraries.Count: > 0 } set
                     ? $"`{unknown}` is no library of this CodeAlta, which has: {string.Join(", ", set.Libraries.Keys.Order(StringComparer.Ordinal).Select(static id => $"`{id}`"))}."
@@ -631,7 +631,7 @@ public sealed class ArtifactService
         var check = ArtifactCheck.Run(full);
         // A library the page names, that the artifact does not carry and this host does not have, is not served.
         var absent = DeclaredLibraries(artifact.Manifest.Manifest)
-            .Where(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is null && _options.Libraries?.Libraries.ContainsKey(id) != true)
+            .Where(id => !ArtifactLibraryFiles.IsCarried(full, id) && _options.Libraries?.Libraries.ContainsKey(id) != true)
             .Select(id => new ArtifactProblem("library.missing", LibraryMissing(id, artifact.Manifest.Manifest), "capabilities.libraries")).ToArray();
         if (absent.Length > 0) check = check with { Problems = [.. check.Problems, .. absent] };
         if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;
@@ -1013,7 +1013,7 @@ public sealed class ArtifactService
         var artifact = Read(full);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
         var declared = DeclaredLibraries(manifest);
-        var carried = declared.Where(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is not null).ToArray();
+        var carried = declared.Where(id => ArtifactLibraryFiles.IsCarried(full, id)).ToArray();
         var copied = declared.Except(carried, StringComparer.Ordinal).Where(id => _options.Libraries?.Libraries.ContainsKey(id) == true).ToArray();
         var missing = declared.Except(carried, StringComparer.Ordinal).Except(copied, StringComparer.Ordinal).ToArray();
         // Nothing to copy, and the manifest says what it carries: the artifact is left as it is.
@@ -1061,10 +1061,22 @@ public sealed class ArtifactService
     // else shows the same where the set of CodeAlta is not, and on a later CodeAlta.
     private void CarryDeclaredLibraries(string copy, ArtifactManifest? manifest, CancellationToken cancellationToken)
     {
-        var absent = DeclaredLibraries(manifest).Where(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(copy, id)) is null).ToArray();
+        var absent = DeclaredLibraries(manifest).Where(id => !ArtifactLibraryFiles.IsCarried(copy, id)).ToArray();
         if (absent.FirstOrDefault(id => _options.Libraries?.Libraries.ContainsKey(id) != true) is { } missing) throw new InvalidDataException(LibraryMissing(missing, manifest));
         CarryLibraries(copy, absent, cancellationToken);
+        // The manifest that leaves says which bytes leave with it: the lock of the folder may name a version this host
+        // does not have, or none at all.
+        if (manifest is not null && Locked(copy, manifest) is var locked && !SameLocks(locked, manifest))
+        {
+            var content = ArtifactManifestFile.Write(locked with { SchemaVersion = ArtifactManifest.CurrentSchemaVersion });
+            if (ArtifactManifestFile.Read(content).State != ArtifactManifestState.Current) throw new InvalidDataException("The manifest of the artifact that leaves would not read.");
+            File.WriteAllBytes(Path.Combine(copy, ArtifactManifest.FileName), content);
+        }
     }
+
+    // Whether an artifact leaves as its folder is: it carries every library it names, and its manifest says which bytes.
+    private bool LeavesAsItIs(string folder, ArtifactManifest? manifest)
+        => manifest is null || (DeclaredLibraries(manifest).All(id => ArtifactLibraryFiles.IsCarried(folder, id)) && SameLocks(Locked(folder, manifest), manifest));
 
     // The manifest with the exact libraries its page loads: the copy the artifact carries, else the one that was locked
     // before, else the one of the host. A lock stays as it is while nothing says otherwise: a later CodeAlta, with a
@@ -1078,7 +1090,7 @@ public sealed class ArtifactService
         {
             var was = before.FirstOrDefault(entry => entry.Name == id);
             var hosted = _options.Libraries?.Libraries.GetValueOrDefault(id);
-            if (ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(folder, id)) is { } files)
+            if (ArtifactLibraryFiles.ReadCarried(folder, id) is { } files)
             {
                 var digest = ArtifactLibraryFiles.Digest(files);
                 // A copy that is not the one of the host is known by its major version alone.
@@ -1132,8 +1144,9 @@ public sealed class ArtifactService
         {
             // An artifact that names libraries it does not carry is packed from a copy that does.
             var source = full;
-            var manifest = ReadManifest(full).Manifest;
-            if (DeclaredLibraries(manifest).Any(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is null))
+            // A manifest that does not read is refused by the pack below, as it was.
+            var manifest = ReadManifest(full) is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;
+            if (!LeavesAsItIs(full, manifest))
             {
                 source = withLibraries = Path.Combine(Path.GetTempPath(), "codealta-artifact-pack-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(source);
@@ -1167,7 +1180,7 @@ public sealed class ArtifactService
         finally
         {
             File.Delete(staged);
-            if (withLibraries is not null && Directory.Exists(withLibraries)) Directory.Delete(withLibraries, recursive: true);
+            if (withLibraries is not null) RemoveStaged(withLibraries);
         }
     }
 
@@ -1273,7 +1286,7 @@ public sealed class ArtifactService
         finally
         {
             File.Delete(staged);
-            if (Directory.Exists(copy)) Directory.Delete(copy, recursive: true);
+            RemoveStaged(copy);
         }
     }
 
@@ -1561,12 +1574,35 @@ public sealed class ArtifactService
         var problems = new List<ArtifactProblem>();
         var files = ArtifactArchive.ListContent(source, includeReview, problems);
         if (problems.Count > 0) throw new InvalidDataException(Reasons("The artifact holds what an artifact does not", problems));
+        // What an artifact may hold is checked before it is copied, not after: a folder that is no artifact by its size
+        // is not copied whole to be refused.
+        var limits = ArtifactArchiveLimits.Default;
+        if (files.Count > limits.MaximumEntries) throw new InvalidDataException($"An artifact holds at most {limits.MaximumEntries} files; this one has {files.Count}.");
+        long total = 0;
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var from = ArtifactPath.Combine(source, file);
+            total += new FileInfo(from).Length;
+            if (total > limits.MaximumTotalBytes) throw new InvalidDataException($"An artifact holds at most {limits.MaximumTotalBytes / (1024 * 1024)} MiB.");
             var to = ArtifactPath.Combine(target, file);
             Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            File.Copy(ArtifactPath.Combine(source, file), to);
+            File.Copy(from, to);
+            // A copy that is read-only could not be removed afterwards, where the system keeps such a file.
+            File.SetAttributes(to, FileAttributes.Normal);
+        }
+    }
+
+    // Removes a copy made for an artifact that leaves. What cannot be removed stays in the temporary folder of the
+    // system: it never changes what became of the artifact, which is already decided.
+    private static void RemoveStaged(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

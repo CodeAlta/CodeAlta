@@ -154,6 +154,45 @@ public sealed class ArtifactLibraryTests
     }
 
     [TestMethod]
+    public async Task WhatAnArtifactCarriesOfALibrary_IsAFolderOfItsOwn_AndNotWhatASystemLeavesThere()
+    {
+        var folder = await CreateAsync("report", "charts@2");
+        // What a file manager leaves in a folder is no library: the artifact carries nothing yet.
+        Directory.CreateDirectory(Path.Combine(folder, "vendor", "charts@2"));
+        File.WriteAllText(Path.Combine(folder, "vendor", "charts@2", ".DS_Store"), "junk");
+        File.WriteAllText(Path.Combine(folder, "vendor", "charts@2", "Thumbs.db"), "junk");
+        Assert.IsFalse(ArtifactLibraryFiles.IsCarried(folder, "charts@2"));
+        Assert.IsNull(ArtifactLibraryFiles.ReadCarried(folder, "charts@2"));
+        var vendored = await _service.VendorAsync(folder, CancellationToken.None);
+        CollectionAssert.AreEqual(new[] { "charts@2" }, vendored.Copied.ToArray());
+        // And it changes nothing of the hash of a library that is there.
+        Assert.AreEqual(ArtifactLibrarySet.Load(_set)!.Libraries["charts@2"].Sha256, ArtifactLibraryFiles.Digest(ArtifactLibraryFiles.ReadCarried(folder, "charts@2")!));
+
+        // A `vendor` that is a link leads outside the artifact: nothing is read through it.
+        var linked = await CreateAsync("linked", "charts@2");
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside", "charts@2")).Parent!.FullName;
+        File.WriteAllText(Path.Combine(outside, "charts@2", "charts.js"), "// elsewhere");
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(linked, "vendor"), outside);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        Assert.IsFalse(ArtifactLibraryFiles.IsCarried(linked, "charts@2"));
+        Assert.IsNull(ArtifactLibraryFiles.ReadCarried(linked, "charts@2"));
+        Assert.IsNull(ArtifactContent.ResolveLibrary(linked, "charts@2/charts.js", hostLibraries: null));
+        var updated = await _service.UpdateCardAsync(linked, static card => card with { Description = "Linked." }, null, null, CancellationToken.None);
+        Assert.AreEqual(ArtifactLibrarySet.Load(_set)!.Libraries["charts@2"].Sha256, Lock(updated).Single().Sha256, "The lock names the library of the host, not what a link leads to.");
+        // A folder with more files than a library holds is not read as one.
+        var many = Directory.CreateDirectory(Path.Combine(_root, "many")).FullName;
+        for (var index = 0; index <= ArtifactLibraryFiles.MaximumFiles; index++) File.WriteAllBytes(Path.Combine(many, $"f{index}.js"), []);
+        Assert.ThrowsExactly<InvalidDataException>(() => ArtifactLibraryFiles.Read(many));
+    }
+
+    [TestMethod]
     public async Task ASetThatIsNotTheOneItsManifestDescribes_IsNotCopied()
     {
         var folder = await CreateAsync("report", "charts@2");
@@ -195,6 +234,24 @@ public sealed class ArtifactLibraryTests
         var installed = await elsewhere.InstallAsync(zip, Path.Combine(_root, "installed", "report"), CancellationToken.None);
         Assert.IsNotNull(ArtifactContent.ResolveLibrary(installed.Folder, "charts@2/charts.js", hostLibraries: null));
         Assert.IsFalse((await elsewhere.CheckAsync(installed.Folder, null, CancellationToken.None)).Problems.Any(static problem => problem.Code == "library.missing"));
+
+        // The manifest that leaves says which bytes leave with it, whatever the lock of the folder says: here it was
+        // written by a CodeAlta with an earlier version of the library, and the folder is packed by a later one.
+        var locked = await _service.UpdateCardAsync(folder, static card => card with { Description = "Locked." }, null, null, CancellationToken.None);
+        Assert.AreEqual("2.3.1", Lock(locked).Single().Version);
+        var later = ServiceWith(WriteSet("later", "2.4.0", "// charts 2.4.0"));
+        var laterZip = Path.Combine(_root, "out", "later.alta-artifact.zip");
+        await later.PackAsync(folder, laterZip, includeReview: false, consent: null, CancellationToken.None);
+        using (var archive = ZipFile.OpenRead(laterZip))
+        {
+            using var manifest = JsonDocument.Parse(archive.GetEntry("artifact.json")!.Open());
+            var entry = manifest.RootElement.GetProperty("capabilities").GetProperty("libraryLock")[0];
+            using var charts = new StreamReader(archive.GetEntry("vendor/charts@2/charts.js")!.Open());
+            Assert.AreEqual(("2.4.0", "// charts 2.4.0"), (entry.GetProperty("version").GetString(), charts.ReadToEnd()));
+            Assert.AreEqual(ArtifactLibrarySet.Load(Path.Combine(_root, "later"))!.Libraries["charts@2"].Sha256, entry.GetProperty("sha256").GetString());
+        }
+
+        Assert.AreEqual("2.3.1", Lock(await _service.UpdateCardAsync(folder, static card => card, null, null, CancellationToken.None)).Single().Version, "The folder keeps its own lock.");
 
         // An export is made from a copy that carries them too.
         var exported = await _service.ExportAsync(folder, "fixture.listing", Path.Combine(_root, "out", "report.out"), includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);

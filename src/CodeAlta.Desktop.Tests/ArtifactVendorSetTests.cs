@@ -46,7 +46,7 @@ public sealed partial class ArtifactVendorSetTests
     [TestMethod]
     public void ThePageOfAMarkdownFile_NamesOnlyWhatTheSetHolds_AndAViewServesIt()
     {
-        const string libraries = "/v/0123/_codealta/lib/";
+        const string libraries = "/v/0123/_codealta/host/";
         var page = Encoding.UTF8.GetString(ArtifactMarkdownPage.Build("# T"u8, "T", libraries));
         var asked = Regex.Matches(page, "(?:src|href)=\"" + Regex.Escape(libraries) + "([^\"]+)\"").Select(static match => match.Groups[1].Value).ToArray();
 
@@ -54,7 +54,7 @@ public sealed partial class ArtifactVendorSetTests
         using var temp = new TemporaryFolder();
         foreach (var path in asked)
         {
-            Assert.IsNotNull(ArtifactContent.ResolveLibrary(temp.Path, path, Set), path);
+            Assert.IsNotNull(ArtifactContent.ResolveHostLibrary(path, Set), path);
         }
 
         // The fonts the style sheet of the formulas names first are in the set.

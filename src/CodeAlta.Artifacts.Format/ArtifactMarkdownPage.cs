@@ -12,6 +12,9 @@ namespace CodeAlta.Artifacts;
 /// </summary>
 public static partial class ArtifactMarkdownPage
 {
+    /// <summary>The largest Markdown file that is shown as a page: a larger one is given as the text it is.</summary>
+    public const int MaximumBytes = 4 * 1024 * 1024;
+
     /// <summary>Tells whether a file is a Markdown text, by its name.</summary>
     /// <param name="path">The path or the name of the file.</param>
     /// <returns><see langword="true"/> for <c>.md</c> and <c>.markdown</c>.</returns>
@@ -38,14 +41,15 @@ public static partial class ArtifactMarkdownPage
     /// <summary>Builds the page that shows a Markdown text.</summary>
     /// <param name="markdown">The bytes of the file, in UTF-8.</param>
     /// <param name="title">The title of the page.</param>
-    /// <param name="libraries">The path of the libraries of the host from the root of the server, as <c>/v/&lt;token&gt;/_codealta/lib/</c>.</param>
+    /// <param name="libraries">The path of the libraries of the host from the root of the server, as <c>/v/&lt;token&gt;/_codealta/host/</c> (<see cref="ArtifactContent.HostLibraryPrefix"/>).</param>
     /// <returns>The document, in UTF-8.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="title"/> or <paramref name="libraries"/> is null.</exception>
-    /// <exception cref="ArgumentException"><paramref name="libraries"/> is not such a path.</exception>
+    /// <exception cref="ArgumentException"><paramref name="libraries"/> is not such a path, or the text is larger than <see cref="MaximumBytes"/>.</exception>
     public static byte[] Build(ReadOnlySpan<byte> markdown, string title, string libraries)
     {
         ArgumentNullException.ThrowIfNull(title);
         ArgumentNullException.ThrowIfNull(libraries);
+        if (markdown.Length > MaximumBytes) throw new ArgumentException($"A Markdown file is shown as a page up to {MaximumBytes / (1024 * 1024)} MiB.", nameof(markdown));
         if (!LibrariesPath().IsMatch(libraries)) throw new ArgumentException("The path of the libraries is a path from the root of the server that ends with a slash.", nameof(libraries));
         if (markdown.StartsWith(Encoding.UTF8.Preamble)) markdown = markdown[Encoding.UTF8.Preamble.Length..];
         // The text is in the document, as text: it shows without a script, and the script reads it from there. The
@@ -138,7 +142,10 @@ public static partial class ArtifactMarkdownPage
               for (;;) {
                 end = text.indexOf(display ? "$$" : "$", end);
                 if (end < 0 || end + mark > state.posMax) return false;
-                if (text.charCodeAt(end - 1) !== 92) break;
+                // An escaped mark ends nothing: one that an odd number of backslashes precedes.
+                let escapes = 0;
+                while (text.charCodeAt(end - 1 - escapes) === 92) escapes++;
+                if (escapes % 2 === 0) break;
                 end++;
               }
               const formula = text.slice(start + mark, end);
@@ -152,7 +159,8 @@ public static partial class ArtifactMarkdownPage
               `<span class="math" data-display="${tokens[index].meta ? 1 : 0}">${markdown.utils.escapeHtml(tokens[index].content)}</span>`;
           }
 
-          const rendered = DOMPurify.sanitize(markdown.render(source.textContent));
+          // A document, not a page of its own: no script, and no style sheet that would restyle everything around the text.
+          const rendered = DOMPurify.sanitize(markdown.render(source.textContent), { FORBID_TAGS: ["style"] });
           page.innerHTML = rendered;
           for (const math of page.querySelectorAll("span.math")) {
             try {

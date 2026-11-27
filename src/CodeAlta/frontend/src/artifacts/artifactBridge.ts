@@ -87,8 +87,9 @@ export class ArtifactBridge {
     }
     port.postMessage({ jsonrpc: "2.0", id: 0, result: { bridgeVersion: artifactBridgeVersion, theme: this.host.theme(), scroll: this.host.scrollOf(this.path) } });
     this.host.onDocument(this.path);
-    // A document that follows another one while the person points starts in the same mode.
-    if (this.picking) port.postMessage({ jsonrpc: "2.0", method: "host/pick-mode", params: { on: true } });
+    // A document that follows another one ends the pointing: the person asked to point at the page they saw, and a
+    // port that is handed over while they point is not told that they do.
+    if (this.picking) { this.picking = false; this.host.onPick?.(null); }
     return true;
   }
 
@@ -142,7 +143,9 @@ export class ArtifactBridge {
           && (rect.height as number) >= 0
           ? { x: Math.round(rect.x as number), y: Math.round(rect.y as number), width: Math.round(rect.width as number), height: Math.round(rect.height as number) } : null;
         this.host.onPick?.({
-          page: this.path, selector: typeof selector === "string" ? selector.slice(0, pickSelectorLimit) : "", tag: typeof tag === "string" && /^[a-z][a-z0-9-]{0,40}$/u.test(tag) ? tag : "",
+          // The element is named as the helper of the host names one, or not at all: nothing else a page says is kept.
+          page: pageOfPath(this.path), selector: typeof selector === "string" && isElementSelector(selector) ? selector : "",
+          tag: typeof tag === "string" && /^[a-z][a-z0-9-]{0,40}$/u.test(tag) ? tag : "",
           text: typeof text === "string" ? text.replace(/\s+/gu, " ").trim().slice(0, pickTextLimit) : "", rect: box,
         });
         return;
@@ -171,6 +174,25 @@ export class ArtifactBridge {
   private answer(id: unknown, result: unknown): void {
     this.port?.postMessage({ jsonrpc: "2.0", id, result });
   }
+}
+
+/**
+ * Whether a text names an element as the helper of the host names one: its id, or a path of tags from one with an id
+ * or from the top, each with its place among its siblings where they are alike. The host checks the same.
+ */
+export function isElementSelector(selector: string): boolean {
+  const id = "#[A-Za-z][A-Za-z0-9_-]{0,63}", part = `[A-Za-z][A-Za-z0-9-]{0,40}(?:${id}|:nth-of-type\\([0-9]{1,5}\\))?`;
+  return selector.length <= pickSelectorLimit && new RegExp(`^(?:${id}|${part}(?: > ${part}){0,9})$`, "u").test(selector) && !selector.includes("\n");
+}
+
+/**
+ * The document of an artifact a path of its view names: decoded, and `index.html` for a folder. What cannot be a path
+ * inside the artifact gives the entry of the folder it is in, or of the artifact.
+ */
+export function pageOfPath(path: string): string {
+  let decoded = path;
+  try { decoded = decodeURIComponent(path); } catch { /* A path that does not decode is kept as it is written. */ }
+  return decoded === "" || decoded.endsWith("/") ? `${decoded}index.html` : decoded;
 }
 
 /** The origin of the documents of a view, as a message of its frame names it: `artifact://<host>`. */

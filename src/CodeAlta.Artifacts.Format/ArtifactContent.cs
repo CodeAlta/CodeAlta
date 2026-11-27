@@ -31,6 +31,12 @@ public static partial class ArtifactContent
     /// <summary>The path a page loads a library of its host from, under the root of its view: <c>_codealta/lib/&lt;name&gt;@&lt;major&gt;/&lt;file&gt;</c>.</summary>
     public const string LibraryPrefix = ArtifactPath.HostPrefix + "/lib/";
 
+    /// <summary>
+    /// The path the pages of the host itself (the page of a Markdown file) load a library from: from the set of the
+    /// host only, never from the artifact, so that an artifact does not replace what renders or sanitizes its text.
+    /// </summary>
+    public const string HostLibraryPrefix = ArtifactPath.HostPrefix + "/host/";
+
     private static readonly FrozenDictionary<string, string> ContentTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         [".html"] = "text/html; charset=utf-8",
@@ -195,7 +201,24 @@ public static partial class ArtifactContent
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(path);
         if (!LibraryPath().IsMatch(path) || !ArtifactPath.IsSafe(path)) return null;
-        if (Resolve(folder, "vendor/" + path) is { } carried) return carried;
+        // A library the artifact carries is the artifact's whole: a file it lacks is not taken from the host, so that
+        // what shows here is what shows once the artifact is packed and opened elsewhere.
+        if (ArtifactLibraryFiles.IsCarried(folder, path[..path.IndexOf('/')])) return Resolve(folder, ArtifactLibraryFiles.CarriedFolder + "/" + path);
+        return ResolveHostLibrary(path, hostLibraries);
+    }
+
+    /// <summary>
+    /// Finds a file of a library in the set of the host, whatever the artifact carries: what the pages of the host
+    /// itself load (<see cref="HostLibraryPrefix"/>).
+    /// </summary>
+    /// <param name="path">What follows the prefix in the request: <c>&lt;name&gt;@&lt;major&gt;/&lt;file&gt;</c>.</param>
+    /// <param name="hostLibraries">The folder of the set of the host; null when the host has none.</param>
+    /// <returns>The file, or <see langword="null"/> when the host has no such file.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
+    public static ArtifactServedFile? ResolveHostLibrary(string path, string? hostLibraries)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (!LibraryPath().IsMatch(path) || !ArtifactPath.IsSafe(path)) return null;
         if (hostLibraries is null) return null;
         // The set of the host is a folder of the application: a safe path stays under it.
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(hostLibraries));

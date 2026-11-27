@@ -61,7 +61,7 @@ internal sealed partial class ArtifactsService
     /// it opens any link. The page there has an origin of its own and no network, whatever the view is trusted with.
     /// </summary>
     [NeoRpcMethod("browse")]
-    public ArtifactBrowseResponse Browse(ArtifactViewRequest request)
+    public async Task<ArtifactBrowseResponse> BrowseAsync(ArtifactViewRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_views is null || _browser is null) return new("unavailable", null);
@@ -69,6 +69,8 @@ internal sealed partial class ArtifactsService
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
         try
         {
+            // A copy that came from outside stays in the window, which keeps its page apart by itself.
+            if (!ArtifactBrowserServer.Shows(await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false))) return new("from_outside", null);
             return new("ok", _browser.Show(view.Folder).AbsoluteUri);
         }
         catch (Exception exception) when (exception is System.Net.HttpListenerException or ObjectDisposedException)
@@ -349,7 +351,7 @@ internal sealed record ArtifactShowEvent(string Folder, string? Title, string? P
 internal sealed record ArtifactViewStampResponse(string Status, string? Stamp);
 
 /// <summary>Where a web browser of this computer shows the artifact of a view.</summary>
-/// <param name="Status"><c>ok</c>, <c>closed</c> (no view under the token), <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</param>
+/// <param name="Status"><c>ok</c>, <c>closed</c> (no view under the token), <c>from_outside</c> (the copy came from outside the projects: it stays in the window), <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</param>
 /// <param name="Url">The address, on this computer only; null unless the status is <c>ok</c>.</param>
 internal sealed record ArtifactBrowseResponse(string Status, string? Url);
 

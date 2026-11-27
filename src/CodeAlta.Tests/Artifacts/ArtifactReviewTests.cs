@@ -90,6 +90,39 @@ public sealed class ArtifactReviewTests
     }
 
     [TestMethod]
+    public void TheComments_AreAFileOfTheArtifact_NeverALinkToAnotherOne()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-artifact-review-link-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            // The review of another artifact, which a link in this one names.
+            var other = Directory.CreateDirectory(Path.Combine(root, "other", "review")).FullName;
+            var comments = ArtifactReview.Open(new ArtifactReviewComments(), new ArtifactReviewAnchor(), null, "user", ArtifactReviewAuthorKinds.User, "Elsewhere.", DateTimeOffset.UnixEpoch);
+            Assert.IsTrue(ArtifactReview.Save(other, comments, string.Empty));
+            var review = Directory.CreateDirectory(Path.Combine(root, "report", "review")).FullName;
+            try
+            {
+                File.CreateSymbolicLink(Path.Combine(review, ArtifactReviewComments.FileName), Path.Combine(other, ArtifactReviewComments.FileName));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Assert.Inconclusive("This system does not let the test create a link.");
+            }
+
+            var read = ArtifactReview.Load(review);
+
+            Assert.AreEqual((ArtifactManifestState.Invalid, "review.link"), (read.State, read.Problems.Single().Code));
+            Assert.IsNull(read.Comments);
+            Assert.ThrowsExactly<InvalidDataException>(() => ArtifactReview.Save(review, comments, string.Empty));
+            Assert.AreEqual(1, ArtifactReview.Load(other).Comments!.Threads.Count, "The other review is as it was.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void CommentsThatAreNotValid_AreRefusedWithEveryReason_AndNewerOnesAreNotWritten()
     {
         var invalid = ArtifactReview.Read("""

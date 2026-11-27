@@ -8,7 +8,15 @@ namespace CodeAlta.Artifacts;
 /// <param name="Scope">Where it is kept (<see cref="ArtifactCatalogScopes"/>); null for a folder that is in no project and in none of the places CodeAlta keeps artifacts.</param>
 /// <param name="Repository">The project of the catalog that holds it, the deepest one; null when none does.</param>
 /// <param name="OfProject">Whether it is a folder of a project, which the user trusts as a whole.</param>
-public sealed record ArtifactPlace(string Folder, string? Scope, ProjectDescriptor? Repository, bool OfProject);
+public sealed record ArtifactPlace(string Folder, string? Scope, ProjectDescriptor? Repository, bool OfProject)
+{
+    /// <summary>
+    /// Gets a value indicating whether the copy came from outside: it is neither a folder of a project nor what a
+    /// session keeps apart. Such a copy is read and shown in the window; it is not given to a web browser, and what
+    /// it holds (its review) is not sent to a session.
+    /// </summary>
+    public bool FromOutside => !OfProject && Scope != ArtifactCatalogScopes.Scratch;
+}
 
 /// <summary>
 /// Says where a folder that holds an artifact is: in a project, among the copies that came from outside, among what a

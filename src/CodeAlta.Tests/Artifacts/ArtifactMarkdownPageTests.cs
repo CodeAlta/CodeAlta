@@ -25,7 +25,7 @@ public sealed class ArtifactMarkdownPageTests
     public void ThePage_CarriesTheTextAsText_AndNamesTheLibrariesOfTheHost()
     {
         var page = Encoding.UTF8.GetString(ArtifactMarkdownPage.Build(
-            Encoding.UTF8.GetBytes("\uFEFF# Q4 & more\n\n</pre><script>alert(1)</script>\n\n{{lib}} {{title}} {{text}}\n"), "Q4 <report> {{text}}", "/v/0123abcd/_codealta/lib/"));
+            Encoding.UTF8.GetBytes("\uFEFF# Q4 & more\n\n</pre><script>alert(1)</script>\n\n{{lib}} {{title}} {{text}}\n"), "Q4 <report> {{text}}", "/v/0123abcd/_codealta/host/"));
 
         // The text is in the page, where it shows without a script: nothing of it is markup, and the mark of UTF-8 is no part of it.
         StringAssert.Contains(page, "<main id=\"page\"><pre id=\"source\">\n# Q4 &amp; more\n\n&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;\n\n{{lib}} {{title}} {{text}}\n</pre></main>");
@@ -35,12 +35,14 @@ public sealed class ArtifactMarkdownPageTests
         Assert.IsFalse(page.Contains('\r'), "The lines of the page end as they do in a page.");
         // The libraries, by their address from the root of the server: a document in a folder finds them too.
         foreach (var library in new[] { "markdown-it@15/markdown-it.min.js", "dompurify@3/purify.min.js", "highlight.js@11/highlight.min.js", "katex@0/katex.min.js" })
-            StringAssert.Contains(page, $"<script src=\"/v/0123abcd/_codealta/lib/{library}\"></script>");
-        StringAssert.Contains(page, "<link rel=\"stylesheet\" href=\"/v/0123abcd/_codealta/lib/katex@0/katex.min.css\">");
+            StringAssert.Contains(page, $"<script src=\"/v/0123abcd/_codealta/host/{library}\"></script>");
+        StringAssert.Contains(page, "<link rel=\"stylesheet\" href=\"/v/0123abcd/_codealta/host/katex@0/katex.min.css\">");
         // What the text holds of HTML is sanitized before it is shown.
-        StringAssert.Contains(page, "DOMPurify.sanitize(markdown.render(source.textContent))");
+        StringAssert.Contains(page, "DOMPurify.sanitize(markdown.render(source.textContent), { FORBID_TAGS: [\"style\"] })");
 
         foreach (var path in new[] { "", "_codealta/lib/", "/v/x/lib", "/v/\"x/", "//host/lib/", "/v/x y/" })
             Assert.ThrowsExactly<ArgumentException>(() => ArtifactMarkdownPage.Build([], "T", path), path);
+        // A text too large to be a page is not made one: whoever serves it gives the text.
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactMarkdownPage.Build(new byte[ArtifactMarkdownPage.MaximumBytes + 1], "T", "/v/x/_codealta/host/"));
     }
 }

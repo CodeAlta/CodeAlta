@@ -227,7 +227,12 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   useEffect(() => {
     if (!host || !view) { setThreads(null); return; }
     let stopped = false;
-    const read = () => void host.comments(view).then(result => { if (!stopped && result.threads) setThreads(result.threads); });
+    // What does not read shows nothing, and says so: threads that were read before are not left to be sent.
+    const read = () => void host.comments(view).then(result => {
+      if (stopped) return;
+      setThreads(result.threads ?? []);
+      if (result.error) setReviewProblem(commentProblem(result.error));
+    });
     read();
     const timer = commenting && visible ? setInterval(read, artifactCommentsMilliseconds) : null;
     return () => { stopped = true; if (timer) clearInterval(timer); };
@@ -240,26 +245,32 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [pointing]);
-  const reviewed = (ask: (current: ArtifactViewOpened) => Promise<ArtifactThreadsResult>, done?: () => void) => {
+  // A change of the review; resolves to whether it was kept.
+  const reviewed = async (ask: (current: ArtifactViewOpened) => Promise<ArtifactThreadsResult>, done?: () => void): Promise<boolean> => {
     const current = open.current;
-    if (!host || !current || reviewBusy) return;
+    if (!host || !current || reviewBusy) return false;
     setReviewBusy(true); setReviewProblem(null); setReviewNote(null);
-    void ask(current).then(result => {
-      setReviewBusy(false);
-      if (result.threads) { setThreads(result.threads); done?.(); }
-      else setReviewProblem(commentProblem(result.error));
-    });
+    const result = await ask(current);
+    setReviewBusy(false);
+    if (result.threads) { setThreads(result.threads); done?.(); return true; }
+    setReviewProblem(commentProblem(result.error));
+    return false;
   };
+  // What is sent is what the panel shows: the open threads as they were read.
   const sendReview = (sessionId: string) => {
     const current = open.current;
-    if (!host || !current || reviewBusy) return;
+    if (!host || !current || reviewBusy || !threads) return;
     setReviewBusy(true); setReviewProblem(null); setReviewNote(null);
-    void host.sendReview(current, sessionId).then(result => {
+    void host.sendReview(current, sessionId, threads).then(async result => {
+      // Comments that changed since are shown before they can be sent.
+      if (result.error === "changed") { const again = await host.comments(current); if (again.threads) setThreads(again.threads); }
       setReviewBusy(false);
       if (result.error) setReviewProblem(sendProblem(result.error)); else setReviewNote(result.sent);
     });
   };
-  const closeComments = () => { setCommenting(false); setDraft(null); setReviewProblem(null); setReviewNote(null); if (pointing) point(false); };
+  // The page marks nothing once the person is done with what they pointed at.
+  const unmark = () => { setPointing(false); bridgeOf.current?.pickMode(false); };
+  const closeComments = () => { setCommenting(false); setDraft(null); setReviewProblem(null); setReviewNote(null); unmark(); };
 
   // The decision of the person: the system asks them to confirm, and the view is opened again with what they decided.
   const [deciding, setDeciding] = useState(false);
@@ -279,11 +290,17 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     else void host.revoke(current).then(done => decided(done, done ? null : "The trust could not be taken back."));
   };
 
+  const [browseNote, setBrowseNote] = useState<MessageKey | null>(null);
   // The same page in the web browser of the computer, where it has no window around it and keeps nothing.
   const browse = () => {
     const current = open.current;
     if (!host || !current) return;
-    void host.browse(current).then(url => { if (url && open.current === current) openLink.current?.(url); });
+    setBrowseNote(null);
+    void host.browse(current).then(result => {
+      if (open.current !== current) return;
+      if (result.url) openLink.current?.(result.url);
+      else setBrowseNote(result.error === "from_outside" ? "This copy came from outside your projects: it is shown here, and not given to a web browser." : "The artifact could not be shown in the browser.");
+    });
   };
 
   // The size the page is shown at: the width of the tab, or the one of a kind of screen, drawn smaller or larger.
@@ -336,6 +353,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       {view.trust === "untrusted" && <Button intent="warning" variant="outlined" disabled={deciding || busy} onClick={() => decide("trust")}>{t("Trust this artifact…")}</Button>}
     </section>}
     {trustNote && <p className="artifact-strip" role="alert">{t(trustNote)}</p>}
+    {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
     {proposed && <div className="artifact-strip artifact-link">
       <AppIcon name="openExternal" size={16} />
       <span title={proposed}>{t("This page asks to open {url}", { url: proposed })}</span>
@@ -354,10 +372,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
             </div>
           </div>
           {commenting && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
-            sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { if (pointing) point(false); setDraft({ anchor: null }); }}
-            onCancelDraft={() => { setDraft(null); bridgeOf.current?.pickMode(false); }}
-            onAdd={body => reviewed(current => host!.comment(current, draft?.anchor ?? null, body), () => { setDraft(null); bridgeOf.current?.pickMode(false); })}
-            onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => reviewed(current => host!.resolve(current, thread))}
+            sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
+            onCancelDraft={() => { setDraft(null); unmark(); }}
+            onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body), () => { setDraft(null); unmark(); })}
+            onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
             onSend={sendReview} note={reviewNote} />}
         </div>}
   </div>;

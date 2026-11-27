@@ -33,6 +33,9 @@ const libraries = [
   },
   { name: "echarts", files: [["dist/echarts.min.js", "echarts.min.js"], ["NOTICE", "NOTICE"]] },
   { name: "vega", files: [["build/vega.min.js", "vega.min.js"]] },
+  // The policy of a page lets no text be run as code, which is how Vega computes its expressions unless it is given
+  // this interpreter: `new vega.View(vega.parse(spec, null, { ast: true }), { expr: vegaInterpreter })`.
+  { name: "vega-interpreter", files: [], bundle: { entry: "build/vega-interpreter.js", named: "expressionInterpreter", global: "vegaInterpreter", to: "vega-interpreter.min.js" } },
   { name: "vega-lite", files: [["build/vega-lite.min.js", "vega-lite.min.js"]] },
 ];
 
@@ -61,9 +64,11 @@ for (const library of libraries) {
   }
 
   if (library.bundle) {
-    // The global is what the package exports by default, as the script it ships elsewhere for a browser sets it.
+    // The global is what the package exports by default, or the one thing of it that is named, as the script it ships
+    // elsewhere for a browser sets it.
     const entry = join(target, ".entry.mjs");
-    await writeFile(entry, `import library from ${JSON.stringify(join(source, library.bundle.entry))};\nexport default library;\n`);
+    const taken = library.bundle.named ? `{ ${library.bundle.named} as library }` : "library";
+    await writeFile(entry, `import ${taken} from ${JSON.stringify(join(source, library.bundle.entry))};\nexport default library;\n`);
     await build({
       configFile: false, root, logLevel: "warn", publicDir: false,
       build: {
@@ -96,6 +101,8 @@ if (update) {
       if (before[id]?.version !== manifest.libraries[id]?.version) changed.push(`${id}: ${before[id]?.version ?? "none"} -> ${manifest.libraries[id]?.version ?? "none"}`);
     }
 
+    // A set that is not the pinned one is not left where the application takes what it ships.
+    await rm(output, { recursive: true, force: true });
     console.error(`The libraries given to the pages of artifacts are not the ones artifact-vendor.lock.json pins:\n  ${changed.join("\n  ")}\n`
       + "Look at what changed, then run: npm run artifact-vendor -- --update");
     process.exit(1);

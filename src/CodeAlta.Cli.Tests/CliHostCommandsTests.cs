@@ -107,6 +107,8 @@ public sealed class CliHostCommandsTests
     public async Task Alta_ArtifactOpen_ServesTheArtifactToTheBrowser_UntilItIsInterrupted()
     {
         using var root = new CliTestRoot();
+        // A folder of a project: a copy that came from outside is not given to a web browser.
+        await new CodeAlta.Catalog.ProjectCatalog(new CodeAlta.Catalog.CatalogOptions { GlobalRoot = root.Profile }).UpsertFromPathAsync(root.ProjectRoot);
         var folder = Directory.CreateDirectory(Path.Combine(root.ProjectRoot, "report")).FullName;
         File.WriteAllText(Path.Combine(folder, "artifact.json"), """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d21", "type": "page", "card": { "title": "Report" } }""");
         File.WriteAllText(Path.Combine(folder, "index.html"), "<h1>Report</h1>");
@@ -137,6 +139,13 @@ public sealed class CliHostCommandsTests
         StringAssert.Contains(run.Stdout, address.AbsoluteUri);
         StringAssert.Contains(run.Stderr, "until this command is interrupted");
         await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetStringAsync(address));
+
+        // A copy outside the projects is refused, and the command does not stay.
+        var outside = Directory.CreateDirectory(Path.Combine(root.Root, "downloads", "report")).FullName;
+        foreach (var file in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(folder, file), Path.Combine(outside, file));
+        var refused = await root.RunWithEnvironmentAsync(environment, ["alta", Plain, "artifact", "open", outside]);
+        Assert.AreNotEqual(CliExitCodes.Completed, refused.ExitCode);
+        StringAssert.Contains(refused.Stdout + refused.Stderr, "artifact.fromOutside");
     }
 
     [TestMethod]

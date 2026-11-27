@@ -79,7 +79,7 @@ public sealed class DesktopArtifactViewsTests
         Assert.AreEqual((200, "text/html; charset=utf-8"), (shown.StatusCode, shown.MimeType));
         StringAssert.StartsWith(Text(shown), $"<!doctype html>\n<html>\n<head>\n<script src=\"/v/{view.Token}/_codealta/helper.js\"></script>");
         StringAssert.Contains(Text(shown), "<pre id=\"source\">\n# Notes\n\n&lt;b&gt;bold&lt;/b&gt;\n</pre>");
-        StringAssert.Contains(Text(shown), $"<script src=\"/v/{view.Token}/_codealta/lib/markdown-it@15/markdown-it.min.js\"></script>");
+        StringAssert.Contains(Text(shown), $"<script src=\"/v/{view.Token}/_codealta/host/markdown-it@15/markdown-it.min.js\"></script>");
         StringAssert.Contains(Text(shown), "<title>notes.md</title>");
         StringAssert.Contains(shown.Headers["Content-Security-Policy"], "frame-ancestors app://codealta");
         // An engine that does not say what a request is for says what it takes.
@@ -89,6 +89,20 @@ public sealed class DesktopArtifactViewsTests
         // A script of the page that reads the file gets its text.
         var read = _views.GetResponse(Request(url, "GET", NeoResourceKind.Other, "*/*"))!;
         Assert.AreEqual((200, "text/markdown; charset=utf-8", "# Notes\n\n<b>bold</b>\n"), (read.StatusCode, read.MimeType, Text(read)));
+
+        // What renders and sanitizes the text is the host's: a copy the artifact carries under the same name is the
+        // artifact's own library, and never what the page of the host loads.
+        Write(_root, "host-vendor/dompurify@3/purify.min.js", "// sanitizer of the host");
+        Write(_folder, "vendor/dompurify@3/purify.min.js", "// sanitizer of the artifact");
+        Assert.AreEqual("// sanitizer of the host", Text(Get(view.Prefix + "_codealta/host/dompurify@3/purify.min.js")));
+        Assert.AreEqual("// sanitizer of the artifact", Text(Get(view.Prefix + "_codealta/lib/dompurify@3/purify.min.js")));
+        Write(_folder, "vendor/own@3/own.js", "// of the artifact only");
+        Assert.AreEqual("// of the artifact only", Text(Get(view.Prefix + "_codealta/lib/own@3/own.js")));
+        Assert.AreEqual(404, _views.GetResponse(Request(view.Prefix + "_codealta/host/own@3/own.js", "GET"))!.StatusCode, "What only the artifact carries is no library of the host.");
+        // A text too large to be a page is given as the text it is.
+        File.WriteAllText(Path.Combine(_folder, "docs", "long.md"), new string('#', ArtifactMarkdownPage.MaximumBytes + 1));
+        Assert.AreEqual("text/markdown; charset=utf-8", _views.GetResponse(Request(view.UrlOf("docs/long.md"), "GET"))!.MimeType);
+        Assert.AreEqual("text/markdown; charset=utf-8", _views.GetResponse(Request(view.UrlOf("docs/long.md"), "HEAD"))!.MimeType);
     }
 
     [TestMethod]
@@ -157,12 +171,16 @@ public sealed class DesktopArtifactViewsTests
     [TestMethod]
     public void ALibrary_IsTheOneTheArtifactCarries_ElseTheOneOfTheHost()
     {
+        Write(_root, "host-vendor/tables@1/tables.js", "// tables of the host");
         var view = _views.Open(_folder, []);
 
         Assert.AreEqual("// carried", Text(Get(view.Prefix + "_codealta/lib/charts@2/charts.js")));
-        var extra = Get(view.Prefix + "_codealta/lib/charts@2/extra.js");
-        Assert.AreEqual(("// of the host only", "text/javascript; charset=utf-8"), (Text(extra), extra.MimeType));
-        Assert.IsTrue(extra.Headers.ContainsKey("Content-Security-Policy"));
+        // A library the artifact carries is the artifact's whole: a file it lacks is not taken from the host, so that
+        // what shows here is what shows once the artifact is packed and opened elsewhere.
+        Assert.AreEqual(404, _views.GetResponse(Request(view.Prefix + "_codealta/lib/charts@2/extra.js", "GET"))!.StatusCode);
+        var hosted = Get(view.Prefix + "_codealta/lib/tables@1/tables.js");
+        Assert.AreEqual(("// tables of the host", "text/javascript; charset=utf-8"), (Text(hosted), hosted.MimeType));
+        Assert.IsTrue(hosted.Headers.ContainsKey("Content-Security-Policy"));
         Assert.AreEqual(404, _views.GetResponse(Request(view.Prefix + "_codealta/lib/charts@3/charts.js", "GET"))!.StatusCode);
         // A host without a set gives what the artifact carries, and nothing more.
         var bare = new DesktopArtifactViews(static () => Secret);

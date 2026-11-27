@@ -317,6 +317,7 @@ public static class ArtifactReview
     {
         ArgumentException.ThrowIfNullOrEmpty(reviewFolder);
         var path = Path.Combine(reviewFolder, ArtifactReviewComments.FileName);
+        if (IsLinked(reviewFolder, path)) return new(null, ArtifactManifestState.Invalid, [new("review.link", "The comments of a review are a file of the artifact, not a link.")]);
         // Measured before it is read: a file of any size is not brought into memory to be refused.
         if (new FileInfo(path) is { Exists: true, Length: > ArtifactReviewComments.MaximumBytes })
             return new(null, ArtifactManifestState.Invalid, [new("review.size", $"The comments are larger than {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB.")]);
@@ -324,6 +325,10 @@ public static class ArtifactReview
             ? Read(content) with { Revision = RevisionOf(content) }
             : new(new ArtifactReviewComments(), ArtifactManifestState.Current, []);
     }
+
+    // A link leads where the path does not say: what is read as the review of an artifact is in the artifact.
+    private static bool IsLinked(string reviewFolder, string path)
+        => new DirectoryInfo(reviewFolder).LinkTarget is not null || new FileInfo(path).LinkTarget is not null;
 
     /// <summary>
     /// Writes the comments of the review of an artifact folder, replacing the file whole, when the file is still the one
@@ -351,6 +356,7 @@ public static class ArtifactReview
             throw new InvalidDataException($"The comments of a review hold {ArtifactReviewComments.MaximumBytes / (1024 * 1024)} MiB at most: this one would not fit.");
         if (Read(content) is not { IsWritable: true }) throw new InvalidDataException("The comments would not read as a review.");
         var path = Path.Combine(reviewFolder, ArtifactReviewComments.FileName);
+        if (IsLinked(reviewFolder, path)) throw new InvalidDataException("The comments of a review are a file of the artifact, not a link.");
         var current = SafeFile.ReadAllBytes(path);
         if ((current is null ? string.Empty : RevisionOf(current)) != expectedRevision) return false;
         Directory.CreateDirectory(reviewFolder);

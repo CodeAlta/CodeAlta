@@ -25,6 +25,8 @@ export type ArtifactComment = Readonly<{ id: string; author: string; authorKind:
 /** A thread of the review of an artifact: what it is about, and its comments. */
 export type ArtifactThread = Readonly<{
   id: string; status: string; kind: string; page?: string | null; selector?: string | null; text?: string | null; comments: readonly ArtifactComment[];
+  /** What says that the thread is the one that was shown: a request to send it gives this back. */
+  stamp?: string | null;
 }>;
 
 /** What a comment is about: an element of a document of the artifact, as its page described it. */
@@ -49,7 +51,7 @@ export type ArtifactsApi = Readonly<{
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
-  sendReview(request: { expectedEpoch: string; token: string; sessionId: string }): Promise<Readonly<{ status: string; threads?: number | null }>>;
+  sendReview(request: { expectedEpoch: string; token: string; sessionId: string; threads: { id: string; stamp: string }[] }): Promise<Readonly<{ status: string; threads?: number | null }>>;
 }>;
 
 /** A view that opened, or why it did not: the status the host gave (`not_found`, `invalid_artifact`, `failed`…). */
@@ -70,8 +72,8 @@ export type ArtifactsHost = Readonly<{
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
   /** Takes back the trust of the artifact of a view; false when it could not be. */
   revoke(view: ArtifactViewOpened): Promise<boolean>;
-  /** The address at which a web browser of this computer shows the artifact of a view; null when the host serves none. */
-  browse(view: ArtifactViewOpened): Promise<string | null>;
+  /** The address at which a web browser of this computer shows the artifact of a view, or why there is none (`from_outside`, `failed`…). */
+  browse(view: ArtifactViewOpened): Promise<Readonly<{ url: string; error?: undefined } | { url?: undefined; error: string }>>;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -79,8 +81,11 @@ export type ArtifactsHost = Readonly<{
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
   /** Resolves a thread, which only the person does. */
   resolve(view: ArtifactViewOpened, thread: string): Promise<ArtifactThreadsResult>;
-  /** Sends the open threads to a session, as a prompt of the person: how many went, or why none did (`nothing`, `send_failed`, `failed`…). */
-  sendReview(view: ArtifactViewOpened, sessionId: string): Promise<Readonly<{ sent: number; error?: string }>>;
+  /**
+   * Sends threads to a session, as a prompt of the person: the ones they were shown, as they were shown. How many
+   * went, or why none did (`nothing`, `changed`, `secrets`, `from_outside`, `send_failed`, `failed`…).
+   */
+  sendReview(view: ArtifactViewOpened, sessionId: string, shown: readonly ArtifactThread[]): Promise<Readonly<{ sent: number; error?: string }>>;
 }>;
 
 /** The host of the artifact views of a window of an owned host. */
@@ -99,9 +104,11 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     })),
     reply: (view, thread, body) => threads(() => api.reply({ expectedEpoch: epoch, token: view.token, thread, body })),
     resolve: (view, thread) => threads(() => api.resolve({ expectedEpoch: epoch, token: view.token, thread })),
-    async sendReview(view, sessionId) {
+    async sendReview(view, sessionId, shown) {
       try {
-        const reply = await api.sendReview({ expectedEpoch: epoch, token: view.token, sessionId });
+        const threads = shown.filter(thread => thread.status === "open" && thread.stamp).map(thread => ({ id: thread.id, stamp: thread.stamp! }));
+        if (threads.length === 0) return { sent: 0, error: "nothing" };
+        const reply = await api.sendReview({ expectedEpoch: epoch, token: view.token, sessionId, threads });
         return reply.status === "ok" ? { sent: reply.threads ?? 0 } : { sent: 0, error: reply.status };
       } catch { return { sent: 0, error: "failed" }; }
     },
@@ -124,9 +131,10 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     async browse(view) {
       try {
         const reply = await api.browse({ expectedEpoch: epoch, token: view.token });
+        if (reply.status !== "ok") return { error: reply.status };
         // Only an address of this computer, as the host says it serves: nothing else is opened in its name.
-        return reply.status === "ok" && typeof reply.url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/a\/[0-9a-f]{32}\/$/u.test(reply.url) ? reply.url : null;
-      } catch { return null; }
+        return typeof reply.url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/a\/[0-9a-f]{32}\/$/u.test(reply.url) ? { url: reply.url } : { error: "failed" };
+      } catch { return { error: "failed" }; }
     },
     async changed(view) {
       try {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, originOfView, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, isElementSelector, originOfView, pageOfPath, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -161,11 +161,11 @@ test("the person points at an element only while the window asks, and what the p
 
   bridge.pickMode(true);
   assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/pick-mode", params: { on: true } });
-  pick({ selector: "main > h1" + "x".repeat(600), tag: "H1 onclick", text: "  Start\n of  the report " + "y".repeat(400), rect: { x: 8.4, y: 16.6, width: 320, height: Number.NaN } });
+  pick({ selector: "main > h1, script", tag: "H1 onclick", text: "  Start\n of  the report " + "y".repeat(400), rect: { x: 8.4, y: 16.6, width: 320, height: Number.NaN } });
   assert.equal(picks.length, 1);
   const first = picks[0] as { page: string; selector: string; tag: string; text: string; rect: unknown };
   assert.equal(first.page, "pages/start.html");
-  assert.equal(first.selector.length, 512);
+  assert.equal(first.selector, "", "What is not an element as the helper names one is not kept.");
   assert.equal(first.tag, "", "A tag that is none is not kept.");
   assert.ok(first.text.startsWith("Start of the report y") && first.text.length === 300);
   assert.equal(first.rect, null, "A rectangle with a value that is no number is none.");
@@ -183,11 +183,33 @@ test("the person points at an element only while the window asks, and what the p
   page.say({ jsonrpc: "2.0", method: "artifact/pick.cancelled", params: {} });
   assert.equal(picks.length, 3);
 
-  // A document that follows another one while the person points starts in the same mode.
+  // A document that follows another one ends the pointing, and the window is told: the person asked to point at the
+  // page they saw. Whoever hands over a port meanwhile is not told that they point, and what it says is not a choice.
   bridge.pickMode(true);
   const next = port();
-  bridge.connect(initialize("pages/other.html"), next);
-  assert.deepEqual(next.posted.at(-1), { jsonrpc: "2.0", method: "host/pick-mode", params: { on: true } });
+  bridge.connect(initialize("pages/my%20report/"), next);
+  assert.equal(picks.length, 4);
+  assert.equal(picks[3], null);
+  assert.ok(next.posted.every(message => message.method !== "host/pick-mode"));
+  next.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params: { selector: "h1", tag: "h1", text: "Mine" } });
+  assert.equal(picks.length, 4);
+  // The person points again, in the new document: its page is named as a document of the artifact.
+  bridge.pickMode(true);
+  next.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params: { selector: "h1", tag: "h1", text: "Title" } });
+  assert.deepEqual(picks[4], { page: "pages/my report/index.html", selector: "h1", tag: "h1", text: "Title", rect: null });
   bridge.pickMode(false);
   assert.deepEqual(next.posted.at(-1), { jsonrpc: "2.0", method: "host/pick-mode", params: { on: false } });
+});
+
+test("an element is named as the helper of the host names one, and a page as a document of the artifact", () => {
+  for (const selector of ["#total", "td", "tr:nth-of-type(2) > td:nth-of-type(2)", "main#content > section:nth-of-type(3) > p > b", "svg > foreignObject"])
+    assert.ok(isElementSelector(selector), selector);
+  for (const selector of ["", "h1\n", "h1 > ", "h1 p", "*", "h1:hover", "#a b", "a[href]", "h1, script", "h1 > " + Array(12).fill("p").join(" > "), "x".repeat(600)])
+    assert.ok(!isElementSelector(selector), JSON.stringify(selector));
+
+  assert.equal(pageOfPath("index.html"), "index.html");
+  assert.equal(pageOfPath(""), "index.html");
+  assert.equal(pageOfPath("docs/"), "docs/index.html");
+  assert.equal(pageOfPath("pages/my%20report.html"), "pages/my report.html");
+  assert.equal(pageOfPath("pages/%E0%A4%A.html"), "pages/%E0%A4%A.html", "A path that does not decode is kept as it is written.");
 });

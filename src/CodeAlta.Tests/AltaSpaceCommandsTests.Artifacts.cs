@@ -618,6 +618,14 @@ public sealed partial class AltaSpaceCommandsTests
         using var client = new HttpClient();
         StringAssert.Contains(await client.GetStringAsync(address), "<iframe src=\"page/index.html\"");
         StringAssert.Contains(await client.GetStringAsync(new Uri(address, "page/index.html")), "<h1>Q4</h1>");
+        // A copy that came from outside the projects stays in the window: the browser of the user is not known to keep its page apart.
+        var outside = Path.Combine(fixture.Root, "downloads", "report");
+        Directory.CreateDirectory(outside);
+        foreach (var file in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(folder, file), Path.Combine(outside, file));
+        var refused = await fixture.RunAsync("artifact", "open", outside, "--browser");
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "artifact.fromOutside"), (refused.ExitCode, fixture.Single(refused, "alta.error").GetProperty("code").GetString()));
+        Assert.AreEqual(1, fixture.Launched.Count, "No browser was started for it.");
+        Assert.AreEqual("window", fixture.Single(await fixture.OkAsync("artifact", "open", outside), "alta.artifact.opened").GetProperty("shownIn").GetString());
 
         // Without a window: the browser, with no flag to ask for it.
         using var headless = await Fixture.CreateAsync(artifacts: true, window: false, browser: true);

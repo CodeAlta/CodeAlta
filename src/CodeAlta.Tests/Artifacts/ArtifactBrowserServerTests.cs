@@ -22,6 +22,7 @@ public sealed class ArtifactBrowserServerTests
         Write(_folder, "review/comments.jsonl", "{}");
         Write(_folder, "vendor/charts@2/charts.js", "// carried");
         Write(_root, "host-libraries/charts@2/extra.js", "// of the host");
+        Write(_root, "host-libraries/tables@1/tables.js", "// tables of the host");
         Write(_root, "outside.txt", "outside");
     }
 
@@ -62,7 +63,10 @@ public sealed class ArtifactBrowserServerTests
         using (var reply = await client.SendAsync(foreignRead)) Assert.AreEqual((HttpStatusCode.Forbidden, null, 0L), (reply.StatusCode, Header(reply, "Access-Control-Allow-Origin"), reply.Content.Headers.ContentLength ?? 0));
         Assert.AreEqual("{ \"value\": 1 }", await client.GetStringAsync(new Uri(address, "page/assets/data.json")));
         Assert.AreEqual("// carried", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/charts.js")));
-        Assert.AreEqual("// of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/extra.js")));
+        // A library the artifact carries is served from the artifact alone; one it does not carry, from the host.
+        using (var lacking = await client.GetAsync(new Uri(address, "page/_codealta/lib/charts@2/extra.js"))) Assert.AreEqual(HttpStatusCode.NotFound, lacking.StatusCode);
+        Assert.AreEqual("// tables of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/tables@1/tables.js")));
+        Assert.AreEqual("// of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/host/charts@2/extra.js")));
         using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, new Uri(address, "page/assets/data.json")));
         Assert.AreEqual((HttpStatusCode.OK, 14L), (head.StatusCode, head.Content.Headers.ContentLength));
     }
@@ -81,12 +85,21 @@ public sealed class ArtifactBrowserServerTests
         Assert.AreEqual((HttpStatusCode.OK, "text/html; charset=utf-8"), (shown.StatusCode, shown.Content.Headers.ContentType?.ToString()));
         StringAssert.Contains(page, "<pre id=\"source\">\n# Notes\n\n&lt;b&gt;bold&lt;/b&gt;\n</pre>");
         // The libraries of the host, under the address of this view: the page has no bridge, and no helper.
-        StringAssert.Contains(page, $"<script src=\"{address.AbsolutePath[..^"docs/notes.md".Length]}_codealta/lib/markdown-it@15/markdown-it.min.js\"></script>");
+        StringAssert.Contains(page, $"<script src=\"{address.AbsolutePath[..^"docs/notes.md".Length]}_codealta/host/markdown-it@15/markdown-it.min.js\"></script>");
         Assert.IsFalse(page.Contains("helper.js", StringComparison.Ordinal));
         StringAssert.EndsWith(Header(shown, "Content-Security-Policy")!, "; sandbox allow-scripts allow-forms");
 
         using var read = await client.GetAsync(address);
         Assert.AreEqual(("text/markdown; charset=utf-8", "# Notes\n\n<b>bold</b>\n"), (read.Content.Headers.ContentType?.ToString(), await read.Content.ReadAsStringAsync()));
+        // A question about the file says what going to it would give, and makes no page to say it.
+        using var asked = new HttpRequestMessage(HttpMethod.Head, address) { Headers = { { "Accept", "text/html" } } };
+        using var told = await client.SendAsync(asked);
+        Assert.AreEqual((HttpStatusCode.OK, "text/html; charset=utf-8"), (told.StatusCode, told.Content.Headers.ContentType?.ToString()));
+        // A text too large to be a page is given as the text it is.
+        File.WriteAllText(Path.Combine(_folder, "docs", "long.md"), new string('#', ArtifactMarkdownPage.MaximumBytes + 1));
+        using var large = new HttpRequestMessage(HttpMethod.Head, new Uri(address, "long.md")) { Headers = { { "Accept", "text/html" } } };
+        using var plain = await client.SendAsync(large);
+        Assert.AreEqual(("text/markdown; charset=utf-8", (long)ArtifactMarkdownPage.MaximumBytes + 1), (plain.Content.Headers.ContentType?.ToString(), plain.Content.Headers.ContentLength));
     }
 
     [TestMethod]
