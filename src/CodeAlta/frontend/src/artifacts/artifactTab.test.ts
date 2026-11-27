@@ -6,7 +6,8 @@ import { artifactFolderLimit, artifactTab, editorTab, emptyFileTabs, fileTabKey,
 import { fileTabLook } from "../fileTabLook";
 import { messages } from "../localization";
 import { fileTabRef, readTransfer, spaceBound, tabRefKind, transferOf } from "../windows/tabRefs";
-import { asksLines, openProblem, trustLook, trustProblem } from "./ArtifactTab";
+import { asksLines, keptAfterReload, openProblem, trustLook, trustProblem } from "./ArtifactTab";
+import type { ArtifactViewOpened } from "./artifactHost";
 
 const project = { id: "p", path: "/p" };
 const report = artifactTab({ folder: "/p/artifacts/report", title: "Report", project });
@@ -99,4 +100,22 @@ test("what a trust would cover is told thing by thing, and a trust that was not 
   assert.equal(trustProblem("declined"), null, "A person who says no is told nothing more.");
   for (const answer of ["unavailable", "changed", "failed"] as const) assert.ok(trustProblem(answer)! in messages, answer);
   assert.ok("The trust could not be taken back." in messages, "A trust that stays is not said to be one that was not recorded.");
+});
+
+test("the page before stays shown while the page that follows a change of the files starts, when it was good", () => {
+  const view = (token: string, trust = "project", network: string[] = []): ArtifactViewOpened => ({
+    token, url: `artifact://o/v/${token}/index.html`, prefix: `artifact://o/v/${token}/`, folder: "/p/report", revision: "r", trust, hasCode: false, network, stamp: token,
+  });
+  const a = view("a"), b = view("b"), c = view("c");
+  // The files changed: the good page stays until the new one is.
+  assert.deepEqual(keptAfterReload(null, a, b, true, false), { token: "a", url: a.url });
+  // They changed again before the new one was good: the last good page is still the one kept.
+  assert.deepEqual(keptAfterReload({ token: "a", url: a.url }, b, c, false, false), { token: "a", url: a.url });
+  // A page that had a problem, or had not started, is not worth keeping.
+  assert.equal(keptAfterReload(null, a, b, false, false), null);
+  // The person asked for the reload: they get the new page.
+  assert.equal(keptAfterReload({ token: "a", url: a.url }, b, c, true, true), null);
+  // What the artifact is trusted with changed: no page stays with what it was opened with.
+  assert.equal(keptAfterReload(null, view("a", "trusted", ["https://api.example.com"]), view("b", "untrusted"), true, false), null);
+  assert.equal(keptAfterReload({ token: "a", url: a.url }, view("b", "trusted", ["https://api.example.com"]), view("c", "trusted", []), true, false), null);
 });

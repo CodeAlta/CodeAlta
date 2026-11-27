@@ -44,6 +44,8 @@
 /* The page brings its own background. One that says nothing, or that it follows the system, is drawn as a browser draws
    it: on the canvas of the scheme of the system, which is also the one its text has. */
 .artifact-frame { position: absolute; top: 0; left: 0; border: 0; background: Canvas; color-scheme: light dark; transform-origin: 0 0; }
+/* The page that follows a change of the files runs unseen until it takes the place of the page before. */
+.artifact-frame[data-pending] { visibility: hidden; }
 .artifact-notice { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 auto; margin: 0; padding: 24px; color: var(--muted); text-align: center; }
 /* What a copy from outside asks for, and the decision of the person, between the bar and the page. */
 .artifact-trust { display: flex; align-items: flex-start; gap: 12px; flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
