@@ -1,6 +1,4 @@
 using CodeAlta.Artifacts;
-using CodeAlta.Browser;
-using CodeAlta.Browser.Launch;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Plugins.Abstractions;
 
@@ -63,18 +61,18 @@ public sealed class PrintedArtifactExporter : IArtifactExporter
         var entry = context.Manifest.Entry ?? ArtifactContent.IndexDocument;
         if (!SingleHtmlArtifactExporter.IsHtml(entry)) throw new InvalidDataException($"The entry of the artifact, `{entry}`, is not an HTML document: this format prints an HTML page.");
         var document = SingleHtmlDocument.Build(context.Folder, entry, cancellationToken: cancellationToken);
-        if (PagePrinter.FindBrowser() is not { } browser)
+        if (!PagePrinter.IsAvailable)
             throw new InvalidDataException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer: this format prints the page with one. Export it as a single HTML file instead.");
         using var html = new MemoryStream();
         document.WriteTo(html);
         byte[] printed;
         try
         {
-            printed = await PagePrinter.PrintAsync(browser, html.GetBuffer().AsMemory(0, (int)html.Length), _kind, PagePrinter.DefaultTimeout, cancellationToken).ConfigureAwait(false);
+            printed = await PagePrinter.PrintAsync(html.GetBuffer().AsMemory(0, (int)html.Length), _kind, PagePrinter.DefaultTimeout, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is BrowserLaunchException or BrowserToolException or TimeoutException)
+        catch (PagePrintException exception)
         {
-            throw new InvalidDataException($"The browser {browser.Name} could not print the page: {exception.Message}", exception);
+            throw new InvalidDataException(exception.Message, exception);
         }
 
         await output.WriteAsync(printed, cancellationToken).ConfigureAwait(false);

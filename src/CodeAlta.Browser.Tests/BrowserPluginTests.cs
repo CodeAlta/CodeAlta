@@ -207,6 +207,17 @@ public sealed class BrowserPluginTests
     }
 
     [TestMethod]
+    public void ABrowserThatShowsWhatItIsGiven_ResolvesNoName_AndLoadsNothingOfItsOwn()
+    {
+        var options = new CodeAlta.Browser.Launch.BrowserLaunchOptions { Executable = "chrome", ProfileDirectory = "profile", Headless = true, Proxy = "127.0.0.1:8080", Sealed = true };
+        var arguments = CodeAlta.Browser.Launch.ChromiumLauncher.Arguments(options).ToArray();
+        foreach (var expected in new[] { "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "--disable-quic", "--disable-extensions", "--disable-component-update", "--proxy-bypass-list=<-loopback>" })
+            CollectionAssert.Contains(arguments, expected);
+        // A browser of a session resolves the names of the pages its user opens.
+        Assert.IsFalse(CodeAlta.Browser.Launch.ChromiumLauncher.Arguments(options with { Sealed = false }).Any(static argument => argument.StartsWith("--host-resolver-rules", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public void Edge_StaysTheProcessCodeAltaStarted_UnderACompatibilityLayerOfWindows()
     {
         var options = new CodeAlta.Browser.Launch.BrowserLaunchOptions { Executable = "msedge", ProfileDirectory = "profile" };

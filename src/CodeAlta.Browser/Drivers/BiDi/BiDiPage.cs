@@ -688,6 +688,16 @@ internal sealed class BiDiPage : IBrowserPage
             Origin = request.FullPage || request.Clip is not null ? ScreenshotOrigin.Document : ScreenshotOrigin.Viewport,
         };
         if (request.Clip is { } box) parameters.Clip = new BoxClipRectangle { X = box.X, Y = box.Y, Width = Math.Max(1, box.Width), Height = Math.Max(1, box.Height) };
+        if (request is { FullPage: true, MaximumPixels: { } most })
+        {
+            // What is captured is the box measured here, whatever the page becomes after.
+            var measured = await EvaluateAsync("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]", isFunction: false, [], cancellationToken).ConfigureAwait(false);
+            using var size = JsonDocument.Parse(measured ?? "[1,1]");
+            var (width, height) = (Math.Max(1, size.RootElement[0].GetDouble()), Math.Max(1, size.RootElement[1].GetDouble()));
+            if (width * height > most) throw new BrowserToolException("too-large", $"The page is {width:0} by {height:0} pixels: more than a picture of it holds ({most:N0} pixels).");
+            parameters.Clip = new BoxClipRectangle { X = 0, Y = 0, Width = width, Height = height };
+        }
+
         var shot = await Driver.BrowsingContext.CaptureScreenshotAsync(parameters).WaitAsync(cancellationToken).ConfigureAwait(false);
         return Convert.FromBase64String(shot.Data);
     }
@@ -697,6 +707,9 @@ internal sealed class BiDiPage : IBrowserPage
     {
         var parameters = new PrintCommandParameters(Id) { Background = request.Backgrounds, Orientation = request.Landscape ? PrintOrientation.Landscape : PrintOrientation.Portrait };
         var printed = await Driver.BrowsingContext.PrintAsync(parameters).WaitAsync(cancellationToken).ConfigureAwait(false);
+        // Three bytes for four characters: a document that is too large is not decoded.
+        if ((long)printed.Data.Length / 4 * 3 > request.MaximumBytes)
+            throw new BrowserToolException("too-large", $"The page printed is more than a PDF document holds ({request.MaximumBytes / (1024 * 1024)} MiB).");
         return Convert.FromBase64String(printed.Data);
     }
 

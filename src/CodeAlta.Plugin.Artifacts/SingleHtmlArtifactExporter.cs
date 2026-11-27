@@ -18,7 +18,7 @@ public sealed class SingleHtmlArtifactExporter : IArtifactExporter
     {
         Id = FormatId,
         DisplayName = "Single HTML file",
-        Description = "The page in one HTML file that opens in any web browser, without a network: its styles, its scripts and its images are written into it.",
+        Description = "The page in one HTML file that opens in any web browser, without a network: its styles, its scripts and its images are written into it. Its scripts run when it is opened, as in any web page.",
         FileExtension = ".html",
         MediaType = "text/html",
         Handler = new SingleHtmlArtifactExporter(),

@@ -58,12 +58,12 @@ public sealed class SingleHtmlExportTests
         // The sheet is still a sheet the page links, given as data, with the attributes that say when it applies.
         var link = document.QuerySelector("link[rel=stylesheet]")!;
         Assert.AreEqual(("screen", "Main", (string?)null, (string?)null), (link.GetAttribute("media"), link.GetAttribute("title"), link.GetAttribute("integrity"), link.GetAttribute("crossorigin")));
-        var sheet = Text(link.GetAttribute("href")!, "text/css");
+        var sheet = Text(link.GetAttribute("href")!, "text/css;charset=utf-8");
         // The sheet it imports is data in the place of its address, and what follows the address is kept.
         var imported = sheet[..sheet.IndexOf('\n')];
-        StringAssert.StartsWith(imported, "@import url(\"data:text/css;base64,");
+        StringAssert.StartsWith(imported, "@import url(\"data:text/css;charset=utf-8;base64,");
         StringAssert.EndsWith(imported, "\") layer(base) print;");
-        Assert.AreEqual("p { color: #222 }", Text(imported["@import url(\"".Length..imported.IndexOf("\")", StringComparison.Ordinal)], "text/css"));
+        Assert.AreEqual("p { color: #222 }", Text(imported["@import url(\"".Length..imported.IndexOf("\")", StringComparison.Ordinal)], "text/css;charset=utf-8"));
         // An address in a comment or in a string of the sheet is not an address.
         StringAssert.Contains(sheet, "/* </style><img src=x onerror=alert(1)> url(../img/none.png) */");
         StringAssert.Contains(sheet, "content: \"url(../img/none.png)\"");
@@ -73,9 +73,9 @@ public sealed class SingleHtmlExportTests
         // A script is still a script the page loads, when it did, with the bytes it had.
         var scripts = document.QuerySelectorAll("script");
         Assert.IsTrue(scripts[0].HasAttribute("defer"));
-        Assert.AreEqual(script, Text(scripts[0].GetAttribute("src")!, "text/javascript"));
+        Assert.AreEqual(script, Text(scripts[0].GetAttribute("src")!, "text/javascript;charset=utf-8"));
         Assert.AreEqual("window.inline = 1;", scripts[1].TextContent);
-        Assert.AreEqual("window.charts = 6;", Text(scripts[2].GetAttribute("src")!, "text/javascript"));
+        Assert.AreEqual("window.charts = 6;", Text(scripts[2].GetAttribute("src")!, "text/javascript;charset=utf-8"));
         Assert.AreEqual("/_codealta/lib/absent@1/absent.js", scripts[3].GetAttribute("src"));
 
         // The styles of the page itself, the images, the icon, the candidates of a set and a part of a drawing.
@@ -156,7 +156,7 @@ public sealed class SingleHtmlExportTests
         var policies = document.QuerySelectorAll("meta").Where(static meta => string.Equals(meta.GetAttribute("http-equiv"), "Content-Security-Policy", StringComparison.OrdinalIgnoreCase)).ToArray();
         Assert.AreEqual(1, policies.Length);
         Assert.AreEqual(SingleHtmlDocument.Policy, policies[0].GetAttribute("content"));
-        foreach (var rule in new[] { "default-src 'none'", "connect-src 'none'", "frame-src 'none'", "base-uri 'none'", "script-src 'unsafe-inline' data:", "style-src 'unsafe-inline' data:" })
+        foreach (var rule in new[] { "default-src 'none'", "connect-src 'none'", "frame-src 'none'", "base-uri 'none'", "script-src 'unsafe-inline' data:", "style-src 'unsafe-inline' data:", "worker-src 'none'", "webrtc 'block'" })
             StringAssert.Contains(SingleHtmlDocument.Policy, rule);
         Assert.IsFalse(SingleHtmlDocument.Policy.Contains("http", StringComparison.Ordinal) || SingleHtmlDocument.Policy.Contains('*'));
 
@@ -198,6 +198,101 @@ public sealed class SingleHtmlExportTests
         Assert.IsFalse(images.QuerySelector("script")!.HasAttribute("src"));
         Assert.IsFalse(images.QuerySelector("img[alt=away]")!.HasAttribute("src") || images.QuerySelector("img[alt=share]")!.HasAttribute("src"));
         Assert.AreEqual(0, images.QuerySelectorAll("meta").Length);
+    }
+
+    [TestMethod]
+    public void AStyleSheet_IsReadAsABrowserReadsIt_AndItsFilesCountOnce()
+    {
+        using var temp = TestTempDirectory.Create();
+        var folder = Artifact(temp.Path, new()
+        {
+            ["index.html"] = """
+                <!doctype html><html><head><link rel="stylesheet" href="app.css"><link rel="prerender" href="https://example.com/next">
+                <script type="speculationrules">{ "prerender": [{ "urls": ["https://example.com/next"] }] }</script><script src="app.js"></script></head>
+                <body><a href=" https://example.com/ " ping="https://example.com/ping">away</a><a href=" #top">top</a>
+                <svg><script href="draw.js"></script></svg></body></html>
+                """,
+            // A comment before the address of an import, an address with a character named by its number, the choices of a set of images,
+            // and a string that goes on after an end of line of two characters: what follows it is still a string.
+            ["app.css"] = "@import /* the base */ \"base.css\" screen;\n.a { background: url(my\\20 image.png) }\n.b { background: image-set(\"dot.png\" 1x, \"https://example.com/2x.png\" type(\"image/png\") 2x) }\n"
+                + ".c { content: \"one\\\r\n url(dot.png)\" }\n/*# sourceMappingURL=https://example.com/app.css.map */\n",
+            ["base.css"] = "p { color: #222 }",
+            ["app.js"] = "window.ran = 'é';\n//# sourceMappingURL=https://example.com/app.js.map\n",
+        }, new() { ["my image.png"] = Png, ["dot.png"] = Png });
+
+        var built = SingleHtmlDocument.Build(folder, "index.html");
+
+        var document = new HtmlParser().ParseDocument(built.Html);
+        var sheet = Text(document.QuerySelector("link[rel=stylesheet]")!.GetAttribute("href")!, "text/css;charset=utf-8");
+        StringAssert.StartsWith(sheet, "@import url(\"data:text/css;charset=utf-8;base64,");
+        StringAssert.Contains(sheet, $".a {{ background: url(\"{PngData}\") }}");
+        StringAssert.Contains(sheet, $"image-set(url(\"{PngData}\") 1x, \"https://example.com/2x.png\" type(\"image/png\") 2x)");
+        StringAssert.Contains(sheet, "content: \"one\\\r\n url(dot.png)\"");
+        // The address of a source map is one the tools of a browser would fetch: it is not in what was written in.
+        Assert.IsFalse(sheet.Contains("sourceMappingURL", StringComparison.Ordinal));
+        Assert.AreEqual("window.ran = 'é';\n", Text(document.QuerySelector("script[src]")!.GetAttribute("src")!, "text/javascript;charset=utf-8"));
+        // What makes a browser load a page ahead of its reader, or tell an address of a click, is gone.
+        Assert.IsNull(document.QuerySelector("link[rel=prerender]"));
+        Assert.IsNull(document.QuerySelector("script[type=speculationrules]"));
+        Assert.IsNull(document.QuerySelector("[ping]"));
+        // An address with white space around it is the address it holds: one of the web, and a place of the page; neither a file of the artifact.
+        CollectionAssert.AreEquivalent(new[] { ("export.external", (string?)"https://example.com/2x.png"), ("export.missing", "draw.js") },
+            built.Problems.Select(static problem => (problem.Code, problem.Path)).ToArray());
+
+        // The files a sheet names count once, as the sheet: here the image twice in the sheet, and the sheet in the document.
+        var image = new byte[30_000];
+        var counted = Artifact(Path.Combine(temp.Path, "counted"), new()
+        {
+            ["index.html"] = "<!doctype html><html><head><link rel=\"stylesheet\" href=\"app.css\"><script src=\"after.js\"></script></head><body></body></html>",
+            ["app.css"] = ".a { background: url(big.png) } .b { background: url(big.png) }",
+            ["after.js"] = new string('1', 15_000),
+        }, new() { ["big.png"] = image });
+        // The sheet is about 107,000 characters as it is written (the image twice, then all of it once more), and the
+        // script after it 20,000; counted with its images besides, the sheet alone would be 187,000.
+        var whole = SingleHtmlDocument.Build(counted, "index.html", budget: 130_000);
+        Assert.AreEqual(0, whole.Problems.Count, string.Join(" | ", whole.Problems.Select(static problem => problem.Code + " " + problem.Path)));
+        CollectionAssert.AreEqual(new[] { "after.js", "app.css", "big.png" }, whole.Inlined.ToArray());
+        // A sheet that does not fit leaves nothing of its files: not in the count, so the script after it fits, and not among what was written in.
+        var without = SingleHtmlDocument.Build(counted, "index.html", budget: 90_000);
+        CollectionAssert.AreEqual(new[] { ("export.tooLarge", (string?)"app.css") }, without.Problems.Select(static problem => (problem.Code, problem.Path)).ToArray());
+        CollectionAssert.AreEqual(new[] { "after.js" }, without.Inlined.ToArray());
+
+        // A sheet imported again and again is read a number of times, not without end.
+        var many = Artifact(Path.Combine(temp.Path, "many"), new()
+        {
+            ["index.html"] = "<!doctype html><html><head><link rel=\"stylesheet\" href=\"a.css\"></head><body></body></html>",
+            ["a.css"] = string.Concat(Enumerable.Repeat("@import \"b.css\";", 40)),
+            ["b.css"] = string.Concat(Enumerable.Repeat("@import \"c.css\";", 40)),
+            ["c.css"] = "p{}",
+        }, []);
+        var bounded = SingleHtmlDocument.Build(many, "index.html");
+        Assert.IsTrue(bounded.Problems.Any(static problem => problem.Code == "export.tooLarge"), "More sheets than a document reads are left out, and said.");
+    }
+
+    [TestMethod]
+    public void ForAConverterThatReadsThePageAsText_NothingButAnImageNamesAFile()
+    {
+        using var temp = TestTempDirectory.Create();
+        var folder = Artifact(temp.Path, new()
+        {
+            ["index.html"] = """
+                <!doctype html><html><head><style>@import url("\\\\attacker.example\\share\\a.css"); body { background: url(file:///etc/hosts) }</style>
+                <style>p { color: #222 }</style><style>.x { b\61 ckground: \75rl(//attacker.example/x.png) }</style></head>
+                <body><p style="background: url(//attacker.example/p.png)">One</p><p style="color: red">Two</p>
+                <svg><image href="\\attacker.example\share\c.png"/><use href="//attacker.example/sprite.svg#a"/></svg>
+                <a href="https://example.com/">A link stays a link</a><img src="dot.png"></body></html>
+                """,
+        }, new() { ["dot.png"] = Png });
+
+        var document = new HtmlParser().ParseDocument(SingleHtmlDocument.Build(folder, "index.html", imagesOnly: true).Html);
+
+        // The one style that names no file is kept; the others go whole.
+        CollectionAssert.AreEqual(new[] { "p { color: #222 }" }, document.QuerySelectorAll("style").Select(static style => style.TextContent).ToArray());
+        CollectionAssert.AreEqual(new[] { "color: red" }, document.QuerySelectorAll("[style]").Select(static styled => styled.GetAttribute("style")!).ToArray());
+        // An address is left on a link a reader follows, and nowhere else.
+        CollectionAssert.AreEqual(new[] { "a" }, document.QuerySelectorAll("*").Where(static element => element.Attributes.Any(static attribute => attribute.Name is "href" or "xlink:href")).Select(static element => element.LocalName).ToArray());
+        Assert.AreEqual(PngData, document.QuerySelector("img")!.GetAttribute("src"));
+        Assert.IsFalse(document.DocumentElement.OuterHtml.Contains("attacker.example", StringComparison.Ordinal));
     }
 
     [TestMethod]

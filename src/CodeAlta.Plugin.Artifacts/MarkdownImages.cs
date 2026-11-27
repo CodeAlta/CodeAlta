@@ -1,247 +1,131 @@
-using System.Text;
 using CodeAlta.Artifacts;
+using OfficeIMO.Markdown;
 
 namespace CodeAlta.Plugin.Artifacts;
 
 /// <summary>
-/// Writes the images of an artifact that a page of Markdown names into its text, as data, and leaves no other image in
-/// it: what makes a document of the page then has no address of an image to follow, on a disk or on a network. An image
-/// is named by <c>![text](address)</c>, or by <c>![text][label]</c> with <c>[label]: address</c> on a line of its own.
-/// An image that is not written in (one of the web, one the artifact does not hold) becomes the text that stands for
-/// it. What a block or a span of code holds is left as it is written.
+/// Gives the images of a page of Markdown the data of their files, in the page as the converter read it: after it,
+/// every image of the page holds its data and no other image is left, so what makes a document of the page has no
+/// address of an image to follow, on a disk or on a network. The text is read once, by the reader of the converter,
+/// and the images are changed in what that reader made of it: no second reading of the text decides what an image is.
+/// An image that is not written in (one of the web, one the artifact does not hold, one too many) becomes the text
+/// that stands for it.
 /// </summary>
 internal static class MarkdownImages
 {
-    /// <summary>Gives the Markdown with the images of the artifact in it.</summary>
-    /// <param name="markdown">The text of the page.</param>
+    /// <summary>Gives the images of a page their data.</summary>
+    /// <param name="document">The page, as it was read: it is changed.</param>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="entry">The page, as a path inside the artifact: an address is read from its folder.</param>
-    /// <param name="budget">The most characters of images written in.</param>
-    /// <param name="lost">Told of each image that is not written in: one of the web, one the artifact does not hold, one too many.</param>
+    /// <param name="budget">The most characters of images the page holds, each use of an image counted.</param>
+    /// <param name="lost">Told of each image that is not written in, and of what an image loses.</param>
     /// <param name="cancellationToken">A token to stop.</param>
-    /// <returns>The text.</returns>
-    internal static string Embed(string markdown, string folder, string entry, long budget, Action<ArtifactProblem> lost, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidDataException">An image of the page could not be given its data, nor made text.</exception>
+    internal static void Embed(MarkdownDocument document, string folder, string entry, long budget, Action<ArtifactProblem> lost, CancellationToken cancellationToken = default)
     {
-        var work = new Work(folder, SingleHtmlDocument.DirectoryOf(entry), budget, lost);
-        // A mark at the start of a file is no text of the page.
-        if (markdown.StartsWith('\uFEFF')) markdown = markdown[1..];
-        // The labels of the page, read first: an image may name one that is defined after it.
-        var labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (line, code) in Lines(markdown))
+        var work = new Work(folder, SingleHtmlDocument.DirectoryOf(entry), budget, lost, cancellationToken);
+        // The images that stand alone, wherever a block holds blocks.
+        document.Rewrite(new Blocks(work));
+        // The images in a text: of a paragraph, a heading, a cell, a link.
+        foreach (var inlines in document.Descendants().OfType<InlineSequence>().ToArray())
         {
-            if (!code && Definition(line.AsSpan().TrimEnd("\r\n"), out var label, out var at, out var count)) labels.TryAdd(label, line.Substring(at, count));
+            if (inlines.Nodes.Any(static node => node is ImageInline or ImageLinkInline)) inlines.ReplaceItems(inlines.Nodes.Select(work.Inline).ToArray());
         }
 
-        var output = new StringBuilder(markdown.Length + 256);
-        foreach (var (line, code) in Lines(markdown))
+        // The converter looks for the file of an image it is given the address of: an image the changes above did not
+        // reach stops the export, rather than be looked for.
+        foreach (var node in document.Descendants())
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Code is left as it is written, and so is a line that defines a label: an image is written where it shows.
-            if (code) output.Append(Unfollowable(line));
-            else if (Definition(line.AsSpan().TrimEnd("\r\n"), out _, out _, out _)) output.Append(line);
-            else Inline(line, output, work, labels);
-        }
-
-        return output.ToString();
-    }
-
-    // The lines of a text, each with the end of line it has, and whether it is code: a fence, or inside one.
-    private static IEnumerable<(string Line, bool Code)> Lines(string text)
-    {
-        char fence = '\0';
-        var fenceLength = 0;
-        foreach (var line in Split(text))
-        {
-            var content = line.AsSpan().TrimEnd("\r\n");
-            var indent = content.Length - content.TrimStart(' ').Length;
-            var start = content[Math.Min(indent, content.Length)..];
-            var fenced = false;
-            // A block of code between two fences of the same character, the closing one at least as long.
-            if (indent <= 3 && start.Length >= 3 && start[0] is '`' or '~')
-            {
-                var run = start.Length - start.TrimStart(start[0]).Length;
-                if (run >= 3)
-                {
-                    if (fence == '\0')
-                    {
-                        // What follows a fence of backticks on its line holds no backtick: else the line is text, with a span of code.
-                        if (start[0] != '`' || !start[run..].Contains('`')) (fence, fenceLength, fenced) = (start[0], run, true);
-                    }
-                    else if (start[0] == fence && run >= fenceLength && start[run..].Trim().IsEmpty)
-                    {
-                        fence = '\0';
-                        fenced = true;
-                    }
-                }
-            }
-
-            // (A line indented as code may as well be the text of an item of a list: its images are written like any other.)
-            yield return (line, fenced || fence != '\0');
+            if (Unembedded(node)) throw new InvalidDataException("An image of the page could not be given its data: the page is not written as a Word document.");
         }
     }
 
-    // A line of code that shows an image of another computer or of a disk (`![x](\\\\host\\share)`, `![x](file:...)`): should
-    // what reads the text next not take the line for code, it must find no such image to follow. The line then gets a
-    // mark that cannot be seen between the `!` and the `[`, which makes it no image for anybody.
-    private static string Unfollowable(string line)
+    /// <summary>Tells whether a part of a page is an image that names an address: one that does not hold its data.</summary>
+    internal static bool Unembedded(MarkdownObject node) => node switch
     {
-        if (!line.Contains("![", StringComparison.Ordinal)) return line;
-        foreach (var start in (string[])["](\\\\", "](<\\\\", "](//", "](<//", "](file:", "](<file:"])
-        {
-            if (line.Contains(start, StringComparison.OrdinalIgnoreCase)) return line.Replace("![", "!\u200B[", StringComparison.Ordinal);
-        }
+        ImageBlock image => !IsData(image.Path) || (!string.IsNullOrEmpty(image.PictureFallbackPath) && !IsData(image.PictureFallbackPath)) || image.PictureSources.Count > 0,
+        ImageInline image => !IsData(image.Src),
+        ImageLinkInline => true,
+        _ => false,
+    };
 
-        return line;
+    private static bool IsData(string? address) => address is not null && address.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class Blocks(Work work) : MarkdownRewriter
+    {
+        protected override IMarkdownBlock RewriteCurrentBlock(IMarkdownBlock block) => block is ImageBlock image ? work.Block(image) : base.RewriteCurrentBlock(block);
     }
 
-    private static IEnumerable<string> Split(string text)
-    {
-        var start = 0;
-        while (start < text.Length)
-        {
-            var end = text.IndexOf('\n', start);
-            end = end < 0 ? text.Length : end + 1;
-            yield return text[start..end];
-            start = end;
-        }
-    }
-
-    // `[label]: address` at the start of a line (three spaces at most before it): its label, and where its address is.
-    private static bool Definition(ReadOnlySpan<char> line, out string label, out int start, out int length)
-    {
-        (label, start, length) = (string.Empty, 0, 0);
-        var index = 0;
-        while (index < line.Length && index < 3 && line[index] == ' ') index++;
-        if (index >= line.Length || line[index] != '[') return false;
-        var close = line[index..].IndexOf(']');
-        if (close < 2 || index + close + 1 >= line.Length || line[index + close + 1] != ':') return false;
-        label = line.Slice(index + 1, close - 1).Trim().ToString();
-        index += close + 2;
-        while (index < line.Length && line[index] is ' ' or '\t') index++;
-        var wrapped = index < line.Length && line[index] == '<';
-        if (wrapped) index++;
-        start = index;
-        while (index < line.Length && (wrapped ? line[index] != '>' : !char.IsWhiteSpace(line[index]))) index++;
-        length = index - start;
-        return length > 0;
-    }
-
-    // A line of text: its images get the data of their file, or become their text, outside its spans of code.
-    private static void Inline(string line, StringBuilder output, Work work, Dictionary<string, string> labels)
-    {
-        var index = 0;
-        while (index < line.Length)
-        {
-            var character = line[index];
-            if (character == '\\' && index + 1 < line.Length)
-            {
-                output.Append(line, index, 2);
-                index += 2;
-                continue;
-            }
-
-            if (character == '`')
-            {
-                // A span of code: from a run of backticks to the next run of the same length; without one, the backticks are text.
-                var run = 1;
-                while (index + run < line.Length && line[index + run] == '`') run++;
-                var close = ClosingRun(line, index + run, run);
-                var end = close < 0 ? index + run : close + run;
-                output.Append(line, index, end - index);
-                index = end;
-                continue;
-            }
-
-            if (character == '!' && index + 1 < line.Length && line[index + 1] == '[')
-            {
-                var label = line.IndexOf(']', index + 2);
-                if (label > 0)
-                {
-                    var text = line[(index + 2)..label];
-                    if (label + 1 < line.Length && line[label + 1] == '(')
-                    {
-                        // `![text](address "title")`
-                        var from = label + 2;
-                        while (from < line.Length && line[from] is ' ' or '\t') from++;
-                        var wrapped = from < line.Length && line[from] == '<';
-                        if (wrapped) from++;
-                        var to = from;
-                        while (to < line.Length && (wrapped ? line[to] != '>' : line[to] != ')' && !char.IsWhiteSpace(line[to]))) to++;
-                        var close = line.IndexOf(')', Math.Min(to, line.Length));
-                        if (to > from && close > 0)
-                        {
-                            var address = line[from..to];
-                            if (address.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) output.Append(line, index, close + 1 - index);
-                            else if (work.Image(address) is { } data) Picture(output, line, text, data);
-                            else output.Append(text);
-                            index = close + 1;
-                            continue;
-                        }
-                    }
-                    else
-                    {
-                        // `![text][label]`, `![text][]` and `![text]`: an image when the page defines the label.
-                        var end = label + 1;
-                        var name = text;
-                        if (end < line.Length && line[end] == '[' && line.IndexOf(']', end + 1) is var named and > 0)
-                        {
-                            if (named > end + 1) name = line[(end + 1)..named];
-                            end = named + 1;
-                        }
-
-                        if (labels.TryGetValue(name.Trim(), out var address))
-                        {
-                            if (address.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) output.Append("![").Append(text).Append("](").Append(address).Append(')');
-                            else if (work.Image(address) is { } data) Picture(output, line, text, data);
-                            else output.Append(text);
-                            index = end;
-                            continue;
-                        }
-                    }
-                }
-            }
-
-            output.Append(character);
-            index++;
-        }
-    }
-
-    // An image with its data, on lines of its own: the converter keeps an image that stands alone, and drops the text
-    // that shares its line. In a row of a table it stays where it is, since a row is one line.
-    private static void Picture(StringBuilder output, string line, string text, string data)
-    {
-        var indent = line.Length - line.TrimStart(' ', '\t').Length;
-        if (line.AsSpan(indent).StartsWith("|"))
-        {
-            output.Append("![").Append(text).Append("](").Append(data).Append(')');
-            return;
-        }
-
-        output.Append("\n\n").Append(line, 0, indent).Append("![").Append(text).Append("](").Append(data).Append(")\n\n").Append(line, 0, indent);
-    }
-
-    private static int ClosingRun(string line, int from, int length)
-    {
-        for (var index = from; index < line.Length; index++)
-        {
-            if (line[index] != '`') continue;
-            var run = 1;
-            while (index + run < line.Length && line[index + run] == '`') run++;
-            if (run == length) return index;
-            index += run - 1;
-        }
-
-        return -1;
-    }
-
-    private sealed class Work(string folder, string directory, long budget, Action<ArtifactProblem> lost)
+    private sealed class Work(string folder, string directory, long budget, Action<ArtifactProblem> lost, CancellationToken cancellationToken)
     {
         private long _written;
 
-        // The data of the image an address names; null, and said, for what is no image of the artifact.
-        public string? Image(string address)
+        // An image that stands alone, with its data; or the text that stands for it.
+        public IMarkdownBlock Block(ImageBlock image)
         {
-            var shown = address.Length > 200 ? address[..200] : address;
+            if (Source(image.Path) is not { } data)
+            {
+                var text = TextOf(image.PlainAlt, image.Alt);
+                if (!string.IsNullOrEmpty(image.Caption)) text = text.Length == 0 ? image.Caption : $"{text}: {image.Caption}";
+                var inlines = new InlineSequence();
+                return new ParagraphBlock(string.IsNullOrEmpty(image.LinkUrl) ? inlines.Text(text) : inlines.Link(text.Length == 0 ? image.LinkUrl : text, image.LinkUrl, image.LinkTitle, null, null));
+            }
+
+            Unlinked(image.LinkUrl);
+            // The image is made again from what it shows: what else it named (another file for another screen) is not kept.
+            return new ImageBlock(data, image.Alt, image.Title, image.Width, image.Height, null, null, null, null, image.PlainAlt) { Caption = image.Caption };
+        }
+
+        // An image in a text, with its data; or the text that stands for it. Anything else is kept as it is.
+        public IMarkdownInline Inline(IMarkdownInline node)
+        {
+            switch (node)
+            {
+                case ImageInline image:
+                    return Source(image.Src) is { } data ? new ImageInline(image.Alt, data, image.Title, image.PlainAlt) : new MarkdownTextRun(TextOf(image.PlainAlt, image.Alt));
+                case ImageLinkInline image:
+                    if (Source(image.ImageUrl) is not { } linked)
+                    {
+                        var text = TextOf(image.PlainAlt, image.Alt);
+                        return new LinkInline(text.Length == 0 ? image.LinkUrl : text, image.LinkUrl, image.LinkTitle, null, null);
+                    }
+
+                    Unlinked(image.LinkUrl);
+                    return new ImageInline(image.Alt, linked, image.Title, image.PlainAlt);
+                default:
+                    return node;
+            }
+        }
+
+        // The converter writes an image that is a link as its link alone: the image is kept, and the link is said.
+        private void Unlinked(string? link)
+        {
+            if (!string.IsNullOrEmpty(link)) lost(new("export.docx.image-link", "An image that is a link is written without its link.", Short(link)));
+        }
+
+        private static string TextOf(string? plain, string? written) => !string.IsNullOrEmpty(plain) ? plain : written ?? string.Empty;
+
+        private static string Short(string address) => address.Length > 200 ? address[..200] : address;
+
+        // The data an image is shown from: the data the page holds already, or the file of the artifact its address
+        // names. Each use is counted. Null, and said, for what is no image of the artifact and for one too many.
+        private string? Source(string? address)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            address = address?.Trim() ?? string.Empty;
+            if (IsData(address))
+            {
+                if (_written + address.Length > budget)
+                {
+                    lost(new("export.tooLarge", "The images of the page are more than a document holds: this one is left out.", address[..Math.Min(address.Length, 48)]));
+                    return null;
+                }
+
+                _written += address.Length;
+                return address;
+            }
+
+            var shown = Short(address);
             // An address with a scheme, a host or a root is one of the web or of a computer: never one of the artifact.
             if (address.Contains(':', StringComparison.Ordinal) || address.StartsWith("//", StringComparison.Ordinal) || address.StartsWith('\\'))
             {
@@ -249,14 +133,9 @@ internal static class MarkdownImages
                 return null;
             }
 
-            if (SingleHtmlDocument.Combine(directory, address) is not { } path || !ArtifactContent.ContentTypeOf(path).StartsWith("image/", StringComparison.Ordinal))
-            {
-                lost(new("export.missing", "An image the page names is not an image of the artifact.", shown));
-                return null;
-            }
-
             // What cannot fit is not read at all.
-            if (ArtifactContent.Resolve(folder, path) is not { } file || !string.Equals(file.Path, path, StringComparison.Ordinal) || new FileInfo(file.FullPath) is not { Exists: true, Length: var length })
+            if (SingleHtmlDocument.Combine(directory, address) is not { } path || !ArtifactContent.ContentTypeOf(path).StartsWith("image/", StringComparison.Ordinal)
+                || ArtifactContent.Resolve(folder, path) is not { } file || !string.Equals(file.Path, path, StringComparison.Ordinal) || new FileInfo(file.FullPath) is not { Exists: true, Length: var length })
             {
                 lost(new("export.missing", "An image the page names is not an image of the artifact.", shown));
                 return null;

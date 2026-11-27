@@ -43,6 +43,9 @@ internal sealed record ScreenshotRequest
 
     /// <summary>Gets whether to capture the whole document beyond the viewport.</summary>
     public bool FullPage { get; init; }
+
+    /// <summary>Gets the most pixels a capture of the whole document holds, or null for any: a larger document is refused.</summary>
+    public long? MaximumPixels { get; init; }
 }
 
 /// <summary>How to print a page as a PDF document.</summary>
@@ -53,6 +56,9 @@ internal sealed record PrintRequest
 
     /// <summary>Gets whether the backgrounds of the page are printed: they are what a page looks like on a screen.</summary>
     public bool Backgrounds { get; init; } = true;
+
+    /// <summary>Gets the most bytes the document holds: a larger one is refused.</summary>
+    public long MaximumBytes { get; init; } = 256L * 1024 * 1024;
 }
 
 /// <summary>The emulation of a page, which a call of <c>emulate</c> replaces whole.</summary>

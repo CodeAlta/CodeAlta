@@ -69,7 +69,7 @@ public sealed class PagePrinterTests
         {
             await PagePrinter.PrintAsync(browser, leaving, PagePrintKind.Png, TestTime.Seconds(30), CancellationToken.None);
         }
-        catch (Exception exception) when (exception is BrowserToolException or InvalidOperationException)
+        catch (PagePrintException)
         {
             // A page that went nowhere may not print: what matters is that nothing was reached.
         }
@@ -78,5 +78,51 @@ public sealed class PagePrinterTests
         other.Stop();
         await listening;
         Assert.AreEqual(0, Volatile.Read(ref reached), "The browser of a print asks for its document, and for nothing else.");
+    }
+
+    [TestMethod]
+    public async Task ADocumentThatAsksAQuestion_NeverFinishes_OrIsTooLarge_DoesNotKeepItsPrint()
+    {
+        var browser = BrowserTestHost.Find(BrowserEngine.Chromium);
+        if (browser is null)
+        {
+            Assert.Inconclusive("No Chromium browser is installed on this computer.");
+            return;
+        }
+
+        // A question has nobody to answer it: it is dismissed, and the page is printed with what its scripts did after.
+        var asking = Encoding.UTF8.GetBytes("""
+            <!doctype html><html><body><h1>Asked</h1>
+            <script>alert("One"); const answer = confirm("Two"); prompt("Three"); document.body.append(answer ? "accepted" : "dismissed");</script></body></html>
+            """);
+        var pdf = await PagePrinter.PrintAsync(browser, asking, PagePrintKind.Pdf, TestTime.Seconds(60), CancellationToken.None);
+        Assert.AreEqual("%PDF-", Encoding.ASCII.GetString(pdf, 0, 5));
+
+        // A page whose script never ends has the time of its print, and no more: the print fails, and says so.
+        var endless = Encoding.UTF8.GetBytes("""<!doctype html><html><body><p>Endless</p><script>addEventListener("load", () => { while (true) { } });</script></body></html>""");
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var late = await Assert.ThrowsExactlyAsync<PagePrintException>(async () => await PagePrinter.PrintAsync(browser, endless, PagePrintKind.Pdf, TestTime.Seconds(8), CancellationToken.None));
+        Assert.IsTrue(started.Elapsed < TestTime.Seconds(45), $"The print took {started.Elapsed.TotalSeconds:0} s. {late.Message}");
+
+        // A page larger than a picture holds is refused before the browser draws it.
+        var huge = Encoding.UTF8.GetBytes("""<!doctype html><html><body style="margin:0"><div style="width:9000px;height:9000px">Huge</div></body></html>""");
+        var refused = await Assert.ThrowsExactlyAsync<PagePrintException>(async () => await PagePrinter.PrintAsync(browser, huge, PagePrintKind.Png, TestTime.Seconds(60), CancellationToken.None));
+        StringAssert.Contains(refused.Message, "pixels");
+
+        // A page that closes itself is printed or not: a failure is the one a print has, never one of the browser's own.
+        var closing = Encoding.UTF8.GetBytes("""<!doctype html><html><body><p>Closing</p><script>window.close();</script></body></html>""");
+        try
+        {
+            await PagePrinter.PrintAsync(browser, closing, PagePrintKind.Png, TestTime.Seconds(30), CancellationToken.None);
+        }
+        catch (PagePrintException)
+        {
+            // The page went away.
+        }
+
+        // The caller that stops a print is told so, as for any other work.
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await PagePrinter.PrintAsync(browser, asking, PagePrintKind.Pdf, TestTime.Seconds(60), stopped.Token));
     }
 }

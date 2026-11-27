@@ -52,6 +52,13 @@ internal static class ChromiumLauncher
             arguments.Add("--proxy-bypass-list=<-loopback>");
         }
 
+        if (options.Sealed)
+        {
+            // No name becomes an address in this browser, whatever asks for it (a page, a connection between browsers,
+            // the browser itself): what it loads comes from the proxy, which is given by its address.
+            arguments.AddRange(["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "--disable-quic", "--disable-extensions", "--disable-component-update"]);
+        }
+
         // No window of its own, as Playwright starts it: each session opens its first tab in a window of its own (in a
         // context of its own when isolated), so a blank window of the start would belong to nobody. The DevTools endpoint
         // keeps the browser running while no window is open.

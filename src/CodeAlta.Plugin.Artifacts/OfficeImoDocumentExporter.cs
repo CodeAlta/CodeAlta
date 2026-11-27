@@ -88,15 +88,18 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
     {
         if (ArtifactContent.Resolve(folder, entry) is not { } file || ArtifactContent.Read(folder, file) is not { } bytes)
             throw new InvalidDataException($"The page `{entry}` is not a file of the artifact that can be read.");
-        var text = MarkdownImages.Embed(Encoding.UTF8.GetString(bytes), folder, entry, MaximumImageCharacters, losses.Add, cancellationToken);
+        // The page is read once, and the document is made from what was read. An image stays in the text of its line:
+        // read as a block of its own, an image at the start of a line would take the place of the whole line.
+        using var page = MarkdownDocument.Parse(Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0)), new MarkdownLoadOptions { StandaloneImageBlocks = false });
+        MarkdownImages.Embed(page, folder, entry, MaximumImageCharacters, losses.Add, cancellationToken);
         var options = new MarkdownWordExportOptions
         {
-            // The images are in the text already, as data, and no other image is left in it: the converter is given
-            // no address of a disk or of the web, and would follow none.
+            // The images of the page hold their data now, and no other image is left in it: the converter, which
+            // looks for the file of an image it is given the address of, is given none.
             AllowLocalImages = false, AllowRemoteImages = false, AllowDataUriImages = true, FallbackRemoteImagesToHyperlinks = false,
         };
         cancellationToken.ThrowIfCancellationRequested();
-        using var word = MarkdownDocument.Parse(text, null).ToWord(options, out OfficeConversionReport report, cancellationToken);
+        using var word = page.ToWord(options, out OfficeConversionReport report, cancellationToken);
         word.Save(target);
         Report(report, folder, losses);
     }

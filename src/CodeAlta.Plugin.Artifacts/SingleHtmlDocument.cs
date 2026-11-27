@@ -11,9 +11,10 @@ namespace CodeAlta.Plugin.Artifacts;
 /// Makes one HTML document of a page of an artifact and the files it names, so that it opens anywhere, without the
 /// folder it came from and without a network. Each file stays what it was for the page, a style sheet, a script, an
 /// image, a font, and is given as data in the place of its address: nothing of a file becomes markup of the document,
-/// and a script runs when it did. The document carries a policy that lets it reach nothing but itself, so what could
+/// and a script runs when it did. The document carries a policy that lets it load nothing but itself, so what could
 /// not be written in (a file of the web, a file that is missing, what a frame shows) is not fetched by whoever opens
-/// it; each such thing is said.
+/// it; each such thing is said. The scripts of the page run in the document as they did in the page: it is a page,
+/// to open as one trusts a page, and a script of it can still send its reader to another address.
 /// </summary>
 internal static class SingleHtmlDocument
 {
@@ -23,15 +24,19 @@ internal static class SingleHtmlDocument
     /// <summary>The most style sheets one sheet brings in through the others it imports.</summary>
     internal const int MaximumImportDepth = 8;
 
+    /// <summary>The most times a document reads a style sheet, each import of the same sheet counted.</summary>
+    internal const int MaximumSheets = 256;
+
     /// <summary>The most things one document says it left out.</summary>
     internal const int MaximumProblems = 200;
 
     /// <summary>
     /// The policy of the document: it loads what is written into it, and nothing else. No address of the web, no file
-    /// beside it, no frame, no form sent, and no base that would move its addresses.
+    /// beside it, no frame, no worker, no connection to another browser, no form sent, and no base that would move its
+    /// addresses. A policy says what a document loads, not where its reader goes.
     /// </summary>
     internal const string Policy = "default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; "
-        + "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+        + "connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'";
 
     /// <summary>The document made, and what it does not hold.</summary>
     internal sealed class Result(IHtmlDocument document, IReadOnlyList<ArtifactProblem> problems, IReadOnlyList<string> inlined)
@@ -81,7 +86,8 @@ internal static class SingleHtmlDocument
             // nothing else of the page names a file or a place.
             foreach (var element in document.All.ToArray())
             {
-                if (element.LocalName is "link" or "base")
+                // A style that may name a file goes whole, with what else it says: a reader of the page would look for the file.
+                if (element.LocalName is "link" or "base" || (element.LocalName == "style" && MayNameAFile(element.TextContent)))
                 {
                     element.Remove();
                     continue;
@@ -92,6 +98,9 @@ internal static class SingleHtmlDocument
                     if (element.GetAttribute(attribute) is { } address && !address.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)) element.RemoveAttribute(attribute);
                 }
 
+                if (element.GetAttribute("style") is { } inline && MayNameAFile(inline)) element.RemoveAttribute("style");
+                // An address on what is no link (an image or a part of a drawing) is one a reader of the page would follow.
+                if (element.LocalName is not ("a" or "area")) element.RemoveAttribute("href");
                 if (element.Attributes.FirstOrDefault(static attribute => attribute.Name == "xlink:href") is { } linked) element.Attributes.RemoveNamedItem(linked.Name);
             }
 
@@ -133,7 +142,7 @@ internal static class SingleHtmlDocument
             {
                 work.Rewrite(link, "href", directory, "An icon of the web is not written into the document.");
             }
-            else if (Rel(link, "preload") || Rel(link, "modulepreload") || Rel(link, "prefetch") || Rel(link, "preconnect") || Rel(link, "dns-prefetch") || Rel(link, "manifest"))
+            else if (Rel(link, "preload") || Rel(link, "modulepreload") || Rel(link, "prefetch") || Rel(link, "prerender") || Rel(link, "preconnect") || Rel(link, "dns-prefetch") || Rel(link, "manifest"))
             {
                 // What only prepares a load the document no longer makes.
                 link.Remove();
@@ -148,10 +157,22 @@ internal static class SingleHtmlDocument
             // A module that imports another file by its place would look for it beside the document.
             if (string.Equals(script.GetAttribute("type"), "module", StringComparison.OrdinalIgnoreCase) && ImportsByPlace(code))
                 work.Problem("export.module", "A module imports other files: they are not written into the document.", path);
-            if (work.Data("text/javascript", code, path) is not { } data) continue;
+            var kept = WithoutSourceMap(code);
+            if (work.Data("text/javascript;charset=utf-8", kept.Length == code.Length ? code : kept.ToArray(), path) is not { } data) continue;
             script.SetAttribute("src", data);
             Unpin(script);
         }
+
+        // A script of a drawing is named by another attribute: the policy of the document does not let it load.
+        foreach (var script in document.All.Where(static element => element.LocalName == "script" && !element.HasAttribute("src")))
+        {
+            var address = script.Attributes.FirstOrDefault(static attribute => attribute.Name is "href" or "xlink:href")?.Value;
+            if (!string.IsNullOrWhiteSpace(address)) work.Problem("export.missing", "A script of a drawing is not written into the document.", Short(address.Trim()));
+        }
+
+        // What tells a browser to load a page ahead of its reader, or to tell an address of a click.
+        foreach (var rules in document.QuerySelectorAll("script").Where(static script => string.Equals(script.GetAttribute("type")?.Trim(), "speculationrules", StringComparison.OrdinalIgnoreCase)).ToArray()) rules.Remove();
+        foreach (var told in document.QuerySelectorAll("[ping]")) told.RemoveAttribute("ping");
 
         // The styles written in the page itself stay its text: only the addresses they name change.
         foreach (var style in document.QuerySelectorAll("style"))
@@ -201,12 +222,12 @@ internal static class SingleHtmlDocument
         // What a document cannot hold: what a frame shows, and the other pages a link leads to.
         foreach (var frame in document.QuerySelectorAll("iframe[src], frame[src], object[data], embed[src]"))
         {
-            var address = frame.GetAttribute("src") ?? frame.GetAttribute("data");
+            var address = (frame.GetAttribute("src") ?? frame.GetAttribute("data"))?.Trim();
             if (IsRelative(address)) work.Problem("export.frame", "What a frame shows is not written into the document.", address);
             else if (!string.IsNullOrWhiteSpace(address) && !address.StartsWith("about:", StringComparison.OrdinalIgnoreCase)) work.Problem("export.external", "What a frame shows is not written into the document.", Short(address));
         }
 
-        var pages = document.QuerySelectorAll("a[href]").Select(static link => link.GetAttribute("href")).Where(static href => IsRelative(href) && !href!.StartsWith('#'))
+        var pages = document.QuerySelectorAll("a[href]").Select(static link => link.GetAttribute("href")?.Trim()).Where(static href => IsRelative(href) && !href!.StartsWith('#'))
             .Select(static href => href!.Split('#', '?')[0]).Where(static href => href.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         if (pages.Length > 0)
             work.Problem("export.link", $"The document links to {pages.Length} other file(s) of the artifact, which are not in it: {string.Join(", ", pages.Take(5))}{(pages.Length > 5 ? "…" : string.Empty)}.", pages[0]);
@@ -240,7 +261,23 @@ internal static class SingleHtmlDocument
     private static bool Rel(IElement link, string value)
         => (link.GetAttribute("rel") ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(value, StringComparer.OrdinalIgnoreCase);
 
-    private static bool NamesAFile(string css) => css.Contains("url(", StringComparison.OrdinalIgnoreCase) || css.Contains("@import", StringComparison.OrdinalIgnoreCase);
+    private static bool NamesAFile(string css)
+        => css.Contains("url(", StringComparison.OrdinalIgnoreCase) || css.Contains("@import", StringComparison.OrdinalIgnoreCase) || css.Contains("image-set(", StringComparison.OrdinalIgnoreCase);
+
+    // Whether a style may name a file, in any way a style has: behind an escape, which can spell any of them, too.
+    private static bool MayNameAFile(string css) => css.Contains('\\') || NamesAFile(css) || css.Contains("src(", StringComparison.OrdinalIgnoreCase);
+
+    // A script or a style sheet without its last line when that line names its source map at an address: the tools of
+    // a browser would fetch the map when the reader of the document opens them.
+    private static ReadOnlySpan<byte> WithoutSourceMap(ReadOnlySpan<byte> code)
+    {
+        var text = code.TrimEnd(" \t\r\n"u8);
+        var start = text.LastIndexOfAny((byte)'\n', (byte)'\r') + 1;
+        var line = text[start..].TrimStart(" \t"u8);
+        if (!line.StartsWith("//#"u8) && !line.StartsWith("//@"u8) && !line.StartsWith("/*#"u8)) return code;
+        var named = line.IndexOf("sourceMappingURL="u8);
+        return named < 0 || line[(named + 17)..].StartsWith("data:"u8) ? code : code[..start];
+    }
 
     // An address that names a file beside the document: no scheme and no host.
     private static bool IsRelative(string? address)
@@ -363,9 +400,9 @@ internal static class SingleHtmlDocument
         private readonly Dictionary<string, byte[]?> _files = new(StringComparer.Ordinal);
         private readonly HashSet<string> _said = new(StringComparer.Ordinal);
         private readonly HashSet<string> _inlined = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _tooLarge = new(StringComparer.Ordinal);
         private readonly HashSet<string> _importing = new(StringComparer.Ordinal);
         private long _written;
+        private int _sheets;
 
         public List<ArtifactProblem> Problems { get; } = [];
 
@@ -414,18 +451,18 @@ internal static class SingleHtmlDocument
                     ? ArtifactContent.ResolveLibrary(folder, path[ArtifactContent.LibraryPrefix.Length..], hostLibraries: null)
                     : ArtifactContent.Resolve(folder, path) is { } named && string.Equals(named.Path, path, StringComparison.Ordinal) ? named : null;
                 // (A folder is not the page it holds: a file is the one that was named, or none.)
-                // What cannot fit is not read at all.
-                if (file is not null && counted && new FileInfo(file.FullPath) is { Exists: true, Length: var length } && length > budget) _tooLarge.Add(path);
-                else bytes = file is null ? null : ArtifactContent.Read(folder, file);
+                // What cannot fit in what is left of the document is not read at all.
+                if (file is not null && counted && new FileInfo(file.FullPath) is { Exists: true, Length: var length } && length > budget - _written)
+                {
+                    Problem("export.tooLarge", "A file of the page is more than a document holds: it is left out.", path);
+                    return null;
+                }
+
+                bytes = file is null ? null : ArtifactContent.Read(folder, file);
                 _files[path] = bytes;
             }
 
-            if (bytes is null)
-            {
-                if (_tooLarge.Contains(path)) Problem("export.tooLarge", "A file of the page is more than a document holds: it is left out.", path);
-                else Problem("export.missing", "A file the page names is not a file of the artifact.", path);
-            }
-
+            if (bytes is null) Problem("export.missing", "A file the page names is not a file of the artifact.", path);
             return bytes;
         }
 
@@ -474,9 +511,23 @@ internal static class SingleHtmlDocument
 
             try
             {
+                if (++_sheets > MaximumSheets)
+                {
+                    Problem("export.tooLarge", "The page brings in more style sheets than a document holds: this one is left out.", path);
+                    return null;
+                }
+
                 if (Read(path) is not { } bytes) return null;
-                var text = Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
-                return Data("text/css", Encoding.UTF8.GetBytes(Css(text, DirectoryOf(path), depth)), path);
+                var text = Encoding.UTF8.GetString(WithoutSourceMap(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0)));
+                // The files a sheet names are written into its text, and its text into the document: they count once,
+                // as the sheet. A sheet that is left out leaves nothing of them, in the count or among what was written in.
+                var (written, inlined) = (_written, _inlined.ToArray());
+                var css = Css(text, DirectoryOf(path), depth);
+                _written = written;
+                if (Data("text/css;charset=utf-8", Encoding.UTF8.GetBytes(css), path) is { } data) return data;
+                _inlined.Clear();
+                _inlined.UnionWith(inlined);
+                return null;
             }
             finally
             {
@@ -490,6 +541,8 @@ internal static class SingleHtmlDocument
         {
             var output = new StringBuilder(sheet.Length + 64);
             var index = 0;
+            // How deep in the parentheses of an `image-set(` the place is: 0 outside one.
+            var choices = 0;
             while (index < sheet.Length)
             {
                 if ((index & 0xFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -506,14 +559,32 @@ internal static class SingleHtmlDocument
                 if (character is '"' or '\'')
                 {
                     var end = EndOfString(sheet, index);
-                    output.Append(sheet, index, end - index);
+                    // A string that stands among the choices of `image-set(` is the address of one of them.
+                    if (choices == 1 && Unquote(sheet, index, end) is var choice && Local(directory, choice, "An image of the web is not written into the document.") is { } chosen
+                        && File(chosen, choice) is { } picture)
+                    {
+                        output.Append("url(\"").Append(picture).Append("\")");
+                    }
+                    else
+                    {
+                        output.Append(sheet, index, end - index);
+                    }
+
                     index = end;
+                    continue;
+                }
+
+                if (choices == 0 && character is 'i' or 'I' && StartsWith(sheet, index, "image-set("))
+                {
+                    choices = 1;
+                    output.Append(sheet, index, 10);
+                    index += 10;
                     continue;
                 }
 
                 if (character == '@' && StartsWith(sheet, index, "@import"))
                 {
-                    var at = SkipSpace(sheet, index + 7);
+                    var at = SkipBlank(sheet, index + 7);
                     (string? Address, int End) named = (null, at);
                     if (at < sheet.Length && sheet[at] is '"' or '\'')
                     {
@@ -558,6 +629,12 @@ internal static class SingleHtmlDocument
                     }
                 }
 
+                if (choices > 0)
+                {
+                    if (character == '(') choices++;
+                    else if (character == ')') choices--;
+                }
+
                 output.Append(character);
                 index++;
             }
@@ -576,6 +653,19 @@ internal static class SingleHtmlDocument
             return index;
         }
 
+        // The place after the white space and the comments that start at a place.
+        private static int SkipBlank(string text, int index)
+        {
+            while (true)
+            {
+                index = SkipSpace(text, index);
+                if (index + 1 >= text.Length || text[index] != '/' || text[index + 1] != '*') return index;
+                var end = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                if (end < 0) return text.Length;
+                index = end + 2;
+            }
+        }
+
         // The place after a string that starts at `start`: after its closing quote, or where its line ends.
         private static int EndOfString(string text, int start)
         {
@@ -583,7 +673,14 @@ internal static class SingleHtmlDocument
             for (var index = start + 1; index < text.Length; index++)
             {
                 var character = text[index];
-                if (character == '\\') { index++; continue; }
+                if (character == '\\')
+                {
+                    // A backslash takes the character after it, and an end of line of two characters as one.
+                    index++;
+                    if (index + 1 < text.Length && text[index] == '\r' && text[index + 1] == '\n') index++;
+                    continue;
+                }
+
                 if (character == quote) return index + 1;
                 if (character is '\n' or '\r') return index;
             }
@@ -615,7 +712,24 @@ internal static class SingleHtmlDocument
                 var from = index;
                 while (index < text.Length && text[index] != ')' && !char.IsWhiteSpace(text[index]) && text[index] is not ('"' or '\'' or '('))
                 {
-                    if (text[index] == '\\') index++;
+                    if (text[index] == '\\')
+                    {
+                        index++;
+                        // A character named by its number takes its digits, and one white space that ends them.
+                        var digits = 0;
+                        while (digits < 6 && index < text.Length && char.IsAsciiHexDigit(text[index]))
+                        {
+                            index++;
+                            digits++;
+                        }
+
+                        if (digits > 0)
+                        {
+                            if (index < text.Length && char.IsWhiteSpace(text[index])) index++;
+                            continue;
+                        }
+                    }
+
                     index++;
                 }
 
@@ -626,15 +740,33 @@ internal static class SingleHtmlDocument
             return index < text.Length && text[index] == ')' && address.Length > 0 ? (address, index + 1) : (null, start);
         }
 
-        // A backslash before a character gives that character: the escapes an address of a file has (a space, a parenthesis).
+        // A backslash before a character gives that character (a space, a parenthesis); before one to six hexadecimal
+        // digits, the character of that number, with one white space after the digits that ends them.
         private static string Unescape(ReadOnlySpan<char> text)
         {
             if (!text.Contains('\\')) return text.ToString();
             var builder = new StringBuilder(text.Length);
             for (var index = 0; index < text.Length; index++)
             {
-                if (text[index] == '\\' && index + 1 < text.Length) index++;
-                builder.Append(text[index]);
+                if (text[index] != '\\' || index + 1 >= text.Length)
+                {
+                    builder.Append(text[index]);
+                    continue;
+                }
+
+                index++;
+                var digits = 0;
+                while (digits < 6 && index + digits < text.Length && char.IsAsciiHexDigit(text[index + digits])) digits++;
+                if (digits == 0)
+                {
+                    builder.Append(text[index]);
+                    continue;
+                }
+
+                var value = int.Parse(text.Slice(index, digits), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+                builder.Append(value is 0 or > 0x10FFFF or (>= 0xD800 and <= 0xDFFF) ? "\uFFFD" : char.ConvertFromUtf32(value));
+                index += digits - 1;
+                if (index + 1 < text.Length && char.IsWhiteSpace(text[index + 1])) index++;
             }
 
             return builder.ToString();
