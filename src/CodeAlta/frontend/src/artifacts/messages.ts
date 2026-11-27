@@ -24,9 +24,14 @@ export const artifactMessages = {
     "Dieses Artefakt kam von außerhalb Ihrer Projekte. Seine Seite wird angezeigt; Folgendes wartet auf Ihre Entscheidung:",
     "このアーティファクトはあなたのプロジェクトの外から来ました。ページは表示されています。次の項目はあなたの判断を待っています:",
     "此工件来自您的项目之外。其页面已显示；以下内容等待您的决定："],
-  "code that runs on this computer with your rights ({count} files)": [
-    "código que se ejecuta en este equipo con sus derechos ({count} archivos)", "du code qui s’exécute sur cet ordinateur avec vos droits ({count} fichiers)",
-    "Code, der auf diesem Computer mit Ihren Rechten läuft ({count} Dateien)", "このコンピューターであなたの権限で実行されるコード ({count} ファイル)", "以您的权限在此计算机上运行的代码（{count} 个文件）"],
+  "code that runs on this computer with your rights ({count} files): {list}": [
+    "código que se ejecuta en este equipo con sus derechos ({count} archivos): {list}", "du code qui s’exécute sur cet ordinateur avec vos droits ({count} fichiers) : {list}",
+    "Code, der auf diesem Computer mit Ihren Rechten läuft ({count} Dateien): {list}", "このコンピューターであなたの権限で実行されるコード ({count} ファイル): {list}",
+    "以您的权限在此计算机上运行的代码（{count} 个文件）：{list}"],
+  // A link the page proposes: the window says where it goes, and the user opens it.
+  "This page asks to open {url}": ["Esta página pide abrir {url}", "Cette page demande à ouvrir {url}", "Diese Seite möchte {url} öffnen", "このページは {url} を開こうとしています", "此页面请求打开 {url}"],
+  "Open the link": ["Abrir el enlace", "Ouvrir le lien", "Link öffnen", "リンクを開く", "打开链接"],
+  "Not now": ["Ahora no", "Pas maintenant", "Nicht jetzt", "今はしない", "暂不"],
   "packages its code brings in: {list}": ["paquetes que incorpora su código: {list}", "des paquets que son code apporte : {list}", "Pakete, die sein Code einbindet: {list}", "コードが取り込むパッケージ: {list}", "其代码引入的包：{list}"],
   "the network: {list}": ["la red: {list}", "le réseau : {list}", "das Netzwerk: {list}", "ネットワーク: {list}", "网络：{list}"],
   "saving files on this computer": ["guardar archivos en este equipo", "l’enregistrement de fichiers sur cet ordinateur", "das Speichern von Dateien auf diesem Computer", "このコンピューターへのファイルの保存", "在此计算机上保存文件"],

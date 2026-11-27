@@ -80,15 +80,43 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     /// <returns>The open view, with the address of its documents.</returns>
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty, or a value of <paramref name="trustedOrigins"/> is not an origin.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="trustedOrigins"/> is null.</exception>
-    internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins)
+    internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins) => Open(folder, trustedOrigins, ofProject: false, shownHash: null);
+
+    /// <summary>Opens a view of an artifact, and keeps with it what it was opened on.</summary>
+    /// <param name="folder">The folder of the copy of the artifact.</param>
+    /// <param name="trustedOrigins">The network origins the page may reach in this view.</param>
+    /// <param name="ofProject">Whether the copy was found to be a folder of a project.</param>
+    /// <param name="shownHash">The hash of what a trust of the copy covers, as the view shows it to the person; null when nothing of it needs trust.</param>
+    /// <returns>The open view.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty, or a value of <paramref name="trustedOrigins"/> is not an origin.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="trustedOrigins"/> is null.</exception>
+    internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins, bool ofProject, string? shownHash)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(trustedOrigins);
         var full = Path.GetFullPath(folder);
         var opened = new DesktopArtifactView(NewToken(), ArtifactOrigin.Compute(_profileSecret().Span, full), full,
-            ArtifactResponsePolicy.Build(trustedOrigins, FrameAncestor));
+            ArtifactResponsePolicy.Build(trustedOrigins, FrameAncestor), ofProject, shownHash);
         lock (_gate) Add(opened);
         return opened;
+    }
+
+    /// <summary>
+    /// Closes every view of a folder: what the artifact is trusted with changed, and no document that was opened on
+    /// what it was before is served anything more.
+    /// </summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <returns>How many views were closed.</returns>
+    internal int CloseFolder(string folder)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        var full = Path.GetFullPath(folder);
+        lock (_gate)
+        {
+            var tokens = _views.Values.Where(view => string.Equals(view.Folder, full, StringComparison.Ordinal)).Select(static view => view.Token).ToArray();
+            foreach (var token in tokens) _views.Remove(token);
+            return tokens.Length;
+        }
     }
 
     /// <summary>Gets an open view by its token, or null.</summary>
@@ -104,9 +132,23 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     internal bool IsOfOpenView(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        return uri.IsAbsoluteUri && uri.Scheme == Scheme && string.IsNullOrEmpty(uri.UserInfo) && uri.IsDefaultPort
-            && ViewPath().Match(uri.AbsolutePath) is { Success: true } match
-            && Find(match.Groups[1].Value) is { } view && string.Equals(uri.Host, view.Origin, StringComparison.OrdinalIgnoreCase);
+        return ViewOf(uri, out _) is not null;
+    }
+
+    // The open view an address is of, and what follows its token: the scheme of the views, the origin of that view
+    // exactly (its host, no port, nobody's name), and its token. One rule for where a frame goes and for what is served.
+    private DesktopArtifactView? ViewOf(Uri uri, out string rest)
+    {
+        rest = string.Empty;
+        if (!uri.IsAbsoluteUri || uri.Scheme != Scheme || !string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort
+            || ViewPath().Match(uri.AbsolutePath) is not { Success: true } match
+            || Find(match.Groups[1].Value) is not { } view || !string.Equals(uri.Host, view.Origin, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        rest = match.Groups[2].Value;
+        return view;
     }
 
     /// <summary>Closes a view: its files are no longer served.</summary>
@@ -134,17 +176,11 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     {
         ArgumentNullException.ThrowIfNull(request);
         var head = request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
-        var match = ViewPath().Match(request.Uri.AbsolutePath);
-        if ((!head && !request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)) || !match.Success
-            || Find(match.Groups[1].Value) is not { } view || !string.Equals(request.Uri.Host, view.Origin, StringComparison.OrdinalIgnoreCase))
-        {
-            return NotFound();
-        }
-
+        if ((!head && !request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)) || ViewOf(request.Uri, out var rest) is not { } view) return NotFound();
         string path;
         try
         {
-            path = Uri.UnescapeDataString(match.Groups[2].Value);
+            path = Uri.UnescapeDataString(rest);
         }
         catch (UriFormatException)
         {
@@ -170,7 +206,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         try
         {
             if (head) return Answer(view, default, file.ContentType);
-            var bytes = System.IO.File.ReadAllBytes(file.FullPath);
+            if (ArtifactContent.Read(view.Folder, file) is not { } bytes) return NotFound();
             // The helper of the host is added to a document as it is served, never to its file: by its address from
             // the root of the view, so that a document in a folder of the artifact finds it too.
             if (file.IsDocument && !_helper.IsEmpty) bytes = WithHelper(bytes, $"<script src=\"/v/{view.Token}/{HelperPath}\"></script>");
@@ -195,7 +231,9 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         // The start of the document, one character for each byte: the tags that are looked for are ASCII in every
         // encoding a page is written in, and a place found in this text is the same place in the bytes.
         var start = Encoding.Latin1.GetString(document, 0, Math.Min(document.Length, 16 * 1024));
-        var at = (DocumentOpening().Match(start) is { Success: true } head ? head : DocumentType().Match(start)) is { Success: true } found ? found.Index + found.Length : 0;
+        // A comment is no markup: a tag written in one opens nothing, and a script put there would not run.
+        var opening = DocumentOpening().Matches(start).FirstOrDefault(static match => !match.Value.StartsWith("<!--", StringComparison.Ordinal));
+        var at = (opening ?? DocumentType().Match(start)) is { Success: true } found ? found.Index + found.Length : 0;
         var insert = Encoding.ASCII.GetBytes(at == 0 ? tag + "\n" : "\n" + tag);
         return [.. document.AsSpan(0, at), .. insert, .. document.AsSpan(at)];
     }
@@ -219,7 +257,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
     // The opening of `head`, or of `html` when there is no `head` after it: the first of the two that a document has
     // where its first script can be. And its doctype.
-    [GeneratedRegex(@"<head(\s[^>]*)?>|<html(\s[^>]*)?>(?![\s\S]*<head[\s>])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<!--[\s\S]*?(-->|$)|<head(\s[^>]*)?>|<html(\s[^>]*)?>(?!(<!--[\s\S]*?-->|[\s\S])*?<head[\s>])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex DocumentOpening();
 
     [GeneratedRegex(@"^\s*<!doctype[^>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
@@ -231,7 +269,9 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 /// <param name="Origin">The host of its origin: one per copy of an artifact, in this profile.</param>
 /// <param name="Folder">The folder of the copy.</param>
 /// <param name="Headers">The headers every answer to it carries.</param>
-internal sealed record DesktopArtifactView(string Token, string Origin, string Folder, IReadOnlyDictionary<string, string> Headers)
+/// <param name="OfProject">Whether the copy was found to be a folder of a project when the view opened.</param>
+/// <param name="ShownHash">The hash of what a trust of the copy covers, as the view showed it to the person; null when nothing of it needs trust.</param>
+internal sealed record DesktopArtifactView(string Token, string Origin, string Folder, IReadOnlyDictionary<string, string> Headers, bool OfProject = false, string? ShownHash = null)
 {
     /// <summary>Gets the address its documents are under: a navigation of its frame that leaves it leaves the artifact.</summary>
     internal string Prefix => $"{DesktopArtifactViews.Scheme}://{Origin}/v/{Token}/";

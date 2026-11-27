@@ -160,6 +160,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         var record = ArtifactRecord(context, "alta.artifact.opened", target, read);
         if (view is not null && !(browser && server is not null))
         {
+            // A tab is named by the folder of its artifact, and a window keeps names of that length at most.
+            if (target.Folder.Length > IAltaArtifactView.MaximumFolderLength)
+            {
+                return UsageError(context, "artifact.pathTooLong",
+                    $"The path of this artifact has more than {IAltaArtifactView.MaximumFolderLength} characters: a tab of the window cannot name it. Open it with --browser, or move it.", CommandPath);
+            }
+
             if (!view.Show(target.Folder, read.Manifest?.Card?.Title, target.Repository?.Id, context.Caller.SourceSessionId))
             {
                 AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
@@ -496,7 +503,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (target.Scratch || target.Installed || (target.MapRoot ?? target.Repository?.ProjectPath) is not { } root) return false;
         var folder = LongPath(target.MapRoot is null && target.Scope is { } main ? main : target.Folder);
-        if (!IsInsideFolder(folder, root) || ArtifactPlaces.SettingsFolderBelow(root, folder) is not null) return false;
+        if (!ArtifactPlaces.IsInside(folder, root) || ArtifactPlaces.SettingsFolderBelow(root, folder) is not null) return false;
         var relative = Path.GetRelativePath(NormalizePath(root), NormalizePath(folder));
         // The links are those of the folder that is read: in a worktree, the checkout the artifact is in, not the
         // repository its project is registered at.

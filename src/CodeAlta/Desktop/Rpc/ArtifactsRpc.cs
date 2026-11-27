@@ -94,19 +94,20 @@ internal sealed class ArtifactsService
     }
 
     /// <summary>
-    /// Says what the files of an open view are now, as a stamp of their names, sizes and dates: a page whose stamp
-    /// changed is shown again. The review of the artifact is left out, which a page does not show.
+    /// Says what an open view shows now, as a stamp: the names, the sizes and the dates of the files of its artifact,
+    /// without the review, which a page does not show, and how far the artifact is trusted. A view whose stamp
+    /// changed is opened again: its page is then the one of the files, with what the artifact is trusted with now.
     /// </summary>
     [NeoRpcMethod("stamp")]
     public ArtifactViewStampResponse Stamp(ArtifactViewRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (_views is null) return new("unavailable", null);
+        if (_views is null || _artifacts is null) return new("unavailable", null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
         try
         {
-            return new("ok", ArtifactService.GetStamp(view.Folder));
+            return new("ok", StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -158,9 +159,16 @@ internal sealed class ArtifactsService
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         if (request.Hash is not { Length: > 0 and <= 128 }) return new("invalid");
         if (_views.Find(request.Token) is not { } view) return new("closed");
+        // The trust is for what this view showed the person: the hash the view was opened on, which the page must name.
+        // A view that showed nothing to trust, or another subject than the one the page names, trusts nothing.
+        if (view.ShownHash is null) return new("refused");
+        if (!string.Equals(view.ShownHash, request.Hash, StringComparison.Ordinal)) return new("changed");
         try
         {
-            return new(await _artifacts.TrustAsync(view.Folder, request.Hash, cancellationToken).ConfigureAwait(false) switch
+            var outcome = await _artifacts.TrustAsync(view.Folder, view.ShownHash, cancellationToken).ConfigureAwait(false);
+            // Trusted: every view of the copy was opened on what it was before, and is closed. Their tabs open them again.
+            if (outcome == ArtifactTrustOutcome.Trusted) _views.CloseFolder(view.Folder);
+            return new(outcome switch
             {
                 ArtifactTrustOutcome.Trusted => "trusted",
                 ArtifactTrustOutcome.Declined => "declined",
@@ -193,7 +201,11 @@ internal sealed class ArtifactsService
         if (_views.Find(request.Token) is not { } view) return new("closed");
         try
         {
-            return new(await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false) ? "ok" : "none");
+            var revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            // No view of the copy keeps what it was opened with: the network of a trust that was taken back goes with
+            // the documents that had it, in this tab and in every other.
+            _views.CloseFolder(view.Folder);
+            return new(revoked ? "ok" : "none");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -216,6 +228,9 @@ internal sealed class ArtifactsService
         return new(_views.Close(request.Token) ? "ok" : "closed");
     }
 
+    // What a view shows: the stamp of its files, and how far its artifact is trusted with what it asks for.
+    private static string StampOf(string files, ArtifactTrustReport trust) => $"{files}:{ArtifactTrustNames.Of(trust.State)}:{trust.Subject?.Hash}";
+
     private async Task<ArtifactViewResponse> ShowAsync(string folder, CancellationToken cancellationToken)
     {
         try
@@ -224,12 +239,14 @@ internal sealed class ArtifactsService
             var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
             var artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
             if (artifact.Manifest.Manifest is not { } manifest || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
+            // The stamp of the files first, then what the artifact is trusted with: a change of either after this is
+            // one the view did not show, and the next stamp says so.
+            var files = ArtifactService.GetStamp(place.Folder);
             var trust = _artifacts.GetTrust(place.Folder, place.OfProject);
+            var stamp = StampOf(files, trust);
             // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
             IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
-            // The stamp of the files before the page is given: a change after it is one the page did not show.
-            var stamp = ArtifactService.GetStamp(place.Folder);
-            var view = _views!.Open(place.Folder, network);
+            var view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null);
             // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.
             var asks = trust.Subject is { NeedsTrust: true } covered
                 ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,

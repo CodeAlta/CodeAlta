@@ -18,7 +18,9 @@ public sealed record ArtifactServedFile(string Path, string FullPath, string Con
 /// A page gets the files an artifact carries, and none of what the host keeps beside them or what is not for a page:
 /// the code under <c>plugin/</c>, which a page must not read before a person trusted it and never needs after; the
 /// review; the note of where a copy came from; whatever an artifact may not carry (a name that starts with a dot, a
-/// key, a file a build or an agent reads); and anything a link reaches outside the folder.
+/// key, a file a build or an agent reads); and anything reached through a link, inside the folder as outside: a link
+/// would name the code, or the review, under another name. An artifact whose manifest cannot be read serves nothing:
+/// the manifest says where its review is.
 /// </remarks>
 public static partial class ArtifactContent
 {
@@ -78,18 +80,18 @@ public static partial class ArtifactContent
         var relative = path.Length == 0 ? IndexDocument : path[^1] == '/' ? path + IndexDocument : path;
         try
         {
-            // The review is where the manifest says it is.
-            var review = ArtifactArchive.ReviewFolderOf(System.IO.Path.GetFullPath(folder));
-            if (!IsServed(relative, review)) return null;
-            var full = ArtifactPath.Combine(folder, relative);
+            var root = System.IO.Path.GetFullPath(folder);
+            // The review is where the manifest says it is: without a manifest that reads, nothing says where, and nothing is served.
+            if (ReviewOf(root) is not { } review || !IsServed(relative, review)) return null;
+            var full = ArtifactPath.Combine(root, relative);
             if (Directory.Exists(full))
             {
                 relative += "/" + IndexDocument;
                 if (!IsServed(relative, review)) return null;
-                full = ArtifactPath.Combine(folder, relative);
+                full = ArtifactPath.Combine(root, relative);
             }
 
-            if (!File.Exists(full)) return null;
+            if (!File.Exists(full) || IsThroughLink(root, relative)) return null;
             var type = ContentTypeOf(relative);
             return new(relative, full, type, type.StartsWith("text/html", StringComparison.Ordinal));
         }
@@ -98,6 +100,67 @@ public static partial class ArtifactContent
             // A link that leaves the folder, or a file that cannot be reached: there is no such file for a page.
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads a file <see cref="Resolve"/> or <see cref="ResolveLibrary"/> found, for the answer to a page. The file is
+    /// looked at again once it is open: one that became a link, or went under one, since it was found is not read.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact the file was found for.</param>
+    /// <param name="file">The file.</param>
+    /// <returns>Its bytes; <see langword="null"/> when it is no longer a file a page may load, or cannot be read.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="file"/> is null.</exception>
+    public static byte[]? Read(string folder, ArtifactServedFile file)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        ArgumentNullException.ThrowIfNull(file);
+        try
+        {
+            using var stream = new FileStream(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > MaximumServedBytes) return null;
+            var root = System.IO.Path.GetFullPath(folder);
+            // A file of the artifact is under its folder and through no link; one of the set of the host is a file of the application.
+            if (file.FullPath.StartsWith(System.IO.Path.TrimEndingDirectorySeparator(root) + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                && IsThroughLink(root, System.IO.Path.GetRelativePath(root, file.FullPath).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
+            {
+                return null;
+            }
+
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The largest file a page is served, in bytes: twice the largest file an artifact carries.</summary>
+    public const long MaximumServedBytes = 64L * 1024 * 1024;
+
+    // The folder of the review of an artifact, as its manifest says; null when the manifest cannot be read.
+    private static string? ReviewOf(string root)
+    {
+        var path = System.IO.Path.Combine(root, ArtifactManifest.FileName);
+        if (!File.Exists(path) || new FileInfo(path).Length > ArtifactManifest.MaximumBytes) return null;
+        if (ArtifactManifestFile.Read(File.ReadAllBytes(path)).Manifest is not { } manifest) return null;
+        return manifest.Review?.Path is { } named && ArtifactPath.IsSafe(named) && !named.Contains('/') ? named : "review";
+    }
+
+    // Whether a file of an artifact is reached through a link: a folder on the way, or the file itself.
+    private static bool IsThroughLink(string root, string relative)
+    {
+        var current = root;
+        foreach (var name in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = System.IO.Path.Combine(current, name);
+            FileSystemInfo entry = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+            if (entry.LinkTarget is not null || (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint))) return true;
+        }
+
+        return false;
     }
 
     // Whether a path inside an artifact is one a page may load, when there is a file there.

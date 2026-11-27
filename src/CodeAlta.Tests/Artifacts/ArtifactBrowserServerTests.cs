@@ -51,7 +51,14 @@ public sealed class ArtifactBrowserServerTests
         var policy = Header(page, "Content-Security-Policy")!;
         StringAssert.Contains(policy, $"frame-ancestors {address.GetLeftPart(UriPartial.Authority)};");
         StringAssert.Contains(policy, "connect-src 'self';");
-        Assert.AreEqual(("*", null, "nosniff"), (Header(page, "Access-Control-Allow-Origin"), Header(page, "Cross-Origin-Resource-Policy"), Header(page, "X-Content-Type-Options")));
+        // Sandboxed by its own headers too: opened by its address, without the page of CodeAlta around it, it has no origin either.
+        StringAssert.EndsWith(policy, "; sandbox allow-scripts allow-forms");
+        Assert.AreEqual((null, null, "nosniff"), (Header(page, "Access-Control-Allow-Origin"), Header(page, "Cross-Origin-Resource-Policy"), Header(page, "X-Content-Type-Options")));
+        // A script of the page, which has no origin, reads the files of its artifact; a page of a site does not.
+        using (var ownRead = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "page/assets/data.json")) { Headers = { { "Origin", "null" } } })
+        using (var reply = await client.SendAsync(ownRead)) Assert.AreEqual(("null", "Origin"), (Header(reply, "Access-Control-Allow-Origin"), Header(reply, "Vary")));
+        using (var foreignRead = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "page/assets/data.json")) { Headers = { { "Origin", "https://elsewhere.example" } } })
+        using (var reply = await client.SendAsync(foreignRead)) Assert.IsNull(Header(reply, "Access-Control-Allow-Origin"));
         Assert.AreEqual("{ \"value\": 1 }", await client.GetStringAsync(new Uri(address, "page/assets/data.json")));
         Assert.AreEqual("// carried", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/charts.js")));
         Assert.AreEqual("// of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/extra.js")));

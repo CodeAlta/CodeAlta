@@ -20,9 +20,12 @@ namespace CodeAlta.Artifacts;
 /// nothing here asks a person to trust anything. There is no bridge to a window: the page works as it does alone.
 /// </para>
 /// <para>
-/// A view is named by a token in its address, which only who was given the address knows. Since the page has an
-/// origin that is not the server's, the files it loads from its own address are told to be readable from any origin:
-/// knowing the address is what reads them.
+/// A view is named by a token in its address, which only who was given the address knows. Every document of an
+/// artifact is told to be sandboxed by its own headers too, so that one opened by its address, without the page of
+/// CodeAlta around it, has no origin either. Since the page has no origin, the files it reads with a script are told
+/// to be readable by a page without an origin, and by no site: a page of a site that learned an address is refused
+/// by the browser. What is left is a sandboxed frame, on any site, that was given the address of a view: the token of
+/// 128 bits in the address is what keeps that from happening.
 /// </para>
 /// </remarks>
 public sealed partial class ArtifactBrowserServer : IAsyncDisposable
@@ -210,19 +213,29 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
                 return;
             }
 
-            foreach (var (name, value) in ArtifactResponsePolicy.Build([], origin))
+            if (ArtifactContent.Read(folder, file) is not { } bytes)
             {
-                // The page has an origin of its own, which is not the server's: a rule that keeps a file to the origin
-                // of the server would keep the page from its own files.
-                if (!name.Equals("Cross-Origin-Resource-Policy", StringComparison.OrdinalIgnoreCase)) response.Headers[name] = value;
+                response.StatusCode = 404;
+                return;
             }
 
-            // Knowing the address of a view is what reads its files: the page that loads them is of no origin that can be named.
-            response.Headers["Access-Control-Allow-Origin"] = "*";
+            foreach (var (name, value) in ArtifactResponsePolicy.Build([], origin))
+            {
+                // The page has no origin: a rule that keeps a file to the origin of the server would keep the page from
+                // its own files.
+                if (name.Equals("Cross-Origin-Resource-Policy", StringComparison.OrdinalIgnoreCase)) continue;
+                // Sandboxed by its own headers, and not only by the frame it is shown in: opened by its address, a
+                // document has no origin either, and shares nothing with another artifact of this server.
+                response.Headers[name] = name.Equals("Content-Security-Policy", StringComparison.OrdinalIgnoreCase) ? value + "; sandbox allow-scripts allow-forms" : value;
+            }
+
+            // A script of the page reads the files of its artifact: the page has no origin, and says so (`null`). A page
+            // of a site says its own, and is not answered that it may read.
+            response.Headers["Vary"] = "Origin";
+            if (request.Headers["Origin"] == "null") response.Headers["Access-Control-Allow-Origin"] = "null";
             response.ContentType = file.ContentType;
-            using var stream = new FileStream(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            response.ContentLength64 = stream.Length;
-            if (!head) stream.CopyTo(response.OutputStream);
+            response.ContentLength64 = bytes.Length;
+            if (!head) response.OutputStream.Write(bytes);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or HttpListenerException or InvalidOperationException or ArgumentException)
         {

@@ -6,6 +6,9 @@ namespace CodeAlta.LiveTool;
 /// </summary>
 public interface IAltaArtifactView
 {
+    /// <summary>The longest path of a folder a tab can name: the reference of a tab, which a window keeps, holds it whole.</summary>
+    public const int MaximumFolderLength = 1000;
+
     /// <summary>Asks the host to show an artifact in a tab of its own.</summary>
     /// <param name="folder">The full path of the folder of the artifact.</param>
     /// <param name="title">The title of the artifact, for the tab until its view has read it; null for none.</param>

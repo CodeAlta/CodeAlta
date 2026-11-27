@@ -48,6 +48,12 @@ public sealed class ArtifactPlacesTests
         Assert.AreEqual((ArtifactCatalogScopes.Repository, false), Of(linked));
         Assert.AreEqual(Path.Combine(contoso.ProjectPath, "linked"), ArtifactPlaces.LinkedFolderBelow(contoso.ProjectPath, Path.Combine(contoso.ProjectPath, "linked", "report")));
         Assert.IsTrue(ArtifactPlaces.IsProjectFolder(contoso.ProjectPath, report.Folder));
+        // A path written in another case is this folder where the disk says so, and another folder, or none, where it
+        // tells the case of letters apart: it is never taken for the project's on the word of a comparison.
+        var written = Path.Combine(Path.GetDirectoryName(contoso.ProjectPath)!, "CONTOSO", "artifacts", "report");
+        Assert.AreEqual(Directory.Exists(written), ArtifactPlaces.IsInside(written, contoso.ProjectPath));
+        Assert.AreEqual(Directory.Exists(written), (await places.LocateAsync(written, CancellationToken.None)).OfProject);
+        Assert.IsFalse(ArtifactPlaces.IsInside(contoso.ProjectPath + "-other", contoso.ProjectPath), "A folder whose name starts as the project's is not in it.");
         Assert.IsFalse(ArtifactPlaces.IsProjectFolder(contoso.ProjectPath, outside), "A folder outside the project is not its own.");
 
         static (string? Scope, bool OfProject) Of(ArtifactPlace place) => (place.Scope, place.OfProject);

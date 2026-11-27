@@ -79,6 +79,11 @@ public sealed class DesktopArtifactViewsTests
         // Without a head: after the opening of html, else after the doctype, which nothing may come before.
         Assert.AreEqual("<!doctype html><html>\n<script src=\"h.js\"></script><body><h1>T</h1></body></html>", With("<!doctype html><html><body><h1>T</h1></body></html>"));
         Assert.AreEqual("<!DOCTYPE html>\n<script src=\"h.js\"></script><h1>T</h1>", With("<!DOCTYPE html><h1>T</h1>"));
+        // A tag written in a comment opens nothing: the script goes where the document really starts, never into the comment.
+        Assert.AreEqual("<!-- no <head> here --><html><head>\n<script src=\"h.js\"></script><title>T</title></head></html>",
+            With("<!-- no <head> here --><html><head><title>T</title></head></html>"));
+        Assert.AreEqual("<!doctype html>\n<script src=\"h.js\"></script><!-- <html> and <head> are implied --><h1>T</h1>", With("<!doctype html><!-- <html> and <head> are implied --><h1>T</h1>"));
+        Assert.AreEqual("<script src=\"h.js\"></script>\n<!-- never closed <head>", With("<!-- never closed <head>"));
         // A piece of a page: first.
         Assert.AreEqual("<script src=\"h.js\"></script>\n<h1>T</h1><header>not a head</header>", With("<h1>T</h1><header>not a head</header>"));
         // A page in another encoding keeps its bytes, around the tag.
@@ -101,6 +106,8 @@ public sealed class DesktopArtifactViewsTests
                      // Another token, another origin, no token.
                      $"artifact://{view.Origin}/v/{new string('0', 32)}/index.html", $"artifact://{other.Origin}/v/{view.Token}/index.html", $"artifact://{view.Origin}/index.html",
                      $"artifact://{view.Origin}/v/{view.Token}",
+                     // The origin of the view exactly: a port, or a name before it, makes another origin, which is served nothing.
+                     $"artifact://{view.Origin}:8080/v/{view.Token}/index.html", $"artifact://user@{view.Origin}/v/{view.Token}/index.html",
                  })
         {
             Assert.AreEqual(404, _views.GetResponse(Request(url, "GET"))!.StatusCode, url);
@@ -145,6 +152,16 @@ public sealed class DesktopArtifactViewsTests
         Assert.AreNotEqual(view.Token, again.Token);
         Assert.AreEqual(view.Origin, again.Origin, "The same copy keeps its origin, and what its page stored.");
         _views.Close(again.Token);
+
+        // Every view of a folder is closed together, and the views of another folder stay.
+        var one = _views.Open(_folder, []);
+        var two = _views.Open(_folder, [], ofProject: true, shownHash: "h1");
+        var elsewhere = _views.Open(Path.Combine(_root, "other"), []);
+        Assert.AreEqual((true, "h1"), (two.OfProject, two.ShownHash));
+        Assert.AreEqual(2, _views.CloseFolder(_folder));
+        Assert.IsTrue(_views.Find(one.Token) is null && _views.Find(two.Token) is null && _views.Find(elsewhere.Token) is not null);
+        Assert.AreEqual(0, _views.CloseFolder(_folder));
+        _views.Close(elsewhere.Token);
 
         // More views than the window keeps: the oldest ones are closed.
         var first = _views.Open(_folder, []);

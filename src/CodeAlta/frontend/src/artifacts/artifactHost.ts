@@ -39,7 +39,10 @@ export type ArtifactsHost = Readonly<{
   /** Opens the view of a token again, under a new one: the artifact is read again. A view the host no longer has is opened from its folder. */
   reload(view: ArtifactViewOpened): Promise<ArtifactViewResult>;
   close(token: string): void;
-  /** Whether the files of a view are no longer the ones it opened with. False when the host cannot say: the next question tells. */
+  /**
+   * Whether a view no longer shows what it opened with: its files changed, what its artifact is trusted with changed,
+   * or the host closed it for that. False when the host cannot say: the next question tells.
+   */
   changed(view: ArtifactViewOpened): Promise<boolean>;
   /** Asks the person at the computer to trust what a view showed: the system asks them, and the page cannot answer for them. */
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
@@ -79,7 +82,7 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     async changed(view) {
       try {
         const reply = await api.stamp({ expectedEpoch: epoch, token: view.token });
-        return reply.status === "ok" && typeof reply.stamp === "string" && reply.stamp !== view.stamp;
+        return reply.status === "closed" || (reply.status === "ok" && typeof reply.stamp === "string" && reply.stamp !== view.stamp);
       } catch { return false; }
     },
   };

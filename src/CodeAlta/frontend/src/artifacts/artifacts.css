@@ -19,3 +19,7 @@
 .artifact-trust ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--muted); }
 .artifact-trust-note { margin-top: 6px !important; color: var(--muted); }
 .artifact-trust > button { flex: none; align-self: center; }
+/* A line between the bar and the page: a decision that failed, or a link the page proposes. */
+.artifact-strip { display: flex; align-items: center; gap: 10px; flex: none; margin: 0; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
+.artifact-link > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-link > svg { flex: none; color: var(--muted); }

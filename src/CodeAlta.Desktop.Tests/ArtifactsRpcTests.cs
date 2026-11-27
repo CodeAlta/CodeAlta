@@ -63,6 +63,8 @@ public sealed class ArtifactsRpcTests
         // A person trusts it; a reload reads the artifact again, under a new token, and the page of the token before gets nothing.
         var manifest = ArtifactService.ReadManifest(installed).Manifest!;
         await _trust.TrustAsync(installed, ArtifactTrust.Describe(installed, manifest), manifest.Id);
+        // The view says so at once: what it showed is no longer what its artifact is trusted with.
+        Assert.AreNotEqual(outside.Stamp, _service.Stamp(new(Epoch, outside.Token)).Stamp);
         var reloaded = await _service.ReloadAsync(new(Epoch, outside.Token), CancellationToken.None);
         Assert.AreEqual(("ok", "trusted", 1), (reloaded.Status, reloaded.View!.Trust, reloaded.View.Network.Count));
         Assert.AreNotEqual(outside.Token, reloaded.View.Token);
@@ -117,7 +119,22 @@ public sealed class ArtifactsRpcTests
         var changed = _service.Stamp(new(Epoch, view.Token)).Stamp;
         Assert.AreNotEqual(stamp.Stamp, changed);
         File.WriteAllText(Path.Combine(report, "style.css"), "h1 { color: red }");
-        Assert.AreNotEqual(changed, _service.Stamp(new(Epoch, view.Token)).Stamp);
+        var withStyle = _service.Stamp(new(Epoch, view.Token)).Stamp;
+        Assert.AreNotEqual(changed, withStyle);
+        // A link is an entry of the folder, never a folder to walk: what is behind it is not looked at.
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(report, "linked"), outside);
+            var linked = _service.Stamp(new(Epoch, view.Token)).Stamp;
+            Assert.AreNotEqual(withStyle, linked);
+            File.WriteAllText(Path.Combine(outside, "large.bin"), "outside");
+            Assert.AreEqual(linked, _service.Stamp(new(Epoch, view.Token)).Stamp);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // This system does not let the test create a link: the rest is checked all the same.
+        }
 
         Assert.AreEqual("stale_epoch", _service.Stamp(new("epoch-0", view.Token)).Status);
         _service.Close(new(Epoch, view.Token));
@@ -194,15 +211,32 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("unavailable", (await _service.TrustAsync(new(Epoch, view.Token, asks.Hash), CancellationToken.None)).Status);
         _person.Answer = ArtifactConfirmationResult.Confirmed;
         Assert.AreEqual("changed", (await _service.TrustAsync(new(Epoch, view.Token, "another-hash"), CancellationToken.None)).Status, "Not what the view showed.");
+        // A second view of the same copy, as another tab or another window has it.
+        var beside = (await _service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
         Assert.AreEqual("trusted", (await _service.TrustAsync(new(Epoch, view.Token, asks.Hash), CancellationToken.None)).Status);
         Assert.AreEqual(asks.Hash, _trust.List().Single().Hash);
-        // The view opened again is trusted, and reaches the network it asked for.
-        var trusted = (await _service.ReloadAsync(new(Epoch, view.Token), CancellationToken.None)).View!;
-        Assert.AreEqual(("trusted", 1), (trusted.Trust, trusted.Network.Count));
+        // Every view of the copy showed what it was before: they are closed, and their tabs open them again, trusted.
+        Assert.AreEqual(("closed", "closed"), (_service.Stamp(new(Epoch, view.Token)).Status, _service.Stamp(new(Epoch, beside.Token)).Status));
+        Assert.AreEqual(404, _views.GetResponse(Request(beside.Url))!.StatusCode);
+        var trusted = (await _service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        var alsoTrusted = (await _service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        Assert.AreEqual(("trusted", 1, 1), (trusted.Trust, trusted.Network.Count, alsoTrusted.Network.Count));
 
+        // Taken back in one tab: no document of the copy keeps the network it had, in this tab or in the other.
         Assert.AreEqual("ok", (await _service.RevokeAsync(new(Epoch, trusted.Token), CancellationToken.None)).Status);
-        Assert.AreEqual("none", (await _service.RevokeAsync(new(Epoch, trusted.Token), CancellationToken.None)).Status);
-        Assert.AreEqual("untrusted", (await _service.ReloadAsync(new(Epoch, trusted.Token), CancellationToken.None)).View!.Trust);
+        Assert.AreEqual("closed", _service.Stamp(new(Epoch, alsoTrusted.Token)).Status);
+        Assert.AreEqual(404, _views.GetResponse(Request(alsoTrusted.Url))!.StatusCode);
+        var again = (await _service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        Assert.AreEqual(("untrusted", 0), (again.Trust, again.Network.Count));
+        Assert.AreEqual("none", (await _service.RevokeAsync(new(Epoch, again.Token), CancellationToken.None)).Status);
+        // A trust is for what the view showed: a view that showed another subject trusts nothing, whatever the page names.
+        var stale = (await _service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        File.WriteAllText(Path.Combine(installed, "plugin", "plugin.cs"), "// other code");
+        var current = ArtifactTrust.Describe(installed, ArtifactService.ReadManifest(installed).Manifest!).Hash!;
+        Assert.AreEqual("changed", (await _service.TrustAsync(new(Epoch, stale.Token, current), CancellationToken.None)).Status, "The view showed the code before.");
+        Assert.AreEqual("changed", (await _service.TrustAsync(new(Epoch, stale.Token, stale.Asks!.Hash), CancellationToken.None)).Status, "What it showed is no longer there.");
+        Assert.AreEqual(0, _trust.List().Count);
+        File.WriteAllText(Path.Combine(installed, "plugin", "plugin.cs"), "// code");
 
         // What is no request of this host, or names no view, trusts nothing.
         Assert.AreEqual("stale_epoch", (await _service.TrustAsync(new("epoch-0", view.Token, asks.Hash), CancellationToken.None)).Status);

@@ -82,7 +82,8 @@
   addEventListener("drop", event => { if (carriesFiles(event.dataTransfer)) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
   addEventListener("paste", event => { if (carriesFiles(event.clipboardData)) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
 
-  // A link to the web that the user clicks opens outside the window, which shows where it goes; a frame goes nowhere but its artifact.
+  // A link to the web that the user clicks is proposed to the window, which shows where it goes and lets the user open
+  // it outside; a frame goes nowhere but its artifact.
   addEventListener("click", event => {
     if (!event.isTrusted || event.defaultPrevented || event.button !== 0) return;
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;

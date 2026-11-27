@@ -59,10 +59,13 @@ test("the files of a view changed when their stamp is another one, and a host th
   assert.equal(await host.changed(opened("a")), false);
   reply = { status: "ok", stamp: "s2" };
   assert.equal(await host.changed(opened("a")), true);
-  for (const unknown of [{ status: "closed" }, { status: "failed", stamp: null }, { status: "ok" }, new Error("the host is gone")]) {
+  for (const unknown of [{ status: "failed", stamp: null }, { status: "ok" }, { status: "stale_epoch" }, new Error("the host is gone")]) {
     reply = unknown;
     assert.equal(await host.changed(opened("a")), false);
   }
+  // A view the host closed (what its artifact is trusted with changed) no longer shows what it opened with.
+  reply = { status: "closed" };
+  assert.equal(await host.changed(opened("a")), true);
 });
 
 test("a trust is asked for the hash the view showed, and only a confirmation of the person is one", async () => {

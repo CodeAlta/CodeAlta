@@ -9,7 +9,7 @@ function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   let time = 10_000;
   const host: ArtifactBridgeHost = {
     theme: () => "dark",
-    openLink: url => { events.push(`open ${url}`); return true; },
+    proposeLink: url => { events.push(`propose ${url}`); return true; },
     onDocument: path => { events.push(`document ${path}`); },
     onError: error => { errors.push(error); },
     onFocus: editable => { events.push(`focus ${editable}`); },
@@ -82,20 +82,21 @@ test("what goes wrong in the page reaches the window, checked for its kind and i
   assert.deepEqual([errors.length, errors[2].message.length, Object.keys(errors[2]).sort()], [3, 2000, ["kind", "message"]]);
 });
 
-test("a link to the web opens outside when the user clicks it, one at a time, and nothing else opens", () => {
+test("a link to the web is proposed to the user, one at a time, and a page opens nothing", () => {
   const { bridge, events, port, initialize, advance } = harness();
   const page = port();
   bridge.connect(initialize(), page);
   const ask = (id: number, url: unknown) => { page.say({ jsonrpc: "2.0", id, method: "artifact/open-link", params: { url } }); return page.posted.at(-1); };
 
-  assert.deepEqual(ask(1, "https://example.com/docs?page=2"), { jsonrpc: "2.0", id: 1, result: { opened: true } });
-  // A second one at once is a page that opens links by itself.
-  assert.deepEqual(ask(2, "https://example.com/again").result, { opened: false });
+  // The page is told that nothing opened: the window shows the link, and the user decides.
+  assert.deepEqual(ask(1, "https://example.com/docs?page=2"), { jsonrpc: "2.0", id: 1, result: { opened: false, proposed: true } });
+  // A second one at once is a page that proposes link after link.
+  assert.deepEqual(ask(2, "https://example.com/again").result, { opened: false, proposed: false });
   advance(1000);
   for (const [id, url] of [[3, "file:///etc/hosts"], [4, "javascript:alert(1)"], [5, "artifact://other/v/x/"], [6, "app://codealta/index.html"], [7, "https://" + "a".repeat(5000)], [8, 4], [9, undefined]] as const)
-    assert.deepEqual(ask(id, url).result, { opened: false }, String(url));
-  assert.deepEqual(ask(10, "http://localhost:8080/").result, { opened: true });
-  assert.deepEqual(events, ["document index.html", "open https://example.com/docs?page=2", "open http://localhost:8080/"]);
+    assert.deepEqual(ask(id, url).result, { opened: false, proposed: false }, String(url));
+  assert.deepEqual(ask(10, "http://localhost:8080/").result, { opened: false, proposed: true });
+  assert.deepEqual(events, ["document index.html", "propose https://example.com/docs?page=2", "propose http://localhost:8080/"]);
   // A notification asks for nothing, and a method the window does not have is answered so.
   const posted = page.posted.length;
   page.say({ jsonrpc: "2.0", method: "artifact/open-link", params: { url: "https://example.com/" } });
@@ -104,6 +105,11 @@ test("a link to the web opens outside when the user clicks it, one at a time, an
   assert.equal(page.posted.at(-1).error.code, -32601);
   page.say({ jsonrpc: "2.0", method: "artifact/unknown" });
   assert.equal(page.posted.length, posted + 1);
+  // The id of a request goes back with its answer: one that is no number and no short text is the id of no request.
+  for (const id of ["i".repeat(65), Number.NaN, {}, null, true]) page.say({ jsonrpc: "2.0", id, method: "artifact/session.start" });
+  assert.equal(page.posted.length, posted + 1);
+  page.say({ jsonrpc: "2.0", id: "short", method: "artifact/session.start" });
+  assert.equal(page.posted.at(-1).id, "short");
 });
 
 test("a document that follows another one in the frame starts again, and finds where it was scrolled", () => {

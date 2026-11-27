@@ -1303,19 +1303,33 @@ public sealed class ArtifactService
 
     // Everything a folder holds, as its names, sizes and dates tell it: every file and folder, the ones a pack leaves
     // out and the links too, but what is in the folder that is left out. It says that something changed, not what.
+    // A link is an entry, never a folder to walk: it leads where the stamp has nothing to say. A folder that holds
+    // more than an artifact ever does is walked that far, and the stamp says there is more.
     private static string TreeStamp(string folder, string? without = null)
     {
+        const int MaximumEntries = 20_000;
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None };
-        foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options).OrderBy(static entry => entry.FullName, StringComparer.Ordinal))
-        {
-            if (without is not null && (entry.FullName.Length == without.Length || entry.FullName.Length > without.Length && entry.FullName[without.Length] == Path.DirectorySeparatorChar)
-                && entry.FullName.StartsWith(without, StringComparison.Ordinal)) continue;
-            var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}|{entry.LinkTarget}\n";
-            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
-        }
-
+        var count = 0;
+        Walk(new DirectoryInfo(folder));
         return Convert.ToHexStringLower(hash.GetHashAndReset());
+
+        void Walk(DirectoryInfo directory)
+        {
+            foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
+            {
+                if (without is not null && string.Equals(entry.FullName, without, StringComparison.Ordinal)) continue;
+                if (++count > MaximumEntries)
+                {
+                    hash.AppendData("more\n"u8);
+                    return;
+                }
+
+                var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}|{entry.LinkTarget}\n";
+                hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
+                if (entry is DirectoryInfo below && below.LinkTarget is null && !below.Attributes.HasFlag(FileAttributes.ReparsePoint)) Walk(below);
+                if (count > MaximumEntries) return;
+            }
+        }
     }
 
     // The copy that takes the place of an artifact was made from the artifact as it was read: a file somebody saved in

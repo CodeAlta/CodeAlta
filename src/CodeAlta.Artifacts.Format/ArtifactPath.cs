@@ -108,10 +108,17 @@ public static class ArtifactPath
         var full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
         // Both are resolved: the folder itself may be reached through a link, which is the choice of its owner.
         var physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(root)) + Path.DirectorySeparatorChar;
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return PhysicalPath.Resolve(full).StartsWith(physicalRoot, comparison)
-            ? full
-            : throw new IOException($"'{path}' goes through a link that leaves the folder of the artifact.");
+        var physical = PhysicalPath.Resolve(full);
+        if (physical.StartsWith(physicalRoot, StringComparison.Ordinal)) return full;
+        // Under another spelling: the same folder where the volume does not tell the case of letters apart, and another
+        // one where it does. The disk says which, name by name.
+        if ((OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) && physical.StartsWith(physicalRoot, StringComparison.OrdinalIgnoreCase)
+            && PhysicalPath.AsStored(physical).StartsWith(PhysicalPath.AsStored(Path.TrimEndingDirectorySeparator(physicalRoot)) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            return full;
+        }
+
+        throw new IOException($"'{path}' goes through a link that leaves the folder of the artifact.");
     }
 
     /// <summary>

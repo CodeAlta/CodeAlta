@@ -6,8 +6,10 @@ export const maximumPageErrors = 50;
 
 /** The longest text of one problem, and the longest address of a link, the window takes from a page. */
 const messageLimit = 2000, linkLimit = 4096;
-/** A page asks to open a link once in this time at most, in milliseconds: it follows a click of the user. */
+/** A page proposes a link once in this time at most, in milliseconds. */
 const linkInterval = 1000;
+/** The longest id of a request a page gives, which the answer carries back. */
+const idLimit = 64;
 
 /** Something that went wrong in the page: an uncaught error, a rejected promise, what its policy refused, `console.error`. */
 export type ArtifactPageError = Readonly<{ kind: "error" | "rejection" | "policy" | "console"; message: string; source?: string; line?: number; column?: number }>;
@@ -18,8 +20,11 @@ export type ArtifactScroll = Readonly<{ x: number; y: number }>;
 /** What the window does for the page of an artifact. */
 export type ArtifactBridgeHost = Readonly<{
   theme(): "light" | "dark";
-  /** Opens a link to the web outside the window; false when it is not opened. */
-  openLink(url: string): boolean;
+  /**
+   * A page proposes a link to the web: the window shows where it goes, and the user opens it or not. A page says that
+   * the user clicked; the window cannot know it, so nothing opens on the word of a page. False when it is not shown.
+   */
+  proposeLink(url: string): boolean;
   /** A document of the artifact is there: the first of a view, or the one a link of the page led to. */
   onDocument(path: string): void;
   onError(error: ArtifactPageError): void;
@@ -45,7 +50,8 @@ const kinds = new Set(["error", "rejection", "policy", "console"]);
  * port: the one before is closed.
  *
  * Nothing a page says is trusted: every value is checked for its kind and its size, and the page gets only what is
- * listed here. It cannot reach a session, a file or the network through the bridge.
+ * listed here. It cannot reach a session, a file or the network through the bridge, and it opens nothing: a link it
+ * names is shown to the user, who decides.
  */
 export class ArtifactBridge {
   private port: ArtifactPort | null = null;
@@ -89,7 +95,8 @@ export class ArtifactBridge {
     const message = data as Message;
     if (!record(data) || message.jsonrpc !== "2.0" || typeof message.method !== "string") return;
     const params = record(message.params) ? message.params : {};
-    const asked = typeof message.id === "number" || typeof message.id === "string";
+    // The id of a request goes back with its answer: a number, or a short text.
+    const asked = (typeof message.id === "number" && Number.isFinite(message.id)) || (typeof message.id === "string" && message.id.length <= idLimit);
     switch (message.method) {
       case "artifact/ready": return;
       case "artifact/error": {
@@ -111,10 +118,10 @@ export class ArtifactBridge {
       case "artifact/open-link": {
         if (!asked) return;
         const url = params.url;
-        // Only an address of the web, and one at a time: a link opens when the user clicks it.
+        // Only an address of the web, and one at a time. It is proposed to the user, never opened for the page.
         const allowed = typeof url === "string" && url.length <= linkLimit && /^https?:\/\//iu.test(url) && this.now() - this.linkedAt >= linkInterval;
         if (allowed) this.linkedAt = this.now();
-        this.answer(message.id, { opened: allowed && this.host.openLink(url as string) });
+        this.answer(message.id, { opened: false, proposed: allowed && this.host.proposeLink(url as string) });
         return;
       }
       default:

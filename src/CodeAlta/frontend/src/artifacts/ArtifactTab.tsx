@@ -12,8 +12,14 @@ import { createArtifactsHost, type ArtifactsApi, type ArtifactTrustAnswer, type 
 // every other artifact and from the window.
 const sandbox = "allow-scripts allow-same-origin allow-forms";
 
-/** How often the tab that shows asks whether the files of its artifact changed, in milliseconds. */
+/** How often the tab that shows asks whether its view changed (the files, or what the artifact is trusted with), in milliseconds. */
 export const artifactRefreshMilliseconds = 1500;
+/** How often a tab that does not show asks: its page still runs, and must not keep what a trust that was taken back gave it. */
+export const artifactHiddenRefreshMilliseconds = 5000;
+/** How long a tab whose artifact did not open waits before it tries again, in milliseconds. */
+export const artifactRetryMilliseconds = 3000;
+/** The most documents of one artifact whose scroll position the tab keeps. */
+export const maximumScrolls = 64;
 
 /** How the trust of an artifact reads: its short label, what it means, and whether it is a warning. Null when nothing of it needs trust. */
 export function trustLook(trust: string): Readonly<{ label: MessageKey; detail: MessageKey; warning: boolean }> | null {
@@ -26,11 +32,14 @@ export function trustLook(trust: string): Readonly<{ label: MessageKey; detail: 
   }
 }
 
-/** What a trust of a copy would cover, one line for each thing: a message of the window and what it holds. */
+/**
+ * What a trust of a copy would cover, one line for each thing: a message of the window and what it holds. Everything
+ * is named, however long the list: a person trusts what they could read.
+ */
 export function asksLines(asks: ArtifactViewAsks): readonly Readonly<{ message: MessageKey; values?: Readonly<Record<string, string | number>> }>[] {
-  const list = (values: readonly string[]) => values.slice(0, 6).join(", ") + (values.length > 6 ? ", …" : "");
+  const list = (values: readonly string[]) => values.join(", ");
   return [
-    ...asks.pluginFiles.length > 0 ? [{ message: "code that runs on this computer with your rights ({count} files)" as const, values: { count: asks.pluginFiles.length } }] : [],
+    ...asks.pluginFiles.length > 0 ? [{ message: "code that runs on this computer with your rights ({count} files): {list}" as const, values: { count: asks.pluginFiles.length, list: list(asks.pluginFiles) } }] : [],
     ...asks.packages.length > 0 ? [{ message: "packages its code brings in: {list}" as const, values: { list: list(asks.packages) } }] : [],
     ...asks.network.length > 0 ? [{ message: "the network: {list}" as const, values: { list: list(asks.network) } }] : [],
     ...asks.downloads ? [{ message: "saving files on this computer" as const }] : [],
@@ -85,6 +94,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // A tab that was never shown opens nothing: a window restored with ten artifact tabs reads the one that shows.
   const [wanted, setWanted] = useState(visible);
   useEffect(() => { if (visible) setWanted(true); }, [visible]);
+  // An artifact that did not open is tried again while the tab shows: its manifest was being saved, or it is back.
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!host || !visible || view || !problem || busy) return;
+    const timer = setTimeout(() => setAttempt(count => count + 1), artifactRetryMilliseconds);
+    return () => clearTimeout(timer);
+  }, [host, visible, view, problem, busy]);
 
   useEffect(() => {
     if (!host || !wanted) return;
@@ -102,10 +118,12 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       if (open.current) host.close(open.current.token);
       open.current = null; setView(null);
     };
-  }, [host, folder, wanted]);
+  }, [host, folder, wanted, attempt]);
 
   const reload = () => {
     const current = open.current;
+    // Nothing open: the artifact is opened from its folder, as the tab did first.
+    if (host && !current) { setAttempt(count => count + 1); return; }
     if (!host || !current) return;
     const asked = ++request.current;
     setBusy(true); setProblem(null);
@@ -119,11 +137,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     }, () => { if (asked === request.current) { setBusy(false); setProblem("failed"); } });
   };
 
-  // The page follows its files: while the tab shows, it asks whether they changed, and shows them again when they did.
-  // An agent that edits the artifact, or the user in an editor, sees the page as it is now.
+  // The page follows its files, and what its artifact is trusted with: the tab asks whether its view changed, and
+  // opens it again when it did. An agent that edits the artifact, or the user in an editor, sees the page as it is
+  // now; a trust that was taken back, here or in another tab, takes the network of the page with it. A tab that does
+  // not show asks too, less often: its page still runs.
   const reloadLatest = useRef(reload); reloadLatest.current = reload;
   useEffect(() => {
-    if (!host || !view || !visible) return;
+    if (!host || !view) return;
     let asking = false, stopped = false;
     const timer = setInterval(() => {
       if (asking) return;
@@ -132,7 +152,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         asking = false;
         if (changed && !stopped) reloadLatest.current();
       });
-    }, artifactRefreshMilliseconds);
+    }, visible ? artifactRefreshMilliseconds : artifactHiddenRefreshMilliseconds);
     return () => { stopped = true; clearInterval(timer); };
   }, [host, view, visible]);
 
@@ -141,19 +161,26 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const [errors, setErrors] = useState<readonly ArtifactPageError[]>([]);
   const scrolls = useRef(new Map<string, ArtifactScroll>());
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
+  // A link the page proposed: the bar shows where it goes, and the user opens it or not.
+  const [proposed, setProposed] = useState<string | null>(null);
   // A layout effect: the listener is there before the document of the frame can speak, in the task that inserts it.
   useLayoutEffect(() => {
     if (!view) return;
     const origin = originOfView(view.prefix);
     const bridge = new ArtifactBridge({
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
-      openLink: url => openLink.current?.(url) ?? false,
-      // The problems are those of the document that shows: another document starts with none.
-      onDocument: () => setErrors([]),
+      proposeLink: url => { if (!openLink.current) return false; setProposed(url); return true; },
+      // The problems are those of the document that shows: another document starts with none, and with no link to open.
+      onDocument: () => { setErrors([]); setProposed(null); },
       onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
       onFocus: () => undefined,
       scrollOf: path => scrolls.current.get(path) ?? null,
-      onScroll: (path, scroll) => { scrolls.current.set(path, scroll); },
+      onScroll: (path, scroll) => {
+        // The latest documents: a page that names path after path does not make the tab keep them all.
+        scrolls.current.delete(path);
+        scrolls.current.set(path, scroll);
+        if (scrolls.current.size > maximumScrolls) scrolls.current.delete(scrolls.current.keys().next().value!);
+      },
     });
     // Only the frame of this view starts a conversation, and only from the origin of the view.
     const received = (event: MessageEvent) => {
@@ -163,7 +190,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     window.addEventListener("message", received);
     const themed = new MutationObserver(() => bridge.contextChanged());
     themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => { window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); setErrors([]); };
+    return () => { window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); setErrors([]); setProposed(null); };
   }, [view]);
 
   // The decision of the person: the system asks them to confirm, and the view is opened again with what they decided.
@@ -208,7 +235,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
       <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
         title={t("Open in the browser")} onClick={browse} />
-      <Button variant="minimal" size="small" disabled={!view || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
+      <Button variant="minimal" size="small" disabled={(!view && !problem) || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={reload} />
     </header>
     {view?.asks && (view.trust === "untrusted" || view.trust === "refused") && <section className="artifact-trust" data-refused={view.trust === "refused" || undefined}>
@@ -219,10 +246,16 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
           : <><p>{t("This artifact came from outside your projects. Its page is shown; what follows waits for your decision:")}</p>
             <ul>{asksLines(view.asks).map(line => <li key={line.message}>{t(line.message, line.values)}</li>)}</ul></>}
         {deciding && <p className="artifact-trust-note">{t("Your computer asks you to confirm: nothing is trusted until you do.")}</p>}
-        {trustNote && <p className="artifact-trust-note" role="alert">{t(trustNote)}</p>}
       </div>
       {view.trust === "untrusted" && <Button intent="warning" variant="outlined" disabled={deciding || busy} onClick={() => decide("trust")}>{t("Trust this artifact…")}</Button>}
     </section>}
+    {trustNote && <p className="artifact-strip" role="alert">{t(trustNote)}</p>}
+    {proposed && <div className="artifact-strip artifact-link">
+      <AppIcon name="openExternal" size={16} />
+      <span title={proposed}>{t("This page asks to open {url}", { url: proposed })}</span>
+      <Button size="small" onClick={() => { const url = proposed; setProposed(null); openLink.current?.(url); }}>{t("Open the link")}</Button>
+      <Button size="small" variant="minimal" onClick={() => setProposed(null)}>{t("Not now")}</Button>
+    </div>}
     {epoch === null ? <p className="artifact-notice">{t("Artifacts are shown once CodeAlta has started.")}</p>
       : problem ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>

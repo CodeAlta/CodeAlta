@@ -90,6 +90,61 @@ public sealed class ArtifactContentTests
         Assert.IsNull(ArtifactContent.Resolve(_folder, "linked.html"));
     }
 
+    [TestMethod]
+    public void ALinkInsideTheArtifact_IsNoOtherNameForItsCodeOrItsReview()
+    {
+        Write("plugin/plugin.cs", "// code");
+        Write("review/comments.jsonl", "{}");
+        try
+        {
+            // Names a page may ask for, which lead to what it may not load.
+            Directory.CreateSymbolicLink(Path.Combine(_folder, "public"), Path.Combine(_folder, "plugin"));
+            File.CreateSymbolicLink(Path.Combine(_folder, "assets", "code.txt"), Path.Combine(_folder, "plugin", "plugin.cs"));
+            Directory.CreateSymbolicLink(Path.Combine(_folder, "notes"), Path.Combine(_folder, "review"));
+            // And one that leads to a file a page may load: a link all the same.
+            File.CreateSymbolicLink(Path.Combine(_folder, "home.html"), Path.Combine(_folder, "index.html"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        foreach (var path in new[] { "public/plugin.cs", "public", "assets/code.txt", "notes/comments.jsonl", "home.html" }) Assert.IsNull(ArtifactContent.Resolve(_folder, path), path);
+        Assert.IsNotNull(ArtifactContent.Resolve(_folder, "index.html"));
+    }
+
+    [TestMethod]
+    public void AFileIsReadAsItWasFound_AndNotOnceItBecameALink_AndAnArtifactWithoutAManifestServesNothing()
+    {
+        var style = ArtifactContent.Resolve(_folder, "assets/style.css")!;
+        Assert.AreEqual("h1 { color: red }", System.Text.Encoding.UTF8.GetString(ArtifactContent.Read(_folder, style)!));
+
+        // Between the moment a file is found and the moment it is read, its folder becomes a link to another place.
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
+        File.WriteAllText(Path.Combine(outside, "style.css"), "outside");
+        Directory.Move(Path.Combine(_folder, "assets"), Path.Combine(_root, "assets-moved"));
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(_folder, "assets"), outside);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        Assert.IsNull(ArtifactContent.Read(_folder, style), "What is read is not what was found.");
+        // A file that is gone is not read either.
+        Assert.IsNull(ArtifactContent.Read(_folder, new ArtifactServedFile("none.css", Path.Combine(_folder, "none.css"), "text/css", false)));
+
+        // The manifest says where the review is: while it cannot be read (it is being saved, or is gone), nothing is served.
+        Write("notes/comments.jsonl", "{}");
+        File.WriteAllText(Path.Combine(_folder, "artifact.json"), "{ \"schemaVersion\": 1, \"review\": { \"path\": \"not");
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "index.html"));
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "notes/comments.jsonl"));
+        File.Delete(Path.Combine(_folder, "artifact.json"));
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "index.html"));
+    }
+
     private void Write(string path, string content)
     {
         var full = Path.Combine(_folder, path.Replace('/', Path.DirectorySeparatorChar));

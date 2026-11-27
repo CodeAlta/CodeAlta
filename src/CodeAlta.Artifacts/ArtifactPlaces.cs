@@ -110,7 +110,7 @@ public sealed class ArtifactPlaces
     {
         var path = Path.TrimEndingDirectorySeparator(AsNamed(folder));
         var parent = Path.TrimEndingDirectorySeparator(AsNamed(root));
-        return path.Equals(parent, Comparison) || path.StartsWith(parent + Path.DirectorySeparatorChar, Comparison);
+        return path.Equals(parent, StringComparison.Ordinal) || path.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
     // The names of the folders from a root down to a folder inside it.
@@ -118,14 +118,13 @@ public sealed class ArtifactPlaces
         => Path.GetRelativePath(Path.TrimEndingDirectorySeparator(AsNamed(root)), AsNamed(folder))
             .Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries).Where(static name => name != ".");
 
-    // A full path under the names its folders have: a short name of Windows (`ALTA~1` for `.alta`) is the folder it
-    // stands for, so that what is decided on a name is decided on that one.
+    // A full path under the names its folders have on the disk: a short name of Windows (`ALTA~1` for `.alta`) is the
+    // folder it stands for, and a name written in another case is the folder the disk has under that spelling, or
+    // none. What is decided on the names of a path is decided on those, compared letter for letter: two folders that
+    // a volume keeps apart by the case of a letter are never one.
     private static string AsNamed(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        var full = Path.GetFullPath(path);
-        return OperatingSystem.IsWindows() && full.Contains('~') ? PhysicalPath.AsStored(full) : full;
+        return PhysicalPath.AsStored(Path.GetFullPath(path));
     }
-
-    private static StringComparison Comparison => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 }
