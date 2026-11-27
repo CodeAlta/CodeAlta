@@ -80,7 +80,20 @@ public static partial class ArtifactContent
     /// <returns>The file, or <see langword="null"/> when there is none a page may load at that path.</returns>
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
-    public static ArtifactServedFile? Resolve(string folder, string path)
+    public static ArtifactServedFile? Resolve(string folder, string path) => Resolve(folder, path, plain: false);
+
+    /// <summary>
+    /// Finds the file a page may load, in the folder of an artifact or, when <paramref name="plain"/> is set, in a
+    /// folder that holds a plain document and no artifact: such a folder has no manifest, no review and no code of an
+    /// artifact, and what a page may load of it is every file with a safe name that is not one kept from pages.
+    /// </summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="path">The path the page asks for, inside the folder, with forward slashes.</param>
+    /// <param name="plain">Whether the folder is the one of a plain document, not of an artifact.</param>
+    /// <returns>The file, or <see langword="null"/> when a page may not load it or it is not there.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
+    public static ArtifactServedFile? Resolve(string folder, string path, bool plain)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(path);
@@ -89,7 +102,8 @@ public static partial class ArtifactContent
         {
             var root = System.IO.Path.GetFullPath(folder);
             // The review is where the manifest says it is: without a manifest that reads, nothing says where, and nothing is served.
-            if (ReviewOf(root) is not { } review || !IsServed(relative, review)) return null;
+            var review = plain ? null : ReviewOf(root);
+            if ((!plain && review is null) || !IsServed(relative, review)) return null;
             var full = ArtifactPath.Combine(root, relative);
             if (Directory.Exists(full))
             {
@@ -118,7 +132,7 @@ public static partial class ArtifactContent
     }
 
     /// <summary>
-    /// Reads a file <see cref="Resolve"/> or <see cref="ResolveLibrary"/> found, for the answer to a page. The file is
+    /// Reads a file <see cref="Resolve(string, string, bool)"/> or <see cref="ResolveLibrary"/> found, for the answer to a page. The file is
     /// looked at again once it is open: one that became a link, or went under one, since it was found is not read.
     /// </summary>
     /// <param name="folder">The folder of the artifact the file was found for.</param>
@@ -179,11 +193,11 @@ public static partial class ArtifactContent
     }
 
     // Whether a path inside an artifact is one a page may load, when there is a file there.
-    private static bool IsServed(string path, string reviewFolder)
+    // Without a review folder, the folder is the one of a plain document: nothing in it is the review or the code of an artifact.
+    private static bool IsServed(string path, string? reviewFolder)
         => ArtifactPath.IsSafe(path)
-            && !path.Equals(ArtifactPath.SourceFileName, StringComparison.OrdinalIgnoreCase)
-            && !IsUnderOrIs(path, ArtifactTrust.PluginFolder)
-            && !IsUnderOrIs(path, reviewFolder)
+            && (reviewFolder is null
+                || (!path.Equals(ArtifactPath.SourceFileName, StringComparison.OrdinalIgnoreCase) && !IsUnderOrIs(path, ArtifactTrust.PluginFolder) && !IsUnderOrIs(path, reviewFolder)))
             && ArtifactPath.ForbiddenReason(path) is null;
 
     /// <summary>

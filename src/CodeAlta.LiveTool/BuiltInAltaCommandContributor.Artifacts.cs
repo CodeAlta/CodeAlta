@@ -134,14 +134,15 @@ internal sealed partial class BuiltInAltaCommandContributor
         var browser = false;
         var window = context.Services.Get<IAltaArtifactView>() is not null;
         var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window." : "Show an artifact to the user, in the web browser of this computer.");
-        command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add("<ref>", window ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project." : "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         if (window && context.Services.Get<ArtifactBrowserServer>() is not null)
             command.Add("browser", "Show it in the web browser of this computer instead of a tab of the window.", value => browser = value is not null);
         command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser).ConfigureAwait(false));
-        AddHelpText(command,
+        AddHelpText(command, [
             "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
             "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
-            "Example: `alta artifact open q4-metrics`.");
+            .. window ? new[] { "A plain `.html` file of a project is shown in a tab the same way, read only: it is no artifact, has no review, and nothing of it is exported; its page reaches no network." } : [],
+            "Example: `alta artifact open q4-metrics`."]);
         return command;
     }
 
@@ -154,6 +155,32 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable, "Nothing of this host shows an artifact.");
             return AltaExitCodes.ServiceUnavailable;
+        }
+
+        // A plain HTML file is no artifact: the window shows it as a page of its own, when it is a file of a project.
+        if (view is not null && !browser && PlainDocumentOf(context, reference) is { } document)
+        {
+            if (document.Length > IAltaArtifactView.MaximumFolderLength)
+            {
+                return UsageError(context, "artifact.pathTooLong", $"The path of this file has more than {IAltaArtifactView.MaximumFolderLength} characters: a tab of the window cannot name it.", CommandPath);
+            }
+
+            if (!view.Show(document, Path.GetFileName(document), null, context.Caller.SourceSessionId))
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
+                    "No window of CodeAlta is there to show the file.", CommandPath);
+                return AltaExitCodes.ServiceUnavailable;
+            }
+
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.opened",
+                ["version"] = 1,
+                ["correlationId"] = context.CorrelationId,
+                ["document"] = document,
+                ["shownIn"] = "window",
+            });
+            return AltaExitCodes.Success;
         }
 
         var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
@@ -210,6 +237,26 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         AltaJsonlWriter.WriteRecord(context.Stdout, record);
         return AltaExitCodes.Success;
+    }
+
+    // The full path of a plain HTML file a reference names, or null: a file that exists, named `.html` or `.htm`.
+    private static string? PlainDocumentOf(AltaCommandContext context, string? reference)
+    {
+        if (NormalizeOptionalText(reference) is not { } text || Path.GetExtension(text) is not { } extension
+            || !(extension.Equals(".html", StringComparison.OrdinalIgnoreCase) || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        try
+        {
+            var path = LongPath(ResolvePath(context, text));
+            return File.Exists(path) ? path : null;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static Command CreateArtifactCreateCommand(AltaCommandContext context)

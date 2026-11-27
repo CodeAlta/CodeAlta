@@ -65,6 +65,7 @@ export function trustProblem(answer: ArtifactTrustAnswer): MessageKey | null {
 /** What to tell the user of a view that did not open, from the status the host gave. */
 export function openProblem(status: string): MessageKey {
   return status === "not_found" ? "There is no artifact in this folder."
+    : status === "outside_project" ? "This file is in no project: only an HTML file of a project is shown here."
     : status === "invalid_artifact" ? "The manifest of this artifact cannot be read. Run `alta artifact check` on it."
     : status === "unavailable" ? "Artifacts are shown once CodeAlta has started."
     : "The artifact could not be opened.";
@@ -271,7 +272,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The threads are read when the view opens, and again while the panel shows: an agent answers them meanwhile.
   const token = view?.token;
   useEffect(() => {
-    if (!host || !view) { setThreads(null); return; }
+    // A plain file of a project has no review.
+    if (!host || !view || view.document) { setThreads(null); return; }
     let stopped = false;
     // What does not read shows nothing, and says so: threads that were read before are not left to be sent.
     const read = () => void host.comments(view).then(result => {
@@ -386,20 +388,23 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
 
   const name = view?.title || title || t("Artifact");
   const trust = view ? trustLook(view.trust) : null;
-  return <div className="artifact-tab" data-trust={view?.trust} onPointerDown={onActivate}>
+  // A plain file of a project is shown, and that is all: it has no review, and nothing to export.
+  const plain = !!view?.document;
+  const shownPath = view ? view.document ? `${view.folder}${view.folder.includes("\\") ? "\\" : "/"}${view.document}` : view.folder : folder;
+  return <div className="artifact-tab" data-trust={view?.trust} data-plain={plain || undefined} onPointerDown={onActivate}>
     <header className="artifact-bar">
       <span className="artifact-emblem">{busy ? <ActivitySpinner size={16} /> : <AppIcon name="artifact" size={18} />}</span>
       <div className="artifact-title">
         <h2 title={name}>{name}</h2>
-        <p title={view?.folder ?? folder}>{view?.folder ?? folder}</p>
+        <p title={shownPath}>{shownPath}</p>
       </div>
       {errors.length > 0 && <Tag minimal intent="danger" icon={<AppIcon name="error" size={14} />} className="artifact-errors"
         title={errors.slice(-5).map(error => `${error.source ? `${error.source}${error.line ? `:${error.line}` : ""}: ` : ""}${error.message}`).join("\n")}>
         {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
-      <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
-        onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>
+      {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
+        onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
         onClick={() => { setTweaking(shown => !shown); if (!tweaking && commenting) closeComments(); }} />}
       <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
@@ -414,10 +419,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         <Button variant="minimal" size="small" disabled={!view || zoom >= artifactZooms.at(-1)!} icon={<AppIcon name="zoomIn" size={16} />} aria-label={t("Zoom in")} title={t("Zoom in")}
           onClick={() => setZoom(current => nextArtifactZoom(current, 1))} />
       </span>
-      <Button variant="minimal" size="small" active={exporting} disabled={!view} icon={<AppIcon name="download" size={16} />} aria-label={t("Export the artifact")}
-        title={t("Export the artifact")} onClick={() => exporting ? setExporting(false) : startExport()} />
-      <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
-        title={t("Open in the browser")} onClick={browse} />
+      {!plain && <Button variant="minimal" size="small" active={exporting} disabled={!view} icon={<AppIcon name="download" size={16} />} aria-label={t("Export the artifact")}
+        title={t("Export the artifact")} onClick={() => exporting ? setExporting(false) : startExport()} />}
+      {!plain && <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
+        title={t("Open in the browser")} onClick={browse} />}
       <Button variant="minimal" size="small" disabled={(!view && !problem) || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={reload} />
     </header>

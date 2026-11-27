@@ -114,6 +114,24 @@ public sealed class ArtifactContentTests
     }
 
     [TestMethod]
+    public void TheFolderOfAPlainDocument_ServesItsFilesWithoutAManifest_ButWhatIsKeptFromPages()
+    {
+        File.Delete(Path.Combine(_folder, "artifact.json"));
+        Write("plugin/app.js", "1");
+        Write("review/notes.html", "<p>Notes</p>");
+        Write(".env", "KEY=1");
+        Assert.IsNull(ArtifactContent.Resolve(_folder, "index.html"), "As an artifact, a folder without a manifest serves nothing.");
+
+        // No manifest gives a folder a meaning: what an artifact keeps for its code and its review is a folder like another.
+        foreach (var path in new[] { "index.html", "", "pages/", "assets/style.css", "plugin/app.js", "review/notes.html" })
+            Assert.IsNotNull(ArtifactContent.Resolve(_folder, path, plain: true), path);
+        Assert.IsTrue(ArtifactContent.Resolve(_folder, "pages", plain: true)!.IsDocument);
+        // What no page is given stays so: a file of secrets, a path that leaves the folder, a file that is not there.
+        foreach (var path in new[] { ".env", "../report/index.html", "/etc/hosts", "none.html" })
+            Assert.IsNull(ArtifactContent.Resolve(_folder, path, plain: true), path);
+    }
+
+    [TestMethod]
     public void AFileIsReadAsItWasFound_AndNotOnceItBecameALink_AndAnArtifactWithoutAManifestServesNothing()
     {
         var style = ArtifactContent.Resolve(_folder, "assets/style.css")!;

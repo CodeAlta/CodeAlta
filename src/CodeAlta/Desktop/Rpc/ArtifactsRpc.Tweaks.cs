@@ -23,7 +23,7 @@ internal sealed partial class ArtifactsService
     public async Task<ArtifactTweaksResponse> SaveTweaksAsync(ArtifactTweaksRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
         if (request.Values is not { Count: > 0 and <= 64 } values || values.Any(static value => value is null || string.IsNullOrEmpty(value.Id) || value.Value is not { Length: <= MaximumTweakValueLength })
             || values.Select(static value => value.Id).Distinct(StringComparer.Ordinal).Count() != values.Count)
         {

@@ -69,6 +69,7 @@ internal sealed partial class ArtifactsService
         if (_views is null || _browser is null) return new("unavailable", null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
+        if (view.Document is not null) return new("no_artifact", null);
         try
         {
             // A copy that came from outside stays in the window, which keeps its page apart by itself.
@@ -114,7 +115,7 @@ internal sealed partial class ArtifactsService
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
         try
         {
-            return new("ok", StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)));
+            return new("ok", view.Document is null ? StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)) : DocumentStamp(view.Folder));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -123,7 +124,7 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    /// <summary>Opens a view of the artifact a folder holds.</summary>
+    /// <summary>Opens a view of the artifact a folder holds, or of a plain HTML document of a project (<see cref="ArtifactViewOpened.Document"/>).</summary>
     [NeoRpcMethod("open")]
     public async Task<ArtifactViewResponse> OpenAsync(ArtifactViewOpenRequest request, CancellationToken cancellationToken)
     {
@@ -149,7 +150,7 @@ internal sealed partial class ArtifactsService
         _contexts?.ForgetView(view.Token);
         EndExport(view.Token);
         _views.Close(view.Token);
-        return await ShowAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+        return await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -209,6 +210,7 @@ internal sealed partial class ArtifactsService
         if (_artifacts is null || _views is null) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         if (_views.Find(request.Token) is not { } view) return new("closed");
+        if (view.Document is not null) return new("none");
         try
         {
             var revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
@@ -247,7 +249,8 @@ internal sealed partial class ArtifactsService
     {
         try
         {
-            if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return new("not_found", null);
+            if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
+                return IsPlainDocument(folder) ? await ShowDocumentAsync(folder, cancellationToken).ConfigureAwait(false) : new("not_found", null);
             var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
             var artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
             if (artifact.Manifest.Manifest is not { } manifest || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
@@ -280,6 +283,59 @@ internal sealed partial class ArtifactsService
             return new("failed", null);
         }
     }
+
+    /// <summary>The most entries of the folder of a plain document its stamp tells of: a folder of a project holds what no page shows.</summary>
+    internal const int MaximumDocumentStampEntries = 2000;
+
+    // Whether a path is a plain HTML document: a file, named as one. What an artifact is has a folder and a manifest.
+    private static bool IsPlainDocument(string path)
+        => Path.GetExtension(path) is { } extension && (extension.Equals(".html", StringComparison.OrdinalIgnoreCase) || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
+
+    // A plain HTML document of a project is shown as a page with no manifest: nothing is written beside it, its page
+    // reaches no network, and nothing of it is trusted, commented, exported or saved. A document of no project is not shown.
+    private async Task<ArtifactViewResponse> ShowDocumentAsync(string path, CancellationToken cancellationToken)
+    {
+        var folder = Path.GetDirectoryName(path);
+        var name = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(folder) || !ArtifactPath.IsSafe(name)) return new("invalid", null);
+        var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
+        if (!place.OfProject) return new("outside_project", null);
+        if (ArtifactContent.Resolve(place.Folder, name, plain: true) is not { IsDocument: true }) return new("not_found", null);
+        var stamp = DocumentStamp(place.Folder);
+        var view = _views!.OpenDocument(place.Folder, name);
+        return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(name), view.Prefix, place.Folder, null, name, null, null, string.Empty, ArtifactTrustNames.Of(ArtifactTrustState.Project),
+            false, place.Scope, place.Repository?.Id, [], stamp, null, [], name));
+    }
+
+    // What a plain document shows, as a stamp: the names, the sizes and the dates of what its folder holds, as far as
+    // a page is likely to load it. A folder of a project also holds what no page does (what starts with a dot, the
+    // packages of a tool), and may hold more than is worth listing again and again: the stamp says there is more.
+    internal static string DocumentStamp(string folder)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var count = 0;
+        Walk(new DirectoryInfo(folder));
+        return "document:" + Convert.ToHexStringLower(hash.GetHashAndReset());
+
+        bool Walk(DirectoryInfo directory)
+        {
+            foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
+            {
+                if (entry.Name.StartsWith('.') || entry.Name is "node_modules") continue;
+                if (++count > MaximumDocumentStampEntries)
+                {
+                    hash.AppendData("more\n"u8);
+                    return false;
+                }
+
+                hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}\n"));
+                // A link is an entry, never a folder to walk.
+                if (entry is DirectoryInfo inner && inner.LinkTarget is null && !Walk(inner)) return false;
+            }
+
+            return true;
+        }
+    }
 }
 
 /// <summary>A request to open a view of an artifact.</summary>
@@ -295,8 +351,8 @@ internal sealed record ArtifactViewRequest(string ExpectedEpoch, string Token);
 /// <summary>The answer to a request that opens a view.</summary>
 /// <param name="Status">
 /// <c>ok</c>; <c>unavailable</c> (the host has not started), <c>stale_epoch</c>, <c>invalid</c> (the request),
-/// <c>not_found</c> (no artifact in the folder), <c>invalid_artifact</c> (its manifest is not one), <c>closed</c>
-/// (no view under the token), <c>failed</c>.
+/// <c>not_found</c> (no artifact in the folder), <c>invalid_artifact</c> (its manifest is not one), <c>outside_project</c>
+/// (a plain document that is in no project), <c>closed</c> (no view under the token), <c>failed</c>.
 /// </param>
 /// <param name="View">The open view; null unless the status is <c>ok</c>.</param>
 internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? View);
@@ -319,8 +375,12 @@ internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? V
 /// <param name="Stamp">The stamp of its files when the view opened (see <c>stamp</c>): the page is shown again when it changes.</param>
 /// <param name="Asks">What a trust of this copy covers; null when nothing of it needs trust.</param>
 /// <param name="Tweaks">The tweaks its manifest declares, with the values its page starts with.</param>
+/// <param name="Document">
+/// The name of the document in <paramref name="Folder"/>, when the view shows a plain HTML document of a project and
+/// no artifact: it has no id, no type and no revision, and nothing of it is commented, exported or saved. Null for an artifact.
+/// </param>
 internal sealed record ArtifactViewOpened(string Token, string Url, string Prefix, string Folder, string? Id, string? Title, string? Description, string? TypeId, string Revision,
-    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks, IReadOnlyList<ArtifactViewTweak> Tweaks);
+    string Trust, bool HasCode, string? Scope, string? ProjectId, IReadOnlyList<string> Network, string Stamp, ArtifactViewAsks? Asks, IReadOnlyList<ArtifactViewTweak> Tweaks, string? Document = null);
 
 /// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>
 /// <param name="Hash">The hash of all of it: a trust is given to this value.</param>

@@ -49,7 +49,7 @@ internal sealed partial class ArtifactsService
         string[] problems = [];
         if (!view.FromOutside)
         {
-            page = request.Page is { } named && ArtifactContent.Resolve(view.Folder, named) is not null ? named : null;
+            page = request.Page is { } named && ArtifactContent.Resolve(view.Folder, named, plain: view.Document is not null) is not null ? named : null;
             selector = request.Selector is { Length: > 0 } element && IsElementSelector(element) && !LooksSecret(element) ? element : null;
             text = selector is null ? null : Quote(request.Text);
             // Looked at whole, then cut: a secret is not passed on by its first characters.
@@ -69,7 +69,7 @@ internal sealed partial class ArtifactsService
     public ArtifactCommentsResponse Comments(ArtifactViewRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
         try
         {
             // A review that does not read shows nothing: what is shown is what can be sent.
@@ -90,7 +90,7 @@ internal sealed partial class ArtifactsService
     public Task<ArtifactCommentsResponse> CommentAsync(ArtifactCommentRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
         // The page of a comment is a document the view serves; its element is named as the helper of the host names one.
         if (Body(request.Body) is not { } body || (request.Page is not null && (!ArtifactPath.IsSafe(request.Page) || ArtifactContent.Resolve(view.Folder, request.Page) is null))
             || (!string.IsNullOrWhiteSpace(request.Selector) && !IsElementSelector(request.Selector))
@@ -118,7 +118,7 @@ internal sealed partial class ArtifactsService
     public Task<ArtifactCommentsResponse> ReplyAsync(ArtifactCommentReplyRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
         return Body(request.Body) is not { } body || string.IsNullOrEmpty(request.Thread)
             ? Task.FromResult<ArtifactCommentsResponse>(new("invalid", []))
             : ChangeAsync(view, (comments, now) => ArtifactReview.Reply(comments, request.Thread, "user", ArtifactReviewAuthorKinds.User, body, now), cancellationToken);
@@ -129,7 +129,7 @@ internal sealed partial class ArtifactsService
     public Task<ArtifactCommentsResponse> ResolveAsync(ArtifactCommentThreadRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
         return string.IsNullOrEmpty(request.Thread)
             ? Task.FromResult<ArtifactCommentsResponse>(new("invalid", []))
             : ChangeAsync(view, (comments, _) => ArtifactReview.Resolve(comments, request.Thread, ArtifactReviewAuthorKinds.User), cancellationToken);
@@ -145,7 +145,7 @@ internal sealed partial class ArtifactsService
     public async Task<ArtifactReviewSendResponse> SendReviewAsync(ArtifactReviewSendRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, 0);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, 0);
         if (_send is null) return new("unavailable", 0);
         // The review of a copy that came from outside was written elsewhere, and no session changes such a copy: it is read here, and not sent.
         if ((await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).FromOutside) return new("from_outside", 0);
@@ -288,6 +288,15 @@ internal sealed partial class ArtifactsService
     {
         status = _views is null || _artifacts is null ? "unavailable" : !string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal) ? "stale_epoch" : "closed";
         return status == "closed" ? _views!.Find(token) : null;
+    }
+
+    // The view of an artifact: a view of a plain document has no manifest, no review, and nothing to export or save.
+    private DesktopArtifactView? ArtifactOf(string expectedEpoch, string token, out string status)
+    {
+        if (ViewOf(expectedEpoch, token, out status) is not { } view) return null;
+        if (view.Document is null) return view;
+        status = "no_artifact";
+        return null;
     }
 
     private async Task<ArtifactCommentsResponse> ChangeAsync(DesktopArtifactView view, Func<ArtifactReviewComments, DateTimeOffset, ArtifactReviewComments> change, CancellationToken cancellationToken)

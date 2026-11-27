@@ -585,11 +585,20 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.OkAsync("artifact", "open", folder);
         CollectionAssert.AreEqual(new (string, string?, string?, string?)[] { (folder, "Q4 report", contoso.Id, "session-1"), (folder, "Q4 report", contoso.Id, null) }, fixture.ArtifactView.Shown);
 
+        // A plain HTML file is shown as the file it is: the window says whether it is one of a project.
+        var plain = Path.Combine(contoso.ProjectPath, "notes.html");
+        File.WriteAllText(plain, "<h1>Notes</h1>");
+        var file = fixture.Single(await fixture.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened");
+        Assert.AreEqual((plain, "window"), (file.GetProperty("document").GetString(), file.GetProperty("shownIn").GetString()));
+        Assert.AreEqual((plain, "notes.html", (string?)null, "session-1"), fixture.ArtifactView.Shown[^1]);
+
         // What is no artifact is not shown, and without a window nothing is.
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "open", "none");
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "open", Path.Combine(contoso.ProjectPath, "none.html"));
         fixture.ArtifactView.HasWindow = false;
         await fixture.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", "report");
-        Assert.AreEqual(2, fixture.ArtifactView.Shown.Count);
+        await fixture.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", plain);
+        Assert.AreEqual(3, fixture.ArtifactView.Shown.Count);
 
         // A host that shows nothing has no such command.
         using var headless = await Fixture.CreateAsync(artifacts: true, window: false);

@@ -77,7 +77,7 @@ test("the trust of an artifact and a view that did not open are told with messag
   }
   assert.equal(trustLook("notNeeded"), null);
   assert.equal(trustLook("something else"), null);
-  for (const status of ["not_found", "invalid_artifact", "unavailable", "failed", "stale_epoch", "closed"]) assert.ok(openProblem(status) in messages, status);
+  for (const status of ["not_found", "outside_project", "invalid_artifact", "unavailable", "failed", "stale_epoch", "closed"]) assert.ok(openProblem(status) in messages, status);
   assert.notEqual(openProblem("not_found"), openProblem("failed"));
 });
 

@@ -115,6 +115,25 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     }
 
     /// <summary>
+    /// Opens a view of a plain document of a project, which is no artifact: the files of its folder are served as those
+    /// of an artifact are, its page reaches no network, and its origin is the one of that document alone.
+    /// </summary>
+    /// <param name="folder">The folder of the document.</param>
+    /// <param name="document">The name of the document in that folder.</param>
+    /// <returns>The open view.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> or <paramref name="document"/> is empty.</exception>
+    internal DesktopArtifactView OpenDocument(string folder, string document)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        ArgumentException.ThrowIfNullOrEmpty(document);
+        var full = Path.GetFullPath(folder);
+        var opened = new DesktopArtifactView(NewToken(), ArtifactOrigin.Compute(_profileSecret().Span, Path.Combine(full, document)), full,
+            ArtifactResponsePolicy.Build([], FrameAncestor), OfProject: true) { Document = document };
+        lock (_gate) Add(opened);
+        return opened;
+    }
+
+    /// <summary>
     /// Closes every view of a folder: what the artifact is trusted with changed, and no document that was opened on
     /// what it was before is served anything more.
     /// </summary>
@@ -213,12 +232,15 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
         if (path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
         {
-            return ArtifactContent.ResolveLibrary(view.Folder, path[ArtifactContent.LibraryPrefix.Length..], _vendorRoot) is { } library ? File(view, library, head) : NotFound();
+            // A plain document carries no library: the set of the host is what there is.
+            var asked = path[ArtifactContent.LibraryPrefix.Length..];
+            return (view.Document is null ? ArtifactContent.ResolveLibrary(view.Folder, asked, _vendorRoot) : ArtifactContent.ResolveHostLibrary(asked, _vendorRoot)) is { } library
+                ? File(view, library, head) : NotFound();
         }
 
         // A frame that goes to a Markdown file shows it as a page; a script that reads one gets its text.
         var shown = ArtifactMarkdownPage.IsShown(path, request.Kind == NeoResourceKind.Document ? "text/html" : request.Headers.GetValueOrDefault("Accept"));
-        if (ArtifactContent.Resolve(view.Folder, path) is not { } file) return NotFound();
+        if (ArtifactContent.Resolve(view.Folder, path, plain: view.Document is not null) is not { } file) return NotFound();
         // A text too large to be a page is given as the text it is.
         return File(view, file, head, shown && new FileInfo(file.FullPath) is { Exists: true, Length: <= ArtifactMarkdownPage.MaximumBytes });
     }
@@ -363,6 +385,12 @@ internal sealed record DesktopArtifactView(string Token, string Origin, string F
 
     /// <summary>Gets the revision of the artifact when the view opened; null when not known.</summary>
     internal string? Revision { get; init; }
+
+    /// <summary>
+    /// Gets the name of the document the view is of, when it shows a plain document of a project and no artifact: its
+    /// folder has no manifest, no review and nothing to trust, export or save. Null for the view of an artifact.
+    /// </summary>
+    internal string? Document { get; init; }
 
     /// <summary>Gets the address its documents are under: a navigation of its frame that leaves it leaves the artifact.</summary>
     internal string Prefix => $"{DesktopArtifactViews.Scheme}://{Origin}/v/{Token}/";

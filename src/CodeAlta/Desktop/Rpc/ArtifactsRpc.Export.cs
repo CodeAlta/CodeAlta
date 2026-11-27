@@ -31,7 +31,7 @@ internal sealed partial class ArtifactsService
     public async Task<ArtifactFormatsResponse> FormatsAsync(ArtifactViewRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
         try
         {
             return new("ok", await FormatsOfAsync(view, cancellationToken).ConfigureAwait(false));
@@ -58,7 +58,7 @@ internal sealed partial class ArtifactsService
     public async Task<ArtifactExportResponse> ExportAsync(ArtifactExportRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], [], null);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], [], null);
         if (ChooseSavePath is not { } choose) return new("unavailable", null, [], [], null);
         if (request.Format is not { Length: > 0 and <= 64 }) return new("invalid", null, [], [], null);
         try
@@ -118,7 +118,7 @@ internal sealed partial class ArtifactsService
     public async Task<ArtifactExportResponse> ExportDecideAsync(ArtifactExportDecision request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (ViewOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], [], null);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], [], null);
         PendingExport? pending;
         lock (_exports) pending = _exports.GetValueOrDefault(view.Token);
         // The export the person was shown, and no other: one that ended, or another one of this view, is not answered.

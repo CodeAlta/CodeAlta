@@ -8,6 +8,11 @@ export type ArtifactViewOpened = Readonly<{
   asks?: ArtifactViewAsks | null;
   /** The tweaks its manifest declares, with the values its page starts with. */
   tweaks?: readonly ArtifactViewTweak[] | null;
+  /**
+   * The name of the document in `folder`, when the view shows a plain HTML file of a project and no artifact: nothing
+   * of it is commented, exported or saved.
+   */
+  document?: string | null;
 }>;
 
 /** A tweak of an artifact: a control (`number`, `boolean`, `select`, `color` or `text`), and the value the page starts with, as a text. */
