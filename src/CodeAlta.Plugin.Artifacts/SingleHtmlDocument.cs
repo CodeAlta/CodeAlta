@@ -1,167 +1,287 @@
 using System.Text;
-using System.Text.RegularExpressions;
 using AngleSharp;
 using AngleSharp.Dom;
+using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
 
 namespace CodeAlta.Plugin.Artifacts;
 
 /// <summary>
-/// Makes one HTML document of a page of an artifact and the files it names: its style sheets, its scripts, its images
-/// and its fonts are written into it, so that it opens anywhere, without the folder it came from. What a document
-/// cannot hold (a file a script loads by itself, a page a link leads to, what is on the web) stays out, and is said.
+/// Makes one HTML document of a page of an artifact and the files it names, so that it opens anywhere, without the
+/// folder it came from and without a network. Each file stays what it was for the page, a style sheet, a script, an
+/// image, a font, and is given as data in the place of its address: nothing of a file becomes markup of the document,
+/// and a script runs when it did. The document carries a policy that lets it reach nothing but itself, so what could
+/// not be written in (a file of the web, a file that is missing, what a frame shows) is not fetched by whoever opens
+/// it; each such thing is said.
 /// </summary>
-internal static partial class SingleHtmlDocument
+internal static class SingleHtmlDocument
 {
-    /// <summary>The most bytes of files written into one document.</summary>
-    internal const long MaximumInlinedBytes = 64L * 1024 * 1024;
+    /// <summary>The most characters of files written into one document, as they are written (encoded), each use counted.</summary>
+    internal const long MaximumInlinedCharacters = 96L * 1024 * 1024;
 
     /// <summary>The most style sheets one sheet brings in through the others it imports.</summary>
     internal const int MaximumImportDepth = 8;
 
+    /// <summary>The most things one document says it left out.</summary>
+    internal const int MaximumProblems = 200;
+
+    /// <summary>
+    /// The policy of the document: it loads what is written into it, and nothing else. No address of the web, no file
+    /// beside it, no frame, no form sent, and no base that would move its addresses.
+    /// </summary>
+    internal const string Policy = "default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; "
+        + "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
     /// <summary>The document made, and what it does not hold.</summary>
-    /// <param name="Html">The document, as UTF-8 text.</param>
-    /// <param name="Problems">What was left out, each with its code (<c>export.*</c>) and the file or the address it is about.</param>
-    /// <param name="Inlined">The files written into the document, as paths inside the artifact.</param>
-    internal sealed record Result(string Html, IReadOnlyList<ArtifactProblem> Problems, IReadOnlyList<string> Inlined);
+    internal sealed class Result(IHtmlDocument document, IReadOnlyList<ArtifactProblem> problems, IReadOnlyList<string> inlined)
+    {
+        /// <summary>Gets what was left out, each with its code (<c>export.*</c>) and the file or the address it is about.</summary>
+        public IReadOnlyList<ArtifactProblem> Problems { get; } = problems;
+
+        /// <summary>Gets the files written into the document, as paths inside the artifact.</summary>
+        public IReadOnlyList<string> Inlined { get; } = inlined;
+
+        /// <summary>Gets the document as text.</summary>
+        public string Html => document.ToHtml();
+
+        /// <summary>Writes the document as UTF-8.</summary>
+        /// <param name="output">Where it is written.</param>
+        public void WriteTo(Stream output)
+        {
+            using var writer = new StreamWriter(output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), 64 * 1024, leaveOpen: true);
+            document.ToHtml(writer);
+        }
+    }
 
     /// <summary>Makes the document of a page.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="entry">The page, as a path inside the artifact.</param>
-    /// <param name="images">Whether only the images are written into the document: the styles and the scripts stay as they are named.</param>
+    /// <param name="imagesOnly">
+    /// Whether only the images the page shows are written into it, and nothing else of it changes: what a converter
+    /// that reads the page as a text with images needs.
+    /// </param>
+    /// <param name="budget">The most characters of files written in; <see cref="MaximumInlinedCharacters"/> by default.</param>
+    /// <param name="cancellationToken">A token to stop.</param>
     /// <returns>The document.</returns>
     /// <exception cref="InvalidDataException">The page is not a file of the artifact that can be read.</exception>
-    internal static Result Build(string folder, string entry, bool images = false)
+    internal static Result Build(string folder, string entry, bool imagesOnly = false, long budget = MaximumInlinedCharacters, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentException.ThrowIfNullOrEmpty(entry);
-        var work = new Work(folder);
-        if (work.Read(entry) is not { } page) throw new InvalidDataException($"The page `{entry}` is not a file of the artifact that can be read.");
-        var document = new HtmlParser().ParseDocument(Encoding.UTF8.GetString(page));
+        var work = new Work(folder, budget, cancellationToken);
+        if (work.Read(entry, counted: false) is not { } page) throw new InvalidDataException($"The page `{entry}` is not a file of the artifact that can be read.");
+        var document = new HtmlParser().ParseDocument(Encoding.UTF8.GetString(page.AsSpan(page.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0)));
         var directory = DirectoryOf(entry);
 
-        if (!images)
+        foreach (var image in document.QuerySelectorAll("img[src]")) work.Rewrite(image, "src", directory, "An image of the web is not written into the document.");
+        if (imagesOnly)
         {
-            foreach (var link in document.QuerySelectorAll("link[href]").Where(static link => Rel(link, "stylesheet")).ToArray())
+            // What reads the page next is given no address to follow: an image is data, or it is not there, and
+            // nothing else of the page names a file or a place.
+            foreach (var element in document.All.ToArray())
             {
-                if (work.Local(directory, link.GetAttribute("href"), "export.external", "A style sheet of the web is not written into the document.") is not { } path) continue;
-                if (work.Text(path) is not { } sheet) continue;
-                var style = document.CreateElement("style");
-                if (link.GetAttribute("media") is { Length: > 0 } media) style.SetAttribute("media", media);
-                style.TextContent = work.Css(sheet, DirectoryOf(path), 0);
-                link.Replace(style);
+                if (element.LocalName is "link" or "base")
+                {
+                    element.Remove();
+                    continue;
+                }
+
+                foreach (var attribute in Followed)
+                {
+                    if (element.GetAttribute(attribute) is { } address && !address.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)) element.RemoveAttribute(attribute);
+                }
+
+                if (element.Attributes.FirstOrDefault(static attribute => attribute.Name == "xlink:href") is { } linked) element.Attributes.RemoveNamedItem(linked.Name);
             }
 
-            foreach (var script in document.QuerySelectorAll("script[src]").ToArray())
-            {
-                if (work.Local(directory, script.GetAttribute("src"), "export.external", "A script of the web is not written into the document.") is not { } path) continue;
-                if (work.Text(path) is not { } code) continue;
-                // A module that imports another file would look for it beside the document.
-                if (string.Equals(script.GetAttribute("type"), "module", StringComparison.OrdinalIgnoreCase) && RelativeImport().IsMatch(code))
-                    work.Problem("export.module", "A module imports other files: they are not written into the document.", path);
-                script.RemoveAttribute("src");
-                // The end of the element is the first `</script` of its text: one inside the code is written so that it is not read as the end.
-                script.TextContent = EndOfScript().Replace(code, "<\\/script");
-            }
+            return new(document, work.Problems, work.InlinedPaths());
+        }
 
-            foreach (var style in document.QuerySelectorAll("style")) style.TextContent = work.Css(style.TextContent, directory, 0);
-            foreach (var styled in document.QuerySelectorAll("[style]"))
+        // A base would move every address of the page: the document has none, and its addresses are those of its folder.
+        foreach (var moved in document.QuerySelectorAll("base").ToArray())
+        {
+            work.Problem("export.base", "The page moves its addresses with a base: the document does not, and reads them from the folder of the page.", moved.GetAttribute("href"));
+            moved.Remove();
+        }
+
+        foreach (var meta in document.QuerySelectorAll("meta").ToArray())
+        {
+            var kind = meta.GetAttribute("http-equiv");
+            if (string.Equals(kind, "refresh", StringComparison.OrdinalIgnoreCase))
             {
-                if (styled.GetAttribute("style") is { } inline && inline.Contains("url(", StringComparison.OrdinalIgnoreCase)) styled.SetAttribute("style", work.Css(inline, directory, 0));
+                work.Problem("export.refresh", "The page sends its reader elsewhere after a time: the document does not.", meta.GetAttribute("content"));
+                meta.Remove();
             }
+            else if (meta.HasAttribute("charset") || string.Equals(kind, "Content-Type", StringComparison.OrdinalIgnoreCase) || string.Equals(kind, "Content-Security-Policy", StringComparison.OrdinalIgnoreCase))
+            {
+                // The document is UTF-8 and has the policy of an export, whatever the page said of either.
+                meta.Remove();
+            }
+        }
+
+        foreach (var link in document.QuerySelectorAll("link[href]"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Rel(link, "stylesheet"))
+            {
+                if (work.Local(directory, link.GetAttribute("href"), "A style sheet of the web is not written into the document.") is not { } path || work.Sheet(path, 0) is not { } sheet) continue;
+                link.SetAttribute("href", sheet);
+                Unpin(link);
+            }
+            else if (Rel(link, "icon") || Rel(link, "apple-touch-icon"))
+            {
+                work.Rewrite(link, "href", directory, "An icon of the web is not written into the document.");
+            }
+            else if (Rel(link, "preload") || Rel(link, "modulepreload") || Rel(link, "prefetch") || Rel(link, "preconnect") || Rel(link, "dns-prefetch") || Rel(link, "manifest"))
+            {
+                // What only prepares a load the document no longer makes.
+                link.Remove();
+            }
+        }
+
+        foreach (var script in document.QuerySelectorAll("script[src]"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (work.Local(directory, script.GetAttribute("src"), "A script of the web is not written into the document.") is not { } path) continue;
+            if (work.Read(path) is not { } code) continue;
+            // A module that imports another file by its place would look for it beside the document.
+            if (string.Equals(script.GetAttribute("type"), "module", StringComparison.OrdinalIgnoreCase) && ImportsByPlace(code))
+                work.Problem("export.module", "A module imports other files: they are not written into the document.", path);
+            if (work.Data("text/javascript", code, path) is not { } data) continue;
+            script.SetAttribute("src", data);
+            Unpin(script);
+        }
+
+        // The styles written in the page itself stay its text: only the addresses they name change.
+        foreach (var style in document.QuerySelectorAll("style"))
+        {
+            if (NamesAFile(style.TextContent)) style.TextContent = work.Css(style.TextContent, directory, 0);
+        }
+
+        foreach (var styled in document.QuerySelectorAll("[style]"))
+        {
+            if (styled.GetAttribute("style") is { } inline && NamesAFile(inline)) styled.SetAttribute("style", work.Css(inline, directory, 0));
         }
 
         foreach (var (selector, attribute) in Sources)
         {
-            foreach (var element in document.QuerySelectorAll(selector))
-            {
-                if (work.Local(directory, element.GetAttribute(attribute), "export.external", "A file of the web is not written into the document.") is { } path
-                    && work.DataUri(path) is { } data)
-                {
-                    element.SetAttribute(attribute, data);
-                }
-            }
+            foreach (var element in document.QuerySelectorAll(selector)) work.Rewrite(element, attribute, directory, "A file of the web is not written into the document.");
         }
 
         // The images of a drawing (SVG), named by either of the two attributes a drawing has for it.
         foreach (var image in document.All.Where(static element => element.LocalName == "image"))
         {
-            foreach (var attribute in (string[])["href", "xlink:href"])
-            {
-                if (work.Local(directory, image.GetAttribute(attribute), "export.external", "A file of the web is not written into the document.") is { } path && work.DataUri(path) is { } data)
-                    image.SetAttribute(attribute, data);
-            }
+            work.Rewrite(image, "href", directory, "An image of the web is not written into the document.");
+            work.Rewrite(image, "xlink:href", directory, "An image of the web is not written into the document.");
+        }
+
+        // A drawing that takes a part of another file would fetch it: the document does not.
+        foreach (var use in document.All.Where(static element => element.LocalName == "use"))
+        {
+            var address = use.Attributes.FirstOrDefault(static attribute => attribute.Name is "href" or "xlink:href")?.Value;
+            if (!string.IsNullOrWhiteSpace(address) && !address.TrimStart().StartsWith('#')) work.Problem("export.missing", "A drawing takes a part of another file, which is not written into the document.", Short(address.Trim()));
+        }
+
+        // A module written in the page that imports a file by its place would look for it beside the document.
+        if (document.QuerySelectorAll("script:not([src])").Any(static script => string.Equals(script.GetAttribute("type"), "module", StringComparison.OrdinalIgnoreCase)
+                && ImportsByPlace(Encoding.UTF8.GetBytes(script.TextContent))))
+        {
+            work.Problem("export.module", "A module imports other files: they are not written into the document.", null);
         }
 
         foreach (var element in document.QuerySelectorAll("img[srcset], source[srcset]"))
         {
-            element.SetAttribute("srcset", string.Join(", ", (element.GetAttribute("srcset") ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Select(candidate =>
-                {
-                    var parts = candidate.Split(' ', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                    return parts.Length > 0 && work.Local(directory, parts[0], "export.external", "A file of the web is not written into the document.") is { } path && work.DataUri(path) is { } data
-                        ? parts.Length > 1 ? $"{data} {parts[1]}" : data
-                        : candidate;
-                })));
+            element.SetAttribute("srcset", string.Join(", ", Candidates(element.GetAttribute("srcset") ?? string.Empty).Select(candidate =>
+                work.Local(directory, candidate.Address, "An image of the web is not written into the document.") is { } path && work.File(path, candidate.Address) is { } data
+                    ? candidate.Descriptor.Length > 0 ? $"{data} {candidate.Descriptor}" : data
+                    : candidate.Descriptor.Length > 0 ? $"{candidate.Address} {candidate.Descriptor}" : candidate.Address)));
         }
 
-        if (!images)
+        // What a document cannot hold: what a frame shows, and the other pages a link leads to.
+        foreach (var frame in document.QuerySelectorAll("iframe[src], frame[src], object[data], embed[src]"))
         {
-            // What a document cannot hold: another page, and what a frame shows.
-            foreach (var frame in document.QuerySelectorAll("iframe[src], frame[src], object[data], embed[src]"))
-            {
-                var address = frame.GetAttribute("src") ?? frame.GetAttribute("data");
-                if (IsRelative(address)) work.Problem("export.frame", "What a frame shows is not written into the document.", address);
-            }
-
-            var pages = document.QuerySelectorAll("a[href]").Select(static link => link.GetAttribute("href")).Where(static href => IsRelative(href) && !href!.StartsWith('#'))
-                .Select(static href => href!.Split('#', '?')[0]).Where(static href => href.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
-            if (pages.Length > 0)
-                work.Problem("export.link", $"The document links to {pages.Length} other file(s) of the artifact, which are not in it: {string.Join(", ", pages.Take(5))}{(pages.Length > 5 ? "…" : string.Empty)}.", pages[0]);
-
-            // A document written as UTF-8 says so, whatever the page said.
-            foreach (var declared in document.QuerySelectorAll("meta").Where(static meta => meta.HasAttribute("charset")
-                || string.Equals(meta.GetAttribute("http-equiv"), "Content-Type", StringComparison.OrdinalIgnoreCase)).ToArray())
-            {
-                declared.Remove();
-            }
-
-            var charset = document.CreateElement("meta");
-            charset.SetAttribute("charset", "utf-8");
-            (document.Head ?? document.DocumentElement).Prepend(charset);
+            var address = frame.GetAttribute("src") ?? frame.GetAttribute("data");
+            if (IsRelative(address)) work.Problem("export.frame", "What a frame shows is not written into the document.", address);
+            else if (!string.IsNullOrWhiteSpace(address) && !address.StartsWith("about:", StringComparison.OrdinalIgnoreCase)) work.Problem("export.external", "What a frame shows is not written into the document.", Short(address));
         }
 
-        return new(document.ToHtml(), work.Problems, [.. work.Inlined.Order(StringComparer.Ordinal)]);
+        var pages = document.QuerySelectorAll("a[href]").Select(static link => link.GetAttribute("href")).Where(static href => IsRelative(href) && !href!.StartsWith('#'))
+            .Select(static href => href!.Split('#', '?')[0]).Where(static href => href.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+        if (pages.Length > 0)
+            work.Problem("export.link", $"The document links to {pages.Length} other file(s) of the artifact, which are not in it: {string.Join(", ", pages.Take(5))}{(pages.Length > 5 ? "…" : string.Empty)}.", pages[0]);
+
+        var head = document.Head ?? document.DocumentElement;
+        var policy = document.CreateElement("meta");
+        policy.SetAttribute("http-equiv", "Content-Security-Policy");
+        policy.SetAttribute("content", Policy);
+        var charset = document.CreateElement("meta");
+        charset.SetAttribute("charset", "utf-8");
+        head.Prepend(charset, policy);
+        return new(document, work.Problems, work.InlinedPaths());
     }
 
-    // The elements that show a file, and the attribute that names it.
+    // The attributes through which an element loads a file by itself.
+    private static readonly string[] Followed = ["src", "srcset", "poster", "data", "background"];
+
+    // The elements that show a file besides an image, and the attribute that names it.
     private static readonly (string Selector, string Attribute)[] Sources =
     [
-        ("img[src]", "src"), ("input[type=image][src]", "src"), ("source[src]", "src"), ("audio[src]", "src"), ("video[src]", "src"), ("video[poster]", "poster"), ("track[src]", "src"),
-        ("link[rel~=icon][href]", "href"),
+        ("input[type=image][src]", "src"), ("source[src]", "src"), ("audio[src]", "src"), ("video[src]", "src"), ("video[poster]", "poster"), ("track[src]", "src"),
     ];
 
+    // What says a file is the one its page expected: the file is given as data now, which those checks do not apply to.
+    private static void Unpin(IElement element)
+    {
+        element.RemoveAttribute("integrity");
+        element.RemoveAttribute("crossorigin");
+    }
+
     private static bool Rel(IElement link, string value)
-        => (link.GetAttribute("rel") ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(value, StringComparer.OrdinalIgnoreCase);
+        => (link.GetAttribute("rel") ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(value, StringComparer.OrdinalIgnoreCase);
 
-    // An address that names a file beside the document: no scheme, no host, no fragment alone.
+    private static bool NamesAFile(string css) => css.Contains("url(", StringComparison.OrdinalIgnoreCase) || css.Contains("@import", StringComparison.OrdinalIgnoreCase);
+
+    // An address that names a file beside the document: no scheme and no host.
     private static bool IsRelative(string? address)
-        => !string.IsNullOrWhiteSpace(address) && !address.StartsWith("//", StringComparison.Ordinal) && !Scheme().IsMatch(address);
+        => !string.IsNullOrWhiteSpace(address) && !address.StartsWith("//", StringComparison.Ordinal) && !HasScheme(address);
 
-    private static string DirectoryOf(string path)
+    // `scheme:` at the start: a letter, then letters, digits, `+`, `.` or `-`, then a colon.
+    private static bool HasScheme(string address)
+    {
+        if (address.Length == 0 || !char.IsAsciiLetter(address[0])) return false;
+        for (var index = 1; index < address.Length; index++)
+        {
+            var character = address[index];
+            if (character == ':') return true;
+            if (!char.IsAsciiLetterOrDigit(character) && character is not ('+' or '.' or '-')) return false;
+        }
+
+        return false;
+    }
+
+    private static string Short(string address) => address.Length > 200 ? address[..200] : address;
+
+    /// <summary>Gives the folder of a path inside an artifact; empty for a file at its root.</summary>
+    internal static string DirectoryOf(string path)
     {
         var slash = path.LastIndexOf('/');
         return slash < 0 ? string.Empty : path[..slash];
     }
 
-    // The path inside the artifact that an address names from a folder of it; null when it leaves the artifact.
-    private static string? Combine(string directory, string address)
+    /// <summary>
+    /// Gives the path inside the artifact that an address names from a folder of it, without what follows a <c>?</c> or
+    /// a <c>#</c>; null when it leaves the artifact or names nothing.
+    /// </summary>
+    internal static string? Combine(string directory, string address)
     {
-        var relative = address.Split('#', '?')[0];
+        var relative = address;
+        var cut = relative.IndexOfAny(['#', '?']);
+        if (cut >= 0) relative = relative[..cut];
         try { relative = Uri.UnescapeDataString(relative); } catch (UriFormatException) { return null; }
+        relative = relative.Replace('\\', '/');
         var segments = new List<string>(relative.StartsWith('/') ? [] : directory.Split('/', StringSplitOptions.RemoveEmptyEntries));
-        foreach (var segment in relative.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var segment in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (segment == ".") continue;
             if (segment == "..")
@@ -177,25 +297,91 @@ internal static partial class SingleHtmlDocument
         return segments.Count == 0 ? null : string.Join('/', segments);
     }
 
-    private sealed class Work(string folder)
+    // The `#fragment` of an address, which names a part of the file (a symbol of a drawing): kept after the data.
+    private static string FragmentOf(string address)
     {
-        private readonly Dictionary<string, string?> _data = new(StringComparer.Ordinal);
+        var hash = address.IndexOf('#');
+        return hash < 0 ? string.Empty : address[hash..];
+    }
+
+    // Whether the code of a module imports a file by its place (`./x.js`, `../x.js`, `/x.js`): a quote, then such a
+    // start, close after `import` or `from`. A hint for what is said, not a reading of the code.
+    private static bool ImportsByPlace(byte[] code)
+    {
+        var text = Encoding.UTF8.GetString(code);
+        for (var index = 0; index < text.Length - 2; index++)
+        {
+            if (text[index] is not ('"' or '\'')) continue;
+            var next = text[index + 1];
+            if (next != '/' && !(next == '.' && (text[index + 2] == '/' || (text[index + 2] == '.' && index + 3 < text.Length && text[index + 3] == '/')))) continue;
+            var before = text.AsSpan(Math.Max(0, index - 48), index - Math.Max(0, index - 48));
+            if (before.Contains("import", StringComparison.Ordinal) || before.Contains("from", StringComparison.Ordinal)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the candidates of a <c>srcset</c>: each an address, which holds no white space, then what says when it is
+    /// used. An address may hold commas (data); a comma ends a candidate only after its address.
+    /// </summary>
+    internal static IReadOnlyList<(string Address, string Descriptor)> Candidates(string value)
+    {
+        var candidates = new List<(string, string)>();
+        var index = 0;
+        while (index < value.Length && candidates.Count < 64)
+        {
+            while (index < value.Length && (char.IsWhiteSpace(value[index]) || value[index] == ',')) index++;
+            var start = index;
+            while (index < value.Length && !char.IsWhiteSpace(value[index])) index++;
+            if (index == start) break;
+            var address = value[start..index];
+            // An address that ends with commas has no descriptor: the commas end the candidate.
+            if (address.EndsWith(','))
+            {
+                candidates.Add((address.TrimEnd(','), string.Empty));
+                continue;
+            }
+
+            var descriptor = index;
+            var depth = 0;
+            while (index < value.Length && (value[index] != ',' || depth > 0))
+            {
+                if (value[index] == '(') depth++;
+                else if (value[index] == ')' && depth > 0) depth--;
+                index++;
+            }
+
+            candidates.Add((address, value[descriptor..index].Trim()));
+        }
+
+        return candidates;
+    }
+
+    private sealed class Work(string folder, long budget, CancellationToken cancellationToken)
+    {
+        private readonly Dictionary<string, byte[]?> _files = new(StringComparer.Ordinal);
         private readonly HashSet<string> _said = new(StringComparer.Ordinal);
-        private long _bytes;
+        private readonly HashSet<string> _inlined = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _tooLarge = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _importing = new(StringComparer.Ordinal);
+        private long _written;
 
         public List<ArtifactProblem> Problems { get; } = [];
 
-        public HashSet<string> Inlined { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyList<string> InlinedPaths() => [.. _inlined.Order(StringComparer.Ordinal)];
 
         public void Problem(string code, string message, string? path)
         {
-            if (_said.Add(code + "\u001F" + path) && Problems.Count < 200) Problems.Add(new(code, message, path));
+            if (_said.Add(code + "\u001F" + path) && Problems.Count < MaximumProblems) Problems.Add(new(code, message, path));
         }
 
-        // The file of the artifact an address names; null for what is not one (the web, a data address, nothing), said when it should be said.
-        public string? Local(string directory, string? address, string externalCode, string externalMessage)
+        // The file of the artifact an address names; null for what is not one (the web, data, nothing), said when it is the web or leaves the artifact.
+        public string? Local(string directory, string? address, string externalMessage)
         {
-            if (string.IsNullOrWhiteSpace(address) || address.StartsWith('#') || address.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            // An address is read without the white space around it, as a browser reads one.
+            address = address?.Trim();
+            if (string.IsNullOrEmpty(address) || address.StartsWith('#') || address.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
                 || address.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) || address.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
             {
                 return null;
@@ -203,89 +389,255 @@ internal static partial class SingleHtmlDocument
 
             if (!IsRelative(address))
             {
-                Problem(externalCode, externalMessage, address.Length > 200 ? address[..200] : address);
+                Problem("export.external", externalMessage, Short(address));
                 return null;
             }
 
-            if (Combine(directory, address.Trim()) is not { } path)
+            if (Combine(directory, address) is not { } path)
             {
-                Problem("export.missing", "A file the page names is not a file of the artifact.", address);
+                Problem("export.missing", "A file the page names is not a file of the artifact.", Short(address));
                 return null;
             }
 
             return path;
         }
 
-        // The bytes of a file of the artifact a page may load; null, and said, for what is none, or once the document holds enough.
-        public byte[]? Read(string path)
+        // The bytes of a file of the artifact a page may load, read once; null, and said, for what is none.
+        public byte[]? Read(string path, bool counted = true)
         {
-            if (ArtifactContent.Resolve(folder, path) is not { } file || ArtifactContent.Read(folder, file) is not { } bytes)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_files.TryGetValue(path, out var bytes))
             {
-                Problem("export.missing", "A file the page names is not a file of the artifact.", path);
-                return null;
+                // A library the page asks its host for is the one the artifact carries: an export is given a copy
+                // that carries what it names, and a library it does not carry is not in the document.
+                var file = path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
+                    ? ArtifactContent.ResolveLibrary(folder, path[ArtifactContent.LibraryPrefix.Length..], hostLibraries: null)
+                    : ArtifactContent.Resolve(folder, path) is { } named && string.Equals(named.Path, path, StringComparison.Ordinal) ? named : null;
+                // (A folder is not the page it holds: a file is the one that was named, or none.)
+                // What cannot fit is not read at all.
+                if (file is not null && counted && new FileInfo(file.FullPath) is { Exists: true, Length: var length } && length > budget) _tooLarge.Add(path);
+                else bytes = file is null ? null : ArtifactContent.Read(folder, file);
+                _files[path] = bytes;
             }
 
-            if (_bytes + bytes.Length > MaximumInlinedBytes)
+            if (bytes is null)
             {
-                Problem("export.tooLarge", $"The files of the page are more than a document holds ({MaximumInlinedBytes / (1024 * 1024)} MiB): this one is left out.", path);
-                return null;
+                if (_tooLarge.Contains(path)) Problem("export.tooLarge", "A file of the page is more than a document holds: it is left out.", path);
+                else Problem("export.missing", "A file the page names is not a file of the artifact.", path);
             }
 
-            _bytes += bytes.Length;
-            Inlined.Add(path);
             return bytes;
         }
 
-        public string? Text(string path) => Read(path) is { } bytes ? Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0)) : null;
-
-        public string? DataUri(string path)
+        // Data in the place of an address: the type of the file and its bytes. Each use is counted as it is written;
+        // null, and said, once the document holds as much as it may.
+        public string? Data(string contentType, byte[] bytes, string path)
         {
-            if (_data.TryGetValue(path, out var known)) return known;
-            var data = Read(path) is { } bytes ? $"data:{ArtifactContent.ContentTypeOf(path)};base64,{Convert.ToBase64String(bytes)}" : null;
-            _data[path] = data;
-            return data;
+            // A type as an address holds it: without the spaces a header has, which would end the address where it is one of several.
+            contentType = contentType.Replace(" ", string.Empty, StringComparison.Ordinal);
+            // Four characters for three bytes, and the few of the start.
+            var length = contentType.Length + 13 + (((long)bytes.Length + 2) / 3 * 4);
+            if (_written + length > budget)
+            {
+                Problem("export.tooLarge", "The files of the page are more than a document holds: this one is left out.", path);
+                return null;
+            }
+
+            _written += length;
+            _inlined.Add(path);
+            return $"data:{contentType};base64,{Convert.ToBase64String(bytes)}";
         }
 
-        // A style sheet with the sheets it imports and the files it names written into it.
+        // The data of a file as it is, with the part of it the address names (`#symbol`).
+        public string? File(string path, string address)
+            => Read(path) is { } bytes && Data(ArtifactContent.ContentTypeOf(path), bytes, path) is { } data ? data + FragmentOf(address) : null;
+
+        public void Rewrite(IElement element, string attribute, string directory, string externalMessage)
+        {
+            // The attribute that is there gets the data: one of a drawing has a namespace, and setting it by its name would add a second one.
+            if (element.Attributes.FirstOrDefault(candidate => candidate.Name == attribute) is { } named && Local(directory, named.Value, externalMessage) is { } path
+                && File(path, named.Value.Trim()) is { } data)
+            {
+                named.Value = data;
+            }
+        }
+
+        // A style sheet of the artifact as data, with the sheets it imports and the files it names in it.
+        public string? Sheet(string path, int depth)
+        {
+            // A sheet that imports itself, straight or through others, is written once.
+            if (!_importing.Add(path))
+            {
+                Problem("export.missing", "Style sheets import each other in a circle: this one is left out.", path);
+                return null;
+            }
+
+            try
+            {
+                if (Read(path) is not { } bytes) return null;
+                var text = Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
+                return Data("text/css", Encoding.UTF8.GetBytes(Css(text, DirectoryOf(path), depth)), path);
+            }
+            finally
+            {
+                _importing.Remove(path);
+            }
+        }
+
+        // The text of a style sheet with data in the place of the addresses it names: those of `url(...)` and of
+        // `@import`, outside its comments and its strings. Everything else of it is kept as it is written.
         public string Css(string sheet, string directory, int depth)
         {
-            sheet = CssImport().Replace(sheet, match =>
+            var output = new StringBuilder(sheet.Length + 64);
+            var index = 0;
+            while (index < sheet.Length)
             {
-                var address = match.Groups["url"].Value;
-                if (Local(directory, address, "export.external", "A style sheet of the web is not written into the document.") is not { } path) return match.Value;
-                if (depth >= MaximumImportDepth)
+                if ((index & 0xFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+                var character = sheet[index];
+                if (character == '/' && index + 1 < sheet.Length && sheet[index + 1] == '*')
                 {
-                    Problem("export.missing", "Style sheets import each other too deep: this one is left out.", path);
-                    return string.Empty;
+                    var end = sheet.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    end = end < 0 ? sheet.Length : end + 2;
+                    output.Append(sheet, index, end - index);
+                    index = end;
+                    continue;
                 }
 
-                if (Text(path) is not { } imported) return string.Empty;
-                var inner = Css(imported, DirectoryOf(path), depth + 1);
-                // The media the import is for, when it names some.
-                return match.Groups["media"].Value.Trim() is { Length: > 0 } media ? $"@media {media} {{\n{inner}\n}}" : inner;
-            });
-            return CssUrl().Replace(sheet, match =>
+                if (character is '"' or '\'')
+                {
+                    var end = EndOfString(sheet, index);
+                    output.Append(sheet, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (character == '@' && StartsWith(sheet, index, "@import"))
+                {
+                    var at = SkipSpace(sheet, index + 7);
+                    (string? Address, int End) named = (null, at);
+                    if (at < sheet.Length && sheet[at] is '"' or '\'')
+                    {
+                        var closed = EndOfString(sheet, at);
+                        named = (Unquote(sheet, at, closed), closed);
+                    }
+                    else if (StartsWith(sheet, at, "url("))
+                    {
+                        named = Address(sheet, at + 4);
+                    }
+
+                    var (address, end) = named;
+                    if (address is not null)
+                    {
+                        // What follows the address (the media, a layer, a condition) is kept: only the address changes.
+                        if (Local(directory, address, "A style sheet of the web is not written into the document.") is { } path)
+                        {
+                            if (depth >= MaximumImportDepth) Problem("export.missing", "Style sheets import each other too deep: this one is left out.", path);
+                            else if (Sheet(path, depth + 1) is { } data)
+                            {
+                                output.Append("@import url(\"").Append(data).Append("\")");
+                                index = end;
+                                continue;
+                            }
+                        }
+
+                        output.Append(sheet, index, end - index);
+                        index = end;
+                        continue;
+                    }
+                }
+
+                if (character is 'u' or 'U' && StartsWith(sheet, index, "url(") && (index == 0 || !IsNameCharacter(sheet[index - 1])))
+                {
+                    var (address, end) = Address(sheet, index + 4);
+                    if (address is not null)
+                    {
+                        if (Local(directory, address, "A file of the web is not written into the document.") is { } path && File(path, address) is { } data) output.Append("url(\"").Append(data).Append("\")");
+                        else output.Append(sheet, index, end - index);
+                        index = end;
+                        continue;
+                    }
+                }
+
+                output.Append(character);
+                index++;
+            }
+
+            return output.ToString();
+        }
+
+        private static bool StartsWith(string text, int index, string value)
+            => index >= 0 && index + value.Length <= text.Length && string.Compare(text, index, value, 0, value.Length, StringComparison.OrdinalIgnoreCase) == 0;
+
+        private static bool IsNameCharacter(char character) => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' || character > 0x7F;
+
+        private static int SkipSpace(string text, int index)
+        {
+            while (index < text.Length && char.IsWhiteSpace(text[index])) index++;
+            return index;
+        }
+
+        // The place after a string that starts at `start`: after its closing quote, or where its line ends.
+        private static int EndOfString(string text, int start)
+        {
+            var quote = text[start];
+            for (var index = start + 1; index < text.Length; index++)
             {
-                var address = match.Groups["url"].Value.Trim();
-                return Local(directory, address, "export.external", "A file of the web is not written into the document.") is { } path && DataUri(path) is { } data
-                    ? $"url(\"{data}\")"
-                    : match.Value;
-            });
+                var character = text[index];
+                if (character == '\\') { index++; continue; }
+                if (character == quote) return index + 1;
+                if (character is '\n' or '\r') return index;
+            }
+
+            return text.Length;
+        }
+
+        // What a string holds, from its opening quote at `start` to `end`, the place after it.
+        private static string Unquote(string text, int start, int end)
+        {
+            var last = end > start + 1 && text[end - 1] == text[start] ? end - 1 : end;
+            return Unescape(text.AsSpan(start + 1, Math.Max(0, last - start - 1)));
+        }
+
+        // The address of `url(` whose content starts at `start`, and the place after its `)`; no address for what is not one.
+        private static (string? Address, int End) Address(string text, int start)
+        {
+            var index = SkipSpace(text, start);
+            if (index >= text.Length) return (null, start);
+            string address;
+            if (text[index] is '"' or '\'')
+            {
+                var end = EndOfString(text, index);
+                address = Unquote(text, index, end);
+                index = SkipSpace(text, end);
+            }
+            else
+            {
+                var from = index;
+                while (index < text.Length && text[index] != ')' && !char.IsWhiteSpace(text[index]) && text[index] is not ('"' or '\'' or '('))
+                {
+                    if (text[index] == '\\') index++;
+                    index++;
+                }
+
+                address = Unescape(text.AsSpan(from, Math.Min(index, text.Length) - from));
+                index = SkipSpace(text, Math.Min(index, text.Length));
+            }
+
+            return index < text.Length && text[index] == ')' && address.Length > 0 ? (address, index + 1) : (null, start);
+        }
+
+        // A backslash before a character gives that character: the escapes an address of a file has (a space, a parenthesis).
+        private static string Unescape(ReadOnlySpan<char> text)
+        {
+            if (!text.Contains('\\')) return text.ToString();
+            var builder = new StringBuilder(text.Length);
+            for (var index = 0; index < text.Length; index++)
+            {
+                if (text[index] == '\\' && index + 1 < text.Length) index++;
+                builder.Append(text[index]);
+            }
+
+            return builder.ToString();
         }
     }
-
-    [GeneratedRegex("^[A-Za-z][A-Za-z0-9+.-]*:", RegexOptions.CultureInvariant)]
-    private static partial Regex Scheme();
-
-    [GeneratedRegex("</script", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex EndOfScript();
-
-    [GeneratedRegex("""(?:\bimport\s*(?:[\w*{}\s,$]+\s*from\s*)?|\bimport\s*\(\s*|\bfrom\s*)["']\.{0,2}/""", RegexOptions.CultureInvariant)]
-    private static partial Regex RelativeImport();
-
-    [GeneratedRegex("""@import\s+(?:url\(\s*)?["']?(?<url>[^"')\s;]+)["']?\s*\)?(?<media>[^;]*);""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CssImport();
-
-    [GeneratedRegex("""url\(\s*(?:"(?<url>[^"]*)"|'(?<url>[^']*)'|(?<url>[^)"']*))\s*\)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CssUrl();
 }

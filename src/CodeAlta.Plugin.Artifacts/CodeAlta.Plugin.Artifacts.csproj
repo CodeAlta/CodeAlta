@@ -16,7 +16,7 @@
     <!-- Reads the page of an artifact to write its files into it (the single HTML file). -->
     <PackageReference Include="AngleSharp" />
     <!-- Writes a page as a Word document (the docx export). -->
-    <PackageReference Include="OfficeIMO.Word" />
+    <PackageReference Include="OfficeIMO.Word" ExcludeAssets="contentFiles" />
     <PackageReference Include="OfficeIMO.Word.Html" />
     <PackageReference Include="OfficeIMO.Word.Markdown" />
     <InternalsVisibleTo Include="CodeAlta.Tests" />

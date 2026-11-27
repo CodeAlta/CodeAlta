@@ -1,13 +1,12 @@
-using System.Text;
 using CodeAlta.Artifacts;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Artifacts;
 
 /// <summary>
-/// Exports the page of an artifact as one HTML file that opens without CodeAlta and without its folder: the style
-/// sheets, the scripts, the images and the fonts the page names are written into it. What one file cannot hold is said
-/// as what the export lost.
+/// Exports the page of an artifact as one HTML file that opens without CodeAlta, without its folder and without a
+/// network: the style sheets, the scripts, the images and the fonts the page names are written into it as data, and the
+/// file reaches nothing else. What one file cannot hold is said as what the export lost.
 /// </summary>
 public sealed class SingleHtmlArtifactExporter : IArtifactExporter
 {
@@ -19,7 +18,7 @@ public sealed class SingleHtmlArtifactExporter : IArtifactExporter
     {
         Id = FormatId,
         DisplayName = "Single HTML file",
-        Description = "The page in one HTML file that opens in any web browser: its styles, its scripts and its images are written into it.",
+        Description = "The page in one HTML file that opens in any web browser, without a network: its styles, its scripts and its images are written into it.",
         FileExtension = ".html",
         MediaType = "text/html",
         Handler = new SingleHtmlArtifactExporter(),
@@ -36,15 +35,15 @@ public sealed class SingleHtmlArtifactExporter : IArtifactExporter
 
     /// <inheritdoc />
     /// <exception cref="InvalidDataException">The entry of the artifact is not an HTML document that can be read.</exception>
-    public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(output);
         var entry = context.Manifest.Entry ?? ArtifactContent.IndexDocument;
         if (!IsHtml(entry)) throw new InvalidDataException($"The entry of the artifact, `{entry}`, is not an HTML document: this format writes an HTML page.");
-        var document = SingleHtmlDocument.Build(context.Folder, entry);
-        await output.WriteAsync(Encoding.UTF8.GetBytes(document.Html), cancellationToken).ConfigureAwait(false);
-        return document.Problems;
+        var document = SingleHtmlDocument.Build(context.Folder, entry, cancellationToken: cancellationToken);
+        document.WriteTo(output);
+        return new(document.Problems);
     }
 
     internal static bool IsHtml(string path)

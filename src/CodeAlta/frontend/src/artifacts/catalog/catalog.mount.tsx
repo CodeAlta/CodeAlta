@@ -1,6 +1,6 @@
 // Disposable page: the catalog of artifacts over commands the test plays, the choice of a type beside a prompt, and the
 // rows of the Explorer for projects whose folder is an artifact.
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { WorkspaceProject } from "#neoastra";
 import { ProjectRailRows } from "../../explorer/ProjectRailRows";
@@ -82,7 +82,7 @@ const rows = [project("contoso", "Contoso"),
   project("billing", "Billing", { parentId: "contoso", subPath: "services/billing" })];
 const nothing = () => { };
 
-createRoot(document.getElementById("root")!).render(<div style={{ display: "grid", gridTemplateColumns: "272px 1fr", height: 900 }}>
+createRoot(document.getElementById("root")!).render(<StrictMode><div style={{ display: "grid", gridTemplateColumns: "272px 1fr", height: 900 }}>
   <div className="ide-shell" style={{ width: 272 }}><aside className="project-rail">
     <ProjectRailRows projects={rows} selectedId={null} onSelect={nothing} canRename renameBusy={false} onRename={nothing}
       actions={{ current: () => { throw new Error("no menu is opened"); }, open: nothing, rename: nothing, archive: nothing,
@@ -92,4 +92,4 @@ createRoot(document.getElementById("root")!).render(<div style={{ display: "grid
       artifacts={{ open: id => id === "report", show: shown => { fixture.shows.push(shown.id); } }} />
   </aside></div>
   <div><Choice /><ArtifactCatalog api={api} visible /></div>
-</div>);
+</div></StrictMode>);
