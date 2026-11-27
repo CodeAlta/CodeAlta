@@ -88,7 +88,12 @@ public sealed record ArtifactTypeContribution
         if (SchemaProblem(CreateInputSchema) is { } schema) return "has a creation input whose schema " + schema;
         if (!ArtifactName.IsValid(Command) || Command.Length > 32) return $"has a command '{Command}' that is not 1 to 32 lowercase letters, digits and hyphens";
         if (MinTypeVersion < 1 || CurrentTypeVersion < MinTypeVersion) return "has versions that are not 1 or more, the oldest first";
-        if (Editor is { HasEntry: false }) return "has an editor whose script names no entry";
+        if (Editor is { } editor && (!editor.HasEntry || editor.Modules is null || editor.Modules.Count >= PluginScript.MaximumModules || editor.Source is { Length: > PluginScript.MaximumSourceLength }
+            || editor.Modules.Any(static module => module.Value is not { Length: <= PluginScript.MaximumSourceLength })))
+        {
+            return "has an editor whose script names no entry, or has more modules or longer ones than a script may";
+        }
+
         if (Handler is null) return "has no handler";
         var operations = Handler.Operations;
         if (operations is null) return "has no list of operations";

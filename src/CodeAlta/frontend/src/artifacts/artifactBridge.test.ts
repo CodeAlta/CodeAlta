@@ -244,9 +244,9 @@ test("a document says when it was read and ran its scripts, each one for itself"
   assert.deepEqual(events, ["document index.html", "loaded", "document pages/more.html", "loaded"]);
 });
 
-test("what is selected in a page is told by the ids of its elements, bounded, and a document that follows starts with none", () => {
+test("what is selected in a page is told by the ids of its elements, bounded, and a document that follows starts with none", async () => {
   const selections: (readonly string[])[] = [];
-  const { bridge, port, initialize } = harness({ onSelection: ids => { selections.push(ids); } });
+  const { bridge, port, initialize, advance } = harness({ onSelection: ids => { selections.push(ids); } });
   const page = port();
   bridge.connect(initialize(), page);
   assert.deepEqual(selections, [[]], "A document starts with nothing selected.");
@@ -255,8 +255,18 @@ test("what is selected in a page is told by the ids of its elements, bounded, an
   const told = selections.at(-1)!;
   assert.deepEqual(told.slice(0, 2), ["slide-2", "title.main"], "Once each, and only what can be the id of an element.");
   assert.ok(told.length <= 32);
+  advance(200);
   page.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: "slide-2" } });
   assert.deepEqual(selections.at(-1), []);
+
+  // A page that changes it again and again is followed once per interval, and what it said last stays.
+  const before = selections.length;
+  for (const id of ["a", "b", "a", "b", "c"]) page.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: [id] } });
+  assert.equal(selections.length, before, "Nothing more is told within the interval.");
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.equal(selections.length, before + 1);
+  assert.deepEqual(selections.at(-1), ["c"]);
+  advance(200);
 
   // The window sets it: the page is told, with the same checks.
   bridge.select(["slide-3", "<script>"]);

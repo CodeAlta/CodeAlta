@@ -53,8 +53,11 @@ public sealed class ArtifactPlaces
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         var full = AsNamed(folder);
-        if (IsInside(full, _options.SessionsRoot)) return new(full, ArtifactCatalogScopes.Scratch, null, false);
-        if (IsInside(full, Path.Combine(_options.GlobalRoot, "artifacts"))) return new(full, ArtifactCatalogScopes.Global, null, false);
+        // What a session keeps apart is that only where the path says: a link on the way leads elsewhere, to a copy
+        // that is then of no place CodeAlta knows, read and not changed.
+        if (IsInside(full, _options.SessionsRoot)) return new(full, LinkedFolderBelow(_options.SessionsRoot, full) is null ? ArtifactCatalogScopes.Scratch : null, null, false);
+        var global = Path.Combine(_options.GlobalRoot, "artifacts");
+        if (IsInside(full, global)) return new(full, LinkedFolderBelow(global, full) is null ? ArtifactCatalogScopes.Global : null, null, false);
         // The project that holds the folder, the closest one first.
         // A folder where an artifact is installed is never the project that holds it, whatever the catalog says of it:
         // a copy that came from outside is not trusted as a project because a file names its folder as one.

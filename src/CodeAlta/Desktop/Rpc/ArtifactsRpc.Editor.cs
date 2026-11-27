@@ -13,21 +13,47 @@ internal sealed partial class ArtifactsService
     internal const int MaximumOperationJsonLength = 1024 * 1024;
 
     /// <summary>
-    /// Gets what makes the script of a plugin loadable by the window: given the id of the plugin and the script, it
-    /// answers the path of its module on the origin of the application and the key of the plugin, or null when the
-    /// plugin is not active or the script cannot be served. Null for a host that shows no editor.
+    /// Gets what makes the script of a running plugin loadable by the window: given the key of the plugin and the
+    /// script, it answers the path of its module on the origin of the application, or null when the plugin is not
+    /// active, is not available where the window is, or the script cannot be served. Null for a host that shows no editor.
     /// </summary>
-    internal Func<string, PluginScript, (string Path, string PluginKey)?>? PublishEditor { get; init; }
+    internal Func<string, PluginScript, string?>? PublishEditor { get; init; }
 
-    // The editor of the type of an artifact, for a copy the window may change: none for a copy that came from outside,
-    // which is read and not changed, and none for an artifact this version does not change.
+    // The type whose editor may change an artifact: none for a copy that came from outside or through a link, which is
+    // read and not changed, none for an artifact this version does not change (a manifest or a version of its type
+    // that is not the current one), and none for a type without an editor.
+    private static ArtifactTypeRegistration? EditedBy(ArtifactSnapshot artifact, ArtifactPlace place)
+        => !place.FromOutside && artifact.Manifest is { State: ArtifactManifestState.Current, Manifest: { } manifest }
+            && artifact.Type is { Contribution.Editor.HasEntry: true, PluginKey.Length: > 0 } type && manifest.TypeVersion == type.Contribution.CurrentTypeVersion
+                ? type
+                : null;
+
+    // The script each open view was given as its editor, by the token of the view: what its stamp asks about again.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string PluginKey, PluginScript Script)> _editors = new(StringComparer.Ordinal);
+
+    // The editor of the type of an artifact, as the window loads it.
     private ArtifactViewEditor? EditorOf(ArtifactSnapshot artifact, ArtifactPlace place)
+        => EditedBy(artifact, place) is { } type && Published(type.PluginKey!, type.Contribution.Editor!) is { } path ? new(path, type.PluginKey!) : null;
+
+    // Remembers the editor a view was given, and marks its stamp with it.
+    private string WithEditor(string stamp, string token, ArtifactSnapshot artifact, ArtifactViewEditor? editor)
     {
-        if (place.FromOutside || artifact.Manifest.State != ArtifactManifestState.Current || PublishEditor is not { } publish) return null;
-        if (artifact.Type is not { Contribution.Editor: { HasEntry: true } script } type) return null;
+        if (editor is null || artifact.Type?.Contribution.Editor is not { } script) return stamp;
+        _editors[token] = (editor.PluginKey, script);
+        return $"{stamp}:{editor.Path}";
+    }
+
+    // The stamp of a view with the editor it was given, as the plugin of its type serves that script now: a plugin
+    // that was loaded again serves it elsewhere, and one that is gone does not serve it, so the tab opens the view again.
+    private string EditorStampOf(string stamp, string token)
+        => _editors.TryGetValue(token, out var given) ? $"{stamp}:{Published(given.PluginKey, given.Script) ?? "gone"}" : stamp;
+
+    private string? Published(string pluginKey, PluginScript script)
+    {
+        if (PublishEditor is not { } publish) return null;
         try
         {
-            return publish(type.PluginId, script) is { Path.Length: > 0 } served ? new(served.Path, served.PluginKey) : null;
+            return publish(pluginKey, script) is { Length: > 0 } path ? path : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
@@ -38,15 +64,16 @@ internal sealed partial class ArtifactsService
 
     /// <summary>
     /// Runs an operation of the type of the artifact of a view, for the editor of that type: the operation an agent
-    /// runs with <c>alta artifact op</c>, with the same input and the same check of the revision. Only the operations of
-    /// the type are run, never code the artifact carries, and nothing is run in a copy that came from outside.
+    /// runs with <c>alta artifact op</c>, with the same input, always at the revision the editor shows. Only the
+    /// operations of the type are run, never code the artifact carries, and only in an artifact whose view has an
+    /// editor: nothing is run in a copy that came from outside, or in an artifact whose type has no editor.
     /// </summary>
     [NeoRpcMethod("operate")]
     public async Task<ArtifactOperateResponse> OperateAsync(ArtifactOperateRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
-        if (!ArtifactName.IsValid(request.Operation) || request.Input is { Length: > MaximumOperationJsonLength } || request.ExpectedRevision is { Length: 0 or > 128 }) return new("invalid");
+        if (!ArtifactName.IsValid(request.Operation) || request.Input is { Length: > MaximumOperationJsonLength } || request.ExpectedRevision is not { Length: > 0 and <= 128 }) return new("invalid");
         JsonDocument? input = null;
         try
         {
@@ -62,7 +89,8 @@ internal sealed partial class ArtifactsService
             try
             {
                 var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
-                if (place.FromOutside) return new("read_only");
+                // What the view was given an editor for is judged again: the copy, its manifest and its type as they are now.
+                if (EditedBy(_artifacts!.Open(view.Folder, place.Repository?.ProjectPath), place) is null) return new("read_only");
                 var outcome = await _artifacts!.RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
                     allowCode: false, cancellationToken).ConfigureAwait(false);
                 var output = outcome.Output?.GetRawText();
@@ -104,8 +132,8 @@ internal sealed record ArtifactViewEditor(string Path, string PluginKey);
 /// <param name="Token">The token of the view.</param>
 /// <param name="Operation">The name of the operation.</param>
 /// <param name="Input">Its input, as JSON; null for none.</param>
-/// <param name="ExpectedRevision">The revision the editor shows: the operation is refused when the artifact changed since. Null to run it on the artifact as it is.</param>
-internal sealed record ArtifactOperateRequest(string ExpectedEpoch, string Token, string Operation, string? Input, string? ExpectedRevision);
+/// <param name="ExpectedRevision">The revision the editor shows: the operation is refused when the artifact changed since.</param>
+internal sealed record ArtifactOperateRequest(string ExpectedEpoch, string Token, string Operation, string? Input, string ExpectedRevision);
 
 /// <summary>What an operation did.</summary>
 /// <param name="Status">

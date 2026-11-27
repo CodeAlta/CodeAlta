@@ -49,7 +49,11 @@ public sealed record PluginAutomationTriggerRegistration(PluginAutomationTrigger
 /// <param name="ScopeProjectId">The project of a plugin of a project: only the artifacts of that project use what it brings.</param>
 /// <param name="ScopeProjectPath">The folder of that project, for a host that knows a project by its folder.</param>
 public sealed record PluginArtifactRegistration<T>(T Contribution, string PluginId, PluginScope Scope, string? ScopeProjectId, string? ScopeProjectPath)
-    where T : class;
+    where T : class
+{
+    /// <summary>Gets the key of the running plugin that brings it: two packages may share an id, one of every project and one of a project.</summary>
+    public string? RuntimeKey { get; init; }
+}
 
 /// <summary>
 /// Describes a contribution summary for diagnostics and management UI display.

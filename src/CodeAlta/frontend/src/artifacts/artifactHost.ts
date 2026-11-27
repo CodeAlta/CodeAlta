@@ -89,7 +89,7 @@ export type ArtifactsApi = Readonly<{
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean }): Promise<ExportReply>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
-  operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string | null }): Promise<ArtifactOperated>;
+  operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string }): Promise<ArtifactOperated>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -185,8 +185,10 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
       try { return exported(await api.exportDecide({ expectedEpoch: epoch, token: view.token, exportId, allow })); } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     async operate(view, operation, input, revision) {
+      // Always at a revision: without one, nothing says that the artifact is the one the editor shows.
+      if (!revision) return { status: "invalid" };
       try {
-        return await api.operate({ expectedEpoch: epoch, token: view.token, operation, input: input === null || input === undefined ? null : JSON.stringify(input), expectedRevision: revision || null });
+        return await api.operate({ expectedEpoch: epoch, token: view.token, operation, input: input === null || input === undefined ? null : JSON.stringify(input), expectedRevision: revision });
       } catch { return { status: "failed" }; }
     },
     async saveTweaks(view, values) {

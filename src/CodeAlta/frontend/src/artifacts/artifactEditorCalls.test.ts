@@ -8,8 +8,13 @@ function harness(answer: (operation: string, input: unknown, revision: string) =
   let state: ArtifactEditorState = { id: "a1", type: "acme.deck", folder: "/projects/contoso/deck", revision: "r1", page: "index.html", selection: [] };
   const editor = createArtifactEditorCalls({
     state: () => state,
-    operate: async (operation, input, revision) => { calls.push({ operation, input, revision }); return answer(operation, input, revision); },
-    revised: revision => { state = { ...state, revision }; },
+    // The tab keeps the revision an operation gave.
+    operate: async (operation, input, revision) => {
+      calls.push({ operation, input, revision });
+      const reply = answer(operation, input, revision);
+      if (reply.status === "ok" && reply.revision) state = { ...state, revision: reply.revision };
+      return reply;
+    },
     select: ids => { calls.push({ select: ids }); state = { ...state, selection: ids }; },
   });
   return { editor, calls, set: (next: Partial<ArtifactEditorState>) => { state = { ...state, ...next }; } };
@@ -60,4 +65,13 @@ test("the editor reads the artifact and its selection, sets the selection, and i
   set({ selection: ["slide-3"] });
   editor.changed();
   assert.equal(heard.length, 2);
+
+  // A panel that closed without ending its listening hears nothing more, and without a revision nothing is asked of the host.
+  await editor.rpc.subscribe("artifact.state", value => { heard.push(value as ArtifactEditorState); });
+  editor.forget();
+  set({ selection: [], revision: "" });
+  editor.changed();
+  assert.equal(heard.length, 2);
+  assert.equal(await code(editor.rpc.invoke("add-slide")), "artifact.conflict");
+  assert.deepEqual(calls, [{ select: ["slide-2"] }]);
 });

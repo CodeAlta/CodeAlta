@@ -16,6 +16,8 @@ const pickSelectorLimit = 512, pickTextLimit = 300;
 const idLimit = 64;
 /** The most elements of a page that are selected at once. */
 export const maximumSelection = 32;
+/** A page tells what is selected once in this time at most, in milliseconds: what it says in between is told at its end, the last only. */
+export const selectionInterval = 100;
 
 /** Something that went wrong in the page: an uncaught error, a rejected promise, what its policy refused, `console.error`. */
 export type ArtifactPageError = Readonly<{ kind: "error" | "rejection" | "policy" | "console"; message: string; source?: string; line?: number; column?: number }>;
@@ -75,6 +77,8 @@ export class ArtifactBridge {
   private path = "";
   private linkedAt = Number.NEGATIVE_INFINITY;
   private picking = false;
+  private selectedAt = Number.NEGATIVE_INFINITY;
+  private selectionLater: { ids: string[]; timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(private readonly host: ArtifactBridgeHost, private readonly now: () => number = Date.now) {}
 
@@ -130,6 +134,22 @@ export class ArtifactBridge {
   stop(): void {
     if (this.port) { this.port.onmessage = null; this.port.close(); }
     this.port = null;
+    if (this.selectionLater) clearTimeout(this.selectionLater.timer);
+    this.selectionLater = null;
+  }
+
+  // What a page says is selected, no more often than the window follows: a page that changes it without end costs one
+  // update per interval, and the last thing it said is the one that stays.
+  private selected(ids: string[]): void {
+    const now = this.now();
+    if (this.selectionLater) { this.selectionLater.ids = ids; return; }
+    if (now - this.selectedAt >= selectionInterval) { this.selectedAt = now; this.host.onSelection?.(ids); return; }
+    const later = this.selectionLater = { ids, timer: setTimeout(() => {
+      if (this.selectionLater !== later) return;
+      this.selectionLater = null;
+      this.selectedAt = this.now();
+      this.host.onSelection?.(later.ids);
+    }, selectionInterval - (now - this.selectedAt)) };
   }
 
   private receive(data: unknown): void {
@@ -173,7 +193,7 @@ export class ArtifactBridge {
         });
         return;
       }
-      case "artifact/selection.changed": this.host.onSelection?.(selectionOf(params.ids)); return;
+      case "artifact/selection.changed": this.selected(selectionOf(params.ids)); return;
       case "artifact/pick.cancelled": {
         if (!this.picking) return;
         this.picking = false;

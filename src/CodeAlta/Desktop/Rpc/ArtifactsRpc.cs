@@ -115,7 +115,9 @@ internal sealed partial class ArtifactsService
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
         try
         {
-            return new("ok", view.Document is null ? StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)) : DocumentStamp(view.Folder, view.Document));
+            return new("ok", view.Document is null
+                ? EditorStampOf(StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)), view.Token)
+                : DocumentStamp(view.Folder, view.Document));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -149,6 +151,7 @@ internal sealed partial class ArtifactsService
         // The view before is gone, with what waited on it and what it showed beside a session: the tab says it again for the new one.
         _contexts?.ForgetView(view.Token);
         EndExport(view.Token);
+        _editors.TryRemove(view.Token, out _);
         _views.Close(view.Token);
         return await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, cancellationToken).ConfigureAwait(false);
     }
@@ -239,6 +242,7 @@ internal sealed partial class ArtifactsService
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         _contexts?.ForgetView(request.Token);
         EndExport(request.Token);
+        _editors.TryRemove(request.Token, out _);
         return new(_views.Close(request.Token) ? "ok" : "closed");
     }
 
@@ -263,14 +267,15 @@ internal sealed partial class ArtifactsService
             IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
             var view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
             // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.
+            var editor = EditorOf(artifact, place);
             var asks = trust.Subject is { NeedsTrust: true } covered
                 ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,
                     [.. covered.Problems.Take(8).Select(static problem => problem.Message)])
                 : null;
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
-                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network, stamp, asks,
-                TweaksOf(manifest)) { Editor = EditorOf(artifact, place) });
+                trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,
+                WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest)) { Editor = editor });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

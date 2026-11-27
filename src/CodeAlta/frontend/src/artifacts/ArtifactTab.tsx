@@ -29,6 +29,8 @@ export const artifactRetryMilliseconds = 3000;
 export const artifactCommentsMilliseconds = 3000;
 /** How long the tab waits before it tells the host what it shows, in milliseconds: what changes at once is told once. */
 export const artifactShownMilliseconds = 400;
+/** The longest the session beside a tab waits to be told what the tab shows, while the page keeps changing it, in milliseconds. */
+export const artifactShownLatestMilliseconds = 2000;
 /** The most documents of one artifact whose scroll position the tab keeps. */
 export const maximumScrolls = 64;
 
@@ -271,7 +273,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const origin = originOfView(view.prefix);
     const bridge = bridgeOf.current = new ArtifactBridge({
       // The person pointed at an element, or left the mode in the page.
-      onSelection: ids => setSelection(known => known.length === ids.length && known.every((id, index) => id === ids[index]) ? known : ids),
+      // What a page the person does not see yet selects is not what they selected.
+      onSelection: ids => unseen.current ? undefined : setSelection(known => known.length === ids.length && known.every((id, index) => id === ids[index]) ? known : ids),
       onPick: pick => {
         setPointing(false);
         if (pick) setDraft({ anchor: { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect } });
@@ -350,6 +353,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const problemCount = errors.length, lastProblem = errors.at(-1)?.message, dirty = changedTweaks(tweaks, tweakValues).length > 0;
   const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty, selection };
   const shownLatest = useRef(shownNow); shownLatest.current = shownNow;
+  const shownDue = useRef<number | null>(null);
   // Which session the tab shows beside is said at once: a run of the session before is not told of this tab any more.
   useEffect(() => {
     if (!host || !view) return;
@@ -358,7 +362,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // What it shows there is said once it settles: a page that reports problem after problem is told of once it stops.
   useEffect(() => {
     if (!host || !view || !visible || !sessionId) return;
-    const timer = setTimeout(() => host.shows(view, sessionId, shownLatest.current), artifactShownMilliseconds);
+    // Not put off for ever: a page that keeps changing what it reports is told of at least every few seconds.
+    const now = Date.now();
+    shownDue.current ??= now + artifactShownLatestMilliseconds;
+    const timer = setTimeout(() => { shownDue.current = null; host.shows(view, sessionId, shownLatest.current); }, Math.max(0, Math.min(artifactShownMilliseconds, shownDue.current - now)));
     return () => clearTimeout(timer);
   }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty, selection]);
   // The editor of the type: its calls run operations at the revision the tab shows, or the one its last operation gave.
@@ -371,9 +378,24 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const editorPath = view?.editor?.path ?? null;
   const editorCalls = useMemo(() => !host || !editorPath ? null : createArtifactEditorCalls({
     state: () => ({ ...editorShown.current, revision: revisionOf.current }),
-    operate: async (operation, input, revision) => viewShown.current ? host.operate(viewShown.current, operation, input, revision) : { status: "closed" },
-    revised: revision => { revisionOf.current = revision; },
-    select: ids => { bridgeOf.current?.select(ids); setSelection([...ids]); },
+    operate: async (operation, input, revision) => {
+      let sent = viewShown.current;
+      if (!sent) return { status: "closed" };
+      let reply = await host.operate(sent, operation, input, revision);
+      // The view was opened again while the operation was on its way (its files changed): the one that shows now is
+      // the same artifact, and the check of the revision still says whether it is the one the editor read.
+      if (reply.status === "closed" && viewShown.current && viewShown.current.token !== sent.token) {
+        sent = viewShown.current;
+        reply = await host.operate(sent, operation, input, revision);
+      }
+      // The revision the operation gave is the one of the next, for the view it ran in and when it changed something:
+      // an answer that comes late, or one of an operation that only read, does not take the revision back.
+      if (reply.status === "ok" && reply.revision && reply.revision !== revision && viewShown.current?.token === sent.token && revisionOf.current === revision) revisionOf.current = reply.revision;
+      // The artifact changed under the editor: the tab reads it again at once, and the editor runs its operation again.
+      if (reply.status === "changed") reloadLatest.current(true);
+      return reply;
+    },
+    select: ids => { bridgeOf.current?.select(ids); editorShown.current = { ...editorShown.current, selection: [...ids] }; setSelection([...ids]); },
   }), [host, editorPath]);
   useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view]);
   const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
@@ -542,7 +564,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
             </div>
           </div>
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
-            artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} />}
+            artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} onClosed={editorCalls.forget} />}
           {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={tweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
             onReset={resetTweaks} onSave={saveTweaks} />}
           {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}

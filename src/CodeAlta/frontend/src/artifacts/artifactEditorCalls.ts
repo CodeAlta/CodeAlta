@@ -18,16 +18,22 @@ export type ArtifactOperated = Readonly<{ status: string; revision?: string | nu
 /** What the tab does for the editor of a type. */
 export type ArtifactEditorTarget = Readonly<{
   state(): ArtifactEditorState;
-  /** Runs an operation of the type on the artifact, when it still has the revision given. */
+  /**
+   * Runs an operation of the type on the artifact, when it still has the revision given. The tab keeps the revision
+   * the operation gave: `state()` says it from then on.
+   */
   operate(operation: string, input: unknown, revision: string): Promise<ArtifactOperated>;
-  /** The artifact has another revision since an operation of the editor ran. */
-  revised(revision: string): void;
   /** Sets what is selected in the page. */
   select(ids: readonly string[]): void;
 }>;
 
 /** The calls of the editor of a type, and how the tab tells it that the artifact or its selection changed. */
-export type ArtifactEditorCalls = Readonly<{ rpc: AltaRpc; changed(): void }>;
+export type ArtifactEditorCalls = Readonly<{
+  rpc: AltaRpc;
+  changed(): void;
+  /** The panel is gone: what its script listened to is heard by nobody. */
+  forget(): void;
+}>;
 
 /** The name of an operation of a type: lowercase letters, digits and hyphens. */
 const operationName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
@@ -56,10 +62,12 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
       return { ids };
     }
     if (typeof name !== "string" || !operationName.test(name)) throw new AltaError("command_not_found", `'${String(name).slice(0, 80)}' is not an operation of the type.`);
-    const reply = await target.operate(name, input ?? null, target.state().revision);
+    // An operation always runs at a revision: without one, nothing says that the artifact is the one the editor shows.
+    const revision = target.state().revision;
+    if (!revision) throw new AltaError("artifact.conflict", "The artifact is being read again: nothing ran.", { retryable: true });
+    const reply = await target.operate(name, input ?? null, revision);
     switch (reply.status) {
       case "ok": {
-        if (reply.revision) target.revised(reply.revision);
         changed();
         let output: unknown = null;
         if (typeof reply.output === "string") { try { output = JSON.parse(reply.output); } catch { output = null; } }
@@ -84,5 +92,5 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
     },
     generation: still(0), connected: still(true),
   });
-  return { rpc, changed };
+  return { rpc, changed, forget: () => listeners.clear() };
 }

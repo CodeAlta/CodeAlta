@@ -8,7 +8,11 @@ namespace CodeAlta.Artifacts;
 /// <param name="Contribution">The type.</param>
 /// <param name="PluginId">The id of the plugin that brings it.</param>
 /// <param name="ProjectPath">The folder of the project of a plugin of a project, whose artifacts alone use the type; null for a type every project uses.</param>
-public sealed record ArtifactTypeRegistration(ArtifactTypeContribution Contribution, string PluginId, string? ProjectPath = null);
+public sealed record ArtifactTypeRegistration(ArtifactTypeContribution Contribution, string PluginId, string? ProjectPath = null)
+{
+    /// <summary>Gets the key of the running plugin that brings the type; null when the host does not say.</summary>
+    public string? PluginKey { get; init; }
+}
 
 /// <summary>A format the running plugins export artifacts to, with where it comes from.</summary>
 /// <param name="Contribution">The exporter.</param>

@@ -84,7 +84,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             Confirmer = new ArtifactPresenceConfirmer(userPresence),
             // The secrets of this computer, looked for in an artifact before it leaves.
             KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
-            Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
+            Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath) { PluginKey = type.RuntimeKey })],
             ApplicationVersion = ApplicationVersion(),
             Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),
         });

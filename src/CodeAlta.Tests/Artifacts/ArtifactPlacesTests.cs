@@ -60,6 +60,11 @@ public sealed class ArtifactPlacesTests
         var linked = await places.LocateAsync(Path.Combine(contoso.ProjectPath, "linked", "report"), CancellationToken.None);
         Assert.AreEqual((ArtifactCatalogScopes.Repository, false), Of(linked));
         Assert.AreEqual(Path.Combine(contoso.ProjectPath, "linked"), ArtifactPlaces.LinkedFolderBelow(contoso.ProjectPath, Path.Combine(contoso.ProjectPath, "linked", "report")));
+        // Also among what a session keeps apart: a copy reached through a link there is one from outside, read and not changed.
+        var kept = Directory.CreateDirectory(Path.Combine(options.SessionsRoot, "2026", "11", "27", "session-2.attachments")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(kept, "artifacts"), Path.GetDirectoryName(outside)!);
+        var through = await places.LocateAsync(Path.Combine(kept, "artifacts", "report"), CancellationToken.None);
+        Assert.AreEqual(((string?)null, false, true), (through.Scope, through.OfProject, through.FromOutside));
         Assert.IsTrue(ArtifactPlaces.IsProjectFolder(contoso.ProjectPath, report.Folder));
         // A path written in another case is this folder where the disk says so, and another folder, or none, where it
         // tells the case of letters apart: it is never taken for the project's on the word of a comparison.

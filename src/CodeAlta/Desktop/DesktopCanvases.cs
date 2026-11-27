@@ -147,19 +147,23 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
     /// <summary>
     /// Makes a script of an active plugin loadable by the window, outside a canvas: the editor of a type of artifact.
     /// </summary>
-    /// <param name="pluginId">The id of the plugin, as its contributions name it.</param>
+    /// <param name="pluginKey">The key of the running plugin: the very one that brings the script, not another package of the same id.</param>
     /// <param name="script">The script.</param>
-    /// <returns>The path of its module and the key of the plugin; null when the plugin is not active or the script cannot be served.</returns>
-    internal (string Path, string PluginKey)? PublishScriptOf(string pluginId, PluginScript script)
+    /// <returns>
+    /// The path of its module; null when the plugin is not active, is not available in the space the window shows, or
+    /// the script cannot be served.
+    /// </returns>
+    internal string? PublishScriptOf(string pluginKey, PluginScript script)
     {
-        ArgumentNullException.ThrowIfNull(pluginId);
+        ArgumentNullException.ThrowIfNull(pluginKey);
         ArgumentNullException.ThrowIfNull(script);
         PluginRuntimeManager? runtime;
-        lock (_gate) runtime = _runtime;
-        var plugin = runtime?.ActivePlugins.FirstOrDefault(candidate => candidate.Instance is not null
-            && string.Equals(PluginContributionRegistry.PluginIdOf(candidate.Descriptor.RuntimeKey, candidate.SourcePackage?.PackageId), pluginId, StringComparison.OrdinalIgnoreCase));
-        if (plugin is null) return null;
-        return Modules.Publish(DesktopPluginModules.OwnerOf(plugin), script) is { Length: > 0 } path ? (path, plugin.Descriptor.RuntimeKey) : null;
+        Func<string?> shownSpace;
+        lock (_gate) (runtime, shownSpace) = (_runtime, _shownSpace);
+        var plugin = runtime?.ActivePlugins.FirstOrDefault(candidate => candidate.Instance is not null && candidate.RuntimeContext.IsValid
+            && string.Equals(candidate.Descriptor.RuntimeKey, pluginKey, StringComparison.Ordinal));
+        if (plugin is null || !InSpace(runtime!, plugin, shownSpace())) return null;
+        return Modules.Publish(DesktopPluginModules.OwnerOf(plugin), script);
     }
 
     private IReadOnlyList<PluginModuleOwner> ActivePlugins()

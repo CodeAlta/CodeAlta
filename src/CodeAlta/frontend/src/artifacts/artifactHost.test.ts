@@ -265,3 +265,26 @@ test("an artifact is exported to a format, and an export in which secrets were f
   assert.deepEqual(await host.export(opened("a"), "gone", false), { status: "failed", findings: [], losses: [] });
   assert.deepEqual(await host.exportDecide(opened("a"), "x2", true), { status: "failed", findings: [], losses: [] });
 });
+
+test("an operation of the editor of a type is asked of the host at a revision, with its input as JSON", async () => {
+  const requests: unknown[] = [];
+  const api: ArtifactsApi = {
+    ...others,
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
+    operate: async request => { requests.push(request); if (request.operation === "gone") throw new Error("the host is gone"); return { status: "ok", revision: "r2", changed: ["deck.json"], output: "{}" }; },
+  };
+  const host = createArtifactsHost(api, "e1");
+  const view = opened("a");
+
+  assert.deepEqual(await host.operate(view, "add-slide", { title: "Costs" }, "r1"), { status: "ok", revision: "r2", changed: ["deck.json"], output: "{}" });
+  assert.equal((await host.operate(view, "list-slides", null, "r2")).status, "ok");
+  assert.deepEqual(requests, [
+    { expectedEpoch: "e1", token: "a", operation: "add-slide", input: '{"title":"Costs"}', expectedRevision: "r1" },
+    { expectedEpoch: "e1", token: "a", operation: "list-slides", input: null, expectedRevision: "r2" },
+  ]);
+  // Without a revision nothing is asked, and a host that does not answer is a failure the editor is told.
+  assert.equal((await host.operate(view, "add-slide", null, "")).status, "invalid");
+  assert.equal(requests.length, 2);
+  assert.equal((await host.operate(view, "gone", null, "r2")).status, "failed");
+});
