@@ -30,6 +30,8 @@ public sealed class DesktopArchitectureTests
                     // The artifacts: the format, the service the window and the commands go through, and the built-in
                     // plugin that brings the page type.
                     or "CodeAlta.Artifacts.Format" or "CodeAlta.Artifacts" or "CodeAlta.Plugin.Artifacts"
+                    // The built-in plugin that keeps artifacts in the drives of the user.
+                    or "CodeAlta.Plugin.ArtifactDrives"
                     // The pseudonymization of confidential sessions, a plugin of the window.
                     or "CodeAlta.Plugin.Pseudonymizer" or "CodeAlta.Pseudonymization"
                     or "CodeAlta.Plugin.Mobile" or "CodeAlta.Plugin.Browser" or "CodeAlta.Plugin.Acp" or "CodeAlta.Acp" or "CodeAlta.Plugin.CodexCli" or "CodeAlta.CodexAppServer" or "CodeAlta.NativeEngines" or "CodeAlta.Search"

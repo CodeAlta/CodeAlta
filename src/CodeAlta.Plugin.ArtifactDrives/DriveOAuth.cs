@@ -14,6 +14,12 @@ namespace CodeAlta.Plugin.ArtifactDrives;
 /// <param name="Scopes">What CodeAlta asks for.</param>
 internal sealed record DriveOAuthClient(string Provider, string ClientId, string? ClientSecret, Uri AuthorizationEndpoint, Uri TokenEndpoint, IReadOnlyList<string> Scopes)
 {
+    /// <summary>Gets the scopes without which the drive cannot be used: a user may leave one out when signing in, and is then not signed in to the drive.</summary>
+    public IReadOnlyList<string> RequiredScopes { get; init; } = [];
+
+    /// <summary>Gets whether a refresh names the scopes again: Microsoft takes them, Google does not.</summary>
+    public bool SendScopeOnRefresh { get; init; }
+
     /// <summary>Gets what the sign-in page is asked besides: to give a refresh token, to let the user choose an account.</summary>
     public IReadOnlyDictionary<string, string> AuthorizationParameters { get; init; } = new Dictionary<string, string>();
 }
@@ -23,7 +29,11 @@ internal sealed record DriveOAuthClient(string Provider, string ClientId, string
 /// <param name="ExpiresAt">When it stops being accepted.</param>
 /// <param name="RefreshToken">What gets the next one; null when the provider gave none this time.</param>
 /// <param name="IdToken">What the provider says of the account, as a signed token; null for none.</param>
-internal sealed record DriveTokens(string AccessToken, DateTimeOffset ExpiresAt, string? RefreshToken, string? IdToken);
+/// <param name="Scope">The scopes the provider gave, separated by spaces; null when it does not say.</param>
+internal sealed record DriveTokens(string AccessToken, DateTimeOffset ExpiresAt, string? RefreshToken, string? IdToken, string? Scope);
+
+/// <summary>The provider no longer takes what kept the user signed in (a refresh token it took back, or that ended): the user signs in again.</summary>
+internal sealed class DriveSignInExpiredException(string message) : UnauthorizedAccessException(message);
 
 /// <summary>
 /// The sign-in of the user at the identity provider of a drive, as an installed application does it: the browser of the
@@ -35,6 +45,9 @@ internal sealed class DriveOAuth
 {
     /// <summary>The path the provider sends the browser back to.</summary>
     public const string CallbackPath = "/callback";
+
+    // How long the provider has to answer a request for a token.
+    private static readonly TimeSpan TokenTime = TimeSpan.FromSeconds(60);
 
     private readonly HttpClient _http;
     private readonly Func<Uri, bool> _openBrowser;
@@ -56,9 +69,8 @@ internal sealed class DriveOAuth
     /// <param name="timeout">How long the user has.</param>
     /// <param name="cancellationToken">A token to give up.</param>
     /// <returns>The tokens.</returns>
-    /// <exception cref="IOException">No browser could be opened, or the provider could not be reached.</exception>
+    /// <exception cref="IOException">No browser could be opened, the provider could not be reached, or nobody answered in time.</exception>
     /// <exception cref="UnauthorizedAccessException">The user did not sign in, or the provider refused.</exception>
-    /// <exception cref="TimeoutException">Nobody answered in time.</exception>
     public async Task<DriveTokens> AuthorizeAsync(DriveOAuthClient client, TimeSpan timeout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -74,10 +86,13 @@ internal sealed class DriveOAuth
             request.Query.TryGetValue("code", out var code);
             request.Query.TryGetValue("error", out var error);
             request.Query.TryGetValue("error_description", out var description);
-            answer.TrySetResult((code, string.IsNullOrEmpty(code) ? description ?? error ?? "The provider gave no code." : null));
+            // The wait ends once the browser has its page: the server that gave it goes right after.
             return LoopbackResponse.Page(string.IsNullOrEmpty(code)
                 ? Page("The sign-in did not finish.", "You can close this tab and start it again from CodeAlta.")
-                : Page($"CodeAlta is signed in to {client.Provider}.", "You can close this tab."));
+                : Page($"CodeAlta has the answer of {client.Provider}.", "You can close this tab.")) with
+            {
+                Sent = () => answer.TrySetResult((code, string.IsNullOrEmpty(code) ? description ?? error ?? "The provider gave no code." : null)),
+            };
         });
         var redirect = new Uri(server.Address, CallbackPath[1..]).AbsoluteUri;
         var parameters = new Dictionary<string, string>(client.AuthorizationParameters, StringComparer.Ordinal)
@@ -99,7 +114,7 @@ internal sealed class DriveOAuth
         }
         catch (TimeoutException)
         {
-            throw new TimeoutException($"Nobody signed in to {client.Provider} in the browser within {timeout.TotalMinutes:0} minutes.");
+            throw new IOException($"Nobody signed in to {client.Provider} in the browser in time ({timeout.TotalMinutes:0.#} minutes): start again.");
         }
 
         if (given.Code is not { Length: > 0 } code) throw new UnauthorizedAccessException($"{client.Provider} did not sign CodeAlta in: {OneLine(given.Error)}");
@@ -125,40 +140,43 @@ internal sealed class DriveOAuth
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentException.ThrowIfNullOrEmpty(refreshToken);
-        return TokenAsync(client, new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["grant_type"] = "refresh_token",
-            ["refresh_token"] = refreshToken,
-            ["client_id"] = client.ClientId,
-            ["scope"] = string.Join(' ', client.Scopes),
-        }, cancellationToken);
+        var form = new Dictionary<string, string>(StringComparer.Ordinal) { ["grant_type"] = "refresh_token", ["refresh_token"] = refreshToken, ["client_id"] = client.ClientId };
+        if (client.SendScopeOnRefresh) form["scope"] = string.Join(' ', client.Scopes);
+        return TokenAsync(client, form, cancellationToken);
     }
 
     private async Task<DriveTokens> TokenAsync(DriveOAuthClient client, Dictionary<string, string> form, CancellationToken cancellationToken)
     {
         if (client.ClientSecret is { Length: > 0 } secret) form["client_secret"] = secret;
+        // A token is a small answer: it has its own time, shorter than the one of a file.
+        using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        time.CancelAfter(TokenTime);
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, client.TokenEndpoint) { Content = new FormUrlEncodedContent(form) };
-            using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var response = await _http.SendAsync(request, time.Token).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(time.Token).ConfigureAwait(false);
             using var json = Parse(body);
             var root = json?.RootElement;
             if (!response.IsSuccessStatusCode || root is not { ValueKind: JsonValueKind.Object } answer || Text(answer, "access_token") is not { Length: > 0 } access)
             {
-                var why = root is { ValueKind: JsonValueKind.Object } failed ? Text(failed, "error_description") ?? Text(failed, "error") : null;
-                // What the provider refuses for good (a refresh token it took back, a code used twice) is for the user to sign in again.
-                if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    throw new UnauthorizedAccessException($"{client.Provider} did not sign CodeAlta in: {OneLine(why ?? "it gave no reason")}. Sign in again.");
+                var code = root is { ValueKind: JsonValueKind.Object } failed ? Text(failed, "error") : null;
+                var why = root is { ValueKind: JsonValueKind.Object } told ? Text(told, "error_description") ?? code : null;
+                // What kept the user signed in is no longer taken (a refresh token the provider took back, a code used twice): the user signs in again.
+                if (code == "invalid_grant") throw new DriveSignInExpiredException($"{client.Provider} no longer takes the sign-in of this computer: {OneLine(why ?? "it gave no reason")}. Sign in again.");
                 throw new IOException($"{client.Provider} could not be asked for a token ({(int)response.StatusCode}): {OneLine(why ?? "it gave no reason")}.");
             }
 
             var seconds = answer.TryGetProperty("expires_in", out var expires) && expires.TryGetInt32(out var number) && number > 0 ? number : 3600;
-            return new(access, _time.GetUtcNow().AddSeconds(seconds), Text(answer, "refresh_token"), Text(answer, "id_token"));
+            return new(access, _time.GetUtcNow().AddSeconds(seconds), Text(answer, "refresh_token"), Text(answer, "id_token"), Text(answer, "scope"));
         }
         catch (HttpRequestException exception)
         {
             throw new IOException($"{client.Provider} could not be reached: {exception.Message}", exception);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException($"{client.Provider} did not answer in time.");
         }
     }
 

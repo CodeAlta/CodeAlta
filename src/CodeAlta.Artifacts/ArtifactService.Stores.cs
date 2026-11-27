@@ -135,6 +135,30 @@ public sealed partial class ArtifactService
         else await store.Contribution.Handler.DisconnectAsync(locationId, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Signs the user out of a store on this computer. Nothing in the store is removed.</summary>
+    /// <param name="storeId">The id of the store.</param>
+    /// <param name="projectPath">The folder of the project of whoever asks; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>A task that ends when the user is signed out.</returns>
+    /// <exception cref="ArgumentException">There is no such store.</exception>
+    public ValueTask SignOutStoreAsync(string storeId, string? projectPath, CancellationToken cancellationToken)
+        => GetStore(storeId, projectPath).Contribution.Handler.SignOutAsync(cancellationToken);
+
+    /// <summary>
+    /// Lets the user give a store one artifact that is already there, in the store's own way: what a store that reaches
+    /// only what it was given cannot list.
+    /// </summary>
+    /// <param name="storeId">The id of the store.</param>
+    /// <param name="projectPath">The folder of the project of whoever asks; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the choice.</param>
+    /// <returns>The store and the artifact the user chose; no artifact when the user chose none, or for a store that lists what it holds.</returns>
+    /// <exception cref="ArgumentException">There is no such store.</exception>
+    public async ValueTask<(ArtifactStoreRegistration Store, ArtifactStoreItem? Item)> PickFromStoreAsync(string storeId, string? projectPath, CancellationToken cancellationToken)
+    {
+        var store = GetStore(storeId, projectPath);
+        return (store, await store.Contribution.Handler.PickAsync(cancellationToken).ConfigureAwait(false));
+    }
+
     /// <summary>
     /// Gets where a store keeps an artifact, as this computer recorded it for its user when it pushed or pulled the
     /// artifact. Nothing the folder holds says it: a file of a folder decides no place a push writes.
@@ -189,8 +213,10 @@ public sealed partial class ArtifactService
         try
         {
             var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, cancellationToken).ConfigureAwait(false);
-            // The name the store is given is no file of the zip: it is looked at too.
-            IReadOnlyList<ArtifactSecretFinding> findings = kept is null ? [.. scanned, .. ArtifactSecretScanner.ScanName(name, SecretsOfWhatLeaves())] : scanned;
+            // What the store is told beside the zip (the name of a new artifact, its title, its type, its identity) leaves
+            // too, and is no file of the zip as it was scanned: it is looked at here.
+            var told = string.Join('\n', kept is null ? name : string.Empty, manifest?.Card?.Title, manifest?.Type, manifest?.Id);
+            IReadOnlyList<ArtifactSecretFinding> findings = [.. scanned, .. ArtifactSecretScanner.ScanName(told, SecretsOfWhatLeaves())];
             var destinationName = $"{store.Contribution.DisplayName} ({kept?.Reference ?? location ?? "a new artifact"})";
             // Only a person lets a secret leave, and for these bytes and this place alone.
             if (findings.Count > 0 && (consent is null || !await consent(findings, digest, destinationName, cancellationToken).ConfigureAwait(false)))

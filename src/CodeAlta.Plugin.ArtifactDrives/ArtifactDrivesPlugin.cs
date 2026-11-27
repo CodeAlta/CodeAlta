@@ -16,7 +16,7 @@ public sealed class ArtifactDrivesPlugin : PluginBase
     /// <summary>The id of the plugin.</summary>
     public const string Id = "artifact-drives";
 
-    private readonly Func<string, ISecretProtector> _protection;
+    private readonly Func<string?, string, ISecretProtector> _protection;
     private readonly Func<Uri, bool> _openBrowser;
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
@@ -25,19 +25,22 @@ public sealed class ArtifactDrivesPlugin : PluginBase
 
     /// <summary>Creates the plugin.</summary>
     public ArtifactDrivesPlugin()
-        : this(LocalSecretStore.ForThisMachine, OpenInBrowser, handler: null, time: null)
+        : this(static (kind, folder) => kind is null ? LocalSecretStore.ForThisMachine(folder) : LocalSecretStore.ForKind(kind, folder), OpenInBrowser, handler: null, time: null)
     {
     }
 
     // For the tests: the protection of a folder, the browser of the user, the provider and the clock.
-    internal ArtifactDrivesPlugin(Func<string, ISecretProtector> protection, Func<Uri, bool> openBrowser, HttpMessageHandler? handler, TimeProvider? time, DriveOAuthClient? google = null,
+    internal ArtifactDrivesPlugin(Func<string?, string, ISecretProtector> protection, Func<Uri, bool> openBrowser, HttpMessageHandler? handler, TimeProvider? time, DriveOAuthClient? google = null,
         string? googlePickerApiKey = null)
     {
         ArgumentNullException.ThrowIfNull(protection);
         ArgumentNullException.ThrowIfNull(openBrowser);
         (_protection, _openBrowser, _time) = (protection, openBrowser, time ?? TimeProvider.System);
-        // No request of a drive follows a redirection to another host with the token of the user.
-        _http = handler is null ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) : new HttpClient(handler);
+        // No request of a drive follows a redirection to another host with the token of the user, and none keeps a cookie:
+        // who is signed in is said by the token of each request.
+        _http = handler is null
+            ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+            : new HttpClient(handler);
         _http.Timeout = TimeSpan.FromMinutes(10);
         var oauth = new DriveOAuth(_http, _openBrowser, _time);
         var googleClient = google ?? GoogleDriveArtifactStore.Client();
@@ -68,6 +71,7 @@ public sealed class ArtifactDrivesPlugin : PluginBase
     }
 
     // The folder of the sign-ins of the drives, for the user of this computer: asked for when a store first needs it.
+    // (What a store is doing when the plugin ends is given up with the account, which is told so.)
     private string StateFolder() => Services.State.GetDirectory(PluginStateScope.User);
 
     private static bool OpenInBrowser(Uri address)

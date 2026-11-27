@@ -43,6 +43,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact store connect", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact store disconnect", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact store list", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact store pick", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact store signout", requiresRuntime: false, supportsCatalogOnlyContext: true),
         // It writes in a store, with the account of the user there.
         Mutating("artifact push", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact pull", requiresRuntime: false, supportsCatalogOnlyContext: true),

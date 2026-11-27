@@ -11,6 +11,9 @@ namespace CodeAlta.Plugin.ArtifactDrives;
 /// </summary>
 internal sealed class DriveHttp
 {
+    // How long a drive may send nothing of a body before the read is given up.
+    private static readonly TimeSpan StallTime = TimeSpan.FromSeconds(60);
+
     private readonly HttpClient _http;
     private readonly DriveAccount _account;
 
@@ -51,11 +54,75 @@ internal sealed class DriveHttp
             {
                 throw new IOException($"{_account.Client.Provider} could not be reached: {exception.Message}", exception);
             }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The time of the client ran out: nobody gave up.
+                throw new IOException($"{_account.Client.Provider} did not answer in time.");
+            }
 
             // A token the drive no longer takes is asked again, once.
             if (response.StatusCode != HttpStatusCode.Unauthorized || attempt > 0) return response;
             response.Dispose();
-            _account.Invalidate();
+            _account.Invalidate(token);
+        }
+    }
+
+    /// <summary>
+    /// Sends a request to an address the drive gave for the bytes of one file, which is good for a short time and
+    /// needs no token: the token of the user is not sent there. Only an address of HTTPS is asked.
+    /// </summary>
+    /// <param name="make">Makes the request.</param>
+    /// <param name="cancellationToken">A token to give up.</param>
+    /// <param name="headersOnly">Whether the answer is given as soon as its headers are read.</param>
+    /// <returns>The answer, which the caller disposes.</returns>
+    /// <exception cref="IOException">The address is not one of HTTPS, or could not be reached.</exception>
+    public async Task<HttpResponseMessage> PlainAsync(Func<HttpRequestMessage> make, CancellationToken cancellationToken, bool headersOnly = false)
+    {
+        using var request = make();
+        if (request.RequestUri is not { IsAbsoluteUri: true, Scheme: "https" }) throw new IOException($"{_account.Client.Provider} gave an address for the bytes of a file that is not one of HTTPS.");
+        try
+        {
+            return await _http.SendAsync(request, headersOnly ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new IOException($"{_account.Client.Provider} could not be reached: {exception.Message}", exception);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException($"{_account.Client.Provider} did not answer in time.");
+        }
+    }
+
+    /// <summary>Copies the body of an answer whose headers were read, and fails when the drive stops sending for too long.</summary>
+    /// <param name="response">The answer.</param>
+    /// <param name="output">Where the bytes go. It is left open.</param>
+    /// <param name="cancellationToken">A token to give up.</param>
+    /// <returns>A task that ends when the body is copied.</returns>
+    /// <exception cref="IOException">The drive stopped sending.</exception>
+    public async Task CopyBodyAsync(HttpResponseMessage response, Stream output, CancellationToken cancellationToken)
+    {
+        // The time of the client covers an answer up to its headers; a body is watched part by part.
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            await using var body = await response.Content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
+            var buffer = new byte[81920];
+            while (true)
+            {
+                stall.CancelAfter(StallTime);
+                var read = await body.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+                if (read == 0) return;
+                await output.WriteAsync(buffer.AsMemory(0, read), stall.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException($"{_account.Client.Provider} stopped sending the file.");
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new IOException($"{_account.Client.Provider} stopped sending the file: {exception.Message}", exception);
         }
     }
 
@@ -90,15 +157,15 @@ internal sealed class DriveHttp
     public async Task<Exception> FailureAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
     {
         var provider = _account.Client.Provider;
-        string? said = null;
+        string? said = null, code = null;
         try
         {
             using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
-            // { "error": { "message": "..." } } at Google and at Microsoft.
-            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
-                && error.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+            // { "error": { "message": "...", "code": "..." (Microsoft), "errors": [ { "reason": "..." } ] (Google) } }
+            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
             {
-                said = message.GetString();
+                said = Text(error, "message");
+                code = error.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0 ? Text(errors[0], "reason") : Text(error, "code");
             }
         }
         catch (Exception exception) when (exception is JsonException or HttpRequestException or IOException)
@@ -108,6 +175,11 @@ internal sealed class DriveHttp
 
         said = string.Join(' ', (said ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         var reason = said.Length == 0 ? $"status {(int)response.StatusCode}" : said.Length > 200 ? said[..200] + "…" : said;
+        // A drive that is full, or that asks to wait, refuses nobody: it says what to do.
+        if (response.StatusCode == HttpStatusCode.InsufficientStorage || code is "storageQuotaExceeded" or "teamDriveFileLimitExceeded" or "quotaLimitReached")
+            return new IOException($"{provider} has no room left for this account ({what}): free some space there, then run it again.");
+        if (response.StatusCode == HttpStatusCode.TooManyRequests || code is "userRateLimitExceeded" or "rateLimitExceeded" or "dailyLimitExceeded" or "activityLimitReached")
+            return new IOException($"{provider} asks to wait before the next request ({what}): run it again in a moment.");
         return response.StatusCode switch
         {
             HttpStatusCode.NotFound or HttpStatusCode.Gone => new FileNotFoundException($"{provider} has no such thing for this account, or CodeAlta was not given it ({what})."),

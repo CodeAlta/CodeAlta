@@ -540,6 +540,12 @@
   fr: "Informations supplémentaires sur la réponse : {0}"
   ja: "質問への回答に関する追加情報: {0}"
   zh: "提问响应的附加反馈：{0}"
+"Artifact drives":
+  de: "Artefakt-Laufwerke"
+  es: "Unidades de artefactos"
+  fr: "Lecteurs d’artefacts"
+  ja: "アーティファクトのドライブ"
+  zh: "工件云端硬盘"
 "Artifacts":
   de: "Artefakte"
   es: "Artefactos"
@@ -3582,6 +3588,12 @@
   fr: "Garder ce commentaire de ligne et remettre le focus dans l’éditeur fichier."
   ja: "保持 行コメントと戻る フォーカスへ ファイル エディター."
   zh: "保留此行评论并将焦点返回文件编辑器。"
+"Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta.":
+  de: "Bewahrt Artefakte in den Laufwerken des Benutzers auf (Google Drive, Microsoft 365), in dem Teil eines Laufwerks, den der Benutzer CodeAlta gegeben hat."
+  es: "Guarda los artefactos en las unidades del usuario (Google Drive, Microsoft 365), en la parte de una unidad que el usuario dio a CodeAlta."
+  fr: "Conserve les artefacts dans les lecteurs de l’utilisateur (Google Drive, Microsoft 365), dans la partie d’un lecteur que l’utilisateur a donnée à CodeAlta."
+  ja: "アーティファクトをユーザーのドライブ (Google Drive、Microsoft 365) の、ユーザーが CodeAlta に与えた部分に保存します。"
+  zh: "将工件保存在用户的云端硬盘（Google Drive、Microsoft 365）中用户交给 CodeAlta 的部分。"
 "Key":
   de: "Schlüssel"
   es: "clave"

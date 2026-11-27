@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -9,7 +10,8 @@ namespace CodeAlta.Plugin.ArtifactDrives;
 /// <param name="Path">The path, without its query.</param>
 /// <param name="Query">The values of the query, each name once.</param>
 /// <param name="Body">The body, as text; empty for none.</param>
-internal sealed record LoopbackRequest(string Method, string Path, IReadOnlyDictionary<string, string> Query, string Body);
+/// <param name="Origin">The origin the browser says the request comes from; null when it says none.</param>
+internal sealed record LoopbackRequest(string Method, string Path, IReadOnlyDictionary<string, string> Query, string Body, string? Origin);
 
 /// <summary>What is answered to a request on the loopback.</summary>
 /// <param name="Status">The status.</param>
@@ -17,6 +19,12 @@ internal sealed record LoopbackRequest(string Method, string Path, IReadOnlyDict
 /// <param name="Body">The body.</param>
 internal sealed record LoopbackResponse(int Status, string ContentType, string Body)
 {
+    /// <summary>
+    /// Gets what is done once the answer is written to the browser. What ends the wait of a sign-in is done here: the
+    /// browser has its page before the server that gave it goes.
+    /// </summary>
+    public Action? Sent { get; init; }
+
     /// <summary>Makes a page.</summary>
     public static LoopbackResponse Page(string html, int status = 200) => new(status, "text/html; charset=utf-8", html);
 
@@ -42,7 +50,12 @@ internal sealed class LoopbackServer : IAsyncDisposable
     // How long a connection has to send its request and take its answer.
     private static readonly TimeSpan ClientTime = TimeSpan.FromSeconds(15);
 
+    // How long the answers under way have to end when the server does.
+    private static readonly TimeSpan DrainTime = TimeSpan.FromSeconds(2);
+
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    // No new connection is taken once the first is cancelled; the answers under way end with the second.
+    private readonly CancellationTokenSource _accepting = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
     private readonly HashSet<Task> _answering = [];
@@ -69,9 +82,9 @@ internal sealed class LoopbackServer : IAsyncDisposable
     {
         try
         {
-            while (!_stop.IsCancellationRequested)
+            while (!_accepting.IsCancellationRequested)
             {
-                var client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
+                var client = await _listener.AcceptTcpClientAsync(_accepting.Token).ConfigureAwait(false);
                 lock (_gate)
                 {
                     if (_answering.Count >= MaximumClients)
@@ -114,6 +127,8 @@ internal sealed class LoopbackServer : IAsyncDisposable
                     + "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(head), time.Token).ConfigureAwait(false);
                 await stream.WriteAsync(body, time.Token).ConfigureAwait(false);
+                await stream.FlushAsync(time.Token).ConfigureAwait(false);
+                response.Sent?.Invoke();
             }
         }
         catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
@@ -146,21 +161,39 @@ internal sealed class LoopbackServer : IAsyncDisposable
         var line = lines[0].Split(' ');
         if (line.Length != 3 || !line[1].StartsWith('/')) return null;
         var length = 0;
-        var host = string.Empty;
+        string? host = null, origin = null;
+        var lengths = 0;
         foreach (var header in lines.Skip(1))
         {
             var colon = header.IndexOf(':');
             if (colon <= 0) continue;
             var name = header[..colon].Trim();
             var value = header[(colon + 1)..].Trim();
-            if (name.Equals("Host", StringComparison.OrdinalIgnoreCase)) host = value;
-            else if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) && !int.TryParse(value, out length)) return null;
+            if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
+            {
+                // One host, once: two would let each reader of the request take another.
+                if (host is not null) return null;
+                host = value;
+            }
+            else if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                if (++lengths > 1 || !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out length)) return null;
+            }
+            else if (name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                // A body is given by its length, or there is none.
+                return null;
+            }
+            else if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase))
+            {
+                origin = value;
+            }
         }
 
         // A request that names this computer by another name was sent by a page that should not reach it.
         if (!string.Equals(host, _host, StringComparison.OrdinalIgnoreCase)) return null;
         var bodyStart = headEnd + 4;
-        if (length < 0 || bodyStart + length > buffer.Length) return null;
+        if (length > buffer.Length - bodyStart) return null;
         while (read < bodyStart + length)
         {
             var count = await stream.ReadAsync(buffer.AsMemory(read, bodyStart + length - read), cancellationToken).ConfigureAwait(false);
@@ -181,7 +214,7 @@ internal sealed class LoopbackServer : IAsyncDisposable
             }
         }
 
-        return new(line[0].ToUpperInvariant(), mark < 0 ? target : target[..mark], query, Encoding.UTF8.GetString(buffer, bodyStart, length));
+        return new(line[0].ToUpperInvariant(), mark < 0 ? target : target[..mark], query, Encoding.UTF8.GetString(buffer, bodyStart, length), origin);
     }
 
     private static string? Decode(string value)
@@ -199,13 +232,16 @@ internal sealed class LoopbackServer : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        await _stop.CancelAsync().ConfigureAwait(false);
+        await _accepting.CancelAsync().ConfigureAwait(false);
         _listener.Stop();
         await _serving.ConfigureAwait(false);
         Task[] answering;
         lock (_gate) answering = [.. _answering];
-        // An answer ends with the server: it is waited for, so that nothing of it runs after.
+        // The answers under way are given a moment to reach the browser, then end with the server: none runs after it.
+        await Task.WhenAny(Task.WhenAll(answering), Task.Delay(DrainTime)).ConfigureAwait(false);
+        await _stop.CancelAsync().ConfigureAwait(false);
         await Task.WhenAll(answering).ConfigureAwait(false);
+        _accepting.Dispose();
         _stop.Dispose();
     }
 }

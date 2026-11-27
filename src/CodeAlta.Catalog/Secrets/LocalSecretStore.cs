@@ -183,6 +183,28 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
             : new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(folder, KeyFileName)));
     }
 
+    /// <summary>
+    /// Makes the protection a file of a folder says it was written with (<see cref="ISecretProtector.Kind"/>): a file is
+    /// opened by what protected it, whatever <see cref="ForThisMachine"/> would choose now (a key store that is locked
+    /// today was not when the file was written).
+    /// </summary>
+    /// <param name="kind">The kind of protection, one of <see cref="SecretProtectionKinds"/>.</param>
+    /// <param name="folder">The folder of the file.</param>
+    /// <returns>The protection.</returns>
+    /// <exception cref="SecretStoreUnavailableException">The protection is not one of this system.</exception>
+    public static ISecretProtector ForKind(string kind, string folder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        return kind switch
+        {
+            SecretProtectionKinds.Dpapi => OperatingSystem.IsWindows() ? new DpapiSecretProtector() : throw new SecretStoreUnavailableException("It was protected by Windows: it cannot be read on this system."),
+            SecretProtectionKinds.File => new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(folder, KeyFileName))),
+            SecretProtectionKinds.Keychain or SecretProtectionKinds.Libsecret => new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder))),
+            _ => throw new SecretStoreUnavailableException($"It was protected in a way this CodeAlta does not know ({kind})."),
+        };
+    }
+
     /// <summary>Lists the secrets, by name, without their values.</summary>
     /// <returns>The secrets, in the order of their names.</returns>
     /// <exception cref="InvalidDataException">The file of the store is damaged.</exception>

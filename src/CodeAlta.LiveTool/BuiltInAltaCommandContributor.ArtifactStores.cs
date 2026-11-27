@@ -45,6 +45,22 @@ internal sealed partial class BuiltInAltaCommandContributor
         AddHelpText(disconnect, "Example: `alta artifact store disconnect zip --location /Users/me/Drive/Artifacts`.");
         group.Add(disconnect);
 
+        var pick = Leaf("pick", "Let the user give a store one artifact that is already there, such as one somebody shared: what the store cannot list. Only the user does.");
+        string? pickStore = null;
+        pick.Add("<store>", "Id of the store.", value => pickStore = value);
+        pick.Add(async (_, _) => await HandleArtifactStoreUserActionAsync(context, pickStore, pick: true).ConfigureAwait(false));
+        AddHelpText(pick,
+            "The user chooses in the store's own way (the Picker of Google, in the browser). `ref` of the answer is what `alta artifact pull` takes.",
+            "Example: `alta artifact store pick google-drive`.");
+        group.Add(pick);
+
+        var signOut = Leaf("signout", "Sign the user out of a store on this computer, and forget its connected places. Nothing in the store is removed. Only the user does.");
+        string? signOutStore = null;
+        signOut.Add("<store>", "Id of the store.", value => signOutStore = value);
+        signOut.Add(async (_, _) => await HandleArtifactStoreUserActionAsync(context, signOutStore, pick: false).ConfigureAwait(false));
+        AddHelpText(signOut, "Example: `alta artifact store signout google-drive`.");
+        group.Add(signOut);
+
         var list = Leaf("list", "List the artifacts a store keeps in the places the user connected.");
         string? listStore = null, listLocation = null;
         list.Add("<store>", "Id of the store.", value => listStore = value);
@@ -257,6 +273,59 @@ internal sealed partial class BuiltInAltaCommandContributor
         catch (Exception exception) when (IsArtifactFailure(exception))
         {
             return ArtifactFailure(context, exception, CommandPath);
+        }
+    }
+
+    // What only the user does with a store beside connecting it: giving it one artifact, or signing out of it.
+    private static async ValueTask<int> HandleArtifactStoreUserActionAsync(AltaCommandContext context, string? storeRef, bool pick)
+    {
+        var commandPath = pick ? "alta artifact store pick" : "alta artifact store signout";
+        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (NormalizeOptionalText(storeRef) is not { } storeId) return UsageError(context, "usage.missingStore", "The id of a store is required: `alta artifact stores` lists them.", commandPath);
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
+        {
+            return PermissionDenied(context, "artifact.userOnly", pick
+                ? "Only the user gives a store of artifacts a file: it decides what CodeAlta reaches there. Ask the user."
+                : "Only the user signs out of a store of artifacts. Ask the user.");
+        }
+
+        try
+        {
+            var scope = await ArtifactStoreScopeAsync(context).ConfigureAwait(false);
+            if (!pick)
+            {
+                await artifacts.SignOutStoreAsync(storeId, scope, context.CancellationToken).ConfigureAwait(false);
+                AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "alta.artifact.store.signedOut",
+                    ["version"] = 1,
+                    ["correlationId"] = context.CorrelationId,
+                    ["store"] = storeId,
+                });
+                return AltaExitCodes.Success;
+            }
+
+            var (store, item) = await artifacts.PickFromStoreAsync(storeId, scope, context.CancellationToken).ConfigureAwait(false);
+            if (item is not null)
+            {
+                AltaJsonlWriter.WriteRecord(context.Stdout, ArtifactStoreItemRecord(context, "alta.artifact.store.item", store.Id, item));
+                return AltaExitCodes.Success;
+            }
+
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.store.picked",
+                ["version"] = 1,
+                ["correlationId"] = context.CorrelationId,
+                ["store"] = store.Id,
+                ["picked"] = false,
+                ["message"] = "Nothing was chosen: the store lists what it holds (`alta artifact store list`), or the user chose nothing.",
+            });
+            return AltaExitCodes.Success;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception))
+        {
+            return ArtifactFailure(context, exception, commandPath);
         }
     }
 

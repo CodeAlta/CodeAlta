@@ -209,6 +209,16 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.AreEqual((5, "r5"), (kept.GetProperty("count").GetInt32(), kept.GetProperty("revision").GetString()), "The artifact of this computer is the revision it wrote.");
         fixture.Drive.SomeoneElseWritesFirst = false;
 
+        // Only the user gives a drive a file, or signs out of it.
+        var ofContoso = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "pick", "fixture.drive"], caller: ofContoso);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "signout", "fixture.drive"], caller: ofContoso);
+        Assert.IsFalse(fixture.Single(await fixture.OkAsync("artifact", "store", "pick", "fixture.drive"), "alta.artifact.store.picked").GetProperty("picked").GetBoolean());
+        fixture.Drive.Picks = "file-1";
+        Assert.AreEqual("fixture.drive:file-1", fixture.Single(await fixture.OkAsync("artifact", "store", "pick", "fixture.drive"), "alta.artifact.store.item").GetProperty("ref").GetString());
+        await fixture.OkAsync("artifact", "store", "signout", "fixture.drive");
+        Assert.IsTrue(fixture.Drive.SignedOut);
+
         // A drive that is not reachable is said as that, and the other stores are still listed.
         fixture.Drive.Offline = true;
         var offline = StoreOf(await fixture.OkAsync("artifact", "stores"), "fixture.drive");
@@ -285,6 +295,19 @@ public sealed partial class AltaSpaceCommandsTests
 
         public ValueTask<IReadOnlyList<ArtifactStoreRevision>> ListRevisionsAsync(string reference, int limit, CancellationToken cancellationToken)
             => new([.. Enumerable.Range(1, _files[reference].Revisions.Count).Reverse().Take(limit).Select(static number => new ArtifactStoreRevision($"r{number}", null) { Author = "person@example.com" })]);
+
+        /// <summary>The artifact the user gives the drive when asked to choose one; null for none.</summary>
+        public string? Picks { get; set; }
+
+        public bool SignedOut { get; private set; }
+
+        public ValueTask<ArtifactStoreItem?> PickAsync(CancellationToken cancellationToken) => new(Picks is { } picked ? Item(picked, null) : null);
+
+        public ValueTask SignOutAsync(CancellationToken cancellationToken)
+        {
+            SignedOut = true;
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask<Uri?> GetLinkAsync(string reference, string? revision, CancellationToken cancellationToken)
             => new(new Uri($"https://drive.example/{reference}{(revision is null ? string.Empty : $"?revision={revision}")}"));
