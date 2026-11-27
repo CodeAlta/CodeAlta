@@ -200,7 +200,13 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
         {
             SecretProtectionKinds.Dpapi => OperatingSystem.IsWindows() ? new DpapiSecretProtector() : throw new SecretStoreUnavailableException("It was protected by Windows: it cannot be read on this system."),
             SecretProtectionKinds.File => new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(folder, KeyFileName))),
-            SecretProtectionKinds.Keychain or SecretProtectionKinds.Libsecret => new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder))),
+            // The key store of a system is asked on that system only: its program is not looked for on another one.
+            SecretProtectionKinds.Keychain => OperatingSystem.IsMacOS()
+                ? new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder)))
+                : throw new SecretStoreUnavailableException("It was protected by the Keychain of macOS: it cannot be read on this system."),
+            SecretProtectionKinds.Libsecret => OperatingSystem.IsLinux()
+                ? new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder)))
+                : throw new SecretStoreUnavailableException("It was protected by the secret service of Linux: it cannot be read on this system."),
             _ => throw new SecretStoreUnavailableException($"It was protected in a way this CodeAlta does not know ({kind})."),
         };
     }

@@ -36,7 +36,7 @@ public sealed class ArtifactDrivesPlugin : PluginBase
     {
         ArgumentNullException.ThrowIfNull(protection);
         ArgumentNullException.ThrowIfNull(openBrowser);
-        (_protection, _openBrowser, _time) = (protection, openBrowser, time ?? TimeProvider.System);
+        (_protection, _openBrowser, _time) = (Shared(protection), openBrowser, time ?? TimeProvider.System);
         // No request of a drive follows a redirection to another host with the token of the user, and none keeps a cookie:
         // who is signed in is said by the token of each request.
         _http = handler is null
@@ -83,6 +83,23 @@ public sealed class ArtifactDrivesPlugin : PluginBase
     // The folder of the sign-ins of the drives, for the user of this computer: asked for when a store first needs it.
     // (What a store is doing when the plugin ends is given up with the account, which is told so.)
     private string StateFolder() => Services.State.GetDirectory(PluginStateScope.User);
+
+    // One protection of a kind for the folder of the two accounts: the key of a protection is made once, by whichever
+    // account first needs it, and never twice at the same moment. (What this machine gives a new file is asked each
+    // time, since a key store that was locked may be there now.)
+    private static Func<string?, string, ISecretProtector> Shared(Func<string?, string, ISecretProtector> protection)
+    {
+        var made = new Dictionary<(string Kind, string Folder), ISecretProtector>();
+        return (kind, folder) =>
+        {
+            lock (made)
+            {
+                if (kind is not null && made.TryGetValue((kind, folder), out var known)) return known;
+                var protector = protection(kind, folder);
+                return made.TryGetValue((protector.Kind, folder), out known) ? known : made[(protector.Kind, folder)] = protector;
+            }
+        };
+    }
 
     private static bool OpenInBrowser(Uri address)
     {

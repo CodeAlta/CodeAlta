@@ -14,6 +14,10 @@ internal sealed class DriveHttp
     // How long a drive may send nothing of a body before the read is given up.
     private static readonly TimeSpan StallTime = TimeSpan.FromSeconds(60);
 
+    // How long the reason of an answer that failed is waited for, and the most bytes of an answer that are read as JSON.
+    private static readonly TimeSpan FailureTime = TimeSpan.FromSeconds(10);
+    private const int MaximumAnswerBytes = 1024 * 1024;
+
     private readonly HttpClient _http;
     private readonly DriveAccount _account;
 
@@ -126,6 +130,42 @@ internal sealed class DriveHttp
         }
     }
 
+    /// <summary>
+    /// Reads the body of an answer as JSON, within a time and a size of its own: the body of an answer whose headers
+    /// were read is not waited for without end, and is not kept whatever its length.
+    /// </summary>
+    /// <param name="response">The answer.</param>
+    /// <param name="time">How long the body is waited for.</param>
+    /// <param name="cancellationToken">A token to give up.</param>
+    /// <returns>The JSON, which the caller disposes; null when the body did not come in time, is too long, or is no JSON.</returns>
+    public async Task<JsonDocument?> TryReadJsonAsync(HttpResponseMessage response, TimeSpan time, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(time);
+        try
+        {
+            await using var body = await response.Content.ReadAsStreamAsync(limit.Token).ConfigureAwait(false);
+            using var kept = new MemoryStream();
+            var buffer = new byte[16384];
+            while (await body.ReadAsync(buffer, limit.Token).ConfigureAwait(false) is > 0 and var read)
+            {
+                if (kept.Length + read > MaximumAnswerBytes) return null;
+                kept.Write(buffer, 0, read);
+            }
+
+            return JsonDocument.Parse(kept.GetBuffer().AsMemory(0, (int)kept.Length));
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception exception) when (exception is JsonException or HttpRequestException or IOException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Sends a request that answers with JSON, and gives the JSON of an answer that succeeded.</summary>
     /// <param name="make">Makes the request.</param>
     /// <param name="what">What the request is for, in a few words, for the message of a failure.</param>
@@ -153,25 +193,12 @@ internal sealed class DriveHttp
     /// <param name="response">The answer.</param>
     /// <param name="what">What the request was for, in a few words.</param>
     /// <param name="cancellationToken">A token to give up.</param>
+    /// <param name="plain">Whether the request was one without the token of the user, at an address the drive gave for the bytes of a file: its refusal says nothing of the sign-in.</param>
     /// <returns>The failure, to throw.</returns>
-    public async Task<Exception> FailureAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
+    public async Task<Exception> FailureAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken, bool plain = false)
     {
         var provider = _account.Client.Provider;
-        string? said = null, code = null;
-        try
-        {
-            using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
-            // { "error": { "message": "...", "code": "..." (Microsoft), "errors": [ { "reason": "..." } ] (Google) } }
-            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
-            {
-                said = Text(error, "message");
-                code = error.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0 ? Text(errors[0], "reason") : Text(error, "code");
-            }
-        }
-        catch (Exception exception) when (exception is JsonException or HttpRequestException or IOException)
-        {
-            // An answer without a reason.
-        }
+        var (said, code) = await ReasonAsync(response, cancellationToken).ConfigureAwait(false);
 
         said = string.Join(' ', (said ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         var reason = said.Length == 0 ? $"status {(int)response.StatusCode}" : said.Length > 200 ? said[..200] + "…" : said;
@@ -180,6 +207,9 @@ internal sealed class DriveHttp
             return new IOException($"{provider} has no room left for this account ({what}): free some space there, then run it again.");
         if (response.StatusCode == HttpStatusCode.TooManyRequests || code is "userRateLimitExceeded" or "rateLimitExceeded" or "dailyLimitExceeded" or "activityLimitReached")
             return new IOException($"{provider} asks to wait before the next request ({what}): run it again in a moment.");
+        // An address for the bytes of a file is good for a short time: one that is refused is asked for again by the next request.
+        if (plain && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            return new IOException($"{provider} no longer takes the address it gave for the bytes of the file ({what}): run it again.");
         return response.StatusCode switch
         {
             HttpStatusCode.NotFound or HttpStatusCode.Gone => new FileNotFoundException($"{provider} has no such thing for this account, or CodeAlta was not given it ({what})."),
@@ -187,6 +217,18 @@ internal sealed class DriveHttp
             HttpStatusCode.Forbidden => new UnauthorizedAccessException($"{provider} refuses it ({what}): {reason}. CodeAlta reaches only what the user gave it there."),
             _ => new IOException($"{provider} failed ({what}): {reason}."),
         };
+    }
+
+    /// <summary>Reads what an answer that did not succeed says: its message, and the word the provider has for its reason.</summary>
+    /// <param name="response">The answer.</param>
+    /// <param name="cancellationToken">A token to give up.</param>
+    /// <returns>The message and the reason; null for what the answer does not say.</returns>
+    public async Task<(string? Message, string? Reason)> ReasonAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        using var json = await TryReadJsonAsync(response, FailureTime, cancellationToken).ConfigureAwait(false);
+        // { "error": { "message": "...", "code": "..." (Microsoft), "errors": [ { "reason": "..." } ] (Google) } }
+        if (json is null || json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return (null, null);
+        return (Text(error, "message"), error.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0 ? Text(errors[0], "reason") : Text(error, "code"));
     }
 
     /// <summary>Gives the text of a member of a JSON object; null when it has none.</summary>

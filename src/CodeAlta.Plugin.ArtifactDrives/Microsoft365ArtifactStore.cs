@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
@@ -13,9 +14,11 @@ namespace CodeAlta.Plugin.ArtifactDrives;
 /// Keeps artifacts in the OneDrive of the user, personal or of a work account, each as one zip that is updated in its
 /// place. CodeAlta asks Microsoft for <c>Files.ReadWrite.AppFolder</c> and no other file permission: the token reaches
 /// the folder of the application in the drive (<c>Apps/CodeAlta</c>) and nothing else of it, which Microsoft enforces.
-/// The revision of an artifact is the tag Microsoft gives its file (its eTag), and a write names the tag its writer
-/// read: Microsoft refuses it in the same step when the file has another (<c>If-Match</c>), so nothing somebody else
-/// saved is written over. An older revision is named by the id of its version.
+/// The revision of an artifact is the tag Microsoft gives its file (its eTag). Every write is an upload session, the
+/// one way of writing a file for which Microsoft documents a condition: a new artifact never takes the place of a file
+/// of its name, and a new revision names the tag its writer read (<c>If-Match</c>), which Microsoft compares when the
+/// session starts. The tag is looked at once more before the part that ends the upload; what somebody else writes
+/// while that last part travels is not seen. An older revision is named by the id of its version, which is not a tag.
 /// </summary>
 internal sealed class Microsoft365ArtifactStore : IArtifactStore
 {
@@ -25,17 +28,23 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     /// <summary>The id of the one place of the store: the folder of the application in the drive of the user.</summary>
     public const string AppFolder = "approot";
 
-    /// <summary>The largest zip written in one request; a larger one is written in parts.</summary>
-    internal const long SimpleUploadBytes = 4L * 1024 * 1024;
-
     /// <summary>The size of a part: a multiple of 320 KiB, as Microsoft asks.</summary>
     internal const int PartBytes = 32 * 320 * 1024;
+
+    /// <summary>The most pages of a list that are read: a list that goes on is said, not cut.</summary>
+    internal const int MaximumPages = 20;
     private const string Graph = "https://graph.microsoft.com/v1.0";
     private const string Root = Graph + "/me/drive/special/approot";
-    private const string Select = "$select=id,name,eTag,size,lastModifiedDateTime,parentReference,webUrl,file,folder";
-    private const int MaximumPages = 20;
+    private const string Select = "$select=id,name,eTag,size,lastModifiedDateTime,parentReference,webUrl,file,folder,deleted";
+    private const int MaximumHops = 3;
+
+    // How long the answer to a write Microsoft took is waited for, whatever the caller of the write does.
+    private static readonly TimeSpan AfterWrite = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan SessionEnd = TimeSpan.FromSeconds(10);
 
     private readonly DriveHttp _http;
+    // The folder of the application in the drive of the account that is signed in.
+    private (string? Account, string? Drive, string Id)? _folder;
 
     /// <summary>Creates the store.</summary>
     /// <param name="http">The requests of the account of the user.</param>
@@ -75,34 +84,26 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         if (location is not null && location != AppFolder) throw new ArgumentException($"Microsoft 365 keeps the artifacts of CodeAlta in one place, the folder of the application: give no place, or `{AppFolder}`.", nameof(location));
         // The user signs in, in the browser; the folder of the application is made by Microsoft when it is first asked for.
         await Account.GetAccessTokenAsync(interactive: true, cancellationToken).ConfigureAwait(false);
-        using var folder = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Root}?$select=id,name"), "reading the folder of the application", cancellationToken).ConfigureAwait(false);
+        await FolderAsync(cancellationToken).ConfigureAwait(false);
         return Places[0];
     }
 
     /// <inheritdoc />
-    public async ValueTask SignOutAsync(CancellationToken cancellationToken) => await Account.SignOutAsync(cancellationToken).ConfigureAwait(false);
+    public async ValueTask SignOutAsync(CancellationToken cancellationToken)
+    {
+        await Account.SignOutAsync(cancellationToken).ConfigureAwait(false);
+        _folder = null;
+    }
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken)
     {
         if (locationId is not null && locationId != AppFolder) throw new ArgumentException($"`{locationId}` is not a place of Microsoft 365 the user connected.", nameof(locationId));
         var items = new List<ArtifactStoreItem>();
-        var address = $"{Root}/children?{Select}&$top=200";
-        for (var pages = 0; pages < MaximumPages; pages++)
+        await foreach (var child in PagesAsync($"{Root}/children?{Select}&$top=200", "listing the artifacts", cancellationToken).ConfigureAwait(false))
         {
-            var page = address;
-            using var listed = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, page), "listing the artifacts", cancellationToken).ConfigureAwait(false);
-            if (listed.RootElement.TryGetProperty("value", out var children) && children.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var child in children.EnumerateArray())
-                {
-                    if (Item(child) is { } item) items.Add(item);
-                }
-            }
-
-            // The next page is one of Microsoft Graph, or there is none: the token goes to no other host.
-            if (DriveHttp.Text(listed.RootElement, "@odata.nextLink") is not { } next || !next.StartsWith(Graph + "/", StringComparison.Ordinal)) break;
-            address = next;
+            // What the folder lists is in the folder.
+            if (Item(child, AppFolder) is { } item) items.Add(item);
         }
 
         return items;
@@ -113,12 +114,19 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     {
         ArgumentNullException.ThrowIfNull(output);
         var address = Address(reference, nameof(reference));
-        using var file = await GetAsync(address, cancellationToken).ConfigureAwait(false);
-        var item = Item(file.RootElement) ?? throw new InvalidDataException($"The file `{reference}` of Microsoft 365 is not the zip of an artifact.");
-        // The file as it is, or one of its versions by the id Microsoft gives it.
-        var content = revision is null || revision == item.Revision ? $"{address}/content" : $"{address}/versions/{Uri.EscapeDataString(Version(revision))}/content";
-        await DownloadAsync(content, output, $"reading `{item.Name}`", cancellationToken).ConfigureAwait(false);
-        return revision is null ? item : item with { Revision = revision };
+        var item = await ItemAsync(address, reference, cancellationToken).ConfigureAwait(false);
+        if (revision is null || revision == item.Revision)
+        {
+            await DownloadAsync($"{address}/content", output, $"reading `{item.Name}`", cancellationToken).ConfigureAwait(false);
+            // The file is looked at again: the bytes of a write that came meanwhile are not given under the revision before it.
+            using var after = await GetAsync(address, cancellationToken).ConfigureAwait(false);
+            if (DriveHttp.Text(after.RootElement, "eTag") != item.Revision) throw new IOException($"`{item.Name}` changed in Microsoft 365 while it was read: read it again.");
+            return item;
+        }
+
+        // One of its versions, by the id Microsoft gives it: bytes of another time, which have neither the size nor the date of the file as it is.
+        await DownloadAsync($"{address}/versions/{Uri.EscapeDataString(Version(revision))}/content", output, $"reading a revision of `{item.Name}`", cancellationToken).ConfigureAwait(false);
+        return item with { Revision = revision, Size = null, ModifiedAt = null };
     }
 
     /// <inheritdoc />
@@ -126,77 +134,126 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     {
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(zip);
-        string address;
-        string? tag;
+        if (write.LocationId is not null and not AppFolder) throw new ArgumentException($"`{write.LocationId}` is not a place of Microsoft 365 the user connected.", nameof(write));
+        var start = zip.Position;
+        var length = zip.Length - start;
+        if (length <= 0) throw new ArgumentException("The zip of an artifact is not empty.", nameof(zip));
+        // The address the upload starts at, the address of the file it makes, and the tag its writer read.
+        string address, file;
+        string? tag, place = AppFolder;
         if (write.Reference is { } reference)
         {
-            address = Address(reference, nameof(write));
-            // A tag is needed to write over a file: Microsoft compares it with the one the file has, in the write itself.
-            tag = write.ExpectedRevision is { Length: > 0 } expected ? expected : throw new ArgumentException("A new revision of an artifact names the revision its writer read.", nameof(write));
+            file = address = Address(reference, nameof(write));
+            tag = Tag(write.ExpectedRevision, nameof(write));
+            // The file as it is, before anything is sent: a writer who read another revision is told at once, and a
+            // place the writer names is the place the file is in.
+            var current = await ItemAsync(address, reference, cancellationToken).ConfigureAwait(false);
+            if (write.LocationId is not null && current.LocationId != write.LocationId)
+                throw new ArgumentException($"`{current.Name}` is not in that place of Microsoft 365 any more: name no place to write it where it is.", nameof(write));
+            if (current.Revision != tag) return ArtifactStoreWriteResult.Conflicted(current.Revision);
+            place = current.LocationId;
         }
         else
         {
-            if (write.LocationId is not null and not AppFolder) throw new ArgumentException($"`{write.LocationId}` is not a place of Microsoft 365 the user connected.", nameof(write));
             if (!ArtifactName.IsValid(write.Name)) throw new ArgumentException($"`{write.Name}` is not the name of an artifact: lowercase letters, digits and hyphens.", nameof(write));
-            address = $"{Root}:/{Uri.EscapeDataString(ArtifactName.ToZipFileName(write.Name!))}:";
+            file = $"{Root}:/{Uri.EscapeDataString(ArtifactName.ToZipFileName(write.Name!))}";
+            address = file + ":";
             tag = null;
         }
 
-        var start = zip.Position;
-        var length = zip.Length - start;
-        using var response = length <= SimpleUploadBytes
-            ? await _http.SendAsync(() =>
-            {
-                zip.Position = start;
-                // A new artifact never takes the place of a file of that name: Microsoft refuses it.
-                var request = new HttpRequestMessage(HttpMethod.Put, $"{address}/content{(tag is null ? "?@microsoft.graph.conflictBehavior=fail" : string.Empty)}")
-                {
-                    Content = new LeaveOpenContent(zip, length, "application/zip"),
-                };
-                if (tag is not null) request.Headers.TryAddWithoutValidation("If-Match", tag);
-                return request;
-            }, cancellationToken).ConfigureAwait(false)
-            : await UploadInPartsAsync(address, tag, zip, start, length, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
+        // The session: a new artifact never takes the place of a file of that name, and a new revision names the tag its writer read.
+        Uri session;
+        using (var begun = await _http.SendAsync(() =>
+               {
+                   var request = new HttpRequestMessage(HttpMethod.Post, $"{address}/createUploadSession")
+                   {
+                       Content = new StringContent($$"""{ "item": { "@microsoft.graph.conflictBehavior": "{{(tag is null ? "fail" : "replace")}}" } }""", Encoding.UTF8, "application/json"),
+                   };
+                   if (tag is not null) request.Headers.TryAddWithoutValidation("If-Match", tag);
+                   return request;
+               }, cancellationToken, headersOnly: true).ConfigureAwait(false))
         {
-            // Somebody else wrote: what the file is now is told, and nothing of it changed.
-            return ArtifactStoreWriteResult.Conflicted(await CurrentTagAsync(address, cancellationToken).ConfigureAwait(false));
+            if (await RefusedAsync(begun, "starting to write the artifact", cancellationToken).ConfigureAwait(false)) return await ConflictAsync(file, cancellationToken).ConfigureAwait(false);
+            using var json = await _http.TryReadJsonAsync(begun, AfterWrite, cancellationToken).ConfigureAwait(false);
+            session = json is not null && DriveHttp.Text(json.RootElement, "uploadUrl") is { } url && Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme == Uri.UriSchemeHttps
+                ? parsed
+                : throw new IOException("Microsoft 365 did not say where to write the artifact.");
         }
 
-        if (!response.IsSuccessStatusCode) throw await _http.FailureAsync(response, "writing the artifact", cancellationToken).ConfigureAwait(false);
-        // Microsoft has the write: what it says of the file is read whatever its caller does meanwhile.
+        // The parts, at the address Microsoft gave for them, which needs no token: the token of the user is not sent there.
+        var committed = false;
         try
         {
-            using var written = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(CancellationToken.None).ConfigureAwait(false));
-            return new(Item(written.RootElement) ?? throw new IOException("Microsoft 365 did not give the file it wrote."));
+            var buffer = new byte[(int)Math.Min(PartBytes, length)];
+            for (long sent = 0; ;)
+            {
+                var size = (int)Math.Min(PartBytes, length - sent);
+                zip.Position = start + sent;
+                await zip.ReadExactlyAsync(buffer.AsMemory(0, size), cancellationToken).ConfigureAwait(false);
+                var (from, last) = (sent, sent + size >= length);
+                // Microsoft compared the tag when the session started, not when it ends: before the part that ends
+                // it, the file is looked at once more, and what somebody wrote during the upload is not written over.
+                if (last && tag is not null && sent > 0)
+                {
+                    using var now = await GetAsync(file, cancellationToken).ConfigureAwait(false);
+                    if (DriveHttp.Text(now.RootElement, "eTag") is var head && head != tag) return ArtifactStoreWriteResult.Conflicted(head);
+                }
+
+                using var part = await _http.PlainAsync(() =>
+                {
+                    var request = new HttpRequestMessage(HttpMethod.Put, session) { Content = new ByteArrayContent(buffer, 0, size) };
+                    request.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, from + size - 1, length);
+                    return request;
+                }, cancellationToken, headersOnly: true).ConfigureAwait(false);
+                if (!last)
+                {
+                    // More is expected: anything else is no part Microsoft took.
+                    if (part.StatusCode != HttpStatusCode.Accepted) throw await _http.FailureAsync(part, "writing a part of the artifact", cancellationToken, plain: true).ConfigureAwait(false);
+                    sent += size;
+                    continue;
+                }
+
+                // A file of that name that came during the upload, or a tag that is no longer the one of the file.
+                if (await RefusedAsync(part, "writing the artifact", cancellationToken, plain: true).ConfigureAwait(false)) return await ConflictAsync(file, cancellationToken).ConfigureAwait(false);
+                if (part.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created)) throw new IOException($"Microsoft 365 took the artifact and did not make its file (status {(int)part.StatusCode}): write it again.");
+                committed = true;
+                // Microsoft has the write: what it says of the file is read whatever the caller does meanwhile, within a time of its own.
+                using var receipt = await _http.TryReadJsonAsync(part, AfterWrite, CancellationToken.None).ConfigureAwait(false);
+                return new(await WrittenAsync(receipt, file, place).ConfigureAwait(false));
+            }
         }
-        catch (JsonException exception)
+        finally
         {
-            throw new IOException("Microsoft 365 wrote the artifact and did not say what it wrote.", exception);
+            // An upload that did not end leaves nothing waiting at Microsoft.
+            if (!committed) await EndSessionAsync(session).ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactStoreRevision>> ListRevisionsAsync(string reference, int limit, CancellationToken cancellationToken)
     {
+        if (limit <= 0) return [];
         var address = Address(reference, nameof(reference));
-        using var file = await GetAsync(address, cancellationToken).ConfigureAwait(false);
-        var tag = DriveHttp.Text(file.RootElement, "eTag");
-        using var listed = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{address}/versions?$top={Math.Clamp(limit, 1, 200)}"), "listing the versions", cancellationToken).ConfigureAwait(false);
-        var revisions = new List<ArtifactStoreRevision>();
-        if (listed.RootElement.TryGetProperty("value", out var versions) && versions.ValueKind == JsonValueKind.Array)
+        // The latest version is the file as it is, and is named as the file is, by its tag: the tag is read before
+        // and after the versions, and a list read across a write is read again.
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            foreach (var version in versions.EnumerateArray())
+            using var before = await GetAsync(address, cancellationToken).ConfigureAwait(false);
+            var tag = DriveHttp.Text(before.RootElement, "eTag");
+            var revisions = new List<ArtifactStoreRevision>();
+            await foreach (var version in PagesAsync($"{address}/versions", "listing the versions", cancellationToken, all: false).ConfigureAwait(false))
             {
                 if (DriveHttp.Text(version, "id") is not { Length: > 0 } id) continue;
                 var author = version.TryGetProperty("lastModifiedBy", out var by) && by.TryGetProperty("user", out var user) ? DriveHttp.Text(user, "email") ?? DriveHttp.Text(user, "displayName") : null;
-                // The latest version is the file as it is: it is named as the file is, by its tag.
                 revisions.Add(new(revisions.Count == 0 && tag is not null ? tag : id, Time(version)) { Author = author });
                 if (revisions.Count == limit) break;
             }
+
+            using var after = await GetAsync(address, cancellationToken).ConfigureAwait(false);
+            if (DriveHttp.Text(after.RootElement, "eTag") == tag) return revisions;
         }
 
-        return revisions;
+        throw new IOException("The artifact kept changing in Microsoft 365 while its revisions were listed: list them again.");
     }
 
     /// <inheritdoc />
@@ -211,16 +268,109 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     private Task<JsonDocument> GetAsync(string address, CancellationToken cancellationToken)
         => _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{address}?{Select}"), "reading the file", cancellationToken);
 
-    private async Task<string?> CurrentTagAsync(string address, CancellationToken cancellationToken)
+    // The artifact a file is, with the place it is in: the folder of the application, or none when it was moved elsewhere.
+    private async Task<ArtifactStoreItem> ItemAsync(string address, string reference, CancellationToken cancellationToken)
+    {
+        var folder = await FolderAsync(cancellationToken).ConfigureAwait(false);
+        using var file = await GetAsync(address, cancellationToken).ConfigureAwait(false);
+        var inFolder = file.RootElement.TryGetProperty("parentReference", out var parent) && DriveHttp.Text(parent, "id") == folder;
+        return Item(file.RootElement, inFolder ? AppFolder : null) ?? throw new InvalidDataException($"The file `{reference}` of Microsoft 365 is not the zip of an artifact.");
+    }
+
+    // The id of the folder of the application, asked once for the account that is signed in.
+    private async Task<string> FolderAsync(CancellationToken cancellationToken)
+    {
+        var account = Account.Account;
+        if (_folder is { } known && known.Account == account) return known.Id;
+        using var folder = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Root}?$select=id,parentReference"), "reading the folder of the application", cancellationToken).ConfigureAwait(false);
+        var id = DriveHttp.Text(folder.RootElement, "id") is { Length: > 0 } given ? given : throw new IOException("Microsoft 365 did not give the folder of the application.");
+        _folder = (account, folder.RootElement.TryGetProperty("parentReference", out var parent) ? DriveHttp.Text(parent, "driveId") : null, id);
+        return id;
+    }
+
+    // The items of a list, page after page. A page is one of Microsoft Graph: the token goes to no other host. A list
+    // of artifacts that has more pages than are read is said (`all`); a history is read as far as its reader goes.
+    private async IAsyncEnumerable<JsonElement> PagesAsync(string address, string what, [EnumeratorCancellation] CancellationToken cancellationToken, bool all = true)
+    {
+        for (var pages = 0; ; pages++)
+        {
+            if (pages == MaximumPages)
+            {
+                if (all) throw new IOException($"Microsoft 365 has more files there than CodeAlta lists ({what}): it lists {MaximumPages} pages.");
+                yield break;
+            }
+
+            var page = address;
+            using var listed = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, page), what, cancellationToken).ConfigureAwait(false);
+            if (listed.RootElement.TryGetProperty("value", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in items.EnumerateArray()) yield return item;
+            }
+
+            if (DriveHttp.Text(listed.RootElement, "@odata.nextLink") is not { } next) yield break;
+            if (!next.StartsWith(Graph + "/", StringComparison.Ordinal)) throw new IOException($"Microsoft 365 gave an address for the rest of a list that is not its own ({what}).");
+            address = next;
+        }
+    }
+
+    // Whether Microsoft refused a write because of what the file is now: a tag that is not the one of the file, or a
+    // file of that name. Any other answer that is no success is a failure.
+    private async Task<bool> RefusedAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken, bool plain = false)
+    {
+        if (response.IsSuccessStatusCode) return false;
+        if (response.StatusCode == HttpStatusCode.PreconditionFailed) return true;
+        if (response.StatusCode != HttpStatusCode.Conflict) throw await _http.FailureAsync(response, what, cancellationToken, plain).ConfigureAwait(false);
+        using var json = await _http.TryReadJsonAsync(response, SessionEnd, cancellationToken).ConfigureAwait(false);
+        var error = json is not null && json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out var said) ? said : default;
+        if (DriveHttp.Text(error, "code") == "nameAlreadyExists") return true;
+        throw new IOException($"Microsoft failed ({what}): {DriveHttp.Text(error, "message") ?? "status 409"}.");
+    }
+
+    // The refusal of a write, with the tag the file has now when Microsoft gives it: the refusal is known either way.
+    private async Task<ArtifactStoreWriteResult> ConflictAsync(string file, CancellationToken cancellationToken)
     {
         try
         {
-            using var file = await GetAsync(address, cancellationToken).ConfigureAwait(false);
-            return DriveHttp.Text(file.RootElement, "eTag");
+            using var now = await GetAsync(file, cancellationToken).ConfigureAwait(false);
+            return ArtifactStoreWriteResult.Conflicted(DriveHttp.Text(now.RootElement, "eTag"));
         }
-        catch (FileNotFoundException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return null;
+            return ArtifactStoreWriteResult.Conflicted(null);
+        }
+    }
+
+    // The file a write made, from what Microsoft answered. Its answer may name the file and nothing more (the
+    // documentation shows such an answer): the file is then asked for, and the tag it gives is the one of this write
+    // unless somebody wrote within that moment.
+    private async Task<ArtifactStoreItem> WrittenAsync(JsonDocument? receipt, string file, string? place)
+    {
+        if (receipt is not null && Item(receipt.RootElement, place) is { Revision.Length: > 0 } told) return told;
+        using var time = new CancellationTokenSource(AfterWrite);
+        try
+        {
+            using var now = await GetAsync(file, time.Token).ConfigureAwait(false);
+            if (Item(now.RootElement, place) is { } found) return found;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            throw new IOException($"Microsoft 365 wrote the artifact, and did not say what it wrote: `alta artifact store list {StoreId}` gives it.", exception);
+        }
+
+        throw new IOException($"Microsoft 365 wrote the artifact, and did not say what it wrote: `alta artifact store list {StoreId}` gives it.");
+    }
+
+    // Ends an upload that is given up, so that Microsoft keeps nothing of it. Its failure changes nothing: Microsoft
+    // forgets such an upload by itself after a time.
+    private async Task EndSessionAsync(Uri session)
+    {
+        using var time = new CancellationTokenSource(SessionEnd);
+        try
+        {
+            using var ended = await _http.PlainAsync(() => new HttpRequestMessage(HttpMethod.Delete, session), time.Token, headersOnly: true).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or OperationCanceledException)
+        {
         }
     }
 
@@ -228,70 +378,36 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     // needs no token: the token of the user is not sent there.
     private async Task DownloadAsync(string address, Stream output, string what, CancellationToken cancellationToken)
     {
-        using var response = await _http.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, address), cancellationToken, headersOnly: true).ConfigureAwait(false);
-        if (response.StatusCode is HttpStatusCode.Found or HttpStatusCode.Redirect or HttpStatusCode.TemporaryRedirect && response.Headers.Location is { IsAbsoluteUri: true, Scheme: "https" } elsewhere)
+        var response = await _http.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, address), cancellationToken, headersOnly: true).ConfigureAwait(false);
+        try
         {
-            using var content = await _http.PlainAsync(() => new HttpRequestMessage(HttpMethod.Get, elsewhere), cancellationToken, headersOnly: true).ConfigureAwait(false);
-            if (!content.IsSuccessStatusCode) throw await _http.FailureAsync(content, what, cancellationToken).ConfigureAwait(false);
-            await _http.CopyBodyAsync(content, output, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        if (!response.IsSuccessStatusCode) throw await _http.FailureAsync(response, what, cancellationToken).ConfigureAwait(false);
-        await _http.CopyBodyAsync(response, output, cancellationToken).ConfigureAwait(false);
-    }
-
-    // Writes a large file in parts, at an address Microsoft gives for it, which needs no token. The tag its writer read
-    // is checked when the upload starts.
-    private async Task<HttpResponseMessage> UploadInPartsAsync(string address, string? tag, Stream zip, long start, long length, CancellationToken cancellationToken)
-    {
-        var begun = await _http.SendAsync(() =>
-        {
-            var request = new HttpRequestMessage(HttpMethod.Post, $"{address}/createUploadSession")
+            for (var hops = 0; response.StatusCode is HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect && response.Headers.Location is { IsAbsoluteUri: true } elsewhere; hops++)
             {
-                Content = new StringContent($$"""{ "item": { "@microsoft.graph.conflictBehavior": "{{(tag is null ? "fail" : "replace")}}" } }""", Encoding.UTF8, "application/json"),
-            };
-            if (tag is not null) request.Headers.TryAddWithoutValidation("If-Match", tag);
-            return request;
-        }, cancellationToken).ConfigureAwait(false);
-        if (!begun.IsSuccessStatusCode) return begun;
-        Uri session;
-        using (begun)
-        {
-            using var json = JsonDocument.Parse(await begun.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
-            session = DriveHttp.Text(json.RootElement, "uploadUrl") is { } url && Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme == Uri.UriSchemeHttps
-                ? parsed
-                : throw new IOException("Microsoft 365 did not say where to write the artifact.");
-        }
+                if (hops == MaximumHops) throw new IOException($"Microsoft 365 sends the bytes of the file from address to address ({what}).");
+                response.Dispose();
+                response = await _http.PlainAsync(() => new HttpRequestMessage(HttpMethod.Get, elsewhere), cancellationToken, headersOnly: true).ConfigureAwait(false);
+            }
 
-        var buffer = new byte[PartBytes];
-        for (long sent = 0; ;)
+            if (!response.IsSuccessStatusCode) throw await _http.FailureAsync(response, what, cancellationToken).ConfigureAwait(false);
+            await _http.CopyBodyAsync(response, output, cancellationToken).ConfigureAwait(false);
+        }
+        finally
         {
-            zip.Position = start + sent;
-            var count = await zip.ReadAtLeastAsync(buffer.AsMemory(0, (int)Math.Min(PartBytes, length - sent)), (int)Math.Min(PartBytes, length - sent), throwOnEndOfStream: true, cancellationToken).ConfigureAwait(false);
-            var from = sent;
-            var part = await _http.PlainAsync(() =>
-            {
-                var request = new HttpRequestMessage(HttpMethod.Put, session) { Content = new ByteArrayContent(buffer, 0, count) };
-                request.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, from + count - 1, length);
-                return request;
-            }, cancellationToken).ConfigureAwait(false);
-            sent += count;
-            // The answer to the last part is the file; to the others, what is still expected.
-            if (sent >= length || !part.IsSuccessStatusCode) return part;
-            part.Dispose();
+            response.Dispose();
         }
     }
 
-    // The artifact a file of the drive is; null for what is none (another name, a folder).
-    private static ArtifactStoreItem? Item(JsonElement file)
+    // The artifact a file of the drive is, in the place its caller knows it to be in; null for what is none: another
+    // name, a folder, a package, what was removed.
+    private static ArtifactStoreItem? Item(JsonElement file, string? place)
     {
-        if (DriveHttp.Text(file, "id") is not { Length: > 0 } id || file.TryGetProperty("folder", out _) || !ArtifactName.TryFromZipFileName(DriveHttp.Text(file, "name"), out var name)) return null;
-        if (!file.TryGetProperty("parentReference", out var parent) || DriveHttp.Text(parent, "driveId") is not { Length: > 0 } drive) return null;
+        if (DriveHttp.Text(file, "id") is not { Length: > 0 } id || !file.TryGetProperty("file", out _) || file.TryGetProperty("folder", out _) || file.TryGetProperty("deleted", out _)) return null;
+        if (!ArtifactName.TryFromZipFileName(DriveHttp.Text(file, "name"), out var name)) return null;
+        if (!file.TryGetProperty("parentReference", out var parent) || DriveHttp.Text(parent, "driveId") is not { Length: > 0 } drive || !IsId(drive) || !IsId(id)) return null;
         return new($"{drive}/{id}", name)
         {
             Revision = DriveHttp.Text(file, "eTag"),
-            LocationId = AppFolder,
+            LocationId = place,
             ModifiedAt = Time(file),
             Size = file.TryGetProperty("size", out var size) && size.TryGetInt64(out var bytes) ? bytes : null,
         };
@@ -309,11 +425,27 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             : throw new ArgumentException($"`{reference}` is not a file of Microsoft 365 as CodeAlta names one: `<drive>/<item>`.", parameter);
     }
 
-    private static bool IsId(string value) => value is { Length: > 0 and <= 256 } && value.All(static character => char.IsAsciiLetterOrDigit(character) || character is '!' or '-' or '_' or '.');
+    private static bool IsId(string value)
+        => value is { Length: > 0 and <= 256 } and not ("." or "..") && value.All(static character => char.IsAsciiLetterOrDigit(character) || character is '!' or '-' or '_' or '.');
 
-    // The id of a version, as Microsoft writes them (`3.0`).
+    // The tag a writer read, as the one value of `If-Match`: one tag as Microsoft gave it, in quotes or not. Not "any
+    // revision" (`*`), not a list of tags, not a weak one, and nothing a header is not made of.
+    private static string Tag(string? revision, string parameter)
+    {
+        if (revision is not { Length: > 0 }) throw new ArgumentException("A new revision of an artifact names the revision its writer read.", parameter);
+        var one = revision.Length <= 512 && revision.All(static character => character is > ' ' and < '\u007f')
+            && (revision[0] == '"'
+                ? revision.Length > 2 && revision[^1] == '"' && revision.AsSpan(1, revision.Length - 2).IndexOfAny('"', '\\') < 0
+                : revision.AsSpan().IndexOfAny('"', ',', '*') < 0 && !revision.StartsWith("W/", StringComparison.Ordinal));
+        return one ? revision : throw new ArgumentException($"`{revision}` is not a revision of an artifact as Microsoft 365 names the one a file has: `alta artifact show` gives it.", parameter);
+    }
+
+    // The id of a version, which Microsoft makes as it likes (`3.0`, or letters and digits): one part of an address, and never a way out of it.
     private static string Version(string revision)
-        => revision is { Length: > 0 and <= 32 } && revision.All(static character => char.IsAsciiDigit(character) || character == '.')
+    {
+        if (revision.Contains('"')) throw new FileNotFoundException("Microsoft 365 names an older revision by the id of its version, not by the tag the file had then: `alta artifact revisions` lists them.");
+        return revision is { Length: > 0 and <= 256 } and not ("." or "..") && !revision.Any(static character => char.IsControl(character) || char.IsWhiteSpace(character) || character is '/' or '\\' or '?' or '#' or '%')
             ? revision
-            : throw new FileNotFoundException($"Microsoft 365 keeps no revision `{revision}` of the artifact: an older one is named by the id of its version.");
+            : throw new FileNotFoundException($"Microsoft 365 keeps no revision `{revision}` of the artifact.");
+    }
 }

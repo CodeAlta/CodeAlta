@@ -180,6 +180,8 @@ public sealed partial class AltaSpaceCommandsTests
         // The place the drive keeps it in names that same artifact: no second one is made there.
         var same = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "fixture.drive", "--location", "root"), "alta.artifact.pushed");
         Assert.AreEqual(("fixture.drive:file-1", "r3"), (same.GetProperty("ref").GetString(), same.GetProperty("revision").GetString()));
+        // The drive is told the place that was named, and none when none was: it says when the artifact is no longer there.
+        Assert.AreEqual("root", fixture.Drive.LastPlace);
 
         // Its revisions, the latest first, and the address people who have access open.
         var revisions = Records(await fixture.OkAsync("artifact", "revisions", "q4-metrics", "--limit", "5")).Where(static line => Type(line) == "alta.artifact.revision").ToArray();
@@ -223,6 +225,21 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.OkAsync("artifact", "store", "signout", "fixture.drive");
         Assert.IsTrue(fixture.Drive.SignedOut);
 
+        // The name a new artifact is given in a store leaves with it: one that has the shape of a credential does not.
+        var token = "glpat-" + new string('a', 20);
+        await fixture.OkAsync(["artifact", "create", token, "--type", "page", "--project", contoso.Slug, "--title", "Notes", "--stdin"], stdin: PageInput);
+        var shaped = await fixture.RunAsync("artifact", "push", token, "--store", "fixture.drive");
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "(a name)"), (shaped.ExitCode, fixture.Single(shaped, "alta.artifact.secrets").GetProperty("findings")[0].GetProperty("path").GetString()));
+
+        // An artifact somebody moved out of the places the user connected is in none, as its drive says: it is written
+        // where it is when no place is named, and a place that is named afterwards is a new artifact there.
+        fixture.Drive.InNoPlace = true;
+        var moved = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics"), "alta.artifact.pushed");
+        Assert.AreEqual(("fixture.drive:file-1", JsonValueKind.Null, (string?)null), (moved.GetProperty("ref").GetString(), moved.GetProperty("location").ValueKind, fixture.Drive.LastPlace));
+        fixture.Drive.InNoPlace = false;
+        var copy = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "fixture.drive", "--location", "root"), "alta.artifact.pushed");
+        Assert.AreEqual("fixture.drive:file-2", copy.GetProperty("ref").GetString());
+
         // A drive that is not reachable is said as that, and the other stores are still listed.
         fixture.Drive.Offline = true;
         var offline = StoreOf(await fixture.OkAsync("artifact", "stores"), "fixture.drive");
@@ -253,6 +270,12 @@ public sealed partial class AltaSpaceCommandsTests
 
         public bool Offline { get; set; }
 
+        /// <summary>Whether the drive says of its artifacts that they are in no place the user connected.</summary>
+        public bool InNoPlace { get; set; }
+
+        /// <summary>The place the last write named; null when it named none.</summary>
+        public string? LastPlace { get; private set; }
+
         /// <summary>The identity the drive says an artifact has, in the place of the one its writer gave; null for that one.</summary>
         public string? Announces { get; set; }
 
@@ -273,6 +296,7 @@ public sealed partial class AltaSpaceCommandsTests
         public async ValueTask<ArtifactStoreWriteResult> WriteAsync(ArtifactStoreWrite write, Stream zip, CancellationToken cancellationToken)
         {
             if (Offline) throw new IOException("The drive cannot be reached.");
+            LastPlace = write.LocationId;
             using var bytes = new MemoryStream();
             await zip.CopyToAsync(bytes, cancellationToken);
             if (write.Reference is not { } reference)
@@ -319,7 +343,7 @@ public sealed partial class AltaSpaceCommandsTests
         private ArtifactStoreItem Item(string reference, int? revision)
         {
             var (written, revisions) = _files[reference];
-            return new(reference, written.Name!) { Revision = $"r{revision ?? revisions.Count}", LocationId = "root", ArtifactId = Announces ?? written.ArtifactId, Type = written.Type, Title = written.Title };
+            return new(reference, written.Name!) { Revision = $"r{revision ?? revisions.Count}", LocationId = InNoPlace ? null : "root", ArtifactId = Announces ?? written.ArtifactId, Type = written.Type, Title = written.Title };
         }
     }
 }

@@ -165,9 +165,10 @@ internal sealed class LoopbackServer : IAsyncDisposable
         var lengths = 0;
         foreach (var header in lines.Skip(1))
         {
+            // A line that is no header is no request this server reads: nothing of it is guessed.
             var colon = header.IndexOf(':');
-            if (colon <= 0) continue;
-            var name = header[..colon].Trim();
+            if (colon <= 0 || header[..colon].Any(char.IsWhiteSpace)) return null;
+            var name = header[..colon];
             var value = header[(colon + 1)..].Trim();
             if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
             {
@@ -186,6 +187,8 @@ internal sealed class LoopbackServer : IAsyncDisposable
             }
             else if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase))
             {
+                // One origin, once, as for the host.
+                if (origin is not null) return null;
                 origin = value;
             }
         }

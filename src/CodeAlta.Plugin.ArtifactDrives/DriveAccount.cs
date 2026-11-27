@@ -13,6 +13,13 @@ internal sealed record DriveState
     /// <summary>Gets the refresh token; null when nobody is signed in.</summary>
     public string? RefreshToken { get; set; }
 
+    /// <summary>
+    /// Gets the id of the sign-in the refresh token came from, drawn when the user signed in. A token kept in memory is
+    /// used only while the file holds the sign-in it was given for: another CodeAlta that signs the user out, or in
+    /// again, ends it here too. Null in a file an older build wrote.
+    /// </summary>
+    public string? SignIn { get; set; }
+
     /// <summary>Gets the account, as the provider shows it.</summary>
     public string? Account { get; set; }
 
@@ -55,19 +62,30 @@ internal sealed partial class DriveStateJsonContext : JsonSerializerContext;
 /// <summary>
 /// The account of the user at one drive, on this computer: the state kept for it in a file the secret store of the
 /// machine protects (the Keychain, DPAPI, libsecret, else a key only the user reads), and the access token of the
-/// moment, which is kept in memory alone. The file is shared by every CodeAlta of the user: it is read again when it
-/// changed, and changed under a lock, from what it holds then. A file that cannot be read now (the key store is
-/// locked, or the file was protected another way) is neither "nobody signed in" nor written over: it is said, and
-/// only a sign-out removes it.
+/// moment, which is kept in memory alone. The file is shared by every CodeAlta of the user and says who is signed in:
+/// it is read before a token is given, a token kept in memory is one of the sign-in the file holds or is not used,
+/// and the file is changed under a lock, from what it holds then and only when it still holds what the change was
+/// made for. A file that cannot be read now (the key store is locked, or the file was protected another way) is
+/// neither "nobody signed in" nor written over: it is said, tried again a moment later, and only a sign-out removes it.
 /// </summary>
 internal sealed class DriveAccount : IDisposable
 {
     /// <summary>How long the user has to sign in.</summary>
     public static readonly TimeSpan SignInTime = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// How long a file that could not be opened is not opened again: what lists the stores asks the key store of the
+    /// system once, and a key store the user unlocked is found by the next request.
+    /// </summary>
+    public static readonly TimeSpan UnreadableFor = TimeSpan.FromSeconds(5);
+
     // A token that ends within this time is not used for a request that may last.
     private static readonly TimeSpan Margin = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(10);
+
+    // How many times a token is looked for when the file changed under the request: another CodeAlta asked for one, or
+    // the user signed in or out.
+    private const int Attempts = 3;
 
     private readonly DriveOAuthClient _client;
     private readonly DriveOAuth _oauth;
@@ -82,9 +100,12 @@ internal sealed class DriveAccount : IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private string? _path;
     private ISecretProtector? _protector;
-    private (long Length, DateTime Written, DriveState State, string? Unreadable)? _read;
-    private DriveTokens? _tokens;
-    private int _generation;
+    // The bytes of the file that were opened last, and what they gave.
+    private (byte[] Content, DriveState State, string? Unreadable, DateTimeOffset At)? _read;
+    // The token of the moment, with the sign-in it was given for.
+    private (DriveTokens Tokens, string SignIn)? _tokens;
+    // The sign-outs of this process: a sign-in in the browser that one of them crossed gives nothing.
+    private int _signOuts;
 
     /// <summary>Creates the account.</summary>
     /// <param name="client">The client of CodeAlta at the provider.</param>
@@ -127,51 +148,65 @@ internal sealed class DriveAccount : IDisposable
     /// <param name="cancellationToken">A token to give up.</param>
     /// <returns>The access token.</returns>
     /// <exception cref="UnauthorizedAccessException">Nobody is signed in and no person can answer, or the provider refused.</exception>
-    /// <exception cref="IOException">The provider could not be reached, no browser could be opened, or the sign-in kept on this computer cannot be read.</exception>
+    /// <exception cref="IOException">The provider could not be reached, no browser could be opened, the sign-in kept on this computer cannot be read, or it kept changing while it was used.</exception>
     public async Task<string> GetAccessTokenAsync(bool interactive, CancellationToken cancellationToken)
     {
         if (!IsRegistered) throw new UnauthorizedAccessException($"This build of CodeAlta is not registered at {_client.Provider}: its drive cannot be used.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         var token = linked.Token;
-        if (Valid() is { } current) return current;
-        var (state, unreadable) = Read();
-        if (unreadable is not null) throw new IOException(unreadable);
-        if (state.RefreshToken is { Length: > 0 } refresh)
+        for (var attempt = 1; ; attempt++)
         {
-            await _refreshing.WaitAsync(token).ConfigureAwait(false);
-            try
+            // Before a token that is kept is given: a caller that gave up, or an account that ended, gets none.
+            token.ThrowIfCancellationRequested();
+            var state = Readable();
+            if (Valid(state) is { } current) return current;
+            if (state.RefreshToken is { Length: > 0 })
             {
-                // Whoever waited before this caller may have asked already.
-                if (Valid() is { } asked) return asked;
-                var generation = Volatile.Read(ref _generation);
+                await _refreshing.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    return await PublishAsync(await _oauth.RefreshAsync(_client, refresh, token).ConfigureAwait(false), generation, fresh: false, token).ConfigureAwait(false);
+                    // The state as it is now that this caller has its turn: whoever waited before may have asked
+                    // already, and the user may have signed out, or in again, meanwhile.
+                    state = Readable();
+                    if (Valid(state) is { } asked) return asked;
+                    if (state.RefreshToken is { Length: > 0 } refresh)
+                    {
+                        var signOuts = Volatile.Read(ref _signOuts);
+                        try
+                        {
+                            return await PublishAsync(await _oauth.RefreshAsync(_client, refresh, token).ConfigureAwait(false), state, fresh: false, signOuts).ConfigureAwait(false);
+                        }
+                        catch (DriveSignInExpiredException) when (interactive)
+                        {
+                            // The provider took the sign-in back: the user signs in again, below.
+                        }
+                        catch (DriveStateChangedException) when (attempt < Attempts)
+                        {
+                            // Another CodeAlta changed the sign-in while the provider was asked: look again.
+                            continue;
+                        }
+                    }
                 }
-                catch (DriveSignInExpiredException) when (interactive)
+                finally
                 {
-                    // The provider took the sign-in back: the user signs in again, below.
+                    _refreshing.Release();
                 }
+            }
+
+            if (!interactive) throw new UnauthorizedAccessException($"Nobody is signed in to {_client.Provider} on this computer: the user connects it first (`alta artifact store connect`).");
+            await _signingIn.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                // Whoever waited before this caller may have signed in: the browser is not opened a second time.
+                var now = Readable();
+                if (attempt < Attempts && now.RefreshToken is { Length: > 0 } && !SameSignIn(now, state)) continue;
+                var signOuts = Volatile.Read(ref _signOuts);
+                return await PublishAsync(await _oauth.AuthorizeAsync(_client, SignInTime, token).ConfigureAwait(false), now, fresh: true, signOuts).ConfigureAwait(false);
             }
             finally
             {
-                _refreshing.Release();
+                _signingIn.Release();
             }
-        }
-        else if (!interactive)
-        {
-            throw new UnauthorizedAccessException($"Nobody is signed in to {_client.Provider} on this computer: the user connects it first (`alta artifact store connect`).");
-        }
-
-        await _signingIn.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            var generation = Volatile.Read(ref _generation);
-            return await PublishAsync(await _oauth.AuthorizeAsync(_client, SignInTime, token).ConfigureAwait(false), generation, fresh: true, token).ConfigureAwait(false);
-        }
-        finally
-        {
-            _signingIn.Release();
         }
     }
 
@@ -181,7 +216,7 @@ internal sealed class DriveAccount : IDisposable
     {
         lock (_sync)
         {
-            if (_tokens?.AccessToken == accessToken) _tokens = null;
+            if (_tokens?.Tokens.AccessToken == accessToken) _tokens = null;
         }
     }
 
@@ -206,7 +241,7 @@ internal sealed class DriveAccount : IDisposable
 
     /// <summary>
     /// Signs the user out on this computer: the file of the state is removed, with the places, and a sign-in or a
-    /// refresh that is under way gives nothing. Nothing in the drive changes.
+    /// refresh that is under way gives nothing, in this CodeAlta and in the others of the user. Nothing in the drive changes.
     /// </summary>
     /// <param name="cancellationToken">A token to give up.</param>
     /// <returns>A task that ends when the user is signed out.</returns>
@@ -214,36 +249,43 @@ internal sealed class DriveAccount : IDisposable
     public async Task SignOutAsync(CancellationToken cancellationToken)
     {
         var path = StatePath();
-        if (!Directory.Exists(Path.GetDirectoryName(path)))
+        if (Directory.Exists(Path.GetDirectoryName(path)))
         {
-            Forget();
-            return;
+            await using var held = await LockAsync(path, cancellationToken).ConfigureAwait(false);
+            // The file first: when it cannot be removed, the user is told, and is still signed in.
+            File.Delete(path);
         }
 
-        await using var held = await LockFile.AcquireAsync(path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
-        // The file first: when it cannot be removed, the user is told, and is still signed in.
-        File.Delete(path);
-        Forget();
-
-        void Forget()
+        lock (_sync)
         {
-            lock (_sync)
-            {
-                _generation++;
-                _tokens = null;
-                _read = null;
-            }
+            _signOuts++;
+            _tokens = null;
+            _read = null;
+            // What protects the next sign-in is chosen again: the key store of the system may be there now.
+            _protector = null;
         }
     }
 
-    // The token of the moment, when it lasts long enough for a request.
-    private string? Valid()
+    private DriveState Readable()
     {
-        lock (_sync) return _tokens is { } tokens && tokens.ExpiresAt - _time.GetUtcNow() > Margin ? tokens.AccessToken : null;
+        var (state, unreadable) = Read();
+        return unreadable is null ? state : throw new IOException(unreadable);
     }
 
-    // Keeps what a sign-in or a refresh gave, when the user did not sign out meanwhile and the provider gave what CodeAlta asked for.
-    private async Task<string> PublishAsync(DriveTokens tokens, int generation, bool fresh, CancellationToken cancellationToken)
+    // The token of the moment, when it is one of the sign-in the file holds and lasts long enough for a request.
+    private string? Valid(DriveState state)
+    {
+        if (state.RefreshToken is not { Length: > 0 }) return null;
+        lock (_sync) return _tokens is { } kept && kept.SignIn == IdOf(state) && kept.Tokens.ExpiresAt - _time.GetUtcNow() > Margin ? kept.Tokens.AccessToken : null;
+    }
+
+    private static string IdOf(DriveState state) => state.SignIn ?? string.Empty;
+
+    private static bool SameSignIn(DriveState left, DriveState right)
+        => string.Equals(left.RefreshToken ?? string.Empty, right.RefreshToken ?? string.Empty, StringComparison.Ordinal) && IdOf(left) == IdOf(right);
+
+    // Keeps what a sign-in or a refresh gave, when the file still holds what it was asked for and the provider gave what CodeAlta asked for.
+    private async Task<string> PublishAsync(DriveTokens tokens, DriveState basis, bool fresh, int signOuts)
     {
         // A user who leaves a permission out is not signed in to what CodeAlta needs it for.
         // (A provider names a permission by its short name, or by the address of that name.)
@@ -253,22 +295,31 @@ internal sealed class DriveAccount : IDisposable
         // A sign-in is kept by what gets the next token: without it, the user would be asked again in an hour.
         if (fresh && tokens.RefreshToken is not { Length: > 0 }) throw new UnauthorizedAccessException($"{_client.Provider} gave no way to stay signed in: sign in again.");
         var account = DriveOAuth.AccountOf(tokens.IdToken);
+        var written = basis;
         await ChangeAsync(state =>
         {
-            if (Volatile.Read(ref _generation) != generation) throw new UnauthorizedAccessException($"The user signed out of {_client.Provider} meanwhile.");
+            // The file is the one this was asked for, or nothing is kept: a user who signed out, here or in another
+            // CodeAlta, is not signed in again by an answer that was on its way, and a refresh token another
+            // CodeAlta replaced is not put back.
+            if (Volatile.Read(ref _signOuts) != signOuts || !SameSignIn(state, basis)) throw new DriveStateChangedException(_client.Provider);
             // A provider that gives no new refresh token keeps the one it has. Another account has none of the places of the one before.
             var same = state.Account is null || account is null || string.Equals(state.Account, account, StringComparison.OrdinalIgnoreCase);
-            return state with
+            var refresh = tokens.RefreshToken is { Length: > 0 } ? tokens.RefreshToken : state.RefreshToken;
+            var name = account ?? state.Account;
+            if (!fresh && same && refresh == state.RefreshToken && name == state.Account) return written = state;
+            return written = state with
             {
-                RefreshToken = tokens.RefreshToken is { Length: > 0 } ? tokens.RefreshToken : state.RefreshToken,
-                Account = account ?? state.Account,
+                RefreshToken = refresh,
+                SignIn = fresh ? Guid.NewGuid().ToString("N") : state.SignIn,
+                Account = name,
                 Locations = same ? state.Locations : [],
             };
-        }, cancellationToken).ConfigureAwait(false);
+            // Not given up: what the provider gave may be a refresh token that took the place of the one before, and is kept nowhere else.
+        }, CancellationToken.None).ConfigureAwait(false);
         lock (_sync)
         {
-            if (_generation != generation) throw new UnauthorizedAccessException($"The user signed out of {_client.Provider} meanwhile.");
-            _tokens = tokens;
+            if (_signOuts != signOuts) throw new DriveStateChangedException(_client.Provider);
+            _tokens = (tokens, IdOf(written));
         }
 
         return tokens.AccessToken;
@@ -279,50 +330,64 @@ internal sealed class DriveAccount : IDisposable
         lock (_sync) return _path ??= Path.Combine(Path.GetFullPath(_folder()), _file);
     }
 
-    // The state as the file has it now: read again when the file changed, by whoever of this user changed it.
+    // The state as the file has it now. The file is small: its bytes are read each time, and opened only when they are
+    // not the bytes that were opened last (a date and a length would miss a file replaced within the same moment).
     private (DriveState State, string? Unreadable) Read()
     {
         var path = StatePath();
-        var file = new FileInfo(path);
-        var (length, written) = file.Exists ? (file.Length, file.LastWriteTimeUtc) : (-1, default);
-        lock (_sync)
-        {
-            if (_read is { } read && read.Length == length && read.Written == written) return (read.State, read.Unreadable);
-        }
-
-        var (state, unreadable) = length < 0 ? (new DriveState(), null) : Open(path);
-        lock (_sync) _read = (length, written, state, unreadable);
-        return (state, unreadable);
-    }
-
-    // Opens the file with the protection it says it was written with. What cannot be opened is told apart from what is not there.
-    private (DriveState State, string? Unreadable) Open(string path)
-    {
-        var how = $"sign out (`alta artifact store signout`) and connect {_client.Provider} again";
+        byte[]? content;
         try
         {
-            if (SafeFile.ReadAllBytes(path) is not { } content) return (new(), null);
-            if (JsonSerializer.Deserialize(content, DriveStateJsonContext.Default.DriveStateFile) is not { SchemaVersion: 1, Protection: { Length: > 0 } kind, State: { Length: > 0 } text })
-                return (new(), $"The sign-in to {_client.Provider} kept on this computer is not one this CodeAlta reads: update CodeAlta, or {how}.");
-            var protector = ProtectorOf(kind, Path.GetDirectoryName(path)!);
-            var state = JsonSerializer.Deserialize(protector.Unprotect(Convert.FromBase64String(text)), DriveStateJsonContext.Default.DriveState) ?? new();
-            return (state, null);
-        }
-        catch (SecretStoreUnavailableException exception)
-        {
-            return (new(), $"The sign-in to {_client.Provider} kept on this computer cannot be read now: {exception.Message} Unlock the key store of the system, or {how}.");
-        }
-        catch (Exception exception) when (exception is JsonException or FormatException)
-        {
-            return (new(), $"The sign-in to {_client.Provider} kept on this computer is damaged: {how}.");
+            content = SafeFile.ReadAllBytes(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return (new(), $"The sign-in to {_client.Provider} kept on this computer cannot be read now: {exception.Message}");
         }
+
+        var now = _time.GetUtcNow();
+        lock (_sync)
+        {
+            if (content is null)
+            {
+                _read = null;
+                return (new(), null);
+            }
+
+            // What could not be opened is opened again after a moment: the key store of the system may be unlocked by then.
+            if (_read is { } read && read.Content.AsSpan().SequenceEqual(content) && (read.Unreadable is null || (now - read.At).Duration() < UnreadableFor)) return (read.State, read.Unreadable);
+        }
+
+        var (state, unreadable, _) = Open(content, Path.GetDirectoryName(path)!);
+        lock (_sync) _read = (content, state, unreadable, now);
+        return (state, unreadable);
     }
 
-    // What protects the file: the protection it was written with, made once.
+    // Opens the file with the protection it says it was written with. What cannot be opened is told apart from what is not there.
+    private (DriveState State, string? Unreadable, string? Kind) Open(byte[] content, string folder)
+    {
+        var how = $"sign out (`alta artifact store signout`) and connect {_client.Provider} again";
+        string? kind = null;
+        try
+        {
+            if (JsonSerializer.Deserialize(content, DriveStateJsonContext.Default.DriveStateFile) is not { SchemaVersion: 1, Protection: { Length: > 0 } written, State: { Length: > 0 } text })
+                return (new(), $"The sign-in to {_client.Provider} kept on this computer is not one this CodeAlta reads: update CodeAlta, or {how}.", null);
+            kind = written;
+            var protector = ProtectorOf(kind, folder);
+            var state = JsonSerializer.Deserialize(protector.Unprotect(Convert.FromBase64String(text)), DriveStateJsonContext.Default.DriveState) ?? new();
+            return (state, null, kind);
+        }
+        catch (SecretStoreUnavailableException exception)
+        {
+            return (new(), $"The sign-in to {_client.Provider} kept on this computer cannot be read now: {exception.Message} Unlock the key store of the system, or {how}.", kind);
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException)
+        {
+            return (new(), $"The sign-in to {_client.Provider} kept on this computer is damaged: {how}.", kind);
+        }
+    }
+
+    // What protects the file: the protection it was written with, made once for a sign-in.
     private ISecretProtector ProtectorOf(string? kind, string folder)
     {
         lock (_sync)
@@ -342,22 +407,29 @@ internal sealed class DriveAccount : IDisposable
     {
         var path = StatePath();
         var folder = Path.GetDirectoryName(path)!;
-        // A folder, and a file, that the user alone opens.
-        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
-        else Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        await using var held = await LockFile.AcquireAsync(path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
-        var existed = File.Exists(path);
-        var (state, unreadable) = existed ? Open(path) : (new DriveState(), null);
+        // A folder that the user alone opens, also when it was there.
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(folder);
+        }
+        else
+        {
+            Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        await using var held = await LockAsync(path, cancellationToken).ConfigureAwait(false);
+        var content = SafeFile.ReadAllBytes(path);
+        var (state, unreadable, kind) = content is null ? (new DriveState(), null, null) : Open(content, folder);
         // What cannot be read is not written over: it may be the sign-in of the user, behind a key store that is locked.
         if (unreadable is not null) throw new IOException(unreadable);
         var changed = change(state);
         if (ReferenceEquals(changed, state)) return;
         try
         {
-            var protector = ProtectorOf(existed ? ReadKind(path) : null, folder);
+            var protector = ProtectorOf(kind, folder);
             var file = new DriveStateFile { Protection = protector.Kind, State = Convert.ToBase64String(protector.Protect(JsonSerializer.SerializeToUtf8Bytes(changed, DriveStateJsonContext.Default.DriveState))) };
-            await SafeFile.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(file, DriveStateJsonContext.Default.DriveStateFile), cancellationToken).ConfigureAwait(false);
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            await WritePrivateAsync(path, JsonSerializer.SerializeToUtf8Bytes(file, DriveStateJsonContext.Default.DriveStateFile), cancellationToken).ConfigureAwait(false);
         }
         catch (SecretStoreUnavailableException exception)
         {
@@ -367,8 +439,47 @@ internal sealed class DriveAccount : IDisposable
         lock (_sync) _read = null;
     }
 
-    private static string? ReadKind(string path)
-        => SafeFile.ReadAllBytes(path) is { } content ? JsonSerializer.Deserialize(content, DriveStateJsonContext.Default.DriveStateFile)?.Protection : null;
+    // The lock of the file of the state, which another CodeAlta of the user may hold for a moment.
+    private async ValueTask<FileStream> LockAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await LockFile.AcquireAsync(path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException exception)
+        {
+            throw new IOException($"Another CodeAlta is changing the sign-in to {_client.Provider} kept on this computer: try again.", exception);
+        }
+    }
+
+    // Writes the file beside its place, as a file the user alone opens from its first byte, then moves it over the one before.
+    private static async Task WritePrivateAsync(string path, byte[] content, CancellationToken cancellationToken)
+    {
+        var staged = StagedFileReplacement.StagedPathOf(path);
+        try
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            await using (var stream = new FileStream(staged, options))
+            {
+                await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await StagedFileReplacement.MoveOverAsync(staged, path).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(staged);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // What is left beside the file holds nothing the file does not, and is the user's alone.
+            }
+        }
+    }
 
     /// <inheritdoc />
     public void Dispose()
@@ -376,4 +487,7 @@ internal sealed class DriveAccount : IDisposable
         // What waits for the user, or for the provider, ends; the locks are left to who still holds them.
         _lifetime.Cancel();
     }
+
+    // The file of the state is not the one a refresh or a sign-in was made for.
+    private sealed class DriveStateChangedException(string provider) : IOException($"The sign-in to {provider} kept on this computer changed while it was used: try again.");
 }

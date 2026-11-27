@@ -132,6 +132,19 @@ public sealed class GoogleDriveStoreTests
         }
 
         CollectionAssert.AreEqual(kept, File.ReadAllBytes(path));
+        // The user unlocks the key store: the same CodeAlta reads the sign-in a moment later, without being started again.
+        var keys = new XorProtector { Locked = true };
+        using (var unlocked = new Drive(temp.Path, google, protector: keys))
+        {
+            Assert.IsFalse((await unlocked.Store.GetStatusAsync(CancellationToken.None)).Ready);
+            keys.Locked = false;
+            unlocked.Time.Advance(DriveAccount.UnreadableFor + TimeSpan.FromSeconds(1));
+            Assert.AreEqual((true, "person@example.com"), ((await unlocked.Store.GetStatusAsync(CancellationToken.None)).Ready, (await unlocked.Store.GetStatusAsync(CancellationToken.None)).Account));
+            Assert.AreEqual(0, (await unlocked.Store.ListAsync(null, CancellationToken.None)).Count);
+            Assert.AreEqual(0, unlocked.Opened.Count);
+        }
+
+        CollectionAssert.AreEqual(kept, File.ReadAllBytes(path));
         // The same for a file another protection wrote, and for one that is damaged: only a sign-out removes it.
         using (var other = new Drive(temp.Path, google, protector: new XorProtector { Kind = "another" }))
         {
@@ -240,6 +253,92 @@ public sealed class GoogleDriveStoreTests
         google.Full = true;
         var full = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "another" }, new MemoryStream(First), CancellationToken.None));
         StringAssert.Contains(full.Message, "no room left");
+    }
+
+    [TestMethod]
+    public async Task WhoIsSignedIn_IsWhatTheFileSays_ForEveryCodeAltaOfTheUser()
+    {
+        using var temp = TestTempDirectory.Create();
+        using var google = new FakeGoogle();
+        using var one = new Drive(temp.Path, google);
+        using var other = new Drive(temp.Path, google);
+        var path = Path.Combine(temp.Path, "state", "google-drive.bin");
+        await one.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None);
+        await one.Store.ListAsync(null, CancellationToken.None);
+
+        // Another CodeAlta signs the user out: the token this one holds is not used once more, and nothing is asked of Google.
+        await other.Store.SignOutAsync(CancellationToken.None);
+        var (requests, refreshes) = (google.ApiRequests, google.Refreshes);
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(async () => await one.Store.ListAsync(null, CancellationToken.None));
+        Assert.AreEqual((requests, refreshes), (google.ApiRequests, google.Refreshes));
+
+        // The other signs the user in again: this one is signed in by that sign-in, and asks for a token of it.
+        await other.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None);
+        await one.Store.ListAsync(null, CancellationToken.None);
+        Assert.AreEqual((refreshes + 1, 1), (google.Refreshes, one.Opened.Count));
+
+        // The user signs out while Google is asked for a token: the answer that was on its way signs nobody in again.
+        one.Time.Advance(TimeSpan.FromHours(2));
+        google.BeforeARefreshIsAnswered = () => other.Store.SignOutAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(async () => await one.Store.ListAsync(null, CancellationToken.None));
+        Assert.IsFalse(File.Exists(path));
+        Assert.IsFalse((await one.Store.GetStatusAsync(CancellationToken.None)).Ready);
+        Assert.AreEqual(1, one.Opened.Count, "Nothing was opened for a request nobody started.");
+
+        // Two requests that need the user at the same moment open one browser, not two.
+        using var third = new Drive(temp.Path, google);
+        await Task.WhenAll(third.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None).AsTask(), third.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None).AsTask());
+        Assert.AreEqual(1, third.Opened.Count);
+        Assert.IsTrue((await one.Store.GetStatusAsync(CancellationToken.None)).Ready);
+
+        // A request whose caller gave up gets no token, not even one that is kept.
+        using var gone = new CancellationTokenSource();
+        gone.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await third.Store.ListAsync(null, gone.Token));
+    }
+
+    [TestMethod]
+    public async Task AWriteGoogleTook_IsToldAsWhatItIs_AlsoWhenItsAnswerIsLost_AndTheTopOfTheDriveNeedNotBeGiven()
+    {
+        using var temp = TestTempDirectory.Create();
+        // Google may refuse the top of a drive to an application that is given single files.
+        using var google = new FakeGoogle { RefuseRoot = true };
+        using var drive = new Drive(temp.Path, google);
+        await drive.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None);
+        Assert.AreEqual(0, (await drive.Store.ListAsync(null, CancellationToken.None)).Count);
+
+        // An artifact is written at the top all the same, and the top is learnt from it: asked once, and no more.
+        var created = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "q4-metrics" }, new MemoryStream(First), CancellationToken.None);
+        var reference = created.Item!.Reference;
+        Assert.AreEqual(GoogleDriveArtifactStore.Root, created.Item.LocationId);
+        Assert.AreEqual(GoogleDriveArtifactStore.Root, (await drive.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None)).LocationId);
+        Assert.AreEqual(1, google.RootRequests);
+
+        // The answer to a write is lost. The file holds the bytes that were written: it is this write.
+        var file = google.Files[reference];
+        google.LoseTheAnswer = true;
+        var written = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = reference, ExpectedRevision = created.Item.Revision }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((false, file.Revisions[^1].Id, false), (written.Conflict, written.Item!.Revision, google.LoseTheAnswer));
+        // The answer is lost, and somebody wrote right after: the revision the file has now is not taken for the one of this write.
+        (google.LoseTheAnswer, google.SomeoneElseWritesAfter) = (true, true);
+        var crossed = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = reference, ExpectedRevision = written.Item.Revision }, new MemoryStream(First), CancellationToken.None);
+        google.SomeoneElseWritesAfter = false;
+        Assert.AreEqual((true, (string?)null, file.Revisions[^1].Id), (crossed.Conflict, crossed.Item!.Revision, crossed.CurrentRevision));
+        // A new artifact whose answer is lost is found where it was made, by its name and its bytes.
+        google.LoseTheAnswer = true;
+        var deck = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "deck" }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual(("deck", GoogleDriveArtifactStore.Root, (long?)Second.Length), (deck.Item!.Name, deck.Item.LocationId, deck.Item.Size));
+
+        // A place its writer names for an artifact the store keeps is the place the file is in.
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.WriteAsync(
+            new ArtifactStoreWrite { Reference = reference, ExpectedRevision = file.Revisions[^1].Id, LocationId = "another-folder" }, new MemoryStream(First), CancellationToken.None));
+        Assert.IsFalse((await drive.Store.WriteAsync(
+            new ArtifactStoreWrite { Reference = reference, ExpectedRevision = file.Revisions[^1].Id, LocationId = GoogleDriveArtifactStore.Root }, new MemoryStream(First), CancellationToken.None)).Conflict);
+
+        // Google asks to wait: an older revision is not said to be gone for that.
+        google.SlowDown = true;
+        var wait = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.ReadAsync(reference, created.Item.Revision, new MemoryStream(), CancellationToken.None));
+        StringAssert.Contains(wait.Message, "asks to wait");
     }
 
     [TestMethod]
@@ -405,7 +504,7 @@ public sealed class GoogleDriveStoreTests
         public string Kind { get; init; } = "test";
 
         /// <summary>Whether the key store behind the protection cannot be used now.</summary>
-        public bool Locked { get; init; }
+        public bool Locked { get; set; }
 
         public byte[] Protect(ReadOnlySpan<byte> value) => Locked ? throw new SecretStoreUnavailableException("The key store is locked.") : [.. value.ToArray().Select(static part => (byte)(part ^ 0x5A))];
 
@@ -441,6 +540,24 @@ public sealed class GoogleDriveStoreTests
 
         public bool RefusePins { get; set; }
 
+        /// <summary>Whether the top of the drive is refused to the application, which is given single files.</summary>
+        public bool RefuseRoot { get; init; }
+
+        /// <summary>The times the top of the drive was asked for.</summary>
+        public int RootRequests { get; private set; }
+
+        /// <summary>The requests the Drive API was sent.</summary>
+        public int ApiRequests { get; private set; }
+
+        /// <summary>Whether the answer to the next upload Google takes is lost on its way: the upload is taken all the same.</summary>
+        public bool LoseTheAnswer { get; set; }
+
+        /// <summary>Whether Google asks to wait when an older revision is read.</summary>
+        public bool SlowDown { get; set; }
+
+        /// <summary>Runs once, when a token is asked for with what was kept, before Google answers.</summary>
+        public Action? BeforeARefreshIsAnswered { get; set; }
+
         public bool Full { get; set; }
 
         /// <summary>The most entries of one page of a list; 0 for all of them.</summary>
@@ -466,6 +583,7 @@ public sealed class GoogleDriveStoreTests
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
             if (uri.Host == "oauth2.googleapis.com") return Token(HttpUtility.ParseQueryString(Encoding.UTF8.GetString(body)));
             if (uri.Host != "www.googleapis.com") return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            ApiRequests++;
             if (request.Headers.Authorization is not { Scheme: "Bearer", Parameter: { } token } || !_tokens.Contains(token)) return Error(HttpStatusCode.Unauthorized, "authError", "Invalid Credentials");
             var query = HttpUtility.ParseQueryString(uri.Query);
             var path = uri.AbsolutePath;
@@ -479,7 +597,12 @@ public sealed class GoogleDriveStoreTests
             var parts = path["/drive/v3/files".Length..].Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0) return List(query);
             // `root` names the top of the drive in a request.
-            if (parts is ["root"]) return Json(static writer => writer.WriteString("id", RootId));
+            if (parts is ["root"])
+            {
+                RootRequests++;
+                return RefuseRoot ? Error(HttpStatusCode.NotFound, "notFound", "File not found: root.") : Json(static writer => writer.WriteString("id", RootId));
+            }
+
             if (!Files.TryGetValue(parts[0], out var file)) return Error(HttpStatusCode.NotFound, "notFound", $"File not found: {parts[0]}.");
             if (parts.Length == 1)
             {
@@ -527,6 +650,7 @@ public sealed class GoogleDriveStoreTests
                     });
                 }
 
+                if (SlowDown && query["alt"] == "media") return Error(HttpStatusCode.Forbidden, "userRateLimitExceeded", "User Rate Limit Exceeded.");
                 // The bytes of a revision that is not the head are given while it is kept for good.
                 return query["alt"] == "media" && (found.KeepForever || found == file.Revisions[^1])
                     ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(found.Bytes) }
@@ -552,6 +676,12 @@ public sealed class GoogleDriveStoreTests
                 if (form["scope"] is not null) return TokenError("invalid_scope");
                 if (RefuseRefresh || form["refresh_token"] != "refresh-1") return TokenError("invalid_grant");
                 Refreshes++;
+                if (BeforeARefreshIsAnswered is { } before)
+                {
+                    BeforeARefreshIsAnswered = null;
+                    before();
+                }
+
             }
             else
             {
@@ -595,6 +725,12 @@ public sealed class GoogleDriveStoreTests
                 if (SomeoneElseWritesAfter) file.Revisions.Add(new FakeRevision { Id = $"rev-{++_ids}", Bytes = [8, 8], Author = "someone@example.com" });
                 // (An upload that was taken before anybody asked to be told is not the one that is waited for.)
                 _uploaded = AfterAnUpload is not null;
+                if (LoseTheAnswer)
+                {
+                    LoseTheAnswer = false;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+                }
+
                 return Json(writer => Write(writer, id, file, mine));
             }
 
@@ -658,6 +794,7 @@ public sealed class GoogleDriveStoreTests
             writer.WriteString("name", file.Name);
             writer.WriteString("mimeType", file.Type);
             writer.WriteString("headRevisionId", revision.Id);
+            writer.WriteString("md5Checksum", Convert.ToHexStringLower(MD5.HashData(revision.Bytes)));
             writer.WriteString("modifiedTime", "2026-11-27T12:00:00.000Z");
             writer.WriteString("size", revision.Bytes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
             writer.WriteStartArray("parents");

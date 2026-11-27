@@ -162,8 +162,9 @@ internal sealed class DriveOAuth
             {
                 var code = root is { ValueKind: JsonValueKind.Object } failed ? Text(failed, "error") : null;
                 var why = root is { ValueKind: JsonValueKind.Object } told ? Text(told, "error_description") ?? code : null;
-                // What kept the user signed in is no longer taken (a refresh token the provider took back, a code used twice): the user signs in again.
-                if (code == "invalid_grant") throw new DriveSignInExpiredException($"{client.Provider} no longer takes the sign-in of this computer: {OneLine(why ?? "it gave no reason")}. Sign in again.");
+                // What kept the user signed in is no longer taken (a refresh token the provider took back, a code used
+                // twice), or the provider wants the user in front of it again (a second factor, a consent that ended): the user signs in again.
+                if (code is "invalid_grant" or "interaction_required") throw new DriveSignInExpiredException($"{client.Provider} no longer takes the sign-in of this computer: {OneLine(why ?? "it gave no reason")}. Sign in again.");
                 throw new IOException($"{client.Provider} could not be asked for a token ({(int)response.StatusCode}): {OneLine(why ?? "it gave no reason")}.");
             }
 

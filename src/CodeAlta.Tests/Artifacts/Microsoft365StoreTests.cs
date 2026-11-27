@@ -36,62 +36,202 @@ public sealed class Microsoft365StoreTests
         // The folder of the application, and no other part of the drive.
         CollectionAssert.AreEqual(new[] { "openid", "profile", "email", "offline_access", "Files.ReadWrite.AppFolder" }, asked["scope"]!.Split(' '));
         var status = await drive.Store.GetStatusAsync(CancellationToken.None);
-        Assert.AreEqual((true, "person@contoso.example", Microsoft365ArtifactStore.AppFolder), (status.Ready, status.Account, status.Locations.Single().Id));
+        Assert.AreEqual((true, "person@contoso.example", Microsoft365ArtifactStore.AppFolder, true), (status.Ready, status.Account, status.Locations.Single().Id, status.Locations.Single().Permanent));
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.ConnectAsync("Documents", CancellationToken.None));
 
-        // A new artifact: one zip in that folder; the same name again is refused by Microsoft itself.
+        // A new artifact: one zip in that folder, written through an upload session, the one way of writing for which
+        // Microsoft documents a condition. The same name again is refused by Microsoft itself.
         var created = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "q4-metrics" }, new MemoryStream(First), CancellationToken.None);
         var item = created.Item!;
         Assert.AreEqual(("q4-metrics", Microsoft365ArtifactStore.AppFolder, (long?)First.Length, "drive-1/item-1"), (item.Name, item.LocationId, item.Size, item.Reference));
+        Assert.AreEqual(("fail", 1, 0), (graph.LastConflictBehavior, graph.Parts, graph.PartsWithAToken));
         var again = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "q4-metrics" }, new MemoryStream(Second), CancellationToken.None);
         Assert.AreEqual((true, item.Revision, (ArtifactStoreItem?)null), (again.Conflict, again.CurrentRevision, again.Item));
 
-        // A writer who read another revision is refused in the write itself, and the file is what it was.
+        // A writer who read another revision is told before anything is sent, and the file is what it was.
+        var sessions = graph.Sessions;
         var stale = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = "\"{OTHER},9\"" }, new MemoryStream(Second), CancellationToken.None);
-        Assert.AreEqual((true, item.Revision), (stale.Conflict, stale.CurrentRevision));
+        Assert.AreEqual((true, item.Revision, sessions), (stale.Conflict, stale.CurrentRevision, graph.Sessions));
         CollectionAssert.AreEqual(First, graph.Files["item-1"].Versions[^1]);
-        Assert.AreEqual("\"{OTHER},9\"", graph.LastIfMatch, "The revision is compared by Microsoft, with the write.");
-        var written = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(Second), CancellationToken.None);
+        // Somebody writes just after the file was looked at: the tag goes with the session, and Microsoft refuses it there.
+        var other = Encoding.UTF8.GetBytes("somebody else's zip");
+        graph.BeforeSession = () => graph.Files["item-1"].Versions.Add(other);
+        var crossed = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, graph.Files["item-1"].Tag, item.Revision), (crossed.Conflict, crossed.CurrentRevision, graph.LastIfMatch));
+        CollectionAssert.AreEqual(other, graph.Files["item-1"].Versions[^1]);
+        graph.Files["item-1"].Versions.RemoveAt(1);
+        var written = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision, LocationId = Microsoft365ArtifactStore.AppFolder }, new MemoryStream(Second), CancellationToken.None);
         Assert.IsFalse(written.Conflict);
         Assert.AreNotEqual(item.Revision, written.Item!.Revision);
+        Assert.AreEqual(("replace", Microsoft365ArtifactStore.AppFolder), (graph.LastConflictBehavior, written.Item.LocationId));
 
-        // Read as it is, and at an older version. The bytes come from another address, which gets no token.
+        // Read as it is, and at an older version, by the id Microsoft gives it, which is no number. The bytes come
+        // from another address, which gets no token. What is said of an older version is not the size of the file as it is.
         using var head = new MemoryStream();
         Assert.AreEqual(written.Item.Revision, (await drive.Store.ReadAsync(item.Reference, null, head, CancellationToken.None)).Revision);
         CollectionAssert.AreEqual(Second, head.ToArray());
         using var old = new MemoryStream();
-        await drive.Store.ReadAsync(item.Reference, "1.0", old, CancellationToken.None);
+        var older = await drive.Store.ReadAsync(item.Reference, "ver1.0", old, CancellationToken.None);
         CollectionAssert.AreEqual(First, old.ToArray());
+        Assert.AreEqual(("ver1.0", (long?)null), (older.Revision, older.Size));
         Assert.AreEqual((2, 0), (graph.Downloads, graph.DownloadsWithAToken));
-        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await drive.Store.ReadAsync(item.Reference, "9.0", new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await drive.Store.ReadAsync(item.Reference, "ver9.0", new MemoryStream(), CancellationToken.None));
+        // The tag the file had is no id of a version; and what would leave the address of the versions is asked of nobody.
         await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await drive.Store.ReadAsync(item.Reference, item.Revision, new MemoryStream(), CancellationToken.None));
+        var downloads = graph.Downloads;
+        foreach (var revision in new[] { "..", ".", "ver1.0/../..", "a b", "a%2f" })
+            await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await drive.Store.ReadAsync(item.Reference, revision, new MemoryStream(), CancellationToken.None), $"revision `{revision}`");
+        Assert.AreEqual(downloads, graph.Downloads);
         await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await drive.Store.ReadAsync("drive-1/missing", null, new MemoryStream(), CancellationToken.None));
         // What names a file goes into an address: nothing but two ids of the drive does.
-        foreach (var reference in new[] { "item-1", "drive-1/item-1/content", "drive-1/../me", "drive 1/item-1" })
-            await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None));
+        var requests = graph.Requests;
+        foreach (var reference in new[] { "item-1", "drive-1/item-1/content", "drive-1/../me", "drive 1/item-1", "drive-1/..", "./item-1" })
+            await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None), reference);
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "x", LocationId = "Documents" }, new MemoryStream(First), CancellationToken.None));
+        // The revision a writer read is one tag, as Microsoft gave it: not "whatever the file is", not one of several.
+        foreach (var revision in new string?[] { null, "", "*", "\"a\", \"b\"", "W/\"a\"", "\"a\"\r\nX-Other: 1", "a,b", "\"", "\"a\\\"b\"" })
+        {
+            await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
+                await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = revision }, new MemoryStream(First), CancellationToken.None), $"revision `{revision}`");
+        }
+
+        Assert.AreEqual(requests, graph.Requests, "None of these was asked of Microsoft.");
 
         // Listed, with its versions the latest first (the latest named as the file is), and its address.
         graph.Add("notes.txt", First);
         var listed = (await drive.Store.ListAsync(null, CancellationToken.None)).Single();
         Assert.AreEqual((item.Reference, written.Item.Revision), (listed.Reference, listed.Revision));
         var revisions = await drive.Store.ListRevisionsAsync(item.Reference, 10, CancellationToken.None);
-        CollectionAssert.AreEqual(new[] { written.Item.Revision, "1.0" }, revisions.Select(static revision => revision.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { written.Item.Revision, "ver1.0" }, revisions.Select(static revision => revision.Id).ToArray());
+        Assert.AreEqual(1, (await drive.Store.ListRevisionsAsync(item.Reference, 1, CancellationToken.None)).Count);
+        Assert.AreEqual(0, (await drive.Store.ListRevisionsAsync(item.Reference, 0, CancellationToken.None)).Count);
         Assert.AreEqual("https://contoso-my.sharepoint.example/item-1", (await drive.Store.GetLinkAsync(item.Reference, null, CancellationToken.None))!.AbsoluteUri);
-        Assert.IsNull(await drive.Store.GetLinkAsync(item.Reference, "1.0", CancellationToken.None), "Microsoft has no address for a version.");
+        Assert.IsNull(await drive.Store.GetLinkAsync(item.Reference, "ver1.0", CancellationToken.None), "Microsoft has no address for a version.");
 
-        // A zip larger than one request takes is written in parts, at an address that gets no token, and refused the same way.
+        // A large zip is written in parts, at an address that gets no token.
         var large = RandomNumberGenerator.GetBytes(Microsoft365ArtifactStore.PartBytes + (700 * 1024));
-        Assert.IsTrue(large.Length > Microsoft365ArtifactStore.SimpleUploadBytes);
-        var refused = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = item.Revision }, new MemoryStream(large), CancellationToken.None);
-        Assert.IsTrue(refused.Conflict);
+        var parts = graph.Parts;
         var big = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = written.Item.Revision }, new MemoryStream(large), CancellationToken.None);
         Assert.AreEqual((long?)large.Length, big.Item!.Size);
         CollectionAssert.AreEqual(large, graph.Files["item-1"].Versions[^1]);
-        Assert.AreEqual((2, 0), (graph.Parts, graph.PartsWithAToken), "Two parts, sent where Microsoft said, without the token of the user.");
+        Assert.AreEqual((parts + 2, 0), (graph.Parts, graph.PartsWithAToken), "Two parts, sent where Microsoft said, without the token of the user.");
         var deck = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "deck" }, new MemoryStream(large), CancellationToken.None);
         Assert.AreEqual("deck", deck.Item!.Name);
         Assert.IsTrue((await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "deck" }, new MemoryStream(large), CancellationToken.None)).Conflict);
+
+        // A personal account names a file by a tag without quotes: it is the revision as well.
+        graph.Files["item-1"].Quoted = false;
+        var plain = (await drive.Store.ListAsync(null, CancellationToken.None)).First(static listed => listed.Name == "q4-metrics").Revision!;
+        Assert.IsFalse(plain.Contains('"'));
+        Assert.IsFalse((await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = plain }, new MemoryStream(First), CancellationToken.None)).Conflict);
+        Assert.AreEqual(plain, graph.LastIfMatch);
+    }
+
+    [TestMethod]
+    public async Task WhatSomebodyElseWrites_IsNeitherTakenForWhatWasRead_NorWrittenOver_AndAWriteMicrosoftTookIsTold()
+    {
+        using var temp = TestTempDirectory.Create();
+        using var graph = new FakeGraph();
+        using var drive = new Drive(temp.Path, graph);
+        await drive.Store.ConnectAsync(null, CancellationToken.None);
+        var item = (await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "q4-metrics" }, new MemoryStream(First), CancellationToken.None)).Item!;
+        var file = graph.Files["item-1"];
+        var other = Encoding.UTF8.GetBytes("somebody else's zip");
+
+        // Somebody writes between the look at the file and its bytes: the bytes of the one are not given under the revision of the other.
+        graph.BeforeContent = () => { graph.BeforeContent = null; file.Versions.Add(other); };
+        var torn = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.ReadAsync(item.Reference, null, new MemoryStream(), CancellationToken.None));
+        StringAssert.Contains(torn.Message, "changed in Microsoft 365 while it was read");
+        using var again = new MemoryStream();
+        var read = await drive.Store.ReadAsync(item.Reference, null, again, CancellationToken.None);
+        CollectionAssert.AreEqual(other, again.ToArray());
+
+        // Somebody writes while a large zip is on its way: Microsoft compared the tag when the upload started, so the
+        // file is looked at once more before the part that ends it. Nothing is written over, and Microsoft keeps nothing of the upload.
+        var large = RandomNumberGenerator.GetBytes(Microsoft365ArtifactStore.PartBytes + (700 * 1024));
+        var third = Encoding.UTF8.GetBytes("a third zip");
+        graph.AfterAPart = () => { graph.AfterAPart = null; file.Versions.Add(third); };
+        var crossed = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = read.Revision }, new MemoryStream(large), CancellationToken.None);
+        Assert.AreEqual((true, file.Tag, (ArtifactStoreItem?)null, 1), (crossed.Conflict, crossed.CurrentRevision, crossed.Item, graph.SessionsEnded));
+        CollectionAssert.AreEqual(third, file.Versions[^1]);
+
+        // A part Microsoft does not take ends the write, and the upload with it; a request sent to an address of an
+        // upload that Microsoft no longer takes says nothing of the sign-in of the user.
+        graph.FailPart = HttpStatusCode.ServiceUnavailable;
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(large), CancellationToken.None));
+        graph.FailPart = HttpStatusCode.Unauthorized;
+        var expired = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(large), CancellationToken.None));
+        Assert.IsFalse(expired.Message.Contains("sign-in", StringComparison.Ordinal), expired.Message);
+        graph.FailPart = null;
+        Assert.AreEqual(3, graph.SessionsEnded);
+        CollectionAssert.AreEqual(third, file.Versions[^1]);
+        Assert.IsTrue((await drive.Store.GetStatusAsync(CancellationToken.None)).Ready);
+
+        // A file of that name that came while a new artifact was on its way: Microsoft says so with the last part.
+        graph.AfterAPart = () => { graph.AfterAPart = null; graph.Add("deck.alta-artifact.zip", other); };
+        var taken = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "deck" }, new MemoryStream(large), CancellationToken.None);
+        Assert.AreEqual((true, graph.Files["item-2"].Tag, (ArtifactStoreItem?)null), (taken.Conflict, taken.CurrentRevision, taken.Item));
+
+        // Microsoft took the write, and its caller gives up while the answer is on its way: the write is told all the same.
+        using var gone = new CancellationTokenSource();
+        graph.OnTheLastPart = gone.Cancel;
+        var told = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), gone.Token);
+        graph.OnTheLastPart = null;
+        Assert.AreEqual((false, file.Tag), (told.Conflict, told.Item!.Revision));
+        CollectionAssert.AreEqual(Second, file.Versions[^1]);
+
+        // An answer that names the file and nothing more, as the documentation of Microsoft shows one: the file is asked for.
+        graph.BareReceipt = true;
+        var bare = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(First), CancellationToken.None);
+        Assert.AreEqual((file.Tag, item.Reference, Microsoft365ArtifactStore.AppFolder), (bare.Item!.Revision, bare.Item.Reference, bare.Item.LocationId));
+        var notes = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "notes" }, new MemoryStream(First), CancellationToken.None);
+        Assert.AreEqual(("notes", graph.Files["item-3"].Tag), (notes.Item!.Name, notes.Item.Revision));
+        graph.BareReceipt = false;
+
+        // The revisions are read between two looks at the file: a list read across a write is read again.
+        graph.BeforeVersions = () => { graph.BeforeVersions = null; file.Versions.Add(other); };
+        var revisions = await drive.Store.ListRevisionsAsync(item.Reference, 2, CancellationToken.None);
+        Assert.AreEqual(file.Tag, revisions[0].Id);
+    }
+
+    [TestMethod]
+    public async Task AList_IsReadToItsEndOrSaysThatItGoesOn_AndAFileIsInThePlaceItIsIn()
+    {
+        using var temp = TestTempDirectory.Create();
+        using var graph = new FakeGraph { PageSize = 2 };
+        using var drive = new Drive(temp.Path, graph);
+        await drive.Store.ConnectAsync(null, CancellationToken.None);
+        foreach (var name in new[] { "a", "b", "c", "d", "e" }) graph.Add($"{name}.alta-artifact.zip", First);
+        // What is no file is no artifact, whatever its name: a package, what was removed, a folder.
+        graph.Files[graph.Add("p.alta-artifact.zip", First)].Kind = "package";
+        graph.Files[graph.Add("r.alta-artifact.zip", First)].Kind = "deleted";
+        graph.Files[graph.Add("f.alta-artifact.zip", First)].Kind = "folder";
+
+        // Page after page, each asked of Microsoft Graph with the token of the user.
+        CollectionAssert.AreEqual(new[] { "a", "b", "c", "d", "e" }, (await drive.Store.ListAsync(null, CancellationToken.None)).Select(static item => item.Name).ToArray());
+        Assert.AreEqual(4, graph.ListPages);
+        // A list that goes on beyond what is read is said, not cut; and the rest of a list is asked of Microsoft only.
+        graph.PageSize = 1;
+        for (var index = 0; index < Microsoft365ArtifactStore.MaximumPages; index++) graph.Add($"more-{index}.alta-artifact.zip", First);
+        var cut = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.ListAsync(null, CancellationToken.None));
+        StringAssert.Contains(cut.Message, "more files there than CodeAlta lists");
+        graph.PageSize = 2;
+        graph.NextPageElsewhere = true;
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.ListAsync(null, CancellationToken.None));
+        Assert.AreEqual(0, graph.RequestsElsewhereWithAToken);
+        graph.NextPageElsewhere = false;
+
+        // A file the user moved into a folder of the folder of the application is in no place the store lists: it is
+        // read by what names it, said to be in no place, and not written as if it were where it was.
+        var moved = graph.Files["item-1"];
+        moved.Parent = "folder-9";
+        var read = await drive.Store.ReadAsync("drive-1/item-1", null, new MemoryStream(), CancellationToken.None);
+        Assert.IsNull(read.LocationId);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await drive.Store.WriteAsync(
+            new ArtifactStoreWrite { Reference = read.Reference, ExpectedRevision = read.Revision, LocationId = Microsoft365ArtifactStore.AppFolder }, new MemoryStream(Second), CancellationToken.None));
+        CollectionAssert.AreEqual(First, moved.Versions[^1]);
+        var written = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = read.Reference, ExpectedRevision = read.Revision }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((false, (string?)null), (written.Conflict, written.Item!.LocationId));
     }
 
     // The store with what stands for the user: a browser that answers the sign-in, and a folder.
@@ -145,9 +285,12 @@ public sealed class Microsoft365StoreTests
     }
 
     // Microsoft, as far as a store uses it: the token endpoint of a public client, the folder of the application in
-    // Microsoft Graph, and the other host the bytes of a file are read from and written to.
+    // Microsoft Graph, and the other host the bytes of a file are read from and written to. A file is written through
+    // an upload session only: the request that writes a file in one step is not one of these tests, since Microsoft
+    // documents no condition for it. The tag of a session is compared when the session starts, and not when it ends.
     private sealed class FakeGraph : HttpMessageHandler
     {
+        private const string Folder = "approot-1";
         private readonly Dictionary<string, (string? ItemId, string? Name, MemoryStream Bytes)> _sessions = [];
         private readonly HashSet<string> _tokens = [];
         private int _ids;
@@ -159,6 +302,15 @@ public sealed class Microsoft365StoreTests
 
         public string? LastIfMatch { get; private set; }
 
+        public string? LastConflictBehavior { get; private set; }
+
+        /// <summary>The requests Microsoft Graph was sent.</summary>
+        public int Requests { get; private set; }
+
+        public int Sessions { get; private set; }
+
+        public int SessionsEnded { get; private set; }
+
         public int Downloads { get; private set; }
 
         public int DownloadsWithAToken { get; private set; }
@@ -166,6 +318,34 @@ public sealed class Microsoft365StoreTests
         public int Parts { get; private set; }
 
         public int PartsWithAToken { get; private set; }
+
+        public int ListPages { get; private set; }
+
+        public int RequestsElsewhereWithAToken { get; private set; }
+
+        /// <summary>The files of one page of a list; all of them by default.</summary>
+        public int PageSize { get; set; } = int.MaxValue;
+
+        /// <summary>Whether the rest of a list is said to be at another host.</summary>
+        public bool NextPageElsewhere { get; set; }
+
+        /// <summary>Whether the answer to the last part of an upload names the file and nothing more.</summary>
+        public bool BareReceipt { get; set; }
+
+        /// <summary>What a part of an upload is answered, in place of taking it.</summary>
+        public HttpStatusCode? FailPart { get; set; }
+
+        public Action? BeforeSession { get; set; }
+
+        public Action? BeforeContent { get; set; }
+
+        public Action? BeforeVersions { get; set; }
+
+        /// <summary>Runs once a part that is not the last was taken.</summary>
+        public Action? AfterAPart { get; set; }
+
+        /// <summary>Runs once the last part was taken, before it is answered.</summary>
+        public Action? OnTheLastPart { get; set; }
 
         public string Add(string name, byte[] bytes)
         {
@@ -181,19 +361,39 @@ public sealed class Microsoft365StoreTests
             var withToken = request.Headers.Authorization is not null;
             if (uri.Host == "login.microsoftonline.com") return Token(HttpUtility.ParseQueryString(Encoding.UTF8.GetString(body)));
             if (uri.Host == "files.contoso.example") return Elsewhere(request, uri, body, withToken);
-            if (uri.Host != "graph.microsoft.com") return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            if (uri.Host != "graph.microsoft.com")
+            {
+                if (withToken) RequestsElsewhereWithAToken++;
+                return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            }
+
+            Requests++;
             if (request.Headers.Authorization is not { Scheme: "Bearer", Parameter: { } token } || !_tokens.Contains(token)) return Error(HttpStatusCode.Unauthorized, "InvalidAuthenticationToken", "Access token is empty.");
             var path = Uri.UnescapeDataString(uri.AbsolutePath["/v1.0".Length..]);
             var ifMatch = request.Headers.TryGetValues("If-Match", out var tags) ? tags.Single() : null;
             if (ifMatch is not null) LastIfMatch = ifMatch;
             const string AppRoot = "/me/drive/special/approot";
-            if (path == AppRoot) return Json(static writer => writer.WriteString("id", "approot-1"));
+            if (path == AppRoot)
+            {
+                return Json(static writer =>
+                {
+                    writer.WriteString("id", Folder);
+                    writer.WriteStartObject("parentReference");
+                    writer.WriteString("driveId", "drive-1");
+                    writer.WriteEndObject();
+                });
+            }
+
             if (path == AppRoot + "/children")
             {
+                ListPages++;
+                var skip = int.TryParse(HttpUtility.ParseQueryString(uri.Query)["$skiptoken"], out var skipped) ? skipped : 0;
+                var all = Files.Where(static file => file.Value.Parent == Folder).OrderBy(static file => int.Parse(file.Key["item-".Length..], System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                var page = all.Skip(skip).Take(PageSize).ToArray();
                 return Json(writer =>
                 {
                     writer.WriteStartArray("value");
-                    foreach (var (id, file) in Files.OrderBy(static file => file.Key, StringComparer.Ordinal))
+                    foreach (var (id, file) in page)
                     {
                         writer.WriteStartObject();
                         Write(writer, id, file);
@@ -201,50 +401,57 @@ public sealed class Microsoft365StoreTests
                     }
 
                     writer.WriteEndArray();
+                    if (skip + page.Length < all.Length)
+                        writer.WriteString("@odata.nextLink", $"https://{(NextPageElsewhere ? "graph.contoso.example" : "graph.microsoft.com")}/v1.0{AppRoot}/children?$skiptoken={skip + page.Length}");
                 });
             }
 
-            // A file by its name in the folder of the application: `approot:/<name>:/content` and `:/createUploadSession`.
+            // A file by its name in the folder of the application: `approot:/<name>` is the file, `approot:/<name>:/createUploadSession` starts an upload.
             if (path.StartsWith(AppRoot + ":/", StringComparison.Ordinal))
             {
                 var rest = path[(AppRoot.Length + 2)..];
-                var name = rest[..rest.IndexOf(':')];
-                var action = rest[(rest.IndexOf(':') + 1)..];
-                var existing = Files.FirstOrDefault(file => file.Value.Name == name);
-                if (action.Length == 0) return existing.Key is null ? Error(HttpStatusCode.NotFound, "itemNotFound", "The resource could not be found.") : Json(writer => Write(writer, existing.Key, existing.Value));
-                if (existing.Key is not null) return Error(HttpStatusCode.Conflict, "nameAlreadyExists", "An item with the same name already exists.");
-                if (action == "/content" && request.Method == HttpMethod.Put)
+                var colon = rest.IndexOf(':');
+                var name = colon < 0 ? rest : rest[..colon];
+                var existing = Files.FirstOrDefault(file => file.Value.Name == name && file.Value.Parent == Folder);
+                if (colon < 0) return existing.Key is null ? Error(HttpStatusCode.NotFound, "itemNotFound", "The resource could not be found.") : Json(writer => Write(writer, existing.Key, existing.Value));
+                if (rest[colon..] == ":/createUploadSession" && request.Method == HttpMethod.Post)
                 {
-                    var id = Add(name, body);
-                    return Json(writer => Write(writer, id, Files[id]), HttpStatusCode.Created);
+                    LastConflictBehavior = Behavior(body);
+                    if (existing.Key is not null && LastConflictBehavior == "fail") return Error(HttpStatusCode.Conflict, "nameAlreadyExists", "An item with the same name already exists.");
+                    return Session(null, name);
                 }
-
-                if (action == "/createUploadSession") return Session(null, name);
             }
 
             if (path.StartsWith("/drives/drive-1/items/", StringComparison.Ordinal))
             {
                 var parts = path["/drives/drive-1/items/".Length..].Split('/');
                 if (!Files.TryGetValue(parts[0], out var file)) return Error(HttpStatusCode.NotFound, "itemNotFound", "The resource could not be found.");
-                if (parts.Length == 1) return Json(writer => Write(writer, parts[0], file));
-                if (parts is [_, "content"] && request.Method == HttpMethod.Get) return Redirect($"https://files.contoso.example/download/{parts[0]}/{file.Versions.Count}");
-                if (parts is [_, "content"] && request.Method == HttpMethod.Put)
+                if (parts.Length == 1 && request.Method == HttpMethod.Get) return Json(writer => Write(writer, parts[0], file));
+                if (parts is [_, "content"] && request.Method == HttpMethod.Get)
                 {
-                    if (ifMatch != file.Tag) return Error(HttpStatusCode.PreconditionFailed, "resourceModified", "ETag does not match current item's value.");
-                    file.Versions.Add(body);
-                    return Json(writer => Write(writer, parts[0], file));
+                    BeforeContent?.Invoke();
+                    return Redirect($"https://files.contoso.example/download/{parts[0]}/{file.Versions.Count}");
                 }
 
-                if (parts is [_, "createUploadSession"]) return ifMatch != file.Tag ? Error(HttpStatusCode.PreconditionFailed, "resourceModified", "ETag does not match current item's value.") : Session(parts[0], null);
+                if (parts is [_, "createUploadSession"] && request.Method == HttpMethod.Post)
+                {
+                    BeforeSession?.Invoke();
+                    BeforeSession = null;
+                    LastConflictBehavior = Behavior(body);
+                    // The tag is compared here, when the upload starts.
+                    return ifMatch is not null && ifMatch != file.Tag ? Error(HttpStatusCode.PreconditionFailed, "resourceModified", "ETag does not match current item's value.") : Session(parts[0], null);
+                }
+
                 if (parts is [_, "versions"])
                 {
+                    BeforeVersions?.Invoke();
                     return Json(writer =>
                     {
                         writer.WriteStartArray("value");
                         for (var version = file.Versions.Count; version >= 1; version--)
                         {
                             writer.WriteStartObject();
-                            writer.WriteString("id", $"{version}.0");
+                            writer.WriteString("id", $"ver{version}.0");
                             writer.WriteString("lastModifiedDateTime", "2026-11-27T12:00:00Z");
                             writer.WriteEndObject();
                         }
@@ -255,13 +462,19 @@ public sealed class Microsoft365StoreTests
 
                 if (parts is [_, "versions", var asked, "content"])
                 {
-                    return int.TryParse(asked.AsSpan(0, asked.IndexOf('.')), out var number) && number >= 1 && number < file.Versions.Count
+                    return asked.StartsWith("ver", StringComparison.Ordinal) && asked.EndsWith(".0", StringComparison.Ordinal) && int.TryParse(asked.AsSpan(3, asked.Length - 5), out var number) && number >= 1 && number < file.Versions.Count
                         ? Redirect($"https://files.contoso.example/download/{parts[0]}/{number}")
                         : Error(HttpStatusCode.NotFound, "itemNotFound", "The version could not be found.");
                 }
             }
 
             return Error(HttpStatusCode.BadRequest, "invalidRequest", $"Not a request of the tests: {request.Method} {path}");
+        }
+
+        private static string? Behavior(byte[] body)
+        {
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.GetProperty("item").GetProperty("@microsoft.graph.conflictBehavior").GetString();
         }
 
         // The other host: the bytes of a file, by an address that needs no token.
@@ -275,22 +488,57 @@ public sealed class Microsoft365StoreTests
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Files[id].Versions[int.Parse(version, System.Globalization.CultureInfo.InvariantCulture) - 1]) };
             }
 
-            if (parts is not ["upload", var session] || request.Method != HttpMethod.Put || !_sessions.TryGetValue(session, out var begun) || request.Content?.Headers.ContentRange is not { From: { } from, Length: { } length })
+            if (parts is not ["upload", var session] || !_sessions.TryGetValue(session, out var begun)) return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (request.Method == HttpMethod.Delete)
+            {
+                _sessions.Remove(session);
+                SessionsEnded++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            if (request.Method != HttpMethod.Put || request.Content?.Headers.ContentRange is not { From: { } from, To: { } to, Length: { } length } || to - from + 1 != body.Length)
                 return new HttpResponseMessage(HttpStatusCode.BadRequest);
             Parts++;
             if (withToken) PartsWithAToken++;
+            if (FailPart is { } failure) return Error(failure, "generalException", "The part was not taken.");
             if (from != begun.Bytes.Length) return new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable);
+            // A part that is not the last is a multiple of 320 KiB.
+            if (to + 1 < length && body.Length % (320 * 1024) != 0) return new HttpResponseMessage(HttpStatusCode.BadRequest);
             begun.Bytes.Write(body);
-            if (begun.Bytes.Length < length) return new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("""{ "nextExpectedRanges": [] }""") };
+            if (begun.Bytes.Length < length)
+            {
+                AfterAPart?.Invoke();
+                return new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent($$"""{ "nextExpectedRanges": ["{{begun.Bytes.Length}}-"] }""") };
+            }
+
+            // The upload ends with its last part: the file is made, or replaced, whatever it is by now. A new file
+            // does not take the place of one of its name that came meanwhile.
+            if (begun.ItemId is null && Files.Any(file => file.Value.Name == begun.Name && file.Value.Parent == Folder))
+                return Error(HttpStatusCode.Conflict, "nameAlreadyExists", "Another file exists with the same name as the uploaded session.");
             _sessions.Remove(session);
             var item = begun.ItemId ?? Add(begun.Name!, []);
             if (begun.ItemId is null) Files[item].Versions.Clear();
             Files[item].Versions.Add(begun.Bytes.ToArray());
-            return Json(writer => Write(writer, item, Files[item]), begun.ItemId is null ? HttpStatusCode.Created : HttpStatusCode.OK);
+            OnTheLastPart?.Invoke();
+            return Json(writer =>
+            {
+                if (!BareReceipt)
+                {
+                    Write(writer, item, Files[item]);
+                    return;
+                }
+
+                writer.WriteString("id", item);
+                writer.WriteString("name", Files[item].Name);
+                writer.WriteNumber("size", Files[item].Versions[^1].Length);
+                writer.WriteStartObject("file");
+                writer.WriteEndObject();
+            }, begun.ItemId is null ? HttpStatusCode.Created : HttpStatusCode.OK);
         }
 
         private HttpResponseMessage Session(string? itemId, string? name)
         {
+            Sessions++;
             var id = $"session-{++_ids}";
             _sessions[id] = (itemId, name, new MemoryStream());
             return Json(writer => writer.WriteString("uploadUrl", $"https://files.contoso.example/upload/{id}"));
@@ -334,9 +582,16 @@ public sealed class Microsoft365StoreTests
             writer.WriteString("webUrl", $"https://contoso-my.sharepoint.example/{id}");
             writer.WriteStartObject("parentReference");
             writer.WriteString("driveId", "drive-1");
+            writer.WriteString("id", file.Parent);
             writer.WriteEndObject();
-            writer.WriteStartObject("file");
+            // What an item is: a file has the facet of one, and what was removed says so beside it.
+            writer.WriteStartObject(file.Kind == "deleted" ? "file" : file.Kind);
             writer.WriteEndObject();
+            if (file.Kind == "deleted")
+            {
+                writer.WriteStartObject("deleted");
+                writer.WriteEndObject();
+            }
         }
 
         private static HttpResponseMessage Redirect(string address)
@@ -374,7 +629,16 @@ public sealed class Microsoft365StoreTests
 
         public List<byte[]> Versions { get; init; } = [];
 
+        /// <summary>The folder the file is in: the one of the application, unless the user moved it.</summary>
+        public string Parent { get; set; } = "approot-1";
+
+        /// <summary>What the item is: a file, or what is none (<c>package</c>, <c>folder</c>, <c>deleted</c>).</summary>
+        public string Kind { get; set; } = "file";
+
+        /// <summary>Whether its tag is written in quotes, as a work account has it; a personal account has it without.</summary>
+        public bool Quoted { get; set; } = true;
+
         /// <summary>The tag of the file as it is: it changes with each version.</summary>
-        public string Tag => $"\"{{TAG-{Name}}},{Versions.Count}\"";
+        public string Tag => Quoted ? $"\"{{TAG-{Name}}},{Versions.Count}\"" : $"aTAG{Name.Replace('.', '-')}{Versions.Count}";
     }
 }

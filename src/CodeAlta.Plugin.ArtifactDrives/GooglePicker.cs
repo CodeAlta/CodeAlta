@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace CodeAlta.Plugin.ArtifactDrives;
@@ -57,7 +58,8 @@ internal sealed class GooglePicker
         var word = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         var choice = new TaskCompletionSource<PickedDriveItem?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var given = false;
-        string origin = string.Empty;
+        // The origin of the page, known once the server listens; no request is answered before.
+        string? origin = null;
         await using var server = new LoopbackServer(request =>
         {
             if (request is { Method: "GET" } && request.Path == $"/{secret}/picker")
@@ -70,11 +72,11 @@ internal sealed class GooglePicker
 
             if (request is not { Method: "POST" } || request.Path != $"/{secret}/picked") return LoopbackResponse.NotFound;
             // The choice comes with the word of the page that was given once, and not from another page: nothing else ends the wait, or chooses.
-            if ((request.Origin is not null && request.Origin != origin) || Chosen(request.Body, word) is not { } answer) return new(400, "text/plain; charset=utf-8", "Not the choice CodeAlta waits for.");
+            if ((request.Origin is not null && request.Origin != Volatile.Read(ref origin)) || Chosen(request.Body, word) is not { } answer) return new(400, "text/plain; charset=utf-8", "Not the choice CodeAlta waits for.");
             // The wait ends once the page has its answer.
             return new LoopbackResponse(200, "text/plain; charset=utf-8", "ok") { Sent = () => choice.TrySetResult(answer.Item) };
         });
-        origin = server.Address.GetLeftPart(UriPartial.Authority);
+        Volatile.Write(ref origin, server.Address.GetLeftPart(UriPartial.Authority));
         if (!_openBrowser(new Uri(server.Address, $"{secret}/picker"))) throw new IOException("No browser could be opened to choose in Google Drive.");
         try
         {
@@ -93,7 +95,8 @@ internal sealed class GooglePicker
         try
         {
             using var json = JsonDocument.Parse(body);
-            if (DriveHttp.Text(json.RootElement, "word") != word) return null;
+            // Compared in the same time whatever it holds: a page that guesses learns nothing from how long the answer takes.
+            if (DriveHttp.Text(json.RootElement, "word") is not { } said || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(said), Encoding.UTF8.GetBytes(word))) return null;
             return (DriveHttp.Text(json.RootElement, "id") is { Length: > 0 } id ? new(id, DriveHttp.Text(json.RootElement, "name") ?? id) : null, true);
         }
         catch (JsonException)
@@ -133,17 +136,17 @@ internal sealed class GooglePicker
             const config = JSON.parse(document.getElementById("config").textContent);
             const status = document.getElementById("status");
             let sent = false;
-            function done(value, closing) {
+            function done(value, closing, said) {
               if (sent) return;
               sent = true;
               const body = JSON.stringify({ word: config.word, ...value });
               // A tab that closes still says that nothing was chosen: CodeAlta does not wait for it.
               if (closing) { navigator.sendBeacon("picked", new Blob([body], { type: "text/plain" })); return; }
-              status.textContent = value.id ? "CodeAlta has your choice. You can close this tab." : "Nothing was chosen. You can close this tab.";
+              status.textContent = said || (value.id ? "CodeAlta has your choice. You can close this tab." : "Nothing was chosen. You can close this tab.");
               fetch("picked", { method: "POST", headers: { "Content-Type": "text/plain" }, body }).then(answer => { if (!answer.ok) throw new Error(); })
                 .catch(() => { status.textContent = "CodeAlta did not get the choice: start again from CodeAlta."; });
             }
-            function failed() { status.textContent = "The Picker of Google could not be loaded. Start again from CodeAlta."; done({}); }
+            function failed() { done({}, false, "The Picker of Google could not be loaded. Start again from CodeAlta."); }
             function start() {
               gapi.load("picker", { callback: () => {
                 const view = new google.picker.DocsView(config.folders ? google.picker.ViewId.FOLDERS : google.picker.ViewId.DOCS)

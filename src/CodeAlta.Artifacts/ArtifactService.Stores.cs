@@ -213,10 +213,12 @@ public sealed partial class ArtifactService
         try
         {
             var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, cancellationToken).ConfigureAwait(false);
-            // What the store is told beside the zip (the name of a new artifact, its title, its type, its identity) leaves
-            // too, and is no file of the zip as it was scanned: it is looked at here.
-            var told = string.Join('\n', kept is null ? name : string.Empty, manifest?.Card?.Title, manifest?.Type, manifest?.Id);
-            IReadOnlyList<ArtifactSecretFinding> findings = [.. scanned, .. ArtifactSecretScanner.ScanName(told, SecretsOfWhatLeaves())];
+            // The name a new artifact is given in the store leaves too, and is no file of the zip as it was scanned: it
+            // is looked at here, as a text is, for what this computer knows and for what has the shape of a credential.
+            // (What else the store is told, the title, the type and the identity, is in `artifact.json`, which was scanned.)
+            IReadOnlyList<ArtifactSecretFinding> findings = kept is null
+                ? [.. scanned, .. ArtifactSecretScanner.Scan(ArtifactSecretScanner.NamePath, System.Text.Encoding.UTF8.GetBytes(name), SecretsOfWhatLeaves())]
+                : scanned;
             var destinationName = $"{store.Contribution.DisplayName} ({kept?.Reference ?? location ?? "a new artifact"})";
             // Only a person lets a secret leave, and for these bytes and this place alone.
             if (findings.Count > 0 && (consent is null || !await consent(findings, digest, destinationName, cancellationToken).ConfigureAwait(false)))
@@ -234,7 +236,8 @@ public sealed partial class ArtifactService
                 written = await store.Contribution.Handler.WriteAsync(new ArtifactStoreWrite
                 {
                     Reference = kept?.Reference,
-                    LocationId = kept is null ? location : null,
+                    // The place its caller names, also for an artifact the store keeps: the store says when the artifact is no longer there.
+                    LocationId = location,
                     Name = kept is null ? name : null,
                     ExpectedRevision = kept is null ? null : request.BaseRevision ?? kept.Revision,
                     ArtifactId = manifest?.Id,
@@ -243,9 +246,11 @@ public sealed partial class ArtifactService
                 }, zip, cancellationToken).ConfigureAwait(false);
             }
 
-            // What the store keeps now is remembered, also when someone else wrote too: this copy is the revision it wrote.
+            // What the store keeps now is remembered, also when someone else wrote too: this copy is the revision it
+            // wrote. Its place is the one the store says, also when it says none: an artifact somebody moved out of the
+            // connected places is not remembered where it was.
             var problem = written.Item is { } item
-                ? await BindAsync(full, read.Manifest?.Id, new(store.Id, item.Reference, item.Revision) { LocationId = item.LocationId ?? location ?? kept?.LocationId }).ConfigureAwait(false)
+                ? await BindAsync(full, read.Manifest?.Id, new(store.Id, item.Reference, item.Revision) { LocationId = item.LocationId }).ConfigureAwait(false)
                 : null;
             return new(store, written.Item, written.Conflict, written.CurrentRevision, findings, packed.Files, packed.Bytes) { BindingProblem = problem };
         }
