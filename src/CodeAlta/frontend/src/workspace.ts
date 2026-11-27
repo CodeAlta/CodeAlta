@@ -44,7 +44,7 @@ export function sessionsForProject(snapshot: WorkspaceSnapshot, projectId: strin
  */
 export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
   return JSON.stringify([snapshot.projects.map(project => [project.id, project.name, project.path, project.archived, project.parentId ?? null, project.subPath ?? null,
-    project.repositoryName ?? null, project.secure ?? null, project.noRepository ?? null, project.omittedSessions ?? 0, project.artifact ?? null]),
+    project.repositoryName ?? null, project.secure ?? null, project.noRepository ?? null, project.omittedSessions ?? 0, project.artifact ?? null, project.artifactIcon ?? null, project.artifactColor ?? null]),
     // What "Show more" counts of the sessions the lists leave out, and whether more of them can be asked for.
     snapshot.omittedChatSessions ?? 0, snapshot.wantedTruncated === true,
     snapshot.sessions.map(session => [session.id, session.title, session.parentSessionId, session.scopeKind, session.projectId, session.workspacePath,

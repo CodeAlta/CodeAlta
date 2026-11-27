@@ -427,6 +427,42 @@ public sealed class SubProjectCatalogTests
         CollectionAssert.AreEqual(new[] { "notes" }, (await fixture.Projects.LoadAsync()).Where(static project => project.Installed).Select(static project => Path.GetFileName(project.ProjectPath)).ToArray());
     }
 
+    [TestMethod]
+    public async Task AnInstalledArtifact_IsHiddenAndShownForTheUser_ByItsIdentifier_AndNothingOfItChanges()
+    {
+        using var fixture = new Fixture();
+        var repository = await fixture.RepositoryAsync(Map);
+        var folder = Directory.CreateDirectory(Path.Combine(repository.ProjectPath, ".alta", "artifacts", "deck")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), "{}");
+        var artifact = (await fixture.Projects.LoadAsync()).Single(static project => project.Installed);
+        Assert.IsFalse(artifact.Archived);
+        string[] Files() => [.. Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Select(static path => Path.GetFileName(path)!).Order(StringComparer.Ordinal)];
+        var before = Files();
+
+        // Shown as it came: nothing is written for it.
+        Assert.AreEqual(SubProjectShowStatus.Updated, (await fixture.Projects.SetInstalledArtifactShownAsync(repository.Id, artifact.Id, shown: true)).Status);
+        Assert.IsNull((await fixture.Projects.LoadAsync()).Single(static project => project.Installed).SourcePath);
+
+        // Hidden: it is still the installed artifact, with its identifier, and every load says it is hidden.
+        Assert.AreEqual(SubProjectShowStatus.Updated, (await fixture.Projects.SetInstalledArtifactShownAsync(repository.Id, artifact.Id, shown: false)).Status);
+        var hidden = (await fixture.Projects.LoadAsync()).Single(static project => project.Installed);
+        Assert.AreEqual((artifact.Id, true, ProjectKind.Artifact, repository.Id, (string?)null), (hidden.Id, hidden.Archived, hidden.Kind, hidden.ParentId, hidden.DeclaredKey));
+        Assert.AreEqual(SubProjectShowStatus.Updated, (await fixture.Projects.SetInstalledArtifactShownAsync(repository.Id, artifact.Id, shown: false)).Status);
+
+        // Shown again.
+        Assert.AreEqual(SubProjectShowStatus.Updated, (await fixture.Projects.SetInstalledArtifactShownAsync(repository.Id, artifact.Id, shown: true)).Status);
+        var shown = (await fixture.Projects.LoadAsync()).Single(static project => project.Installed);
+        Assert.AreEqual((artifact.Id, false), (shown.Id, shown.Archived));
+        CollectionAssert.AreEqual(before, Files(), "Nothing is written in the artifact.");
+
+        // Only an installed artifact of that project is named this way: not a sub-project of the map, not the project itself.
+        var declared = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey is not null);
+        Assert.AreEqual(SubProjectShowStatus.NotFound, (await fixture.Projects.SetInstalledArtifactShownAsync(repository.Id, declared.Id, shown: false)).Status);
+        Assert.AreEqual(SubProjectShowStatus.NotFound, (await fixture.Projects.SetInstalledArtifactShownAsync(repository.Id, repository.Id, shown: false)).Status);
+        Assert.AreEqual(SubProjectShowStatus.NotFound, (await fixture.Projects.SetInstalledArtifactShownAsync(declared.Id, artifact.Id, shown: false)).Status);
+        Assert.IsFalse((await fixture.Projects.LoadAsync()).Any(static project => project.Archived));
+    }
+
     private sealed class Fixture : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "codealta-subprojects-" + Guid.NewGuid().ToString("N"));

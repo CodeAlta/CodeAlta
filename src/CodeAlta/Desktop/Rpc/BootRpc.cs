@@ -738,6 +738,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SubProjectsScanRequest))]
 [JsonSerializable(typeof(SubProjectsScanResponse))]
 [JsonSerializable(typeof(SubProjectsShowRequest))]
+[JsonSerializable(typeof(SubProjectsInstalledRequest))]
 [JsonSerializable(typeof(SubProjectsEntryRequest))]
 [JsonSerializable(typeof(SubProjectsLabelRequest))]
 [JsonSerializable(typeof(SubProjectsChangeResponse))]

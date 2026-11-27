@@ -249,6 +249,39 @@ public sealed partial class ProjectCatalog
         if (status.Project is null && projects.Any(other => string.Equals(other.Id, DeriveSubProjectId(map.Repository.Id, key), StringComparison.OrdinalIgnoreCase)))
             return (SubProjectShowStatus.Conflict, null);
         var project = status.Project ?? DeclaredProject(map.Repository, status.Entry, NormalizePath(status.FullPath), projects);
+        return await SetShownAsync(project, shown, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Shows or hides, for the user, an artifact that came from outside and is installed in a project
+    /// (<see cref="ProjectDescriptor.Installed"/>): no map declares it, so it is named by its identifier. Hiding archives
+    /// it in the user's file of the project, showing brings it back; nothing of the artifact changes.
+    /// </summary>
+    /// <param name="repositoryId">The identifier of the project it is installed in.</param>
+    /// <param name="projectId">The identifier of the installed artifact.</param>
+    /// <param name="shown">Whether it is shown.</param>
+    /// <param name="cancellationToken">Cancels before a file is written.</param>
+    /// <returns>How it ended, with the project of the artifact when there is one.</returns>
+    /// <exception cref="InvalidOperationException">The catalog is read-only (<see cref="IsReadOnly"/>).</exception>
+    /// <exception cref="IOException">A file could not be written.</exception>
+    public async Task<(SubProjectShowStatus Status, ProjectDescriptor? Project)> SetInstalledArtifactShownAsync(string repositoryId, string projectId, bool shown,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfReadOnly();
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var projects = await LoadAsync(cancellationToken).ConfigureAwait(false);
+        if (projects.FirstOrDefault(project => project.Installed && string.Equals(project.Id, projectId, StringComparison.Ordinal)
+                && string.Equals(project.ParentId, repositoryId, StringComparison.Ordinal)) is not { } installed)
+            return (SubProjectShowStatus.NotFound, null);
+        // As asked already: no file is written for an artifact that is shown as it came.
+        if (installed.Archived != shown) return (SubProjectShowStatus.Updated, installed);
+        return await SetShownAsync(installed, shown, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Shows or hides a sub-project in the user's file of it, which is written when there is none.
+    private async Task<(SubProjectShowStatus Status, ProjectDescriptor? Project)> SetShownAsync(ProjectDescriptor project, bool shown, CancellationToken cancellationToken)
+    {
         if (project.SourcePath is null)
         {
             if (!shown && project.Archived) return (SubProjectShowStatus.Updated, project);

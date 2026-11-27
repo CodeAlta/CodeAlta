@@ -1,7 +1,9 @@
 using CodeAlta.Agent;
+using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -479,6 +481,66 @@ public sealed class DesktopWorkspaceTests
 
         CollectionAssert.AreEquivalent(new[] { ("contoso", (string?)null), ("report", "declared"), ("deck", "installed"), ("billing", null) },
             snapshot.Projects.Select(static project => (project.Id, project.Artifact)).ToArray());
+    }
+
+    [TestMethod]
+    public void TheRowOfAnArtifact_HasTheIconAndTheColorOfItsCard_ElseThoseOfItsType_AndFollowsItsManifest()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-artifact-cards-").FullName;
+        try
+        {
+            string Folder(string name, string? type, ArtifactCard? card)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+                if (type is not null)
+                {
+                    File.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName),
+                        ArtifactManifestFile.Write(new ArtifactManifest { Id = "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", Type = type, Card = card }));
+                }
+
+                return folder;
+            }
+
+            var own = Folder("own", "page", new ArtifactCard { Title = "Own", Icon = "chart-bar", Color = "#8f3f71" });
+            // An icon that is a file of the artifact is not one a row draws: the one of the type is.
+            var drawn = Folder("drawn", "page", new ArtifactCard { Title = "Drawn", Icon = "card/icon.svg" });
+            var unknown = Folder("unknown", "acme.board", new ArtifactCard { Title = "Of a type nobody brings" });
+            var empty = Folder("empty", null, null);
+            var asked = 0;
+            var cards = new WorkspaceArtifactCards(_ =>
+            {
+                asked++;
+                return [new(new ArtifactTypeContribution { Id = "page", DisplayName = "Page", Description = "A page.", Icon = "panel-top", Color = "#2d72d2", Handler = null! }, "artifacts")];
+            });
+
+            Assert.AreEqual(("chart-bar", "#8f3f71"), cards.Of(own));
+            Assert.AreEqual(0, asked, "A card that says both asks nothing of its type.");
+            Assert.AreEqual(("panel-top", "#2d72d2"), cards.Of(drawn));
+            Assert.AreEqual(((string?)null, (string?)null), cards.Of(unknown));
+            Assert.AreEqual(((string?)null, (string?)null), cards.Of(empty));
+            Assert.AreEqual(((string?)null, (string?)null), cards.Of(Path.Combine(root, "gone")));
+
+            // The manifest changes: the row follows. What is not a color is none.
+            File.WriteAllBytes(Path.Combine(own, ArtifactManifest.FileName), ArtifactManifestFile.Write(
+                new ArtifactManifest { Id = "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", Type = "page", Card = new ArtifactCard { Title = "Own", Icon = "kanban", Color = "red" } }));
+            Assert.AreEqual(("kanban", "#2d72d2"), cards.Of(own));
+
+            // In a snapshot: the rows of the artifacts that are shown, and no other.
+            WorkspaceProject Row(string id, string path, string? artifact, bool archived = false) => new(id, id, path, archived) { Artifact = artifact };
+            var snapshot = WorkspaceService.ProjectSnapshot([], [], new Dictionary<string, SessionViewJournalHeader>()) with
+            {
+                Projects = [Row("own", own, "declared"), Row("drawn", drawn, "installed"), Row("unknown", unknown, "declared"), Row("hidden", own, "installed", archived: true), Row("plain", own, null)],
+            };
+            CollectionAssert.AreEqual(
+                new[] { ("own", "kanban", "#2d72d2"), ("drawn", "panel-top", "#2d72d2"), ("unknown", null, null), ("hidden", null, null), ("plain", (string?)null, (string?)null) },
+                WorkspaceService.WithArtifactCards(snapshot, cards.Of).Projects.Select(static project => (project.Id, project.ArtifactIcon, project.ArtifactColor)).ToArray());
+            var none = snapshot with { Projects = [Row("plain", own, null)] };
+            Assert.AreSame(none, WorkspaceService.WithArtifactCards(none, _ => throw new InvalidOperationException("Nothing is read for a list without an artifact.")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     // A burst of sessions in one project once filled the snapshot, and every other project showed no session at all.

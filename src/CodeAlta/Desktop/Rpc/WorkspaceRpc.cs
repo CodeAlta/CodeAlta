@@ -57,6 +57,20 @@ internal sealed partial class WorkspaceService
                 ? project with { Secure = true } : project)],
         };
 
+    // Gives the row of each artifact the icon and the color of its card, which the Explorer draws it with.
+    internal static WorkspaceSnapshot WithArtifactCards(WorkspaceSnapshot snapshot, Func<string, (string? Icon, string? Color)> card)
+    {
+        if (snapshot.Projects.All(static project => project.Artifact is null)) return snapshot;
+        return snapshot with { Projects = [.. snapshot.Projects.Select(Drawn)] };
+
+        WorkspaceProject Drawn(WorkspaceProject project)
+        {
+            if (project.Artifact is null || project.Archived || project.MachineId is not null) return project;
+            var (icon, color) = card(project.Path);
+            return icon is null && color is null ? project : project with { ArtifactIcon = icon, ArtifactColor = color };
+        }
+    }
+
     // Marks the projects whose folder is in no git repository: the window offers them no worktree and no branch.
     internal static WorkspaceSnapshot WithRepositories(WorkspaceSnapshot snapshot, Func<string, bool> inRepository)
         => snapshot with
@@ -225,7 +239,9 @@ internal sealed partial class WorkspaceService
             var parentId = project.ParentId is { Length: <= 256 } parent && subPath is not null ? parent : null;
             var repositoryName = parentId is not null && names.TryGetValue(parentId, out var repository) && !string.IsNullOrWhiteSpace(repository)
                 ? DisplayText(repository, ref shortened) : null;
-            var cost = 224 + 6 * (project.Id.Length + name.Length + project.ProjectPath.Length + (parentId?.Length ?? 0) + (subPath?.Length ?? 0) + (repositoryName?.Length ?? 0));
+            // (An artifact has 128 bytes more, for the icon and the color of its card, which are given to its row after this.)
+            var cost = 224 + 6 * (project.Id.Length + name.Length + project.ProjectPath.Length + (parentId?.Length ?? 0) + (subPath?.Length ?? 0) + (repositoryName?.Length ?? 0))
+                + (project.Kind == ProjectKind.Artifact ? 128 : 0);
             if (cost > remaining || cost > projectsRemaining) break;
             remaining -= cost;
             projectsRemaining -= cost;
@@ -740,6 +756,14 @@ internal sealed record WorkspaceProject(string Id, string Name, string Path, boo
     // Absent for any other project.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Artifact { get; init; }
+
+    // For such a project, the icon of the card of the artifact (the name of an icon) and its color (#rgb or #rrggbb),
+    // else those of its type; each absent when there is none, and the Explorer then draws the artifact as any.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactIcon { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactColor { get; init; }
 
     // Whether the project is secure: its sessions are confidential ([privacy] pseudonymize of its configuration); absent
     // for a normal project.

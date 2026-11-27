@@ -2,6 +2,7 @@ import type { WorkspaceProject } from "#neoastra";
 import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AppIcon } from "../AppIcon";
 import { machineRowState, machineStateLabel } from "../machines/machines";
+import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../shellLanguage";
 import { ProjectRowActions, type ProjectRowAuthority, type ProjectRowDrop } from "./ProjectRowActions";
 import { SessionTabMenu } from "../SessionTabMenu";
@@ -191,8 +192,10 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
           ? <span className="project-icon" data-file-tone="teal" data-secure="true"
             title={t("Pseudonymized project: its sessions send pseudonyms in place of personal data")}><AppIcon name="lock" size={15} /></span>
           : project.artifact && !project.archived
-            ? <span className="project-icon" data-file-tone="blue" data-artifact={project.artifact}
-              title={t(project.artifact === "installed" ? "Artifact that came from outside" : "Artifact")}><AppIcon name="artifact" size={15} /></span>
+            ? <span className="project-icon" data-file-tone={project.artifactColor ? undefined : "blue"} data-artifact={project.artifact}
+              style={project.artifactColor ? { color: project.artifactColor } : undefined}
+              title={t(project.artifact === "installed" ? "Artifact that came from outside" : "Artifact")}>
+              {project.artifactIcon ? <PluginIcon icon={project.artifactIcon} size={15} /> : <AppIcon name="artifact" size={15} />}</span>
             : <span className="project-icon" data-file-tone={project.archived ? "muted" : "gold"}><AppIcon name={project.archived ? "archive" : open(project.id) ? "open" : "folder"} size={15} /></span>}
         {repository && <span className="project-repository-prefix">{repository} ›</span>}<strong>{project.name}</strong>{!labels?.groups.length && labels?.badges?.(project)}{activity?.(project.id)}{project.archived && <small>{t("Archived")}</small>}
       </button>

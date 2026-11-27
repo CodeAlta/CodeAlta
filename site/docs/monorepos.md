@@ -41,6 +41,7 @@ Open it with **Sub-projects…** in the **⋯** menu of the repository row, or t
 | --- | --- |
 | Hide a sub-project you do not use | Turn its switch off. It leaves your Explorer only: the map stays as it is, and its sessions are kept. |
 | Add an optional sub-project | Turn its switch on. An optional sub-project is listed only for those who add it. |
+| Hide an [artifact that came from outside](artifacts/readme.md#copies-from-outside) | In the **Artifacts** tab, turn its switch off. The tab is there when the project has such copies, which no map declares. Nothing of the copy changes. |
 | Rename it, move its folder, describe it | Select it, change its form, **Save**. A folder that moves keeps its project and its sessions: the key of the entry is its identity. A folder you had added as a project before it was in the map keeps its own identity, and its file remembers which entry it is from its next session on. |
 | Give it labels of the map | Tick them in its form. |
 | Keep its sessions in its folder | **Its sessions write only its folder**. Otherwise they may write the whole repository: a change in a monorepo often crosses folders. |
