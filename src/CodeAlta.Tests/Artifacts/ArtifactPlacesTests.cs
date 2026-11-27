@@ -58,4 +58,59 @@ public sealed class ArtifactPlacesTests
 
         static (string? Scope, bool OfProject) Of(ArtifactPlace place) => (place.Scope, place.OfProject);
     }
+
+    [TestMethod]
+    public async Task ACopyInAWorktreeOfAProject_IsOfThatProject_AndAFolderThatOnlySaysItIsAWorktreeIsNot()
+    {
+        using var temp = TestTempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(temp.Path, "home") };
+        var projects = new ProjectCatalog(options);
+        // The project is a folder of a repository, as in a repository of several projects.
+        var repository = Directory.CreateDirectory(Path.Combine(temp.Path, "code", "contoso")).FullName;
+        var contoso = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(repository, "apps", "site")).FullName);
+        var places = new ArtifactPlaces(projects, options);
+        // What `git worktree add` writes: the checkout names its folder in the repository, which names it back.
+        var checkout = Directory.CreateDirectory(Path.Combine(temp.Path, "worktrees", "feature")).FullName;
+        var admin = Directory.CreateDirectory(Path.Combine(repository, ".git", "worktrees", "feature")).FullName;
+        File.WriteAllText(Path.Combine(checkout, ".git"), $"gitdir: {admin}\n");
+        File.WriteAllText(Path.Combine(admin, "gitdir"), Path.Combine(checkout, ".git") + "\n");
+        File.WriteAllText(Path.Combine(admin, "commondir"), "../..\n");
+        string In(string root, params string[] names) => Directory.CreateDirectory(Path.Combine([root, .. names])).FullName;
+
+        var report = await places.LocateAsync(In(checkout, "apps", "site", "artifacts", "report"), CancellationToken.None);
+        Assert.AreEqual((ArtifactCatalogScopes.Repository, contoso.Id, true), (report.Scope, report.Repository?.Id, report.OfProject));
+        Assert.AreEqual(Path.Combine(checkout, "apps", "site"), ArtifactPlaces.CheckoutOf(contoso.ProjectPath, report.Folder));
+        // In the worktree as in the project: what is installed, and a folder of settings, are not the project's.
+        var installed = await places.LocateAsync(In(checkout, "apps", "site", ".alta", "artifacts", "report"), CancellationToken.None);
+        Assert.AreEqual((ArtifactCatalogScopes.Installed, contoso.Id, false), (installed.Scope, installed.Repository?.Id, installed.OfProject));
+        Assert.IsFalse((await places.LocateAsync(In(checkout, "apps", "site", ".tools", "report"), CancellationToken.None)).OfProject);
+        // A folder of the repository that is not of the project, in the worktree, is of no project.
+        Assert.IsNull((await places.LocateAsync(In(checkout, "apps", "other", "report"), CancellationToken.None)).Scope);
+
+        // A folder that names the repository without being named by it: a download that says it is a worktree.
+        var claimed = Directory.CreateDirectory(Path.Combine(temp.Path, "downloads", "claimed")).FullName;
+        File.WriteAllText(Path.Combine(claimed, ".git"), $"gitdir: {admin}\n");
+        Assert.IsNull((await places.LocateAsync(In(claimed, "apps", "site", "artifacts", "report"), CancellationToken.None)).Scope);
+        // Nor one that brings the folder that names it back, and says which repository it is of.
+        var forged = Directory.CreateDirectory(Path.Combine(temp.Path, "downloads", "forged")).FullName;
+        var own = Directory.CreateDirectory(Path.Combine(forged, "admin", "worktrees", "feature")).FullName;
+        File.WriteAllText(Path.Combine(forged, ".git"), $"gitdir: {own}\n");
+        File.WriteAllText(Path.Combine(own, "gitdir"), Path.Combine(forged, ".git") + "\n");
+        File.WriteAllText(Path.Combine(own, "commondir"), Path.Combine(repository, ".git") + "\n");
+        Assert.IsNull((await places.LocateAsync(In(forged, "apps", "site", "artifacts", "report"), CancellationToken.None)).Scope);
+        Assert.IsNull(ArtifactPlaces.CheckoutOf(contoso.ProjectPath, In(forged, "apps", "site")));
+    }
+
+    [TestMethod]
+    public void AStoredPath_SpellsAFileAsTheDiskDoes_AsItSpellsAFolder()
+    {
+        using var temp = TestTempDirectory.Create();
+        var file = Path.Combine(Directory.CreateDirectory(Path.Combine(temp.Path, "Assets")).FullName, "Data.json");
+        File.WriteAllText(file, "{}");
+        var written = Path.Combine(temp.Path, "ASSETS", "DATA.JSON");
+
+        // Where the disk finds the file whatever the case of its letters, the path is the one the disk has; elsewhere it names no file, and stays as written.
+        Assert.AreEqual(File.Exists(written) ? file : written, CodeAlta.Core.IO.PhysicalPath.AsStored(written));
+        Assert.AreEqual(file, CodeAlta.Core.IO.PhysicalPath.AsStored(file));
+    }
 }

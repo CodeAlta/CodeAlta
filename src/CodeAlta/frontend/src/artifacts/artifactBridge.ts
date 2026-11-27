@@ -1,11 +1,13 @@
+import { safeMarkdownHref } from "../markdownLinks";
+
 /** The version of the conversation between the page of an artifact and the window that shows it. */
 export const artifactBridgeVersion = "1.0";
 
 /** The most problems of a page the window keeps: the latest ones. */
 export const maximumPageErrors = 50;
 
-/** The longest text of one problem, and the longest address of a link, the window takes from a page. */
-const messageLimit = 2000, linkLimit = 4096;
+/** The longest text of one problem the window takes from a page. */
+const messageLimit = 2000;
 /** A page proposes a link once in this time at most, in milliseconds. */
 const linkInterval = 1000;
 /** The longest id of a request a page gives, which the answer carries back. */
@@ -118,8 +120,9 @@ export class ArtifactBridge {
       case "artifact/open-link": {
         if (!asked) return;
         const url = params.url;
-        // Only an address of the web, and one at a time. It is proposed to the user, never opened for the page.
-        const allowed = typeof url === "string" && url.length <= linkLimit && /^https?:\/\//iu.test(url) && this.now() - this.linkedAt >= linkInterval;
+        // Only an address of the web that a link of a message may have, and one at a time. It is proposed to the user,
+        // never opened for the page.
+        const allowed = typeof url === "string" && safeMarkdownHref(url) && this.now() - this.linkedAt >= linkInterval;
         if (allowed) this.linkedAt = this.now();
         this.answer(message.id, { opened: false, proposed: allowed && this.host.proposeLink(url as string) });
         return;

@@ -136,8 +136,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         string.IsNullOrEmpty(uri.UserInfo) && uri.AbsolutePath is "/index.html" or "/splash.html" && string.IsNullOrEmpty(uri.Query);
 
     /// <summary>
-    /// Allows a navigation to a document of the application, in the frame that asks, and a navigation of a frame to a
-    /// document of an artifact under the token of an open view; cancels every other.
+    /// Allows a navigation of the window to a document of the application, and a navigation of a frame to a document
+    /// of an artifact under the token of an open view; cancels every other.
     /// </summary>
     /// <remarks>
     /// The view does not ask about its history: <see cref="DesktopWindowChrome.ViewOptions"/> turns history
@@ -158,7 +158,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return IsApplicationDocument(request.Uri) || (!request.IsMainFrame && artifacts?.IsOfOpenView(request.Uri) == true)
+        // The window is the application, and a frame is a view: neither goes where the other does.
+        return (request.IsMainFrame ? IsApplicationDocument(request.Uri) : artifacts?.IsOfOpenView(request.Uri) == true)
             ? NeoNavigationDecision.Allow
             : NeoNavigationDecision.Cancel;
     }
@@ -373,7 +374,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var mcpAppViews = new DesktopMcpAppViews();
         // The views of artifacts, on a scheme of their own too (DesktopArtifactViews.Scheme). The secret their origins
         // are made from is read, or made, when the first one opens.
-        var artifactOrigins = new Lazy<byte[]>(() => CodeAlta.Artifacts.ArtifactOriginSecret.LoadOrCreate(options.CatalogRoot));
+        // Read once it was read: a failure to read it (the file is held for a moment) is tried again by the next view.
+        var artifactOrigins = new Lazy<byte[]>(() => CodeAlta.Artifacts.ArtifactOriginSecret.LoadOrCreate(options.CatalogRoot), LazyThreadSafetyMode.PublicationOnly);
         var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value, Artifacts.DesktopArtifactViews.ShippedHelper());
         PluginUiService? pluginCommands = null;
         DesktopCanvases? canvases = null;

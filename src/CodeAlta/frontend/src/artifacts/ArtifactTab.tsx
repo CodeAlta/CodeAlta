@@ -134,7 +134,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       open.current = result.view ?? null; setView(result.view ?? null);
       if (!result.view) setProblem(result.error);
       else if (result.view.title) titled.current?.(result.view.title);
-    }, () => { if (asked === request.current) { setBusy(false); setProblem("failed"); } });
+    }, () => {
+      if (asked !== request.current) return;
+      // Whether the host closed the view is not known: it is closed, and the artifact is opened from its folder again.
+      host.close(current.token);
+      if (open.current === current) { open.current = null; setView(null); }
+      setBusy(false); setProblem("failed");
+    });
   };
 
   // The page follows its files, and what its artifact is trusted with: the tab asks whether its view changed, and
@@ -196,20 +202,19 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The decision of the person: the system asks them to confirm, and the view is opened again with what they decided.
   const [deciding, setDeciding] = useState(false);
   const [trustNote, setTrustNote] = useState<MessageKey | null>(null);
-  useEffect(() => { setTrustNote(null); }, [view?.asks?.hash]);
   const decide = (action: "trust" | "revoke") => {
     const current = open.current;
     if (!host || !current || deciding) return;
     setDeciding(true); setTrustNote(null);
-    // Trusted, taken back, or changed meanwhile: the view is read again, and says what it is now.
+    // Trusted, taken back, or changed meanwhile: the view is read again, and says what it is now. The one that shows
+    // by then is read again too: a page that followed its files while the person confirmed was opened before they did.
     const decided = (again: boolean, note: MessageKey | null) => {
       setDeciding(false);
-      if (open.current !== current) return;
-      if (again) reloadLatest.current();
+      if (again && open.current) reloadLatest.current();
       setTrustNote(note);
     };
     if (action === "trust") void host.trust(current).then(answer => decided(answer === "trusted" || answer === "changed", trustProblem(answer)));
-    else void host.revoke(current).then(done => decided(done, done ? null : "The trust could not be recorded."));
+    else void host.revoke(current).then(done => decided(done, done ? null : "The trust could not be taken back."));
   };
 
   // The same page in the web browser of the computer, where it has no window around it and keeps nothing.

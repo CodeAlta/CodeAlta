@@ -13,7 +13,8 @@ public sealed class ArtifactTrustStoreTests
     [TestInitialize]
     public void CreateRoot()
     {
-        Directory.CreateDirectory(_root = Path.Combine(Path.GetTempPath(), "codealta-artifact-trust-" + Guid.NewGuid().ToString("N")));
+        // Without a link in its path: a record names the folder the disk has.
+        _root = CodeAlta.Core.IO.PhysicalPath.Resolve(Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-artifact-trust-" + Guid.NewGuid().ToString("N"))).FullName);
         _file = ArtifactTrustStore.PathOf(Path.Combine(_root, "home"));
         _store = new ArtifactTrustStore(_file);
     }
@@ -138,6 +139,30 @@ public sealed class ArtifactTrustStoreTests
         Assert.AreEqual(ArtifactTrustState.Trusted, _store.StateOf(otherwise, Subject(folder), ofProject: false));
         Assert.AreEqual(sameFolder, await _store.RevokeAsync(folder));
         Assert.AreEqual(sameFolder ? 0 : 1, _store.List().Count);
+    }
+
+    [TestMethod]
+    public async Task ATrust_IsForTheFolderALinkLeadsTo_ByWhicheverPathItIsNamed()
+    {
+        var folder = Artifact("installed", "// code");
+        var link = Path.Combine(_root, "link");
+        try
+        {
+            Directory.CreateSymbolicLink(link, folder);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the test create a link.");
+        }
+
+        var record = await _store.TrustAsync(link, Subject(folder), null);
+
+        // One folder, one record: the origin of its page is made of the same path.
+        Assert.AreEqual(folder, record.Folder);
+        Assert.AreEqual(ArtifactTrustState.Trusted, State(folder));
+        Assert.AreEqual(ArtifactTrustState.Trusted, _store.StateOf(link, Subject(folder), ofProject: false));
+        Assert.IsTrue(await _store.RevokeAsync(link));
+        Assert.AreEqual(ArtifactTrustState.Untrusted, State(folder));
     }
 
     [TestMethod]

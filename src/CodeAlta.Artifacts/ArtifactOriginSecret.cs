@@ -42,9 +42,26 @@ public static class ArtifactOriginSecret
         using var held = LockFile.Acquire(path + ".lock", LockTimeout);
         if (SafeFile.ReadAllBytes(path) is { Length: Length } existing) return existing;
         var secret = RandomNumberGenerator.GetBytes(Length);
-        SafeFile.WriteAllBytes(path, secret);
-        // Of the user alone, where the system has such a thing to say.
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        // Written beside its place as a file of the user alone, where the system has such a thing to say, then put in
+        // its place: it is never a file others can read, not even for an instant.
+        var staged = path + ".new-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var stream = new FileStream(staged, options))
+            {
+                stream.Write(secret);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(staged, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
+
         return secret;
     }
 }

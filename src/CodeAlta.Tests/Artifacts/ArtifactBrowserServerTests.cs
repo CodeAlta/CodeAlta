@@ -42,7 +42,8 @@ public sealed class ArtifactBrowserServerTests
         // The frame may run scripts and submit forms, and has no origin of the server: no storage and no cookie of it.
         StringAssert.Contains(html, "<iframe src=\"page/pages/start%20page.html\" title=\"Q4 &lt;report&gt; &amp; more\" sandbox=\"allow-scripts allow-forms\" allow=\"\" referrerpolicy=\"no-referrer\">");
         Assert.IsFalse(html.Contains("allow-same-origin", StringComparison.Ordinal) || html.Contains("<script", StringComparison.Ordinal));
-        Assert.AreEqual("default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", Header(wrapper, "Content-Security-Policy"));
+        // The frame shows the documents of this artifact only: not this page again, and not another artifact of the server.
+        Assert.AreEqual($"default-src 'none'; frame-src {address.AbsoluteUri}page/; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", Header(wrapper, "Content-Security-Policy"));
         Assert.AreEqual("no-store", Header(wrapper, "Cache-Control"));
 
         // The files of the artifact, under the policy of a page, framed by this server only, readable by the page that has no origin.
@@ -58,7 +59,7 @@ public sealed class ArtifactBrowserServerTests
         using (var ownRead = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "page/assets/data.json")) { Headers = { { "Origin", "null" } } })
         using (var reply = await client.SendAsync(ownRead)) Assert.AreEqual(("null", "Origin"), (Header(reply, "Access-Control-Allow-Origin"), Header(reply, "Vary")));
         using (var foreignRead = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "page/assets/data.json")) { Headers = { { "Origin", "https://elsewhere.example" } } })
-        using (var reply = await client.SendAsync(foreignRead)) Assert.IsNull(Header(reply, "Access-Control-Allow-Origin"));
+        using (var reply = await client.SendAsync(foreignRead)) Assert.AreEqual((HttpStatusCode.Forbidden, null, 0L), (reply.StatusCode, Header(reply, "Access-Control-Allow-Origin"), reply.Content.Headers.ContentLength ?? 0));
         Assert.AreEqual("{ \"value\": 1 }", await client.GetStringAsync(new Uri(address, "page/assets/data.json")));
         Assert.AreEqual("// carried", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/charts.js")));
         Assert.AreEqual("// of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/extra.js")));
@@ -78,6 +79,8 @@ public sealed class ArtifactBrowserServerTests
         foreach (var path in new[]
                  {
                      "page/plugin/plugin.cs", "page/review/comments.jsonl", "page/none.html", "page/%2e%2e/outside.txt", "page/..%2F..%2Foutside.txt", "page/_codealta/helper.js",
+                     // What the reading of an address leaves as it is written.
+                     "page/%2e%2e%2foutside.txt", "page/assets%2F..%2F..%2Foutside.txt", "page/assets%5c..%5c..%5coutside.txt",
                      "page/_codealta/lib/charts@2/extra.js", "other", "pages/start%20page.html",
                  })
         {
@@ -96,6 +99,15 @@ public sealed class ArtifactBrowserServerTests
         using (var named = new HttpRequestMessage(HttpMethod.Get, address) { Headers = { Host = "localhost:" + address.Port } })
         using (var reply = await client.SendAsync(named)) Assert.AreNotEqual(HttpStatusCode.OK, reply.StatusCode);
 
+        // An artifact whose manifest does not read, or names a first document a page may not load, has no page to frame.
+        foreach (var (name, manifest) in new[] { ("unreadable", "{ not json"), ("outside", Manifest("../outside.txt")), ("code", Manifest("plugin/plugin.cs")), ("none", Manifest("none.html")) })
+        {
+            Write(Path.Combine(_root, name), "artifact.json", manifest);
+            Write(Path.Combine(_root, name), "plugin/plugin.cs", "// code");
+            using var reply = await client.GetAsync(server.Show(Path.Combine(_root, name)));
+            Assert.AreEqual((HttpStatusCode.NotFound, 0L), (reply.StatusCode, reply.Content.Headers.ContentLength ?? 0), name);
+        }
+
         Assert.IsTrue(server.Close(address));
         Assert.IsFalse(server.Close(address));
         using (var closed = await client.GetAsync(address)) Assert.AreEqual(HttpStatusCode.NotFound, closed.StatusCode);
@@ -109,6 +121,9 @@ public sealed class ArtifactBrowserServerTests
         Assert.ThrowsExactly<ObjectDisposedException>(() => server.Show(_folder));
         await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetAsync(address));
     }
+
+    private static string Manifest(string entry)
+        => $$"""{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "{{entry}}" }""";
 
     private static string? Header(HttpResponseMessage response, string name)
         => response.Headers.TryGetValues(name, out var values) || response.Content.Headers.TryGetValues(name, out values) ? string.Join(", ", values) : null;

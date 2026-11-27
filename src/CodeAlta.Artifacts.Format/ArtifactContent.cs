@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Artifacts;
 
@@ -92,6 +93,14 @@ public static partial class ArtifactContent
             }
 
             if (!File.Exists(full) || IsThroughLink(root, relative)) return null;
+            // A short name Windows gives a file (`SOURCE~1.JSO` for `.source.json`) is that file: what a page may
+            // load is decided on the name the file has.
+            if (OperatingSystem.IsWindows() && relative.Contains('~'))
+            {
+                var stored = System.IO.Path.GetRelativePath(PhysicalPath.AsStored(root), PhysicalPath.AsStored(full)).Replace(System.IO.Path.DirectorySeparatorChar, '/');
+                if (!IsServed(stored, review)) return null;
+            }
+
             var type = ContentTypeOf(relative);
             return new(relative, full, type, type.StartsWith("text/html", StringComparison.Ordinal));
         }

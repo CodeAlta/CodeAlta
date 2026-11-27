@@ -102,7 +102,7 @@ public static class PhysicalPath
                 folded = stored;
             }
 
-            return folded is not null && Directory.Exists(Path.Combine(parent, name)) ? folded : name;
+            return folded is not null && Path.Exists(Path.Combine(parent, name)) ? folded : name;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

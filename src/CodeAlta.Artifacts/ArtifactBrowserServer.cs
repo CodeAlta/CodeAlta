@@ -81,7 +81,19 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     public bool Close(Uri address)
     {
         ArgumentNullException.ThrowIfNull(address);
-        lock (_gate) return ViewPath().Match(address.AbsolutePath) is { Success: true } match && _views.Remove(match.Groups[1].Value);
+        lock (_gate)
+        {
+            if (ViewPath().Match(address.AbsolutePath) is not { Success: true } match || !_views.Remove(match.Groups[1].Value)) return false;
+            // The order keeps the tokens of what is shown only, so that it does not grow with each artifact shown and closed.
+            if (_order.Count > 2 * _views.Count + 8)
+            {
+                var shown = _order.Where(_views.ContainsKey).ToArray();
+                _order.Clear();
+                foreach (var kept in shown) _order.Enqueue(kept);
+            }
+
+            return true;
+        }
     }
 
     /// <summary>Stops the server.</summary>
@@ -117,11 +129,12 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             {
                 listener.Start();
             }
-            catch (HttpListenerException) when (attempt < 3)
+            catch (HttpListenerException)
             {
-                // Another program took the port meanwhile.
+                // Another program took the port meanwhile: another one is tried, a few times.
                 listener.Close();
-                continue;
+                if (attempt < 3) continue;
+                throw;
             }
 
             (_listener, _port) = (listener, port);
@@ -163,11 +176,20 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             response.Headers["Referrer-Policy"] = "no-referrer";
             var request = context.Request;
             var head = request.HttpMethod == "HEAD";
+            int port;
+            lock (_gate) port = _port;
             // Asked by its number, as the address says: a page elsewhere that names this server by another name is not answered.
-            if ((!head && request.HttpMethod != "GET") || request.Url is not { } url || request.UserHostName != $"127.0.0.1:{_port}"
+            if ((!head && request.HttpMethod != "GET") || request.Url is not { } url || port < 0 || request.UserHostName != $"127.0.0.1:{port}"
                 || ViewPath().Match(url.AbsolutePath) is not { Success: true } match)
             {
                 response.StatusCode = head || request.HttpMethod == "GET" ? 404 : 405;
+                return;
+            }
+
+            // A page of a site that asks says where it asks from: it is refused. The page of an artifact has no origin.
+            if (request.Headers["Origin"] is { } asking && asking != "null")
+            {
+                response.StatusCode = 403;
                 return;
             }
 
@@ -179,11 +201,11 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
                 return;
             }
 
-            var origin = $"http://127.0.0.1:{_port}";
+            var origin = $"http://127.0.0.1:{port}";
             var rest = match.Groups[2].Value;
             if (rest.Length == 0)
             {
-                Wrapper(response, folder, head);
+                Wrapper(response, folder, $"{origin}/a/{match.Groups[1].Value}/{PagePrefix}", head);
                 return;
             }
 
@@ -251,11 +273,20 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
 
     // The page of CodeAlta around an artifact: nothing but a frame on its entry, which may run scripts and submit forms
     // and has no origin of the server. The page itself loads nothing else and runs no script.
-    private static void Wrapper(HttpListenerResponse response, string folder, bool head)
+    private static void Wrapper(HttpListenerResponse response, string folder, string pages, bool head)
     {
-        var manifest = ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(folder, ArtifactManifest.FileName))).Manifest;
-        var title = WebUtility.HtmlEncode(manifest?.Card?.Title is { Length: > 0 } named ? named : Path.GetFileName(folder));
-        var entry = string.Join('/', (manifest?.Entry ?? ArtifactContent.IndexDocument).Split('/').Select(Uri.EscapeDataString));
+        // The entry is a document a page may load, as the manifest of an artifact that reads names it: nothing else is framed.
+        var path = Path.Combine(folder, ArtifactManifest.FileName);
+        var read = File.Exists(path) && new FileInfo(path).Length <= ArtifactManifest.MaximumBytes ? ArtifactManifestFile.Read(File.ReadAllBytes(path)) : null;
+        if (read is not { State: not ArtifactManifestState.Invalid, Manifest: { } manifest }
+            || ArtifactContent.Resolve(folder, manifest.Entry ?? ArtifactContent.IndexDocument) is not { } document)
+        {
+            response.StatusCode = 404;
+            return;
+        }
+
+        var title = WebUtility.HtmlEncode(manifest.Card?.Title is { Length: > 0 } named ? named : Path.GetFileName(folder));
+        var entry = string.Join('/', document.Path.Split('/').Select(Uri.EscapeDataString));
         var html = Encoding.UTF8.GetBytes($$"""
             <!doctype html>
             <html><head><meta charset="utf-8"><title>{{title}}</title>
@@ -263,7 +294,8 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             <body><iframe src="{{PagePrefix}}{{entry}}" title="{{title}}" sandbox="allow-scripts allow-forms" allow="" referrerpolicy="no-referrer"></iframe></body></html>
             """);
         response.ContentType = "text/html; charset=utf-8";
-        response.Headers["Content-Security-Policy"] = "default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        // The frame shows the documents of this artifact and goes nowhere else, this page included.
+        response.Headers["Content-Security-Policy"] = $"default-src 'none'; frame-src {pages}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
         response.ContentLength64 = html.Length;
         if (!head) response.OutputStream.Write(html);
     }

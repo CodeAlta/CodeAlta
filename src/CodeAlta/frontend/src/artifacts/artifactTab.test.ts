@@ -98,4 +98,5 @@ test("what a trust would cover is told thing by thing, and a trust that was not 
   assert.equal(trustProblem("trusted"), null);
   assert.equal(trustProblem("declined"), null, "A person who says no is told nothing more.");
   for (const answer of ["unavailable", "changed", "failed"] as const) assert.ok(trustProblem(answer)! in messages, answer);
+  assert.ok("The trust could not be taken back." in messages, "A trust that stays is not said to be one that was not recorded.");
 });

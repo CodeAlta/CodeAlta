@@ -352,7 +352,18 @@ public sealed class ArtifactTrustStore
     private static string Key(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        return PhysicalPath.AsStored(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)));
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        try
+        {
+            // Through its links too, as the origin of a copy is made: one folder, one key, by whichever path it is named.
+            full = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(full));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A path that cannot be followed is kept as it is written.
+        }
+
+        return PhysicalPath.AsStored(full);
     }
 
     private static bool IgnoresCase => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();

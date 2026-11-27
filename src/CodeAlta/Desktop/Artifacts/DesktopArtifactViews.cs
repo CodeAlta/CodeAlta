@@ -221,7 +221,8 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     /// <summary>
     /// Puts the script of the host in a document, before every script of the page: what goes wrong while the page
     /// starts is then heard. It goes after the opening of <c>head</c>, else after the one of <c>html</c>, else after
-    /// the doctype (nothing comes before a doctype, or the page is drawn as an old one), else first.
+    /// the doctype (nothing comes before a doctype, or the page is drawn as an old one), else first; and before
+    /// anything else a document starts with, such as a script written before its <c>head</c>.
     /// </summary>
     /// <param name="document">The bytes of the document.</param>
     /// <param name="tag">The tag of the script.</param>
@@ -230,12 +231,73 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     {
         // The start of the document, one character for each byte: the tags that are looked for are ASCII in every
         // encoding a page is written in, and a place found in this text is the same place in the bytes.
-        var start = Encoding.Latin1.GetString(document, 0, Math.Min(document.Length, 16 * 1024));
-        // A comment is no markup: a tag written in one opens nothing, and a script put there would not run.
-        var opening = DocumentOpening().Matches(start).FirstOrDefault(static match => !match.Value.StartsWith("<!--", StringComparison.Ordinal));
-        var at = (opening ?? DocumentType().Match(start)) is { Success: true } found ? found.Index + found.Length : 0;
-        var insert = Encoding.ASCII.GetBytes(at == 0 ? tag + "\n" : "\n" + tag);
+        var start = Encoding.Latin1.GetString(document, 0, Math.Min(document.Length, 16 * 1024)).AsSpan();
+        // The mark of UTF-8 stays first: after it, a document starts as one without it does.
+        var first = document.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
+        var at = first;
+        for (var position = first; position < start.Length;)
+        {
+            if (start[position] is ' ' or '\t' or '\n' or '\r' or '\f')
+            {
+                position++;
+                continue;
+            }
+
+            var rest = start[position..];
+            // A comment is no markup: a tag written in one opens nothing, and a script put there would not run.
+            if (rest.StartsWith("<!--", StringComparison.Ordinal))
+            {
+                var closed = rest.IndexOf("-->", StringComparison.Ordinal);
+                if (closed < 0) break;
+                position += closed + 3;
+                continue;
+            }
+
+            // The doctype, `html` and `head` are what a document may open with; the script goes after the last of them
+            // that this one has, and anything else is where the page starts.
+            var doctype = Opens(rest, "<!doctype");
+            var head = !doctype && Opens(rest, "<head");
+            if (!doctype && !head && !Opens(rest, "<html")) break;
+            var end = doctype ? rest.IndexOf('>') : TagEnd(rest);
+            if (end < 0) break;
+            at = position += end + 1;
+            if (head) break;
+        }
+
+        var insert = Encoding.ASCII.GetBytes(at == first ? tag + "\n" : "\n" + tag);
         return [.. document.AsSpan(0, at), .. insert, .. document.AsSpan(at)];
+    }
+
+    // Whether a text starts with the opening of a tag of this name, whatever the case of its letters.
+    private static bool Opens(ReadOnlySpan<char> text, string opening)
+        => text.Length > opening.Length && text.StartsWith(opening, StringComparison.OrdinalIgnoreCase) && text[opening.Length] is ' ' or '\t' or '\n' or '\r' or '\f' or '/' or '>';
+
+    // The place of the `>` that ends a tag: one written in the quoted value of an attribute ends nothing.
+    private static int TagEnd(ReadOnlySpan<char> tag)
+    {
+        var value = false;
+        for (var index = 1; index < tag.Length; index++)
+        {
+            var character = tag[index];
+            if (character == '>') return index;
+            if (value && character is '"' or '\'')
+            {
+                var closing = tag[(index + 1)..].IndexOf(character);
+                if (closing < 0) return -1;
+                index += closing + 1;
+                value = false;
+            }
+            else if (character == '=')
+            {
+                value = true;
+            }
+            else if (character is not (' ' or '\t' or '\n' or '\r' or '\f'))
+            {
+                value = false;
+            }
+        }
+
+        return -1;
     }
 
     private static NeoResourceResponse Answer(DesktopArtifactView view, ReadOnlyMemory<byte> bytes, string contentType)
@@ -254,14 +316,6 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
     [GeneratedRegex("^/v/([0-9a-f]{32})/(.*)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex ViewPath();
-
-    // The opening of `head`, or of `html` when there is no `head` after it: the first of the two that a document has
-    // where its first script can be. And its doctype.
-    [GeneratedRegex(@"<!--[\s\S]*?(-->|$)|<head(\s[^>]*)?>|<html(\s[^>]*)?>(?!(<!--[\s\S]*?-->|[\s\S])*?<head[\s>])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex DocumentOpening();
-
-    [GeneratedRegex(@"^\s*<!doctype[^>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex DocumentType();
 }
 
 /// <summary>An open view of an artifact.</summary>

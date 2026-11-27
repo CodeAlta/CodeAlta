@@ -93,7 +93,10 @@ test("a link to the web is proposed to the user, one at a time, and a page opens
   // A second one at once is a page that proposes link after link.
   assert.deepEqual(ask(2, "https://example.com/again").result, { opened: false, proposed: false });
   advance(1000);
-  for (const [id, url] of [[3, "file:///etc/hosts"], [4, "javascript:alert(1)"], [5, "artifact://other/v/x/"], [6, "app://codealta/index.html"], [7, "https://" + "a".repeat(5000)], [8, 4], [9, undefined]] as const)
+  for (const [id, url] of [[3, "file:///etc/hosts"], [4, "javascript:alert(1)"], [5, "artifact://other/v/x/"], [6, "app://codealta/index.html"], [7, "https://" + "a".repeat(2048)], [8, 4], [9, undefined],
+    // What is not read as one address, or hides where it goes.
+    [12, "https://user:secret@example.com/"], [13, "https://example.com@evil.example/"], [14, "https://example.com/a b"], [15, "https://example.com/\u0000"],
+    [16, "https://example.com\\@evil.example/"], [17, "https:///nowhere"], [18, " https://example.com/"]] as const)
     assert.deepEqual(ask(id, url).result, { opened: false, proposed: false }, String(url));
   assert.deepEqual(ask(10, "http://localhost:8080/").result, { opened: false, proposed: true });
   assert.deepEqual(events, ["document index.html", "propose https://example.com/docs?page=2", "propose http://localhost:8080/"]);

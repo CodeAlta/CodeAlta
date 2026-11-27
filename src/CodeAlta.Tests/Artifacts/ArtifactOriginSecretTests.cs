@@ -20,6 +20,8 @@ public sealed class ArtifactOriginSecretTests
             Assert.AreEqual(Path.Combine(home, "artifacts", "origin.key"), ArtifactOriginSecret.PathOf(home));
             if (!OperatingSystem.IsWindows())
                 Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(ArtifactOriginSecret.PathOf(home)), "The secret is the user's alone.");
+            // Nothing it was written through stays beside it.
+            Assert.IsFalse(Directory.EnumerateFiles(Path.Combine(home, "artifacts"), "origin.key.new-*").Any());
             // It makes origins as long as it is; another profile has others.
             Assert.AreEqual(ArtifactOrigin.Length, ArtifactOrigin.Compute(read[0], home).Length);
             Assert.AreNotEqual(ArtifactOrigin.Compute(read[0], home), ArtifactOrigin.Compute(ArtifactOriginSecret.LoadOrCreate(home + "-other"), home));

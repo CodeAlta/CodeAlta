@@ -84,6 +84,15 @@ public sealed class DesktopArtifactViewsTests
             With("<!-- no <head> here --><html><head><title>T</title></head></html>"));
         Assert.AreEqual("<!doctype html>\n<script src=\"h.js\"></script><!-- <html> and <head> are implied --><h1>T</h1>", With("<!doctype html><!-- <html> and <head> are implied --><h1>T</h1>"));
         Assert.AreEqual("<script src=\"h.js\"></script>\n<!-- never closed <head>", With("<!-- never closed <head>"));
+        // A script written before the head runs after the one of the host, and a `>` in a value ends no tag.
+        Assert.AreEqual("<!doctype html><html data-x=\"a>b\" lang='en>'>\n<script src=\"h.js\"></script><script>early()</script><head></head></html>",
+            With("<!doctype html><html data-x=\"a>b\" lang='en>'><script>early()</script><head></head></html>"));
+        Assert.AreEqual("<!doctype html>\n<script src=\"h.js\"></script><script>early()</script><html><head></head></html>", With("<!doctype html><script>early()</script><html><head></head></html>"));
+        Assert.AreEqual("<html>\n <!-- c -->\n <head\n class=\"a\">\n<script src=\"h.js\"></script><title>T</title>", With("<html>\n <!-- c -->\n <head\n class=\"a\"><title>T</title>"));
+        Assert.AreEqual("<html>\n<script src=\"h.js\"></script><header>not a head</header>", With("<html><header>not a head</header>"));
+        // The mark of UTF-8 stays the first bytes of the document, and its doctype is still found.
+        Assert.AreEqual("\uFEFF<!doctype html>\n<script src=\"h.js\"></script><h1>T</h1>", With("\uFEFF<!doctype html><h1>T</h1>"));
+        Assert.AreEqual("\uFEFF<script src=\"h.js\"></script>\n<h1>T</h1>", With("\uFEFF<h1>T</h1>"));
         // A piece of a page: first.
         Assert.AreEqual("<script src=\"h.js\"></script>\n<h1>T</h1><header>not a head</header>", With("<h1>T</h1><header>not a head</header>"));
         // A page in another encoding keeps its bytes, around the tag.
@@ -102,6 +111,8 @@ public sealed class DesktopArtifactViewsTests
         foreach (var url in new[]
                  {
                      view.Prefix + "plugin/plugin.cs", view.Prefix + "none.html", view.Prefix + "../outside.txt", view.Prefix + "%2e%2e/outside.txt", view.Prefix + "..%2Foutside.txt",
+                     // What the reading of an address leaves as it is written.
+                     view.Prefix + "%2e%2e%2foutside.txt", view.Prefix + "assets%2F..%2F..%2Foutside.txt", view.Prefix + "assets%5c..%5c..%5coutside.txt",
                      view.Prefix + "%ZZ", view.Prefix + "_codealta/other.js", view.Prefix + "_codealta/lib/charts@2/../../outside.txt", view.Prefix + "_codealta/lib/charts/charts.js",
                      // Another token, another origin, no token.
                      $"artifact://{view.Origin}/v/{new string('0', 32)}/index.html", $"artifact://{other.Origin}/v/{view.Token}/index.html", $"artifact://{view.Origin}/index.html",
@@ -182,17 +193,18 @@ public sealed class DesktopArtifactViewsTests
         Assert.AreEqual(NeoDecisionAction.Allow, Decide(view.UrlOf("pages/two words.html") + "#part"));
         // The window is the application: it does not become an artifact.
         Assert.AreEqual(NeoDecisionAction.Cancel, Decide(view.UrlOf(string.Empty), mainFrame: true));
-        // A frame goes nowhere else: another origin, a token that is not open, the web, the application.
+        // A frame goes nowhere else: another origin, a token that is not open, the web, the application itself.
         foreach (var url in new[]
                  {
                      $"artifact://{new string('a', 32)}/v/{view.Token}/index.html", $"artifact://{view.Origin}/v/{new string('0', 32)}/index.html", $"artifact://{view.Origin}/index.html",
                      $"artifact://user@{view.Origin}/v/{view.Token}/index.html", "https://example.com/", "mcpapp://abc/view/" + new string('0', 32), "file:///etc/hosts",
+                     DesktopApplication.ApplicationDocument.AbsoluteUri,
                  })
         {
             Assert.AreEqual(NeoDecisionAction.Cancel, Decide(url), url);
         }
 
-        Assert.AreEqual(NeoDecisionAction.Allow, Decide(DesktopApplication.ApplicationDocument.AbsoluteUri), "A document of the application is allowed as before.");
+        Assert.AreEqual(NeoDecisionAction.Allow, Decide(DesktopApplication.ApplicationDocument.AbsoluteUri, mainFrame: true), "The window goes to a document of the application as before.");
         // Once the view is closed, nothing of it is a place to go.
         _views.Close(view.Token);
         Assert.AreEqual(NeoDecisionAction.Cancel, Decide(view.UrlOf(string.Empty)));

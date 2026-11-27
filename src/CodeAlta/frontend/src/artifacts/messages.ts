@@ -50,6 +50,7 @@ export const artifactMessages = {
   "The artifact changed since it was shown: look at it again before you decide.": [
     "El artefacto cambió desde que se mostró: revíselo de nuevo antes de decidir.", "L’artefact a changé depuis son affichage : regardez-le à nouveau avant de décider.",
     "Das Artefakt hat sich seit der Anzeige geändert: Sehen Sie es sich erneut an, bevor Sie entscheiden.", "アーティファクトは表示後に変更されました。判断する前にもう一度確認してください。", "工件在显示后已更改：请在决定前再查看一次。"],
+  "The trust could not be taken back.": ["No se pudo retirar la confianza.", "L’approbation n’a pas pu être retirée.", "Das Vertrauen konnte nicht entzogen werden.", "信頼を解除できませんでした。", "无法撤销信任。"],
   "The trust could not be recorded.": ["No se pudo registrar la confianza.", "L’approbation n’a pas pu être enregistrée.", "Das Vertrauen konnte nicht gespeichert werden.", "信頼を記録できませんでした。", "无法记录信任。"],
   // How far the code of an artifact, and what it asks for, is trusted.
   "Of the project": ["Del proyecto", "Du projet", "Des Projekts", "プロジェクトのもの", "属于项目"],
