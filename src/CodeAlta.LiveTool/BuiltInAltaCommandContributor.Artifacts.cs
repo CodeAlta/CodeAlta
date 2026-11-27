@@ -158,14 +158,15 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         // A plain HTML file is no artifact: the window shows it as a page of its own, when it is a file of a project.
-        if (view is not null && !browser && PlainDocumentOf(context, reference) is { } document)
+        // One that is not is what any reference that names nothing is: this command does not say what files exist elsewhere.
+        if (view is not null && !browser && PlainDocumentOf(context, reference) is { } document && await ProjectOfDocumentAsync(context, document).ConfigureAwait(false) is { } holder)
         {
             if (document.Length > IAltaArtifactView.MaximumFolderLength)
             {
                 return UsageError(context, "artifact.pathTooLong", $"The path of this file has more than {IAltaArtifactView.MaximumFolderLength} characters: a tab of the window cannot name it.", CommandPath);
             }
 
-            if (!view.Show(document, Path.GetFileName(document), null, context.Caller.SourceSessionId))
+            if (!view.Show(document, Path.GetFileName(document), holder.Id, context.Caller.SourceSessionId))
             {
                 AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
                     "No window of CodeAlta is there to show the file.", CommandPath);
@@ -237,6 +238,19 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         AltaJsonlWriter.WriteRecord(context.Stdout, record);
         return AltaExitCodes.Success;
+    }
+
+    // The project a plain document is a file of, as the window decides it too (ArtifactPlaces.IsProjectFolder): the
+    // deepest project that holds its folder, when no folder of settings and no link is on the way down to it, and
+    // the folder is not one of an artifact. Null when it is a file of no project.
+    private static async Task<ProjectDescriptor?> ProjectOfDocumentAsync(AltaCommandContext context, string document)
+    {
+        if (context.Services.Get<ProjectCatalog>() is not { } catalog || Path.GetDirectoryName(document) is not { Length: > 0 } folder) return null;
+        var inMain = (await ArtifactCallerAsync(context).ConfigureAwait(false)).InMain(folder);
+        var holder = (await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false))
+            .Where(project => project.Kind == ProjectKind.Project && IsInsideFolder(inMain, project.ProjectPath))
+            .MaxBy(static project => project.ProjectPath.Length);
+        return holder is not null && ArtifactPlaces.IsProjectFolder(holder.ProjectPath, inMain) ? holder : null;
     }
 
     // The full path of a plain HTML file a reference names, or null: a file that exists, named `.html` or `.htm`.

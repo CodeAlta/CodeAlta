@@ -590,7 +590,12 @@ public sealed partial class AltaSpaceCommandsTests
         File.WriteAllText(plain, "<h1>Notes</h1>");
         var file = fixture.Single(await fixture.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened");
         Assert.AreEqual((plain, "window"), (file.GetProperty("document").GetString(), file.GetProperty("shownIn").GetString()));
-        Assert.AreEqual((plain, "notes.html", (string?)null, "session-1"), fixture.ArtifactView.Shown[^1]);
+        Assert.AreEqual((plain, "notes.html", contoso.Id, "session-1"), fixture.ArtifactView.Shown[^1]);
+        // One of no project is what a reference that names nothing is: no window is asked, and nothing says the file is there.
+        var loose = Path.Combine(Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(contoso.ProjectPath)!, "no-project-" + Guid.NewGuid().ToString("N"))).FullName, "page.html");
+        File.WriteAllText(loose, "<h1>Outside</h1>");
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "open", loose);
+        Directory.Delete(Path.GetDirectoryName(loose)!, recursive: true);
 
         // What is no artifact is not shown, and without a window nothing is.
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.notFound", "artifact", "open", "none");

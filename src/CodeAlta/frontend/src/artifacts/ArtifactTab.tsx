@@ -6,10 +6,11 @@ import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactExport } from "./ArtifactExport";
+import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type ArtifactBroken, type ArtifactKeptFrame } from "./artifactRecovery";
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, type ArtifactExportFormat, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, targetOfView, type ArtifactExportFormat, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -18,24 +19,6 @@ const sandbox = "allow-scripts allow-same-origin allow-forms";
 
 /** How often the tab that shows asks whether its view changed (the files, or what the artifact is trusted with), in milliseconds. */
 export const artifactRefreshMilliseconds = 1500;
-/** How long a page that follows a change of its files runs without a problem before it takes the place of the page before. */
-export const artifactSettleMilliseconds = 1200;
-/** How long a page that follows a change of its files has to start: one that does not is a page with a problem. */
-export const artifactStartMilliseconds = 5000;
-
-/** The frame of a view: what stays of a view once the host closed it, the page it drew. */
-export type ArtifactKeptFrame = Readonly<{ token: string; url: string }>;
-
-/**
- * The page that stays shown when the files of an artifact change and its view is opened again: the page before, when
- * it had started without a problem, until the new one has done the same. A page already kept stays the one kept: it is
- * the last that was good. Nothing is kept when the person asked for the reload, nor when what the artifact is trusted
- * with changed: a page keeps the network it was opened with, and one that lost it is not left running.
- */
-export function keptAfterReload(kept: ArtifactKeptFrame | null, before: ArtifactViewOpened, after: ArtifactViewOpened, good: boolean, asked: boolean): ArtifactKeptFrame | null {
-  if (asked || before.trust !== after.trust || before.network.join("\n") !== after.network.join("\n")) return null;
-  return kept ?? (good ? { token: before.token, url: before.url } : null);
-}
 /** How often a tab that does not show asks: its page still runs, and must not keep what a trust that was taken back gave it. */
 export const artifactHiddenRefreshMilliseconds = 5000;
 /** How long a tab whose artifact did not open waits before it tries again, in milliseconds. */
@@ -83,6 +66,7 @@ export function trustProblem(answer: ArtifactTrustAnswer): MessageKey | null {
 /** What to tell the user of a view that did not open, from the status the host gave. */
 export function openProblem(status: string): MessageKey {
   return status === "not_found" ? "There is no artifact in this folder."
+    : status === "in_artifact" ? "This file is part of an artifact: open the artifact to see it."
     : status === "outside_project" ? "This file is in no project: only an HTML file of a project is shown here."
     : status === "invalid_artifact" ? "The manifest of this artifact cannot be read. Run `alta artifact check` on it."
     : status === "unavailable" ? "Artifacts are shown once CodeAlta has started."
@@ -141,22 +125,30 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       if (asked !== request.current) { if (result.view) host.close(result.view.token); return; }
       setBusy(false);
       if (!result.view) { setProblem(result.error); return; }
-      open.current = result.view; setView(result.view);
-      if (result.view.title) titled.current?.(result.view.title);
+      const opened = result.view;
+      // A page that stayed while its artifact did not open stays while the one that opened is read and run.
+      setKept(before => keptAfterOpen(before, opened)); setBroken(null);
+      open.current = opened; setView(opened);
+      if (opened.title) titled.current?.(opened.title);
     }, () => { if (asked === request.current) { setBusy(false); setProblem("failed"); } });
     return () => {
       request.current++;
       if (open.current) host.close(open.current.token);
-      open.current = null; setView(null); setKept(null); setBroken(false);
+      open.current = null; setView(null);
     };
   }, [host, folder, wanted, attempt]);
+  // Another artifact, or another host, keeps nothing of the page before.
+  useEffect(() => () => { setKept(null); setBroken(null); }, [host, folder]);
 
   // The page before, kept in its frame while the one that follows a change of the files starts (keptAfterReload),
   // and whether the new one has a problem: the person then chooses which they look at.
   const [kept, setKept] = useState<ArtifactKeptFrame | null>(null);
-  const [broken, setBroken] = useState(false);
-  // Whether the page of the view that is open started without a problem so far.
+  const [broken, setBroken] = useState<ArtifactBroken>(null);
+  // Whether the page of the view that is open was read and ran without a problem so far.
   const good = useRef(false);
+  // How many reloads run: the tab does not ask whether its view changed while one does, since the view it would ask
+  // about is the one being closed.
+  const reloading = useRef(0);
   // `followed` is set for a reload nobody asked for: the files of the artifact changed.
   const reload = (followed = false) => {
     const current = open.current;
@@ -164,14 +156,16 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     if (host && !current) { setAttempt(count => count + 1); return; }
     if (!host || !current) return;
     const asked = ++request.current;
-    const wasGood = good.current;
+    reloading.current++;
     setBusy(true); setProblem(null);
-    void host.reload(current).then(result => {
+    void host.reload(current).finally(() => { reloading.current--; }).then(result => {
       if (asked !== request.current) { if (result.view) host.close(result.view.token); return; }
       setBusy(false);
-      // The view before is closed by the host either way: its frame goes with it, unless its page stays to be looked at.
-      const next = result.view ?? null;
-      setKept(before => next ? keptAfterReload(before, current, next, wasGood, !followed) : null); setBroken(false);
+      // The view before is closed by the host either way: its frame goes with it, unless its page stays to be looked
+      // at. Whether it was good is what it is now: a problem it reported while the host answered counts.
+      const next = result.view ?? null, wasGood = good.current && open.current === current;
+      setKept(before => next ? keptAfterReload(before, current, next, wasGood, !followed) : keptAfterFailure(before, current, wasGood, !followed));
+      setBroken(null);
       open.current = next; setView(next);
       if (!result.view) setProblem(result.error);
       else if (result.view.title) titled.current?.(result.view.title);
@@ -180,7 +174,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       // Whether the host closed the view is not known: it is closed, and the artifact is opened from its folder again.
       host.close(current.token);
       if (open.current === current) { open.current = null; setView(null); }
-      setKept(null); setBroken(false);
+      setKept(null); setBroken(null);
       setBusy(false); setProblem("failed");
     });
   };
@@ -194,7 +188,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     if (!host || !view) return;
     let asking = false, stopped = false;
     const timer = setInterval(() => {
-      if (asking) return;
+      if (asking || reloading.current > 0) return;
       asking = true;
       void host.changed(view).then(changed => {
         asking = false;
@@ -258,8 +252,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewNote, setReviewNote] = useState<number | null>(null);
   const bridgeOf = useRef<ArtifactBridge | null>(null);
-  // The token of the view whose document started its conversation.
+  // The token of the view whose document started its conversation; and the document of it that was read and ran its
+  // scripts, by the count of the documents of the view (a link of the page leads to the next one).
   const [started, setStarted] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const documents = useRef(0);
+  // Whether a page is kept in front of this one: what the page that is not seen proposes is not shown.
+  const unseen = useRef(false); unseen.current = !!kept;
   // A layout effect: the listener is there before the document of the frame can speak, in the task that inserts it.
   useLayoutEffect(() => {
     if (!view) return;
@@ -273,13 +272,15 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       // A document starts with the values the person set, those it could not have by itself.
       tweaks: () => givenTweaks(view.tweaks ?? [], tweakState.current.values),
-      proposeLink: url => { if (!openLink.current) return false; setProposed(url); return true; },
+      proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
-      onDocument: path => { setErrors([]); setProposed(null); setPage(pageOfPath(path)); setStarted(view.token); },
+      onDocument: path => { documents.current++; setErrors([]); setProposed(null); setPage(pageOfPath(path)); setStarted(view.token); setLoaded(null); },
+      onLoaded: () => setLoaded(`${view.token}:${documents.current}`),
       onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
       onFocus: () => undefined,
       scrollOf: path => scrolls.current.get(path) ?? null,
       onScroll: (path, scroll) => {
+        if (unseen.current) return;
         // The latest documents: a page that names path after path does not make the tab keep them all.
         scrolls.current.delete(path);
         scrolls.current.set(path, scroll);
@@ -296,22 +297,28 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
-      setErrors([]); setProposed(null); setPointing(false);
+      setErrors([]); setProposed(null); setPointing(false); setPage(null);
     };
   }, [view]);
 
   // The page that follows a change of the files takes the place of the page before once it ran a moment without a
   // problem. With one, or when it does not start, the page before stays, and the person is told.
-  good.current = !!view && started === view.token && errors.length === 0;
+  // A page is read and ran once its document is parsed: one whose script never ends is not.
+  const ran = !!view && !!loaded && loaded.startsWith(`${view.token}:`);
+  good.current = ran && errors.length === 0 && !kept;
   // The problems are those of the page of this view once it started: until then they are those of the page before.
   const failing = !!view && started === view.token && errors.length > 0;
+  const showNew = () => { setKept(null); setBroken(null); };
   useEffect(() => {
-    if (!kept || !view || broken) return;
-    if (failing) { setBroken(true); return; }
-    const running = started === view.token;
-    const timer = setTimeout(() => running ? setKept(null) : setBroken(true), running ? artifactSettleMilliseconds : artifactStartMilliseconds);
+    // Each document of the view is given its time: `loaded` names the one that ran.
+    const next = recoveryNext(!!kept && !!view, broken, ran, failing);
+    if (!next) return;
+    if ("set" in next) { setBroken(next.set); return; }
+    const timer = setTimeout(() => next.then === "show" ? showNew() : setBroken("late"), next.after);
     return () => clearTimeout(timer);
-  }, [kept, view, started, failing, broken]);
+  }, [kept, view, loaded, ran, failing, broken]);
+  // The person comments, points or tries a tweak on the page they see: it is the new one, which the window talks to.
+  useEffect(() => { if (kept && view && (commenting || pointing || tweaking)) showNew(); }, [kept, view, commenting, pointing, tweaking]);
 
   // The threads are read when the view opens, and again while the panel shows: an agent answers them meanwhile.
   const token = view?.token;
@@ -434,7 +441,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const trust = view ? trustLook(view.trust) : null;
   // A plain file of a project is shown, and that is all: it has no review, and nothing to export.
   const plain = !!view?.document;
-  const shownPath = view ? view.document ? `${view.folder}${view.folder.includes("\\") ? "\\" : "/"}${view.document}` : view.folder : folder;
+  const shownPath = view ? targetOfView(view) : folder;
   return <div className="artifact-tab" data-trust={view?.trust} data-plain={plain || undefined} onPointerDown={onActivate}>
     <header className="artifact-bar">
       <span className="artifact-emblem">{busy ? <ActivitySpinner size={16} /> : <AppIcon name="artifact" size={18} />}</span>
@@ -485,10 +492,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
     {exporting && view && host && <ArtifactExport key={view.token} formats={formats} onClose={() => setExporting(false)}
       onExport={(format, includeReview) => host.export(view, format, includeReview)} onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} />}
-    {kept && broken && <div className="artifact-strip artifact-link" role="alert">
+    {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">
       <AppIcon name="warning" size={16} />
       <span>{t("The page has a problem since its files changed: the page before is shown.")}</span>
-      <Button size="small" onClick={() => { setKept(null); setBroken(false); }}>{t("Show the new page")}</Button>
+      <Button size="small" onClick={showNew}>{t("Show the new page")}</Button>
     </div>}
     {proposed && <div className="artifact-strip artifact-link">
       <AppIcon name="openExternal" size={16} />
@@ -497,22 +504,22 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       <Button size="small" variant="minimal" onClick={() => setProposed(null)}>{t("Not now")}</Button>
     </div>}
     {epoch === null ? <p className="artifact-notice">{t("Artifacts are shown once CodeAlta has started.")}</p>
-      : problem ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
-      : !view ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
+      : problem && !kept ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
+      : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
       : <div className="artifact-body">
           <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
             <div className="artifact-device" style={box.box}>
               {/* The page before stays in its frame, in front, until the new one is good: its view is closed, and it loads nothing more. */}
-              {kept && kept.token !== view.token && <iframe key={kept.token} className="artifact-frame" style={box.frame} src={kept.url} title={t("Page of the artifact {title}", { title: name })}
+              {kept && kept.token !== view?.token && <iframe key={kept.token} className="artifact-frame" style={box.frame} src={kept.url} title={t("Page of the artifact {title}", { title: name })}
                 sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
-              <iframe key={view.token} ref={frame} className="artifact-frame" data-pending={kept ? true : undefined} style={box.frame} src={view.url}
-                title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />
+              {view && <iframe key={view.token} ref={frame} className="artifact-frame" data-pending={kept ? true : undefined} style={box.frame} src={view.url}
+                title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
             </div>
           </div>
           {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={tweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
             onReset={resetTweaks} onSave={saveTweaks} />}
-          {commenting && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
+          {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
             sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
             onCancelDraft={() => { setDraft(null); unmark(); }}
             onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body), () => { setDraft(null); unmark(); })}

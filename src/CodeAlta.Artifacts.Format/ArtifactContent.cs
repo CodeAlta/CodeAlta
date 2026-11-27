@@ -112,7 +112,7 @@ public static partial class ArtifactContent
                 full = ArtifactPath.Combine(root, relative);
             }
 
-            if (!File.Exists(full) || IsThroughLink(root, relative)) return null;
+            if (!File.Exists(full) || IsThroughLink(root, relative) || (plain && IsOfAnArtifact(root, relative))) return null;
             // A short name Windows gives a file (`SOURCE~1.JSO` for `.source.json`) is that file: what a page may
             // load is decided on the name the file has.
             if (OperatingSystem.IsWindows() && relative.Contains('~'))
@@ -176,6 +176,21 @@ public static partial class ArtifactContent
         if (!File.Exists(path) || new FileInfo(path).Length > ArtifactManifest.MaximumBytes) return null;
         if (ArtifactManifestFile.Read(File.ReadAllBytes(path)).Manifest is not { } manifest) return null;
         return manifest.Review?.Path is { } named && ArtifactPath.IsSafe(named) && !named.Contains('/') ? named : "review";
+    }
+
+    // Whether a file under the folder of a plain document is in the folder of an artifact, that folder included: an
+    // artifact says what a page may load of it, and only its own view serves it.
+    private static bool IsOfAnArtifact(string root, string relative)
+    {
+        var current = root;
+        var names = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var index = 0; index < names.Length; index++)
+        {
+            if (File.Exists(System.IO.Path.Combine(current, ArtifactManifest.FileName))) return true;
+            current = System.IO.Path.Combine(current, names[index]);
+        }
+
+        return false;
     }
 
     // Whether a file of an artifact is reached through a link: a folder on the way, or the file itself.

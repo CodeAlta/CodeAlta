@@ -228,3 +228,18 @@ test("a document starts with the tweaks the person set, and is given each change
   bridge.connect(initialize("pages/other.html"), next);
   assert.deepEqual(next.posted[0].result.tweaks, { gap: "16" });
 });
+
+test("a document says when it was read and ran its scripts, each one for itself", () => {
+  const { bridge, events, port, initialize } = harness({ onLoaded: () => { events.push("loaded"); } });
+  const first = port();
+  bridge.connect(initialize(), first);
+  first.say({ jsonrpc: "2.0", method: "artifact/ready", params: { title: "Report" } });
+  assert.deepEqual(events, ["document index.html"], "Ready is the conversation, not the document.");
+  first.say({ jsonrpc: "2.0", method: "artifact/loaded", params: {} });
+  // A link of the page leads to another document, which says it for itself; the port before is heard no more.
+  const second = port();
+  bridge.connect(initialize("pages/more.html"), second);
+  first.say({ jsonrpc: "2.0", method: "artifact/loaded", params: {} });
+  second.say({ jsonrpc: "2.0", method: "artifact/loaded", params: {} });
+  assert.deepEqual(events, ["document index.html", "loaded", "document pages/more.html", "loaded"]);
+});

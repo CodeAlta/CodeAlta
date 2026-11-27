@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createArtifactsHost, isOfView, type ArtifactsApi, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, isOfView, targetOfView, type ArtifactsApi, type ArtifactViewOpened } from "./artifactHost";
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
@@ -185,6 +185,23 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   const asked = requests.length;
   assert.deepEqual(await host.sendReview(view, "s1", shown.slice(1)), { sent: 0, error: "nothing" });
   assert.equal(requests.length, asked);
+});
+
+test("a view the host no longer has is opened again from what it was opened on: the plain file, not its folder", async () => {
+  const asked: string[] = [];
+  const api: ArtifactsApi = {
+    ...others,
+    open: async request => { asked.push(request.folder); return { status: "ok", view: { ...opened("b"), folder: "/projects/contoso/site", document: "notes.html" } }; },
+    reload: async () => ({ status: "closed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
+  };
+  const host = createArtifactsHost(api, "e1");
+  const plain = { ...opened("a"), folder: "/projects/contoso/site", document: "notes.html" };
+  assert.equal((await host.reload(plain)).view?.document, "notes.html");
+  await host.reload(opened("c"));
+  await host.reload({ ...plain, folder: "C:\\code\\site" });
+  assert.deepEqual(asked, ["/projects/contoso/site/notes.html", "/projects/contoso/artifacts/report", "C:\\code\\site\\notes.html"]);
+  assert.equal(targetOfView(opened("c")), "/projects/contoso/artifacts/report");
 });
 
 test("the host is told what a tab shows beside a session, and that it shows beside none", async () => {

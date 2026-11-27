@@ -194,6 +194,7 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("no_artifact", (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Status);
         Assert.AreEqual("no_artifact", (await service.ExportAsync(new(Epoch, view.Token, "zip", false), CancellationToken.None)).Status);
         Assert.AreEqual("no_artifact", (await service.SaveTweaksAsync(new(Epoch, view.Token, []), CancellationToken.None)).Status);
+        Assert.AreEqual("no_artifact", (await service.SendReviewAsync(new(Epoch, view.Token, "s1", []), CancellationToken.None)).Status);
         Assert.AreEqual("refused", (await service.TrustAsync(new(Epoch, view.Token, "hash"), CancellationToken.None)).Status);
         Assert.AreEqual("none", (await service.RevokeAsync(new(Epoch, view.Token), CancellationToken.None)).Status);
         Assert.IsFalse(Directory.Exists(Path.Combine(site, "review")));
@@ -219,8 +220,57 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual(("ok", "index.html"), (again.Status, again.View!.Document));
         Assert.AreEqual(404, _views.GetResponse(Request(view.Url))!.StatusCode);
 
+        // An artifact below the folder keeps what it keeps from pages: only its own view serves it.
+        var nested = Artifact(Path.Combine(site, "report"), "Report", code: true);
+        Directory.CreateDirectory(Path.Combine(nested, "pages"));
+        File.WriteAllText(Path.Combine(nested, "pages", "deep.html"), "<h1>Deep</h1>");
+        view = again.View!;
+        foreach (var path in new[] { "report/index.html", "report/plugin/plugin.cs", "report/artifact.json" })
+            Assert.AreEqual(404, _views.GetResponse(Request(view.Prefix + path))!.StatusCode, path);
+        Assert.AreEqual(200, _views.GetResponse(Request(view.Prefix + "css/app.css"))!.StatusCode);
+        // The document at the root of an artifact opens the artifact; one deeper in it is no plain document.
+        var asArtifact = await service.OpenAsync(new(Epoch, Path.Combine(nested, "index.html")), CancellationToken.None);
+        Assert.AreEqual(("ok", (string?)null, nested), (asArtifact.Status, asArtifact.View!.Document, asArtifact.View.Folder));
+        Assert.AreEqual("in_artifact", (await service.OpenAsync(new(Epoch, Path.Combine(nested, "pages", "deep.html")), CancellationToken.None)).Status);
+
+        // A folder that leads elsewhere since the view opened is not the folder that was opened.
+        var moved = Path.Combine(_contoso.ProjectPath, "site-moved");
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        File.WriteAllText(Path.Combine(elsewhere, "index.html"), "<h1>Elsewhere</h1>");
+        Directory.Move(site, moved);
+        try
+        {
+            Directory.CreateSymbolicLink(site, elsewhere);
+            Assert.AreEqual(404, _views.GetResponse(Request(view.Url))!.StatusCode);
+            Directory.Delete(site);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // This system does not let the test create a link: the rest is checked without it.
+        }
+
+        Directory.Move(moved, site);
+
+        // A path that holds what looks like a secret is not told to a session.
+        var keyed = Path.Combine(site, "correct-horse-battery-staple.html");
+        File.WriteAllText(keyed, "<h1>Key</h1>");
+        var keyedView = (await service.OpenAsync(new(Epoch, keyed), CancellationToken.None)).View!;
+        Assert.AreEqual("ok", service.Context(new(Epoch, keyedView.Token, "s2", null, false, null, null, 0, null)).Status);
+        var quiet = contexts.Describe("s2")!;
+        Assert.IsFalse(quiet.Contains("correct-horse", StringComparison.Ordinal));
+        StringAssert.Contains(quiet, "- File: not named here");
+        File.Delete(keyed);
+
+        // The stamp tells of the document whatever else its folder holds, and lists no more than it tells.
+        var wide = Directory.CreateDirectory(Path.Combine(_contoso.ProjectPath, "wide")).FullName;
+        for (var index = 0; index < ArtifactsService.MaximumDocumentStampEntries + 50; index++) File.WriteAllText(Path.Combine(wide, $"a{index:0000}.txt"), "x");
+        File.WriteAllText(Path.Combine(wide, "z.html"), "<h1>Z</h1>");
+        var before = ArtifactsService.DocumentStamp(wide, "z.html");
+        File.WriteAllText(Path.Combine(wide, "z.html"), "<h1>Z changed</h1>");
+        Assert.AreNotEqual(before, ArtifactsService.DocumentStamp(wide, "z.html"));
+
         // A file of no project is not shown, nor what is no HTML file.
-        var outside = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName, "page.html");
+        var outside = Path.Combine(elsewhere, "page.html");
         File.WriteAllText(outside, "<h1>Outside</h1>");
         Assert.AreEqual("outside_project", (await service.OpenAsync(new(Epoch, outside), CancellationToken.None)).Status);
         Assert.AreEqual("not_found", (await service.OpenAsync(new(Epoch, Path.Combine(site, "css", "app.css")), CancellationToken.None)).Status);

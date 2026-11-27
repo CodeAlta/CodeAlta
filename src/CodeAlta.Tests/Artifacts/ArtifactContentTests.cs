@@ -126,6 +126,12 @@ public sealed class ArtifactContentTests
         foreach (var path in new[] { "index.html", "", "pages/", "assets/style.css", "plugin/app.js", "review/notes.html" })
             Assert.IsNotNull(ArtifactContent.Resolve(_folder, path, plain: true), path);
         Assert.IsTrue(ArtifactContent.Resolve(_folder, "pages", plain: true)!.IsDocument);
+        // An artifact below the folder is its own: nothing of it is a file of the plain document.
+        Write("nested/artifact.json", "{}");
+        Write("nested/index.html", "<h1>Nested</h1>");
+        Write("nested/pages/more.html", "<h1>More</h1>");
+        foreach (var path in new[] { "nested/", "nested/index.html", "nested/artifact.json", "nested/pages/more.html" })
+            Assert.IsNull(ArtifactContent.Resolve(_folder, path, plain: true), path);
         // What no page is given stays so: a file of secrets, a path that leaves the folder, a file that is not there.
         foreach (var path in new[] { ".env", "../report/index.html", "/etc/hosts", "none.html" })
             Assert.IsNull(ArtifactContent.Resolve(_folder, path, plain: true), path);

@@ -164,6 +164,13 @@
     kind: "error", message: text(event.message || event.error), source: typeof event.filename === "string" ? event.filename.replace(/^[a-z]+:\/\/[^/]+\/v\/[0-9a-f]{32}\//, "") : undefined,
     line: event.lineno || undefined, column: event.colno || undefined,
   }));
+  // A script or a style sheet that does not load says so on its element only, and nothing of it reaches the window.
+  addEventListener("error", event => {
+    const element = event.target;
+    if (!element || element === window || (element.tagName !== "SCRIPT" && element.tagName !== "LINK")) return;
+    const address = String(element.src || element.href || "").replace(/^[a-z]+:\/\/[^/]+\/v\/[0-9a-f]{32}\//, "").slice(0, 300);
+    notify("artifact/error", { kind: "error", message: "Not loaded: " + address });
+  }, true);
   addEventListener("unhandledrejection", event => notify("artifact/error", { kind: "rejection", message: text(event.reason) }));
   addEventListener("securitypolicyviolation", event => notify("artifact/error", { kind: "policy", message: (event.violatedDirective + " " + event.blockedURI).slice(0, 2000) }));
   const consoleError = console.error;
@@ -209,6 +216,10 @@
     if (scrollTimer) return;
     scrollTimer = setTimeout(() => { scrollTimer = 0; notify("artifact/scroll", { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }); }, 250);
   }, { passive: true });
+
+  // The document was read and ran the scripts it starts with: a page whose script never ends does not get here.
+  const loaded = () => notify("artifact/loaded", {});
+  if (document.readyState === "loading") addEventListener("DOMContentLoaded", loaded, { once: true }); else loaded();
 
   // The first message carries the port of all the others. It says nothing of the page but the path of its document.
   window.parent.postMessage({ jsonrpc: "2.0", id: 0, method: "artifact/initialize", params: { bridgeVersion, path } }, "*", [channel.port2]);

@@ -115,7 +115,7 @@ internal sealed partial class ArtifactsService
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
         try
         {
-            return new("ok", view.Document is null ? StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)) : DocumentStamp(view.Folder));
+            return new("ok", view.Document is null ? StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)) : DocumentStamp(view.Folder, view.Document));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -298,42 +298,78 @@ internal sealed partial class ArtifactsService
         var folder = Path.GetDirectoryName(path);
         var name = Path.GetFileName(path);
         if (string.IsNullOrEmpty(folder) || !ArtifactPath.IsSafe(name)) return new("invalid", null);
+        // A document of an artifact is shown by its artifact, which says what its page may load: the one at the root of
+        // an artifact opens it, and one deeper in it is not a plain document.
+        if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return await ShowAsync(folder, cancellationToken).ConfigureAwait(false);
+        for (var above = Path.GetDirectoryName(folder); !string.IsNullOrEmpty(above); above = Path.GetDirectoryName(above))
+        {
+            if (File.Exists(Path.Combine(above, ArtifactManifest.FileName))) return new("in_artifact", null);
+        }
+
         var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
         if (!place.OfProject) return new("outside_project", null);
         if (ArtifactContent.Resolve(place.Folder, name, plain: true) is not { IsDocument: true }) return new("not_found", null);
-        var stamp = DocumentStamp(place.Folder);
+        var stamp = DocumentStamp(place.Folder, name);
         var view = _views!.OpenDocument(place.Folder, name);
         return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(name), view.Prefix, place.Folder, null, name, null, null, string.Empty, ArtifactTrustNames.Of(ArtifactTrustState.Project),
             false, place.Scope, place.Repository?.Id, [], stamp, null, [], name));
     }
 
-    // What a plain document shows, as a stamp: the names, the sizes and the dates of what its folder holds, as far as
-    // a page is likely to load it. A folder of a project also holds what no page does (what starts with a dot, the
-    // packages of a tool), and may hold more than is worth listing again and again: the stamp says there is more.
-    internal static string DocumentStamp(string folder)
+    // What a plain document shows, as a stamp: the document itself first, whatever else its folder holds, then the
+    // names, the sizes and the dates of what is around it, as far as a page is likely to load it. A folder of a
+    // project also holds what no page does (what starts with a dot, the packages of a tool), and may hold more than is
+    // worth listing again and again: what is near the document is told first, no more entries are listed than are told,
+    // and the stamp says there is more. A folder that cannot be listed is one entry, not a failure: it is not the page.
+    internal static string DocumentStamp(string folder, string document)
     {
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        Tell(document, new FileInfo(Path.Combine(folder, document)));
         var count = 0;
-        Walk(new DirectoryInfo(folder));
-        return "document:" + Convert.ToHexStringLower(hash.GetHashAndReset());
-
-        bool Walk(DirectoryInfo directory)
+        var folders = new Queue<DirectoryInfo>();
+        folders.Enqueue(new DirectoryInfo(folder));
+        while (folders.TryDequeue(out var directory) && count <= MaximumDocumentStampEntries)
         {
-            foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
+            FileSystemInfo[] entries;
+            try
             {
-                if (entry.Name.StartsWith('.') || entry.Name is "node_modules") continue;
+                entries = [.. directory.EnumerateFileSystemInfos().Where(static entry => !entry.Name.StartsWith('.') && entry.Name is not "node_modules")
+                    .Take(MaximumDocumentStampEntries + 1 - count).OrderBy(static entry => entry.Name, StringComparer.Ordinal)];
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
                 if (++count > MaximumDocumentStampEntries)
                 {
                     hash.AppendData("more\n"u8);
-                    return false;
+                    break;
                 }
 
-                hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}\n"));
+                Tell(Path.GetRelativePath(folder, entry.FullName), entry);
                 // A link is an entry, never a folder to walk.
-                if (entry is DirectoryInfo inner && inner.LinkTarget is null && !Walk(inner)) return false;
+                if (entry is DirectoryInfo { LinkTarget: null } inner && !inner.Attributes.HasFlag(FileAttributes.ReparsePoint)) folders.Enqueue(inner);
+            }
+        }
+
+        return "document:" + Convert.ToHexStringLower(hash.GetHashAndReset());
+
+        void Tell(string name, FileSystemInfo entry)
+        {
+            string line;
+            try
+            {
+                line = $"{name}|{(entry is FileInfo { Exists: true } file ? file.Length : -1)}|{(entry.Exists ? entry.LastWriteTimeUtc.Ticks : 0)}|{entry.LinkTarget}\n";
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Gone, or not readable, since it was listed: its name is what there is to tell.
+                line = name + "|?\n";
             }
 
-            return true;
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
         }
     }
 }
@@ -352,7 +388,7 @@ internal sealed record ArtifactViewRequest(string ExpectedEpoch, string Token);
 /// <param name="Status">
 /// <c>ok</c>; <c>unavailable</c> (the host has not started), <c>stale_epoch</c>, <c>invalid</c> (the request),
 /// <c>not_found</c> (no artifact in the folder), <c>invalid_artifact</c> (its manifest is not one), <c>outside_project</c>
-/// (a plain document that is in no project), <c>closed</c> (no view under the token), <c>failed</c>.
+/// (a plain document that is in no project), <c>in_artifact</c> (a document inside an artifact, below its folder), <c>closed</c> (no view under the token), <c>failed</c>.
 /// </param>
 /// <param name="View">The open view; null unless the status is <c>ok</c>.</param>
 internal sealed record ArtifactViewResponse(string Status, ArtifactViewOpened? View);

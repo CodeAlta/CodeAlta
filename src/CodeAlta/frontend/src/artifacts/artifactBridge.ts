@@ -34,6 +34,8 @@ export type ArtifactBridgeHost = Readonly<{
   proposeLink(url: string): boolean;
   /** A document of the artifact is there: the first of a view, or the one a link of the page led to. */
   onDocument(path: string): void;
+  /** The document that is there was read and ran the scripts it starts with: one whose script never ends does not say so. */
+  onLoaded?(): void;
   onError(error: ArtifactPageError): void;
   /** Whether the keys go to a field of the page. */
   onFocus(editable: boolean): void;
@@ -127,6 +129,7 @@ export class ArtifactBridge {
     const asked = (typeof message.id === "number" && Number.isFinite(message.id)) || (typeof message.id === "string" && message.id.length <= idLimit);
     switch (message.method) {
       case "artifact/ready": return;
+      case "artifact/loaded": this.host.onLoaded?.(); return;
       case "artifact/error": {
         if (typeof params.kind !== "string" || !kinds.has(params.kind) || typeof params.message !== "string") return;
         const number = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 10_000_000 ? value : undefined;

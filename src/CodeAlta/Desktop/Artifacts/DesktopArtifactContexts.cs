@@ -87,6 +87,7 @@ internal sealed class DesktopArtifactContexts
             if (view.Document is { } document)
             {
                 var plain = DocumentNote(view, document, shown, everything: true);
+                // A note that holds what looks like a secret says nothing a path or a page said.
                 return !LooksSecret(plain) ? plain : DocumentNote(view, document, shown, everything: false);
             }
 
@@ -137,7 +138,8 @@ internal sealed class DesktopArtifactContexts
     private static string DocumentNote(DesktopArtifactView view, string document, Shown shown, bool everything)
     {
         var text = new StringBuilder("<artifact-view-context>\nThe user has this HTML file of the project open in a tab of CodeAlta, beside this session:\n")
-            .Append("- File: ").Append(Quoted(Path.Combine(view.Folder, document), 1024)).Append(" (a plain file, not an artifact: `alta artifact` commands do not apply to it)\n");
+            .Append("- File: ").Append(everything ? Quoted(Path.Combine(view.Folder, document), 1024) : "not named here, since its path holds what looks like a secret")
+            .Append(" (a plain file, not an artifact: `alta artifact` commands do not apply to it)\n");
         if (!everything) return text.Append("</artifact-view-context>").ToString();
         if (shown.Page is { Length: > 0 } page && !string.Equals(page, document, StringComparison.Ordinal)) text.Append("- Document shown: ").Append(Quoted(page, 260)).Append(", of the same folder\n");
         if (shown.Problems.Count == 0) return text.Append("</artifact-view-context>").ToString();

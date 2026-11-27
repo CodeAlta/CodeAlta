@@ -128,7 +128,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         ArgumentException.ThrowIfNullOrEmpty(document);
         var full = Path.GetFullPath(folder);
         var opened = new DesktopArtifactView(NewToken(), ArtifactOrigin.Compute(_profileSecret().Span, Path.Combine(full, document)), full,
-            ArtifactResponsePolicy.Build([], FrameAncestor), OfProject: true) { Document = document };
+            ArtifactResponsePolicy.Build([], FrameAncestor), OfProject: true) { Document = document, PhysicalFolder = CodeAlta.Core.IO.PhysicalPath.Resolve(full) };
         lock (_gate) Add(opened);
         return opened;
     }
@@ -209,6 +209,9 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         ArgumentNullException.ThrowIfNull(request);
         var head = request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
         if ((!head && !request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)) || ViewOf(request.Uri, out var rest) is not { } view) return NotFound();
+        // The folder of a plain document was found to be one of a project when the view opened: one that leads
+        // elsewhere since (it, or a folder above it, became a link) is not the folder that was opened.
+        if (view.PhysicalFolder is { } opened && !StillAt(view.Folder, opened)) return NotFound();
         string path;
         try
         {
@@ -353,6 +356,18 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         return -1;
     }
 
+    private static bool StillAt(string folder, string physical)
+    {
+        try
+        {
+            return string.Equals(CodeAlta.Core.IO.PhysicalPath.Resolve(folder), physical, StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static NeoResourceResponse Answer(DesktopArtifactView view, ReadOnlyMemory<byte> bytes, string contentType)
         => NeoResourceResponse.FromBytes(bytes, contentType, view.Headers);
 
@@ -391,6 +406,9 @@ internal sealed record DesktopArtifactView(string Token, string Origin, string F
     /// folder has no manifest, no review and nothing to trust, export or save. Null for the view of an artifact.
     /// </summary>
     internal string? Document { get; init; }
+
+    /// <summary>Gets where the folder of a plain document really was when the view opened, every link followed; null for the view of an artifact.</summary>
+    internal string? PhysicalFolder { get; init; }
 
     /// <summary>Gets the address its documents are under: a navigation of its frame that leaves it leaves the artifact.</summary>
     internal string Prefix => $"{DesktopArtifactViews.Scheme}://{Origin}/v/{Token}/";

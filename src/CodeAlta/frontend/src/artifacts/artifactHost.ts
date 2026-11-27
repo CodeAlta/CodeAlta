@@ -144,6 +144,11 @@ export type ArtifactsHost = Readonly<{
   sendReview(view: ArtifactViewOpened, sessionId: string, shown: readonly ArtifactThread[]): Promise<Readonly<{ sent: number; error?: string }>>;
 }>;
 
+/** What a view was opened on: the folder of its artifact, or the path of the plain file it shows. */
+export function targetOfView(view: Pick<ArtifactViewOpened, "folder" | "document">): string {
+  return view.document ? `${view.folder}${view.folder.includes("\\") ? "\\" : "/"}${view.document}` : view.folder;
+}
+
 /** The host of the artifact views of a window of an owned host. */
 export function createArtifactsHost(api: ArtifactsApi, epoch: string): ArtifactsHost {
   const result = (reply: ViewReply): ArtifactViewResult => reply.status === "ok" && reply.view ? { view: reply.view } : { error: reply.status };
@@ -193,7 +198,8 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     open: async folder => result(await api.open({ expectedEpoch: epoch, folder })),
     async reload(view) {
       const reply = await api.reload({ expectedEpoch: epoch, token: view.token });
-      return reply.status === "closed" ? result(await api.open({ expectedEpoch: epoch, folder: view.folder })) : result(reply);
+      // A view the host no longer has is opened again from what it was opened on: the folder of an artifact, or the plain file.
+      return reply.status === "closed" ? result(await api.open({ expectedEpoch: epoch, folder: targetOfView(view) })) : result(reply);
     },
     close(token) { void api.close({ expectedEpoch: epoch, token }).catch(() => undefined); },
     async trust(view) {
