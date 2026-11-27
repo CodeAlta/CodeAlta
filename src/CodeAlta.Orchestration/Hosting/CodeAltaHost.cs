@@ -86,6 +86,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
             ApplicationVersion = ApplicationVersion(),
+            Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),
         });
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;

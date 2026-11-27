@@ -9,9 +9,44 @@ public sealed partial class AltaSpaceCommandsTests
 {
     private static readonly string[][] ArtifactLeaves =
     [
-        ["types"], ["list"], ["show"], ["open"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["analyze"], ["upgrade"], ["delete"],
+        ["types"], ["list"], ["show"], ["open"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["vendor"], ["analyze"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
     ];
+
+    [TestMethod]
+    public async Task ArtifactVendor_SaysWhatAnArtifactCarriesOfTheLibrariesItNames()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var created = fixture.Single(await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 metrics", "--stdin"], stdin: PageInput),
+            "alta.artifact.created");
+        var folder = created.GetProperty("path").GetString()!;
+
+        // An artifact that names no library: nothing to copy.
+        var vendored = fixture.Single(await fixture.OkAsync("artifact", "vendor", "q4-metrics"), "alta.artifact.vendored");
+        Assert.AreEqual((0, 0, 0, 0), (vendored.GetProperty("copied").GetArrayLength(), vendored.GetProperty("carried").GetArrayLength(), vendored.GetProperty("missing").GetArrayLength(),
+            vendored.GetProperty("libraryLock").GetArrayLength()));
+
+        // A library is named among those that are somewhere: this host has none.
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.libraryConflict", "artifact", "update", "q4-metrics", "--library", "charts@2", "--no-libraries");
+        var unknown = await fixture.RunAsync("artifact", "update", "q4-metrics", "--library", "charts@2");
+        Assert.AreEqual("artifact.invalidInput", fixture.Single(unknown, "alta.error").GetProperty("code").GetString());
+        StringAssert.Contains(fixture.Single(unknown, "alta.error").GetProperty("message").GetString(), "`charts@2` is no library of this CodeAlta");
+        // It names two: one it carries, and one that is nowhere on a host without a set of libraries.
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(folder, "artifact.json")))!.AsObject();
+        manifest["capabilities"] = new System.Text.Json.Nodes.JsonObject { ["libraries"] = new System.Text.Json.Nodes.JsonArray("charts@2", "nope@9") };
+        await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), manifest.ToJsonString());
+        Directory.CreateDirectory(Path.Combine(folder, "vendor", "charts@2"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "vendor", "charts@2", "charts.js"), "// carried");
+
+        vendored = fixture.Single(await fixture.OkAsync("artifact", "vendor", "q4-metrics"), "alta.artifact.vendored");
+        Assert.AreEqual(("charts@2", "nope@9", 0), (vendored.GetProperty("carried")[0].GetString(), vendored.GetProperty("missing")[0].GetString(), vendored.GetProperty("copied").GetArrayLength()));
+        var locked = vendored.GetProperty("libraryLock")[0];
+        Assert.AreEqual(("charts@2", "2", 64), (locked.GetProperty("name").GetString(), locked.GetProperty("version").GetString(), locked.GetProperty("sha256").GetString()!.Length));
+        // The check says which library is nowhere.
+        var check = fixture.Single(await fixture.OkAsync("artifact", "check", "q4-metrics"), "alta.artifact.check");
+        Assert.IsTrue(check.GetProperty("errors").EnumerateArray().Any(static error => error.GetProperty("code").GetString() == "library.missing" && error.GetProperty("message").GetString()!.Contains("`nope@9`", StringComparison.Ordinal)));
+    }
 
     private const string PageInput = """{ "format": "html", "content": "<!doctype html><title>Q4</title><h1>Q4</h1>" }""";
 

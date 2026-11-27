@@ -30,6 +30,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact op", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact update", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact check", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact vendor", requiresRuntime: false, supportsCatalogOnlyContext: true),
         // It sends the files of an artifact to a model provider, and keeps what the model said.
         Mutating("artifact analyze", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact upgrade", requiresRuntime: false, supportsCatalogOnlyContext: true),
@@ -56,6 +57,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactOperationCommand(context));
         group.Add(CreateArtifactUpdateCommand(context));
         group.Add(CreateArtifactCheckCommand(context));
+        group.Add(CreateArtifactVendorCommand(context));
         group.Add(CreateArtifactAnalyzeCommand(context));
         group.Add(CreateArtifactUpgradeCommand(context));
         group.Add(CreateArtifactCommentCommand(context));
@@ -340,7 +342,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         var options = new ArtifactUpdateOptions();
         string? reference = null;
-        var command = Leaf("update", "Change the card of an artifact: its title, its description, its icon, its color, its banner, and its labels.");
+        var command = Leaf("update", "Change the card of an artifact (its title, its description, its icon, its color, its banner), its labels, and the libraries its page uses.");
         command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         command.Add("title=", "New title.", value => options.Title = value);
         command.Add("description=", "What it is, in a sentence; empty removes it.", value => options.Description = value);
@@ -349,11 +351,27 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("banner=", "An image of its `card/` folder; empty removes it.", value => options.Banner = value);
         command.Add("label=", "A label, which replaces the ones it has. Repeat it for several.", value => { if (value is not null) options.Labels.Add(value); });
         command.Add("no-labels", "Remove its labels.", value => options.NoLabels = value is not null);
+        command.Add("library=", "A library of CodeAlta its page uses, with its major version (`echarts@6`), which replaces the ones it names. Repeat it for several.", value => { if (value is not null) options.Libraries.Add(value); });
+        command.Add("no-libraries", "Its page uses no library of CodeAlta.", value => options.NoLibraries = value is not null);
         command.Add("expected-revision=", "The revision read with `alta artifact show`: the change is refused when the artifact changed since.", value => options.ExpectedRevision = value);
         command.Add(async (_, _) => await HandleArtifactUpdateAsync(context, reference, options).ConfigureAwait(false));
         AddHelpText(command,
             "What is not given stays as it is.",
-            "Examples: `alta artifact update q4-metrics --title \"Q4 metrics (final)\"`; `alta artifact update q4-metrics --label finance --label 2026`.");
+            "A page loads a library CodeAlta gives it from `_codealta/lib/<name>@<major>/`, a path from the root of the artifact (`../_codealta/lib/...` from a page in a folder), once the artifact names it with `--library`. A library CodeAlta does not have is refused, and the answer lists those it has.",
+            "Examples: `alta artifact update q4-metrics --title \"Q4 metrics (final)\"`; `alta artifact update q4-metrics --label finance --label 2026`; `alta artifact update q4-metrics --library echarts@6`.");
+        return command;
+    }
+
+    private static Command CreateArtifactVendorCommand(AltaCommandContext context)
+    {
+        string? reference = null;
+        var command = Leaf("vendor", "Copy the libraries an artifact names (`capabilities.libraries`) from the set of CodeAlta into its `vendor/` folder.");
+        command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add(async (_, _) => await HandleArtifactVendorAsync(context, reference).ConfigureAwait(false));
+        AddHelpText(command,
+            "A page loads a library from `_codealta/lib/<name>@<major>/`, a path from the root of its artifact: from the `vendor/` of the artifact when it carries it, else from the set of CodeAlta. Run this for a folder that is archived, or read by a CodeAlta that does not have these libraries; a zip (`alta artifact pack`) always carries them.",
+            "The answer says what was `copied`, what the artifact already `carried`, and what is `missing`: a library it names that CodeAlta does not have. The manifest records the exact version and SHA-256 of each (`capabilities.libraryLock`).",
+            "Example: `alta artifact vendor q4-metrics`.");
         return command;
     }
 
@@ -1729,10 +1747,12 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
         if (options.NoLabels && options.Labels.Count > 0) return UsageError(context, "usage.labelConflict", "Use either --label or --no-labels, not both.", CommandPath);
         if (options.Title is not null && NormalizeOptionalText(options.Title) is null) return UsageError(context, "artifact.invalidInput", "An artifact has a title.", CommandPath);
+        if (options.NoLibraries && options.Libraries.Count > 0) return UsageError(context, "usage.libraryConflict", "Use either --library or --no-libraries, not both.", CommandPath);
         IReadOnlyList<string>? labels = options.NoLabels ? [] : options.Labels.Count > 0 ? options.Labels : null;
-        if (options.Title is null && options.Description is null && options.Icon is null && options.Color is null && options.Banner is null && labels is null)
+        IReadOnlyList<string>? libraries = options.NoLibraries ? [] : options.Libraries.Count > 0 ? options.Libraries : null;
+        if (options.Title is null && options.Description is null && options.Icon is null && options.Color is null && options.Banner is null && labels is null && libraries is null)
         {
-            return UsageError(context, "usage.missingChange", "Nothing to change: use --title, --description, --icon, --color, --banner, --label or --no-labels.", CommandPath);
+            return UsageError(context, "usage.missingChange", "Nothing to change: use --title, --description, --icon, --color, --banner, --label, --no-labels, --library or --no-libraries.", CommandPath);
         }
 
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
@@ -1749,9 +1769,38 @@ internal sealed partial class BuiltInAltaCommandContributor
                 Icon = Changed(options.Icon, card.Icon),
                 Color = Changed(options.Color, card.Color),
                 Banner = Changed(options.Banner, card.Banner),
-            }, labels, NormalizeOptionalText(options.ExpectedRevision), context.CancellationToken).ConfigureAwait(false);
+            }, labels, libraries, NormalizeOptionalText(options.ExpectedRevision), context.CancellationToken).ConfigureAwait(false);
             AltaJsonlWriter.WriteRecord(context.Stdout, ArtifactDetailRecord(context, "alta.artifact.updated", target, artifacts.Open(target.Folder, target.Scope)));
             NotifyArtifactsChanged(context);
+            return AltaExitCodes.Success;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception))
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+    }
+
+    private static async ValueTask<int> HandleArtifactVendorAsync(AltaCommandContext context, string? reference)
+    {
+        const string CommandPath = "alta artifact vendor";
+        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        if (RefuseArtifactChange(context, caller, target.Folder, "change an artifact") is { } refused) return refused;
+        try
+        {
+            var vendored = await artifacts.VendorAsync(target.Folder, context.CancellationToken).ConfigureAwait(false);
+            var record = ArtifactRecord(context, "alta.artifact.vendored", target, vendored.Artifact.Manifest);
+            record["copied"] = vendored.Copied;
+            record["carried"] = vendored.Carried;
+            record["missing"] = vendored.Missing;
+            record["libraryLock"] = (vendored.Artifact.Manifest.Manifest?.Capabilities?.LibraryLock ?? []).Select(static entry => new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["name"] = entry.Name,
+                ["version"] = entry.Version,
+                ["sha256"] = entry.Sha256,
+            }).ToArray();
+            AltaJsonlWriter.WriteRecord(context.Stdout, record);
             return AltaExitCodes.Success;
         }
         catch (Exception exception) when (IsArtifactFailure(exception))
@@ -2179,6 +2228,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         public string? Banner { get; set; }
         public List<string> Labels { get; } = [];
         public bool NoLabels { get; set; }
+        public List<string> Libraries { get; } = [];
+        public bool NoLibraries { get; set; }
         public string? ExpectedRevision { get; set; }
     }
 

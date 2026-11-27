@@ -51,6 +51,9 @@ public sealed class ArtifactServiceOptions
 
     /// <summary>Gets what asks the person at this computer to confirm; null for a host where nobody can be asked, and nothing is confirmed.</summary>
     public IArtifactConfirmer? Confirmer { get; init; }
+
+    /// <summary>Gets the libraries this host gives the pages of artifacts; null for a host that has none.</summary>
+    public ArtifactLibrarySet? Libraries { get; init; }
 }
 
 /// <summary>What became of a request to trust an artifact.</summary>
@@ -79,6 +82,13 @@ public enum ArtifactTrustOutcome
 /// <param name="cancellationToken">A token to cancel the question.</param>
 /// <returns>Whether the person lets them leave.</returns>
 public delegate ValueTask<bool> ArtifactSecretConsent(IReadOnlyList<ArtifactSecretFinding> findings, string digest, string destination, CancellationToken cancellationToken);
+
+/// <summary>What copying the libraries of an artifact into it gave.</summary>
+/// <param name="Artifact">The artifact after the copy.</param>
+/// <param name="Copied">The libraries that were copied into it from the set of the host.</param>
+/// <param name="Carried">The libraries it already carried, which are left as they are.</param>
+/// <param name="Missing">The libraries it names that it does not carry and the host does not have.</param>
+public sealed record ArtifactVendorResult(ArtifactSnapshot Artifact, IReadOnlyList<string> Copied, IReadOnlyList<string> Carried, IReadOnlyList<string> Missing);
 
 /// <summary>What packing an artifact into a zip gave.</summary>
 /// <param name="Path">The zip that was written; null when secrets were found and nobody let them leave: nothing was written.</param>
@@ -556,8 +566,26 @@ public sealed class ArtifactService
     /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version.</exception>
     /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
     /// <exception cref="ArgumentException">The new card, or a label, is not one: the artifact keeps its own.</exception>
-    public async ValueTask<ArtifactSnapshot> UpdateCardAsync(string folder, Func<ArtifactCard, ArtifactCard> change, IReadOnlyList<string>? labels, string? expectedRevision,
+    public ValueTask<ArtifactSnapshot> UpdateCardAsync(string folder, Func<ArtifactCard, ArtifactCard> change, IReadOnlyList<string>? labels, string? expectedRevision,
         CancellationToken cancellationToken)
+        => UpdateCardAsync(folder, change, labels, libraries: null, expectedRevision, cancellationToken);
+
+    /// <summary>
+    /// Changes the card of an artifact, its labels, and the libraries its page names (<c>capabilities.libraries</c>): what
+    /// the host keeps in the manifest, whatever the type.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="change">Gives the new card from the one the artifact has.</param>
+    /// <param name="labels">The new labels; null to keep those it has, empty to remove them.</param>
+    /// <param name="libraries">The libraries its page names, each as <c>name@major</c>; null to keep those it names, empty for none.</param>
+    /// <param name="expectedRevision">The revision the caller read; null to change the artifact whatever it is now.</param>
+    /// <param name="cancellationToken">A token to cancel the wait for the artifact.</param>
+    /// <returns>The artifact after the change.</returns>
+    /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version.</exception>
+    /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
+    /// <exception cref="ArgumentException">The new card, a label or a library is not one, or a library is one that the artifact does not carry and this host does not have: the artifact keeps its own.</exception>
+    public async ValueTask<ArtifactSnapshot> UpdateCardAsync(string folder, Func<ArtifactCard, ArtifactCard> change, IReadOnlyList<string>? labels, IReadOnlyList<string>? libraries,
+        string? expectedRevision, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(change);
         var full = FullPath(folder);
@@ -569,6 +597,19 @@ public sealed class ArtifactService
         if (expectedRevision is not null && expectedRevision != artifact.Revision) throw new ArtifactConflictException(artifact.Revision);
         var card = change(Clone(manifest).Card ?? new ArtifactCard()) ?? throw new ArgumentException("An artifact has a card.", nameof(change));
         var updated = manifest with { Card = card, Labels = labels is null ? manifest.Labels : labels.Count == 0 ? null : [.. labels] };
+        if (libraries is not null)
+        {
+            // A page names a library to load it: one that is nowhere would not be served.
+            if (libraries.FirstOrDefault(id => !ArtifactLibraryFiles.IsId(id) || (_options.Libraries?.Libraries.ContainsKey(id) != true && ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is null)) is { } unknown)
+            {
+                throw new ArgumentException(_options.Libraries is { Libraries.Count: > 0 } set
+                    ? $"`{unknown}` is no library of this CodeAlta, which has: {string.Join(", ", set.Libraries.Keys.Order(StringComparer.Ordinal).Select(static id => $"`{id}`"))}."
+                    : $"`{unknown}` is no library of this CodeAlta, which has none.", nameof(libraries));
+            }
+
+            updated = updated with { Capabilities = (updated.Capabilities ?? new ArtifactCapabilities()) with { Libraries = libraries.Count == 0 ? null : [.. libraries.Distinct(StringComparer.Ordinal)] } };
+        }
+
         if (ArtifactManifestValidator.Validate(updated) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The card is refused", invalid), nameof(change));
         WriteManifest(full, updated);
         return Read(full);
@@ -588,6 +629,11 @@ public sealed class ArtifactService
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Read(full, projectPath);
         var check = ArtifactCheck.Run(full);
+        // A library the page names, that the artifact does not carry and this host does not have, is not served.
+        var absent = DeclaredLibraries(artifact.Manifest.Manifest)
+            .Where(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is null && _options.Libraries?.Libraries.ContainsKey(id) != true)
+            .Select(id => new ArtifactProblem("library.missing", LibraryMissing(id, artifact.Manifest.Manifest), "capabilities.libraries")).ToArray();
+        if (absent.Length > 0) check = check with { Problems = [.. check.Problems, .. absent] };
         if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;
         var own = await type.Contribution.Handler.ValidateAsync(new ArtifactTypeContext(full, Clone(manifest)), cancellationToken).ConfigureAwait(false);
         return own is { Count: > 0 } ? check with { Problems = [.. check.Problems, .. own] } : check;
@@ -951,9 +997,113 @@ public sealed class ArtifactService
     }
 
     /// <summary>
+    /// Copies the libraries an artifact names (<c>capabilities.libraries</c>) from the set of the host into its
+    /// <c>vendor/</c> folder, and locks each in its manifest: for a folder that is archived, or read where the set of
+    /// CodeAlta is not. A library the artifact already carries is left as it is.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="cancellationToken">A token to cancel the copy.</param>
+    /// <returns>The artifact, with what was copied, what it carried, and what is nowhere.</returns>
+    /// <exception cref="InvalidOperationException">The artifact cannot be changed by this version.</exception>
+    /// <exception cref="InvalidDataException">The set of the host is not the one it was built with.</exception>
+    public async ValueTask<ArtifactVendorResult> VendorAsync(string folder, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Read(full);
+        var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
+        var declared = DeclaredLibraries(manifest);
+        var carried = declared.Where(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is not null).ToArray();
+        var copied = declared.Except(carried, StringComparer.Ordinal).Where(id => _options.Libraries?.Libraries.ContainsKey(id) == true).ToArray();
+        var missing = declared.Except(carried, StringComparer.Ordinal).Except(copied, StringComparer.Ordinal).ToArray();
+        // Nothing to copy, and the manifest says what it carries: the artifact is left as it is.
+        if (copied.Length == 0 && SameLocks(Locked(full, manifest), manifest)) return new(artifact, [], carried, missing);
+        await ArtifactFolderChange.ApplyAsync(full, (copy, token) =>
+        {
+            CarryLibraries(copy, copied, token);
+            WriteManifest(copy, manifest);
+            RefuseIfChangedSince(full, artifact.Revision);
+            return ValueTask.CompletedTask;
+        }, cancellationToken).ConfigureAwait(false);
+        return new(Read(full), copied, carried, missing);
+    }
+
+    // The libraries a manifest names, once each.
+    private static string[] DeclaredLibraries(ArtifactManifest? manifest)
+        => [.. (manifest?.Capabilities?.Libraries ?? []).Where(ArtifactLibraryFiles.IsId).Distinct(StringComparer.Ordinal)];
+
+    private static string LibraryMissing(string id, ArtifactManifest? manifest)
+        => manifest?.Capabilities?.LibraryLock?.FirstOrDefault(entry => entry.Name == id) is { } locked
+            ? $"The artifact names the library `{id}` (version {locked.Version}, SHA-256 {locked.Sha256}), which it does not carry and this CodeAlta does not have."
+            : $"The artifact names the library `{id}`, which it does not carry and this CodeAlta does not have.";
+
+    // Copies libraries of the set of the host into the `vendor/` of a folder. Each file is hashed as it is copied: what
+    // an artifact carries is what the set says it holds.
+    private void CarryLibraries(string folder, IReadOnlyList<string> libraries, CancellationToken cancellationToken)
+    {
+        foreach (var id in libraries)
+        {
+            var library = _options.Libraries!.Libraries[id];
+            foreach (var (path, sha256) in library.Files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var to = ArtifactPath.Combine(ArtifactLibraryFiles.CarriedBy(folder, id), path);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                var bytes = File.ReadAllBytes(ArtifactPath.Combine(Path.Combine(_options.Libraries.Folder, id), path));
+                if (Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != sha256)
+                    throw new InvalidDataException($"The library `{id}` of this CodeAlta is not the one it was built with: `{path}` changed.");
+                File.WriteAllBytes(to, bytes);
+            }
+        }
+    }
+
+    // Adds to a copy of an artifact that leaves the libraries it names and does not carry: what is given to somebody
+    // else shows the same where the set of CodeAlta is not, and on a later CodeAlta.
+    private void CarryDeclaredLibraries(string copy, ArtifactManifest? manifest, CancellationToken cancellationToken)
+    {
+        var absent = DeclaredLibraries(manifest).Where(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(copy, id)) is null).ToArray();
+        if (absent.FirstOrDefault(id => _options.Libraries?.Libraries.ContainsKey(id) != true) is { } missing) throw new InvalidDataException(LibraryMissing(missing, manifest));
+        CarryLibraries(copy, absent, cancellationToken);
+    }
+
+    // The manifest with the exact libraries its page loads: the copy the artifact carries, else the one that was locked
+    // before, else the one of the host. A lock stays as it is while nothing says otherwise: a later CodeAlta, with a
+    // later version of a library, does not rewrite what the page was written against.
+    private ArtifactManifest Locked(string folder, ArtifactManifest manifest)
+    {
+        if (manifest.Capabilities is not { } capabilities) return manifest;
+        var before = capabilities.LibraryLock ?? [];
+        var locks = new List<ArtifactLibraryLock>();
+        foreach (var id in DeclaredLibraries(manifest))
+        {
+            var was = before.FirstOrDefault(entry => entry.Name == id);
+            var hosted = _options.Libraries?.Libraries.GetValueOrDefault(id);
+            if (ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(folder, id)) is { } files)
+            {
+                var digest = ArtifactLibraryFiles.Digest(files);
+                // A copy that is not the one of the host is known by its major version alone.
+                locks.Add(was is { } same && same.Sha256 == digest
+                    ? same
+                    : new ArtifactLibraryLock { Name = id, Sha256 = digest, Version = hosted is { } own && own.Sha256 == digest ? own.Version : id[(id.LastIndexOf('@') + 1)..] });
+            }
+            else if ((was ?? (hosted is null ? null : new ArtifactLibraryLock { Name = id, Version = hosted.Version, Sha256 = hosted.Sha256 })) is { } kept)
+            {
+                locks.Add(kept);
+            }
+        }
+
+        return locks.Count == 0 && before.Count == 0 ? manifest : manifest with { Capabilities = capabilities with { LibraryLock = locks.Count == 0 ? null : locks } };
+    }
+
+    private static bool SameLocks(ArtifactManifest one, ArtifactManifest other)
+        => (one.Capabilities?.LibraryLock ?? []).Select(static entry => (entry.Name, entry.Version, entry.Sha256))
+            .SequenceEqual((other.Capabilities?.LibraryLock ?? []).Select(static entry => (entry.Name, entry.Version, entry.Sha256)));
+
+    /// <summary>
     /// Packs an artifact into a zip that can be given to somebody else. The zip is written beside its place, scanned for
     /// secrets, and put in its place only when none was found or a person let them leave: the bytes that were scanned are
-    /// the bytes that leave.
+    /// the bytes that leave. The zip carries the libraries the artifact names: those it does not carry itself are added
+    /// from the set of the host, and the folder is left as it is.
     /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="outputPath">The zip to write, whose name ends with <see cref="ArtifactArchive.FileSuffix"/> and which does not exist.</param>
@@ -963,7 +1113,7 @@ public sealed class ArtifactService
     /// <returns>The zip that was written, or the secrets that kept it from being written.</returns>
     /// <exception cref="ArgumentException">The output is not such a zip, or is inside the artifact.</exception>
     /// <exception cref="IOException">The output exists, or cannot be written.</exception>
-    /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
+    /// <exception cref="InvalidDataException">The folder holds what an artifact does not, or names a library that is nowhere: nothing is written.</exception>
     public async ValueTask<ArtifactPackResult> PackAsync(string folder, string outputPath, bool includeReview, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
     {
         var full = FullPath(folder);
@@ -977,14 +1127,26 @@ public sealed class ArtifactService
         if (File.Exists(output) || Directory.Exists(output)) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         var staged = output + ".packing-" + Guid.NewGuid().ToString("N")[..8];
+        string? withLibraries = null;
         try
         {
+            // An artifact that names libraries it does not carry is packed from a copy that does.
+            var source = full;
+            var manifest = ReadManifest(full).Manifest;
+            if (DeclaredLibraries(manifest).Any(id => ArtifactLibraryFiles.Read(ArtifactLibraryFiles.CarriedBy(full, id)) is null))
+            {
+                source = withLibraries = Path.Combine(Path.GetTempPath(), "codealta-artifact-pack-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(source);
+                CopyContent(full, source, includeReview, cancellationToken);
+                CarryDeclaredLibraries(source, manifest, cancellationToken);
+            }
+
             ArtifactArchiveResult packed;
             IReadOnlyList<ArtifactSecretFinding> findings;
             string digest;
             await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
-                packed = ArtifactArchive.Pack(full, stream, includeReview);
+                packed = ArtifactArchive.Pack(source, stream, includeReview);
                 if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 stream.Position = 0;
@@ -1005,6 +1167,7 @@ public sealed class ArtifactService
         finally
         {
             File.Delete(staged);
+            if (withLibraries is not null && Directory.Exists(withLibraries)) Directory.Delete(withLibraries, recursive: true);
         }
     }
 
@@ -1071,6 +1234,7 @@ public sealed class ArtifactService
             // What the exporter is given is what the export may hold, and nothing else of the artifact.
             Directory.CreateDirectory(copy);
             CopyContent(full, copy, includeReview, cancellationToken);
+            CarryDeclaredLibraries(copy, manifest, cancellationToken);
             if (!exporter.Handler.CanExport(new ArtifactTypeContext(copy, Clone(manifest)))) throw new ArgumentException($"The format `{format}` cannot export this artifact.", nameof(format));
             var known = _options.KnownSecrets?.Invoke() ?? [];
             var findings = new List<ArtifactSecretFinding>();
@@ -1256,7 +1420,7 @@ public sealed class ArtifactService
 
     private void WriteManifest(string folder, ArtifactManifest manifest)
     {
-        var stamped = manifest with { Provenance = (manifest.Provenance ?? new ArtifactProvenance()) with { UpdatedAt = _options.Time.GetUtcNow() } };
+        var stamped = Locked(folder, manifest) with { Provenance = (manifest.Provenance ?? new ArtifactProvenance()) with { UpdatedAt = _options.Time.GetUtcNow() } };
         var content = ArtifactManifestFile.Write(stamped with { SchemaVersion = ArtifactManifest.CurrentSchemaVersion });
         // What is written is what a reader accepts: a manifest that would be refused is never put in the place of one that is not.
         var read = ArtifactManifestFile.Read(content);

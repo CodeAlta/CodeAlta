@@ -63,6 +63,24 @@ public sealed partial class ArtifactVendorSetTests
         foreach (var font in fonts) Assert.IsNotNull(ArtifactContent.ResolveLibrary(temp.Path, "katex@0/" + font, Set), font);
     }
 
+    [TestMethod]
+    public void TheSet_IsReadByTheHost_AndHoldsNothingThatLooksLikeASecret()
+    {
+        var set = ArtifactLibrarySet.Load(Set);
+
+        Assert.IsNotNull(set, "The manifest of the set is one the host reads.");
+        CollectionAssert.IsSubsetOf(new[] { "markdown-it@15", "dompurify@3", "katex@0", "highlight.js@11", "echarts@6", "vega@6", "vega-lite@6" }, set.Libraries.Keys.ToArray());
+        // An artifact that leaves is scanned with the libraries it carries: a library that looked like a secret would keep every such artifact from leaving.
+        foreach (var library in set.Libraries.Values)
+        {
+            foreach (var file in library.Files.Keys)
+            {
+                var findings = ArtifactSecretScanner.Scan($"vendor/{library.Id}/{file}", File.ReadAllBytes(Path.Combine(Set, library.Id, file.Replace('/', Path.DirectorySeparatorChar))), []);
+                Assert.AreEqual(0, findings.Count, $"{library.Id}/{file}: {string.Join(", ", findings.Select(static finding => $"{finding.Rule} at line {finding.Line}"))}");
+            }
+        }
+    }
+
     [GeneratedRegex("^[a-z0-9][a-z0-9._-]{0,63}@[0-9]{1,4}$", RegexOptions.CultureInvariant)]
     private static partial Regex LibraryFolder();
 
