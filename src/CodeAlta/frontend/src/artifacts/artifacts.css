@@ -8,6 +8,29 @@
 .artifact-title h2 { font-size: 13px; font-weight: 600; }
 .artifact-title p { color: var(--muted); font-family: var(--code-font); font-size: 11px; }
 .artifact-viewport { flex: none; }
+/* The page, and beside it the comments of its review when the person opened them. */
+.artifact-body { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.artifact-comments { display: flex; flex-direction: column; flex: none; width: 320px; max-width: 45%; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+/* Its title, then what starts a comment, on a line of their own: the panel is narrow. */
+.artifact-comments > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.artifact-comments > header h3 { flex: 1 0 100%; margin: 0; font-size: 13px; font-weight: 600; }
+.artifact-comments > header button { white-space: nowrap; }
+.artifact-comments-hint, .artifact-comments-problem, .artifact-comments-empty { margin: 0; padding: 8px 10px; color: var(--muted); }
+.artifact-comments-problem { color: var(--red); }
+.artifact-threads { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; padding: 8px 10px; overflow: auto; }
+.artifact-thread { display: grid; gap: 6px; padding: 8px 9px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; background: var(--bg); }
+.artifact-thread[data-status="addressed"] { border-left-color: var(--green); }
+.artifact-thread[data-status="resolved"] { border-left-color: var(--line); opacity: 0.75; }
+.artifact-thread > header { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.artifact-thread-about, .artifact-comment-about { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.artifact-thread-comment strong { display: block; font-size: 12px; }
+.artifact-thread-comment p { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.artifact-comment-form { display: grid; gap: 6px; }
+.artifact-comments > .artifact-comment-form { flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.artifact-comment-about { margin: 0; }
+.artifact-comment-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.artifact-comments > footer { display: flex; flex-direction: column; gap: 6px; flex: none; padding: 8px 10px; border-top: 1px solid var(--line); }
+.artifact-comments > footer p { margin: 0; color: var(--muted); }
 .artifact-zoom { display: flex; align-items: center; flex: none; }
 .artifact-zoom > button:nth-child(2) { min-width: 46px; font-variant-numeric: tabular-nums; }
 /* The page, at the width it is shown at: the box has the size that is seen, and the frame the size the page is laid

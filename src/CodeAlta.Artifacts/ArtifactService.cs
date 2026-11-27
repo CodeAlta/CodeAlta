@@ -1428,6 +1428,10 @@ public sealed class ArtifactService
         SafeFile.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName), content);
     }
 
+    /// <summary>Gets the secrets this computer knows, as their plain values: what is looked for in what an artifact keeps or lets leave.</summary>
+    /// <returns>The secrets; none for a host that knows none.</returns>
+    public IReadOnlyCollection<string> GetKnownSecrets() => _options.KnownSecrets?.Invoke() ?? [];
+
     /// <summary>Reads the manifest of an artifact folder, and nothing else of it: what a list of artifacts shows of each.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <returns>What reading gave; a folder without a manifest has an invalid one, without a problem.</returns>

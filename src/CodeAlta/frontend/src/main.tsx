@@ -6912,7 +6912,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               ? <ArtifactTab key={fileTabKey(tab)} api={artifactsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} folder={tab.key ?? ""} title={tab.name}
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
                 onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))}
-                onOpenLink={url => { openMessageLink(url, null); return true; }} />
+                onOpenLink={url => { openMessageLink(url, null); return true; }}
+                sessionsOf={projectId => !snapshot ? [] : projectId ? reviewSessions(snapshot.sessions, projectId, null, selectedSession?.id ?? null)
+                  : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : []} />
               : isTerminalTab(tab)
               ? <TerminalPanel key={fileTabKey(tab)} workspace={terminalWorkspace} id={tab.terminalId ?? ""} terminal={terminalList.find(terminal => terminal.id === tab.terminalId)}
                 visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} look={terminalLook} onLook={changeTerminalLook}

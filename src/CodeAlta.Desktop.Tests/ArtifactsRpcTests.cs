@@ -36,6 +36,87 @@ public sealed class ArtifactsRpcTests
     public void DeleteHost() => Directory.Delete(_root, recursive: true);
 
     [TestMethod]
+    public async Task ThePersonCommentsAnArtifactInItsTab_AndSendsWhatIsOpenToASession()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 `report`", entry: "pages/start.html");
+        var sent = new List<(string Session, string Text)>();
+        string? refusal = null;
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [], KnownSecrets = static () => ["correct-horse-battery-staple"] });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") }), new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") }),
+            _views, Epoch, send: (session, text, _) =>
+            {
+                sent.Add((session, text));
+                return Task.FromResult(refusal);
+            });
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        Assert.AreEqual(("ok", 0), Of(service.Comments(new(Epoch, view.Token))));
+
+        // A comment on an element the page named: the thread keeps the page, the element and one line of what it reads.
+        var commented = await service.CommentAsync(new(Epoch, view.Token, "pages/start.html", "main > h1", "  Start\n  of the report ", new(8, 16, 320, 40), " The title is too long. "), CancellationToken.None);
+        Assert.AreEqual(("ok", 1), Of(commented));
+        var thread = commented.Threads[0];
+        Assert.AreEqual(("open", "element", "pages/start.html", "main > h1", "Start of the report"), (thread.Status, thread.Kind, thread.Page, thread.Selector, thread.Text));
+        Assert.AreEqual(("user", "user", "The title is too long."), (thread.Comments[0].Author, thread.Comments[0].AuthorKind, thread.Comments[0].Body));
+        // One on the artifact as a whole, and what the page reads is not kept when it looks like a secret.
+        Assert.AreEqual("document", (await service.CommentAsync(new(Epoch, view.Token, null, null, null, null, "Add a summary."), CancellationToken.None)).Threads[1].Kind);
+        var secret = (await service.CommentAsync(new(Epoch, view.Token, "pages/start.html", "#key", "The password is correct-horse-battery-staple", null, "Remove this."), CancellationToken.None)).Threads[2];
+        Assert.AreEqual(("element", (string?)null), (secret.Kind, secret.Text));
+        Assert.IsFalse(File.ReadAllText(Path.Combine(report, "review", "comments.json")).Contains("correct-horse", StringComparison.Ordinal));
+        // The review is a file of the artifact: the commands of an agent read the same threads.
+        Assert.AreEqual(3, artifacts.ReadReview(report).Comments!.Threads.Count);
+
+        // What is no comment, or is about a place outside the artifact, is refused, and writes nothing.
+        foreach (var bad in new ArtifactCommentRequest[]
+                 {
+                     new(Epoch, view.Token, null, null, null, null, "  "), new(Epoch, view.Token, "../outside.html", "h1", null, null, "x"),
+                     new(Epoch, view.Token, null, new string('a', 600), null, null, "x"), new(Epoch, view.Token, null, null, null, new(0, 0, double.NaN, 1), "x"),
+                     new(Epoch, view.Token, null, null, null, null, new string('x', ArtifactsService.MaximumCommentLength + 1)),
+                 })
+        {
+            Assert.AreEqual("invalid", (await service.CommentAsync(bad, CancellationToken.None)).Status);
+        }
+
+        Assert.AreEqual("closed", (await service.CommentAsync(new(Epoch, new string('0', 32), null, null, null, null, "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.CommentAsync(new("other", view.Token, null, null, null, null, "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("unavailable", (await new ArtifactsService().CommentAsync(new(Epoch, view.Token, null, null, null, null, "x"), CancellationToken.None)).Status);
+        Assert.AreEqual(3, artifacts.ReadReview(report).Comments!.Threads.Count);
+
+        // An agent answers and marks the thread; the person replies, which opens it again, then resolves it.
+        await artifacts.ChangeReviewAsync(report, (comments, now) => ArtifactReview.Address(ArtifactReview.Reply(comments, thread.Id, "codex", ArtifactReviewAuthorKinds.Agent, "Shortened.", now), thread.Id), CancellationToken.None);
+        Assert.AreEqual("addressed", service.Comments(new(Epoch, view.Token)).Threads[0].Status);
+        var replied = await service.ReplyAsync(new(Epoch, view.Token, thread.Id, "Shorter still."), CancellationToken.None);
+        Assert.AreEqual(("open", 3), (replied.Threads[0].Status, replied.Threads[0].Comments.Count));
+        Assert.AreEqual("not_found", (await service.ReplyAsync(new(Epoch, view.Token, "none", "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("resolved", (await service.ResolveAsync(new(Epoch, view.Token, secret.Id), CancellationToken.None)).Threads[2].Status);
+
+        // What is open goes to the session the person chose, as a prompt that says what to do with it.
+        Assert.AreEqual(("ok", 2), Sent(await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2"), CancellationToken.None)));
+        var (session, prompt) = sent.Single();
+        Assert.AreEqual("01a21c24-9a9c-7fa8-acec-0156382564e2", session);
+        StringAssert.StartsWith(prompt, "# Comments on the artifact `` Q4 `report` ``\n\nI commented this artifact in CodeAlta: 2 threads are open. Its folder is `" + report + "`.");
+        StringAssert.Contains(prompt, $"## Thread `{thread.Id}`\n- Page: `pages/start.html`\n- Element: `main > h1`\n- Its text: `Start of the report`\n\nMe:\nThe title is too long.\n\nAgent:\nShortened.\n\nMe:\nShorter still.\n");
+        StringAssert.Contains(prompt, "- About the artifact as a whole\n\nMe:\nAdd a summary.\n");
+        StringAssert.Contains(prompt, "`alta artifact comment address <folder> <thread>`");
+        Assert.IsFalse(prompt.Contains(secret.Id, StringComparison.Ordinal), "A resolved thread is not sent.");
+        Assert.IsFalse(prompt.StartsWith("# Review of", StringComparison.Ordinal), "It is not a review of changes, which a session answers another way.");
+
+        // A session that does not take it, a session that is none, and a host that sends nothing.
+        refusal = "The session is archived.";
+        Assert.AreEqual(("send_failed", 0), Sent(await service.SendReviewAsync(new(Epoch, view.Token, "s1"), CancellationToken.None)));
+        Assert.AreEqual("invalid", (await service.SendReviewAsync(new(Epoch, view.Token, "s1 --stdin"), CancellationToken.None)).Status);
+        Assert.AreEqual("unavailable", (await _service.SendReviewAsync(new(Epoch, (await _service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!.Token, "s1"), CancellationToken.None)).Status);
+        // Nothing open: nothing to send.
+        foreach (var open in service.Comments(new(Epoch, view.Token)).Threads.Where(static candidate => candidate.Status == "open"))
+            await service.ResolveAsync(new(Epoch, view.Token, open.Id), CancellationToken.None);
+        refusal = null;
+        Assert.AreEqual(("nothing", 0), Sent(await service.SendReviewAsync(new(Epoch, view.Token, "s1"), CancellationToken.None)));
+        Assert.AreEqual(2, sent.Count);
+
+        static (string Status, int Count) Of(ArtifactCommentsResponse response) => (response.Status, response.Threads.Count);
+        static (string Status, int Threads) Sent(ArtifactReviewSendResponse response) => (response.Status, response.Threads);
+    }
+
+    [TestMethod]
     public async Task AView_IsOpenedForTheFolderOfAnArtifact_AndSaysWhatItIsTrustedWith()
     {
         var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Report", entry: "pages/start.html", network: "https://cdn.example.com", code: true);

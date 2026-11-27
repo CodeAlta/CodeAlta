@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createArtifactsHost, isOfView, type ArtifactsApi, type ArtifactViewOpened } from "./artifactHost";
 
+// The requests a test does not look at answer that the host is not there.
+const silent = { status: "unavailable" };
+const others: Pick<ArtifactsApi, "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+};
+
 const opened = (token: string): ArtifactViewOpened => ({
   token, url: `artifact://origin/v/${token}/index.html`, prefix: `artifact://origin/v/${token}/`, folder: "/projects/contoso/artifacts/report",
   title: "Report", typeId: "page", revision: "r1", trust: "project", hasCode: false, network: [], stamp: "s1",
@@ -10,6 +16,7 @@ const opened = (token: string): ArtifactViewOpened => ({
 test("a view of an artifact opens for a folder, and what does not open says why", async () => {
   const requests: unknown[] = [];
   const api: ArtifactsApi = {
+    ...others,
     open: async request => { requests.push(request); return request.folder.endsWith("report") ? { status: "ok", view: opened("a") } : { status: "not_found", view: null }; },
     reload: async () => ({ status: "closed" }),
     close: async () => undefined,
@@ -30,6 +37,7 @@ test("a reload gives the view of an artifact a new token, and opens from the fol
   const calls: string[] = [];
   let known = true;
   const api: ArtifactsApi = {
+    ...others,
     open: async request => { calls.push(`open ${request.folder}`); return { status: "ok", view: opened("c") }; },
     reload: async request => { calls.push(`reload ${request.token}`); return known ? { status: "ok", view: opened("b") } : { status: "closed" }; },
     close: async request => { calls.push(`close ${request.token}`); throw new Error("the host is gone"); },
@@ -50,6 +58,7 @@ test("a reload gives the view of an artifact a new token, and opens from the fol
 test("the files of a view changed when their stamp is another one, and a host that cannot say says nothing", async () => {
   let reply: { status: string; stamp?: string | null } | Error = { status: "ok", stamp: "s1" };
   const api: ArtifactsApi = {
+    ...others,
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined,
     trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
     stamp: async request => { assert.deepEqual(request, { expectedEpoch: "epoch-1", token: "a" }); if (reply instanceof Error) throw reply; return reply; },
@@ -72,6 +81,7 @@ test("a trust is asked for the hash the view showed, and only a confirmation of 
   const requests: unknown[] = [];
   let status: string | Error = "trusted";
   const api: ArtifactsApi = {
+    ...others,
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
     browse: async () => ({ status: "unavailable" }),
     trust: async request => { requests.push(request); if (status instanceof Error) throw status; return { status }; },
@@ -107,6 +117,7 @@ test("a trust is asked for the hash the view showed, and only a confirmation of 
 test("the address of an artifact in the browser is one of this computer, as the host serves it, or none", async () => {
   let reply: { status: string; url?: string | null } | Error = { status: "ok", url: "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/" };
   const api: ArtifactsApi = {
+    ...others,
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
     trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
     browse: async request => { assert.deepEqual(request, { expectedEpoch: "epoch-1", token: "a" }); if (reply instanceof Error) throw reply; return reply; },
@@ -130,4 +141,35 @@ test("a frame of an artifact shows only the documents under the prefix of its vi
     "artifact://origin/v/b/index.html", "artifact://other/v/a/index.html", "https://example.com/", view.prefix + "../b/index.html",
     "artifact://user@origin/v/a/index.html", "not a url",
   ]) assert.equal(isOfView(view, url), false, url);
+});
+
+test("the person comments an artifact, answers and resolves its threads, and sends what is open to a session", async () => {
+  const requests: unknown[] = [];
+  const thread = { id: "t1", status: "open", kind: "element", page: "index.html", selector: "main > h1", text: "Start", comments: [{ id: "c1", author: "user", authorKind: "user", createdAt: "2026-11-27T08:00:00Z", body: "Too long." }] };
+  const api: ArtifactsApi = {
+    open: async () => ({ status: "ok", view: opened("a") }), reload: async () => ({ status: "closed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
+    comments: async request => { requests.push(["comments", request]); return { status: "ok", threads: [thread] }; },
+    comment: async request => { requests.push(["comment", request]); return request.body ? { status: "ok", threads: [thread] } : { status: "invalid" }; },
+    reply: async request => { requests.push(["reply", request]); return { status: "read_only" }; },
+    resolve: async request => { requests.push(["resolve", request]); throw new Error("the host is gone"); },
+    sendReview: async request => { requests.push(["sendReview", request]); return request.sessionId === "s1" ? { status: "ok", threads: 2 } : { status: "send_failed", threads: 0 }; },
+  };
+  const host = createArtifactsHost(api, "e1");
+  const view = opened("a");
+
+  assert.deepEqual(await host.comments(view), { threads: [thread] });
+  // An element the page described, and the artifact as a whole: what is empty is not sent as a value.
+  assert.deepEqual(await host.comment(view, { page: "index.html", selector: "main > h1", text: "", rect: { x: 1, y: 2, width: 3, height: 4 } }, "Too long."), { threads: [thread] });
+  assert.deepEqual(await host.comment(view, null, "A summary."), { threads: [thread] });
+  assert.deepEqual(requests.slice(1), [
+    ["comment", { expectedEpoch: "e1", token: "a", page: "index.html", selector: "main > h1", text: null, rect: { x: 1, y: 2, width: 3, height: 4 }, body: "Too long." }],
+    ["comment", { expectedEpoch: "e1", token: "a", page: null, selector: null, text: null, rect: null, body: "A summary." }],
+  ]);
+  // What the host refuses says why, and a host that does not answer is a failure, not an exception.
+  assert.deepEqual(await host.comment(view, null, ""), { error: "invalid" });
+  assert.deepEqual(await host.reply(view, "t1", "Shorter."), { error: "read_only" });
+  assert.deepEqual(await host.resolve(view, "t1"), { error: "failed" });
+  assert.deepEqual(await host.sendReview(view, "s1"), { sent: 2 });
+  assert.deepEqual(await host.sendReview(view, "s2"), { sent: 0, error: "send_failed" });
 });

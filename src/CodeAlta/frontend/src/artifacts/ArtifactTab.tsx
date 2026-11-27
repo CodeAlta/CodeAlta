@@ -5,8 +5,9 @@ import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, type ArtifactsApi, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -19,6 +20,8 @@ export const artifactRefreshMilliseconds = 1500;
 export const artifactHiddenRefreshMilliseconds = 5000;
 /** How long a tab whose artifact did not open waits before it tries again, in milliseconds. */
 export const artifactRetryMilliseconds = 3000;
+/** How often the panel of the comments reads them again while it shows, in milliseconds: an agent answers meanwhile. */
+export const artifactCommentsMilliseconds = 3000;
 /** The most documents of one artifact whose scroll position the tab keeps. */
 export const maximumScrolls = 64;
 
@@ -67,7 +70,7 @@ export function openProblem(status: string): MessageKey {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink }: {
+export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink, sessionsOf }: {
   api: ArtifactsApi;
   /** The epoch of the host of the window; null in a window without a host of its own, undefined while it is not known. */
   epoch: string | null | undefined;
@@ -81,6 +84,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   onTitle?: (title: string) => void;
   /** Opens a link to the web the user clicked in the page, outside the window; false when it is not opened. */
   onOpenLink?: (url: string) => boolean;
+  /** The sessions the comments of an artifact of a project can be sent to (null: of no project), the one the user is in first. */
+  sessionsOf?: (projectId: string | null) => readonly ArtifactReviewSession[];
 }) {
   const { t } = useShellLanguage();
   const host = useMemo(() => epoch ? createArtifactsHost(api, epoch) : null, [api, epoch]);
@@ -170,11 +175,25 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
   // A link the page proposed: the bar shows where it goes, and the user opens it or not.
   const [proposed, setProposed] = useState<string | null>(null);
+  // The review of the artifact: its threads, the element the person points at, and the comment they write.
+  const [commenting, setCommenting] = useState(false);
+  const [threads, setThreads] = useState<readonly ArtifactThread[] | null>(null);
+  const [pointing, setPointing] = useState(false);
+  const [draft, setDraft] = useState<ArtifactCommentDraft | null>(null);
+  const [reviewProblem, setReviewProblem] = useState<MessageKey | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewNote, setReviewNote] = useState<number | null>(null);
+  const bridgeOf = useRef<ArtifactBridge | null>(null);
   // A layout effect: the listener is there before the document of the frame can speak, in the task that inserts it.
   useLayoutEffect(() => {
     if (!view) return;
     const origin = originOfView(view.prefix);
-    const bridge = new ArtifactBridge({
+    const bridge = bridgeOf.current = new ArtifactBridge({
+      // The person pointed at an element, or left the mode in the page.
+      onPick: pick => {
+        setPointing(false);
+        if (pick) setDraft({ anchor: { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect } });
+      },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       proposeLink: url => { if (!openLink.current) return false; setProposed(url); return true; },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
@@ -197,8 +216,50 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     window.addEventListener("message", received);
     const themed = new MutationObserver(() => bridge.contextChanged());
     themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => { window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); setErrors([]); setProposed(null); };
+    return () => {
+      window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
+      setErrors([]); setProposed(null); setPointing(false);
+    };
   }, [view]);
+
+  // The threads are read when the view opens, and again while the panel shows: an agent answers them meanwhile.
+  const token = view?.token;
+  useEffect(() => {
+    if (!host || !view) { setThreads(null); return; }
+    let stopped = false;
+    const read = () => void host.comments(view).then(result => { if (!stopped && result.threads) setThreads(result.threads); });
+    read();
+    const timer = commenting && visible ? setInterval(read, artifactCommentsMilliseconds) : null;
+    return () => { stopped = true; if (timer) clearInterval(timer); };
+  }, [host, token, commenting, visible]);
+  const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
+  // Escape leaves the mode from the window too: the keys go to the page only while it has them.
+  useEffect(() => {
+    if (!pointing) return;
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setPointing(false); bridgeOf.current?.pickMode(false); } };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [pointing]);
+  const reviewed = (ask: (current: ArtifactViewOpened) => Promise<ArtifactThreadsResult>, done?: () => void) => {
+    const current = open.current;
+    if (!host || !current || reviewBusy) return;
+    setReviewBusy(true); setReviewProblem(null); setReviewNote(null);
+    void ask(current).then(result => {
+      setReviewBusy(false);
+      if (result.threads) { setThreads(result.threads); done?.(); }
+      else setReviewProblem(commentProblem(result.error));
+    });
+  };
+  const sendReview = (sessionId: string) => {
+    const current = open.current;
+    if (!host || !current || reviewBusy) return;
+    setReviewBusy(true); setReviewProblem(null); setReviewNote(null);
+    void host.sendReview(current, sessionId).then(result => {
+      setReviewBusy(false);
+      if (result.error) setReviewProblem(sendProblem(result.error)); else setReviewNote(result.sent);
+    });
+  };
+  const closeComments = () => { setCommenting(false); setDraft(null); setReviewProblem(null); setReviewNote(null); if (pointing) point(false); };
 
   // The decision of the person: the system asks them to confirm, and the view is opened again with what they decided.
   const [deciding, setDeciding] = useState(false);
@@ -244,6 +305,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
+      <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
+        onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>
       <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
         onChange={event => setViewport(event.currentTarget.value as ArtifactViewport["id"])}>
         {artifactViewports.map(candidate => <option key={candidate.id} value={candidate.id}>{t(candidate.label)}</option>)}
@@ -283,11 +346,19 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       : problem ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
-      : <div className="artifact-stage" data-viewport={viewport}>
-          <div className="artifact-device" style={box.box}>
-            <iframe key={view.token} ref={frame} className="artifact-frame" style={box.frame} src={view.url} title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox}
-              allow="" referrerPolicy="no-referrer" />
+      : <div className="artifact-body">
+          <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
+            <div className="artifact-device" style={box.box}>
+              <iframe key={view.token} ref={frame} className="artifact-frame" style={box.frame} src={view.url} title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox}
+                allow="" referrerPolicy="no-referrer" />
+            </div>
           </div>
+          {commenting && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
+            sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { if (pointing) point(false); setDraft({ anchor: null }); }}
+            onCancelDraft={() => { setDraft(null); bridgeOf.current?.pickMode(false); }}
+            onAdd={body => reviewed(current => host!.comment(current, draft?.anchor ?? null, body), () => { setDraft(null); bridgeOf.current?.pickMode(false); })}
+            onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => reviewed(current => host!.resolve(current, thread))}
+            onSend={sendReview} note={reviewNote} />}
         </div>}
   </div>;
 }

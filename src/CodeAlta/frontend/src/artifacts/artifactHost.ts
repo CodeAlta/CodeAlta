@@ -19,6 +19,22 @@ export type ArtifactTrustAnswer = "trusted" | "declined" | "unavailable" | "chan
 
 type ViewReply = Readonly<{ status: string; view?: ArtifactViewOpened | null }>;
 
+/** A comment of a thread of the review of an artifact. */
+export type ArtifactComment = Readonly<{ id: string; author: string; authorKind: string; createdAt: string; body: string }>;
+
+/** A thread of the review of an artifact: what it is about, and its comments. */
+export type ArtifactThread = Readonly<{
+  id: string; status: string; kind: string; page?: string | null; selector?: string | null; text?: string | null; comments: readonly ArtifactComment[];
+}>;
+
+/** What a comment is about: an element of a document of the artifact, as its page described it. */
+export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
+
+/** The threads of a review, or why they are not there: the status the host gave (`read_only`, `failed`…). */
+export type ArtifactThreadsResult = { threads: readonly ArtifactThread[]; error?: undefined } | { threads?: undefined; error: string };
+
+type ThreadsReply = Readonly<{ status: string; threads?: readonly ArtifactThread[] | null }>;
+
 /** The requests of the views of artifacts of the host (the `artifacts` service), injected for tests. */
 export type ArtifactsApi = Readonly<{
   open(request: { expectedEpoch: string; folder: string }): Promise<ViewReply>;
@@ -28,6 +44,12 @@ export type ArtifactsApi = Readonly<{
   trust(request: { expectedEpoch: string; token: string; hash: string }): Promise<Readonly<{ status: string }>>;
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
+  comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
+  comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
+    rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
+  reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
+  resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
+  sendReview(request: { expectedEpoch: string; token: string; sessionId: string }): Promise<Readonly<{ status: string; threads?: number | null }>>;
 }>;
 
 /** A view that opened, or why it did not: the status the host gave (`not_found`, `invalid_artifact`, `failed`…). */
@@ -50,12 +72,39 @@ export type ArtifactsHost = Readonly<{
   revoke(view: ArtifactViewOpened): Promise<boolean>;
   /** The address at which a web browser of this computer shows the artifact of a view; null when the host serves none. */
   browse(view: ArtifactViewOpened): Promise<string | null>;
+  /** The threads of the review of the artifact of a view. */
+  comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
+  /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
+  comment(view: ArtifactViewOpened, anchor: ArtifactCommentAnchor | null, body: string): Promise<ArtifactThreadsResult>;
+  reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
+  /** Resolves a thread, which only the person does. */
+  resolve(view: ArtifactViewOpened, thread: string): Promise<ArtifactThreadsResult>;
+  /** Sends the open threads to a session, as a prompt of the person: how many went, or why none did (`nothing`, `send_failed`, `failed`…). */
+  sendReview(view: ArtifactViewOpened, sessionId: string): Promise<Readonly<{ sent: number; error?: string }>>;
 }>;
 
 /** The host of the artifact views of a window of an owned host. */
 export function createArtifactsHost(api: ArtifactsApi, epoch: string): ArtifactsHost {
   const result = (reply: ViewReply): ArtifactViewResult => reply.status === "ok" && reply.view ? { view: reply.view } : { error: reply.status };
+  const threads = async (ask: () => Promise<ThreadsReply>): Promise<ArtifactThreadsResult> => {
+    try {
+      const reply = await ask();
+      return reply.status === "ok" ? { threads: reply.threads ?? [] } : { error: reply.status };
+    } catch { return { error: "failed" }; }
+  };
   return {
+    comments: view => threads(() => api.comments({ expectedEpoch: epoch, token: view.token })),
+    comment: (view, anchor, body) => threads(() => api.comment({
+      expectedEpoch: epoch, token: view.token, page: anchor?.page ?? null, selector: anchor?.selector || null, text: anchor?.text || null, rect: anchor?.rect ?? null, body,
+    })),
+    reply: (view, thread, body) => threads(() => api.reply({ expectedEpoch: epoch, token: view.token, thread, body })),
+    resolve: (view, thread) => threads(() => api.resolve({ expectedEpoch: epoch, token: view.token, thread })),
+    async sendReview(view, sessionId) {
+      try {
+        const reply = await api.sendReview({ expectedEpoch: epoch, token: view.token, sessionId });
+        return reply.status === "ok" ? { sent: reply.threads ?? 0 } : { sent: 0, error: reply.status };
+      } catch { return { sent: 0, error: "failed" }; }
+    },
     open: async folder => result(await api.open({ expectedEpoch: epoch, folder })),
     async reload(view) {
       const reply = await api.reload({ expectedEpoch: epoch, token: view.token });

@@ -1542,7 +1542,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddMcpHostService(new McpHostService(mcp, McpTools, epoch));
                     builder.AddPromptImagesService(new PromptImagesService(host.WorkspaceReads, epoch));
                     builder.AddToolCallsService(new ToolCallsService(sessionHosts, epoch));
-                    builder.AddArtifactsService(new ArtifactsService(host.Artifacts, host.ArtifactPlaces, artifactViews, epoch, artifactTabs, host.ArtifactBrowser));
+                    // The comments of the person on an artifact go to a session as a prompt of theirs, queued when the session is busy.
+                    builder.AddArtifactsService(new ArtifactsService(host.Artifacts, host.ArtifactPlaces, artifactViews, epoch, artifactTabs, host.ArtifactBrowser, async (sessionId, text, token) =>
+                    {
+                        var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
+                            caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
+                        return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
+                    }));
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)
                     {

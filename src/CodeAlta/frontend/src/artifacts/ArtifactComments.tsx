@@ -1,0 +1,151 @@
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Button, HTMLSelect, Tag, TextArea } from "@blueprintjs/core";
+import { AppIcon } from "../AppIcon";
+import type { MessageKey } from "../localization";
+import { useShellLanguage } from "../shellLanguage";
+import type { ArtifactCommentAnchor, ArtifactThread } from "./artifactHost";
+
+/** The longest comment the panel takes: the host refuses a longer one. */
+export const maximumArtifactComment = 8000;
+
+/** A session the open threads can be sent to. */
+export type ArtifactReviewSession = Readonly<{ id: string; title: string }>;
+
+/** What the person comments next: an element they pointed at, or the artifact as a whole. */
+export type ArtifactCommentDraft = Readonly<{ anchor: ArtifactCommentAnchor | null }>;
+
+/** How a thread is told apart at a glance. */
+export function threadLook(status: string): Readonly<{ label: MessageKey; intent: "primary" | "success" | "none" }> {
+  return status === "resolved" ? { label: "resolved", intent: "none" } : status === "addressed" ? { label: "addressed", intent: "success" } : { label: "open", intent: "primary" };
+}
+
+/** What a thread is about, in a line: the element as the page described it, the document, or the artifact. */
+export function threadAbout(thread: Pick<ArtifactThread, "kind" | "page" | "selector" | "text">): Readonly<{ label: MessageKey | null; text: string }> {
+  const quote = thread.text?.trim() || thread.selector?.trim() || "";
+  if (quote) return { label: null, text: thread.page && thread.page !== "index.html" ? `${thread.page} · ${quote}` : quote };
+  return thread.page ? { label: null, text: thread.page } : { label: "The artifact as a whole", text: "" };
+}
+
+/** The threads a round sends: the open ones. */
+export function openThreads(threads: readonly ArtifactThread[]): number {
+  return threads.filter(thread => thread.status === "open").length;
+}
+
+/** Why the threads were not sent, in words; null when they were. */
+export function sendProblem(error: string | undefined): MessageKey | null {
+  return error === undefined ? null
+    : error === "nothing" ? "No comment is open: there is nothing to send."
+    : error === "send_failed" ? "The session did not take the comments."
+    : "The comments could not be sent.";
+}
+
+/** Why a comment was not kept, in words. */
+export function commentProblem(error: string): MessageKey {
+  return error === "read_only" ? "This artifact is shown, not changed: its comments are read only." : "The comment could not be saved.";
+}
+
+// Ctrl+Enter (Cmd+Enter on macOS) saves; Esc cancels. Typing that composes a character is left alone.
+function editorKey(event: ReactKeyboardEvent, save: () => void, cancel: () => void) {
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); save(); }
+  else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); cancel(); }
+}
+
+/**
+ * The review of an artifact, beside its page: the person points at an element or comments the artifact as a whole,
+ * answers and resolves the threads, and sends what is open to a session. An agent answers with `alta artifact comment`.
+ */
+export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, onPoint, onWhole, onCancelDraft, onAdd, onReply, onResolve, onSend }: {
+  /** The threads; null while they are read. */
+  threads: readonly ArtifactThread[] | null;
+  /** Why the last request failed. */
+  problem: MessageKey | null;
+  /** How many threads were just sent to a session; null when none was. */
+  note?: number | null;
+  /** The page waits for the person to point at an element. */
+  pointing: boolean;
+  /** What the person comments now; null when nothing. */
+  draft: ArtifactCommentDraft | null;
+  sessions: readonly ArtifactReviewSession[];
+  busy: boolean;
+  onPoint: (on: boolean) => void;
+  onWhole: () => void;
+  onCancelDraft: () => void;
+  onAdd: (body: string) => void;
+  onReply: (thread: string, body: string) => void;
+  onResolve: (thread: string) => void;
+  onSend: (sessionId: string) => void;
+}) {
+  const { t } = useShellLanguage();
+  const [body, setBody] = useState("");
+  const [replying, setReplying] = useState<string | null>(null);
+  const [reply, setReply] = useState("");
+  const [to, setTo] = useState("");
+  // A new draft starts empty; the session that is chosen stays one that is offered.
+  const anchor = draft?.anchor ?? null;
+  useEffect(() => { setBody(""); }, [draft === null, anchor?.selector, anchor?.page]);
+  const target = sessions.some(session => session.id === to) ? to : sessions[0]?.id ?? "";
+  const open = threads ? openThreads(threads) : 0;
+  const add = () => { if (body.trim() && !busy) onAdd(body.trim()); };
+  const answer = (thread: string) => { if (reply.trim() && !busy) { onReply(thread, reply.trim()); setReplying(null); setReply(""); } };
+
+  return <aside className="artifact-comments" aria-label={t("Comments")}>
+    <header>
+      <h3>{t("Comments")}</h3>
+      <Button size="small" active={pointing} intent={pointing ? "primary" : "none"} icon={<AppIcon name="locate" size={14} />} disabled={busy} onClick={() => onPoint(!pointing)}
+        title={t("Point at an element of the page to comment it")}>{t("Point at an element")}</Button>
+      <Button size="small" variant="minimal" disabled={busy} onClick={onWhole} title={t("Comment the artifact as a whole")}>{t("Whole artifact")}</Button>
+    </header>
+    {pointing && <p className="artifact-comments-hint">{t("Click an element of the page. Esc leaves this mode.")}</p>}
+    {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
+    {note ? <p className="artifact-comments-hint" role="status">{t(note === 1 ? "{count} comment was sent to the session." : "{count} comments were sent to the session.", { count: note })}</p> : null}
+    {draft && <form className="artifact-comment-form" onSubmit={event => { event.preventDefault(); add(); }}>
+      <p className="artifact-comment-about" title={anchor?.selector}>{anchor ? anchor.text || anchor.selector : t("The artifact as a whole")}</p>
+      <TextArea fill autoFocus autoResize value={body} maxLength={maximumArtifactComment} aria-label={t("Comment")} placeholder={t("What should change here?")}
+        onChange={event => setBody(event.currentTarget.value)} onKeyDown={event => editorKey(event, add, onCancelDraft)} />
+      <div className="artifact-comment-actions">
+        <Button size="small" variant="minimal" onClick={onCancelDraft}>{t("Cancel")}</Button>
+        <Button size="small" intent="primary" type="submit" disabled={!body.trim() || busy}>{t("Comment")}</Button>
+      </div>
+    </form>}
+    <div className="artifact-threads">
+      {threads === null ? <p className="artifact-comments-empty">{t("Reading the comments…")}</p>
+        : threads.length === 0 && !draft ? <p className="artifact-comments-empty">{t("No comment yet. Point at an element of the page, or comment the artifact as a whole.")}</p>
+        : threads.map(thread => {
+          const look = threadLook(thread.status), about = threadAbout(thread);
+          return <article key={thread.id} className="artifact-thread" data-status={thread.status}>
+            <header>
+              <Tag minimal intent={look.intent}>{t(look.label)}</Tag>
+              <span className="artifact-thread-about" title={thread.selector ?? undefined}>{about.label ? t(about.label) : about.text}</span>
+            </header>
+            {thread.comments.map(comment => <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind}>
+              <strong>{comment.authorKind === "user" ? t("You") : comment.author}</strong>
+              <p>{comment.body}</p>
+            </div>)}
+            {replying === thread.id
+              ? <div className="artifact-comment-form">
+                <TextArea fill autoFocus autoResize value={reply} maxLength={maximumArtifactComment} aria-label={t("Reply")} onChange={event => setReply(event.currentTarget.value)}
+                  onKeyDown={event => editorKey(event, () => answer(thread.id), () => { setReplying(null); setReply(""); })} />
+                <div className="artifact-comment-actions">
+                  <Button size="small" variant="minimal" onClick={() => { setReplying(null); setReply(""); }}>{t("Cancel")}</Button>
+                  <Button size="small" intent="primary" disabled={!reply.trim() || busy} onClick={() => answer(thread.id)}>{t("Reply")}</Button>
+                </div>
+              </div>
+              : <div className="artifact-comment-actions">
+                <Button size="small" variant="minimal" disabled={busy} onClick={() => { setReplying(thread.id); setReply(""); }}>{t("Reply")}</Button>
+                {thread.status !== "resolved" && <Button size="small" variant="minimal" icon={<AppIcon name="check" size={14} />} disabled={busy} onClick={() => onResolve(thread.id)}>{t("Resolve")}</Button>}
+              </div>}
+          </article>;
+        })}
+    </div>
+    <footer>
+      {sessions.length === 0 ? <p>{t("Open a session of this project to send it the comments.")}</p> : <>
+        <HTMLSelect fill aria-label={t("The session that gets the comments")} value={target} onChange={event => setTo(event.currentTarget.value)}>
+          {sessions.map(session => <option key={session.id} value={session.id}>{session.title}</option>)}
+        </HTMLSelect>
+        <Button intent="primary" icon={<AppIcon name="send" size={14} />} disabled={busy || open === 0 || !target} onClick={() => onSend(target)}
+          title={t("Send the open comments to this session")}>{t(open === 1 ? "Send {count} comment" : "Send {count} comments", { count: open })}</Button>
+      </>}
+    </footer>
+  </aside>;
+}

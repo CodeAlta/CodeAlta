@@ -147,3 +147,47 @@ test("a document that follows another one in the frame starts again, and finds w
 test("the origin of a view is what a message of its frame names", () => {
   assert.equal(originOfView("artifact://5048220c133b70f340a62a97d2c02147/v/3fa557262aacc87d329e5737934ba88e/"), "artifact://5048220c133b70f340a62a97d2c02147");
 });
+
+test("the person points at an element only while the window asks, and what the page says of it is bounded", () => {
+  const picks: unknown[] = [];
+  const { bridge, port, initialize } = harness({ onPick: pick => { picks.push(pick); } });
+  const page = port();
+  bridge.connect(initialize("pages/start.html"), page);
+  const pick = (params: unknown) => page.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params });
+
+  // A page that says an element was chosen while nobody asked is not heard.
+  pick({ selector: "h1", tag: "h1", text: "Start", rect: { x: 0, y: 0, width: 10, height: 10 } });
+  assert.deepEqual(picks, []);
+
+  bridge.pickMode(true);
+  assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/pick-mode", params: { on: true } });
+  pick({ selector: "main > h1" + "x".repeat(600), tag: "H1 onclick", text: "  Start\n of  the report " + "y".repeat(400), rect: { x: 8.4, y: 16.6, width: 320, height: Number.NaN } });
+  assert.equal(picks.length, 1);
+  const first = picks[0] as { page: string; selector: string; tag: string; text: string; rect: unknown };
+  assert.equal(first.page, "pages/start.html");
+  assert.equal(first.selector.length, 512);
+  assert.equal(first.tag, "", "A tag that is none is not kept.");
+  assert.ok(first.text.startsWith("Start of the report y") && first.text.length === 300);
+  assert.equal(first.rect, null, "A rectangle with a value that is no number is none.");
+  // One choice for one question: a second one is not heard until the window asks again.
+  pick({ selector: "p", tag: "p", text: "again" });
+  assert.equal(picks.length, 1);
+
+  bridge.pickMode(true);
+  pick({ selector: "#total", tag: "td", text: "42", rect: { x: 8.4, y: 16.6, width: 320, height: 40 } });
+  assert.deepEqual(picks[1], { page: "pages/start.html", selector: "#total", tag: "td", text: "42", rect: { x: 8, y: 17, width: 320, height: 40 } });
+  // Escape in the page leaves the mode, and the window is told.
+  bridge.pickMode(true);
+  page.say({ jsonrpc: "2.0", method: "artifact/pick.cancelled", params: {} });
+  assert.equal(picks[2], null);
+  page.say({ jsonrpc: "2.0", method: "artifact/pick.cancelled", params: {} });
+  assert.equal(picks.length, 3);
+
+  // A document that follows another one while the person points starts in the same mode.
+  bridge.pickMode(true);
+  const next = port();
+  bridge.connect(initialize("pages/other.html"), next);
+  assert.deepEqual(next.posted.at(-1), { jsonrpc: "2.0", method: "host/pick-mode", params: { on: true } });
+  bridge.pickMode(false);
+  assert.deepEqual(next.posted.at(-1), { jsonrpc: "2.0", method: "host/pick-mode", params: { on: false } });
+});

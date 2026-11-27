@@ -10,11 +10,16 @@ export const maximumPageErrors = 50;
 const messageLimit = 2000;
 /** A page proposes a link once in this time at most, in milliseconds. */
 const linkInterval = 1000;
+/** The longest selector and the longest text of an element a page gives for a comment. */
+const pickSelectorLimit = 512, pickTextLimit = 300;
 /** The longest id of a request a page gives, which the answer carries back. */
 const idLimit = 64;
 
 /** Something that went wrong in the page: an uncaught error, a rejected promise, what its policy refused, `console.error`. */
 export type ArtifactPageError = Readonly<{ kind: "error" | "rejection" | "policy" | "console"; message: string; source?: string; line?: number; column?: number }>;
+
+/** An element of a page the person pointed at, as the page describes it: data of the page, bounded and checked. */
+export type ArtifactPick = Readonly<{ page: string; selector: string; tag: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
 
 /** Where a document is scrolled. */
 export type ArtifactScroll = Readonly<{ x: number; y: number }>;
@@ -35,6 +40,8 @@ export type ArtifactBridgeHost = Readonly<{
   /** Where the document at a path was scrolled when it was last shown; null when it was not. */
   scrollOf(path: string): ArtifactScroll | null;
   onScroll(path: string, scroll: ArtifactScroll): void;
+  /** The person pointed at an element while the window asked them to; null when they left the mode in the page (Escape). */
+  onPick?(pick: ArtifactPick | null): void;
 }>;
 
 /** The end of the port a page hands over, as much of it as the bridge uses: a `MessagePort` is one. */
@@ -59,6 +66,7 @@ export class ArtifactBridge {
   private port: ArtifactPort | null = null;
   private path = "";
   private linkedAt = Number.NEGATIVE_INFINITY;
+  private picking = false;
 
   constructor(private readonly host: ArtifactBridgeHost, private readonly now: () => number = Date.now) {}
 
@@ -79,7 +87,15 @@ export class ArtifactBridge {
     }
     port.postMessage({ jsonrpc: "2.0", id: 0, result: { bridgeVersion: artifactBridgeVersion, theme: this.host.theme(), scroll: this.host.scrollOf(this.path) } });
     this.host.onDocument(this.path);
+    // A document that follows another one while the person points starts in the same mode.
+    if (this.picking) port.postMessage({ jsonrpc: "2.0", method: "host/pick-mode", params: { on: true } });
     return true;
+  }
+
+  /** Asks the person to point at an element of the page, or ends that: the page then marks nothing. */
+  pickMode(on: boolean): void {
+    this.picking = on;
+    this.port?.postMessage({ jsonrpc: "2.0", method: "host/pick-mode", params: { on } });
   }
 
   /** Tells the page that the theme of the window changed. */
@@ -115,6 +131,26 @@ export class ArtifactBridge {
       case "artifact/scroll": {
         const { x, y } = params;
         if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0) this.host.onScroll(this.path, { x: Math.round(x), y: Math.round(y) });
+        return;
+      }
+      case "artifact/pick.selected": {
+        // Heard only while the window asked: a page does not open the form of a comment by itself.
+        if (!this.picking) return;
+        this.picking = false;
+        const { selector, tag, text, rect } = params;
+        const box = record(rect) && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value)) && (rect.width as number) >= 0
+          && (rect.height as number) >= 0
+          ? { x: Math.round(rect.x as number), y: Math.round(rect.y as number), width: Math.round(rect.width as number), height: Math.round(rect.height as number) } : null;
+        this.host.onPick?.({
+          page: this.path, selector: typeof selector === "string" ? selector.slice(0, pickSelectorLimit) : "", tag: typeof tag === "string" && /^[a-z][a-z0-9-]{0,40}$/u.test(tag) ? tag : "",
+          text: typeof text === "string" ? text.replace(/\s+/gu, " ").trim().slice(0, pickTextLimit) : "", rect: box,
+        });
+        return;
+      }
+      case "artifact/pick.cancelled": {
+        if (!this.picking) return;
+        this.picking = false;
+        this.host.onPick?.(null);
         return;
       }
       case "artifact/open-link": {

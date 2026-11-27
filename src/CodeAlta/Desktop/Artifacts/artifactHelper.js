@@ -4,7 +4,8 @@
 // It speaks to the window that shows the frame (bridge version 1.0): JSON-RPC 2.0 over a message port that it hands
 // over with its first message. It tells the window what goes wrong in the page (an uncaught error, a rejected
 // promise, what the content security policy refused, `console.error`), asks it to open a link to the web outside,
-// keeps files from being dropped or pasted into the page, and gives back the scroll position after a reload.
+// keeps files from being dropped or pasted into the page, gives back the scroll position after a reload, and lets the
+// person point at an element they comment (Comment mode).
 // A page works the same without a window that answers.
 (() => {
   "use strict";
@@ -61,7 +62,82 @@
       return;
     }
     if (message.method === "host/context-changed") applyContext(message.params);
+    if (message.method === "host/pick-mode") pickMode(!!(message.params && message.params.on));
   };
+
+  // Comment mode: the window asks the person to point at an element. The pointer shows which one it is on, a click
+  // chooses it, and Escape leaves the mode: the page gets none of this. The frame that shows the choice is the helper's.
+  let picking = false, marked = null, frame = null;
+  const escapeName = name => (window.CSS && CSS.escape ? CSS.escape(name) : name.replace(/[^a-zA-Z0-9_-]/g, "\\$&"));
+  const alone = selector => { try { return document.querySelectorAll(selector).length === 1; } catch { return false; } };
+  const stableId = id => typeof id === "string" && /^[A-Za-z][\w-]{0,63}$/.test(id) && !/\d{4,}/.test(id);
+  // A selector that finds the element again after a reload: its id where it has one, else the shortest path of tags
+  // from the element up that finds it alone, with the place of a step among its siblings where they are alike.
+  const selectorOf = element => {
+    if (stableId(element.id) && alone("#" + escapeName(element.id))) return "#" + escapeName(element.id);
+    const parts = [];
+    for (let node = element; node && node.nodeType === 1 && node !== document.documentElement && parts.length < 10; node = node.parentElement) {
+      let part = node.localName;
+      if (stableId(node.id)) part += "#" + escapeName(node.id);
+      else if (node.parentElement) {
+        const same = Array.from(node.parentElement.children).filter(child => child.localName === node.localName);
+        if (same.length > 1) part += ":nth-of-type(" + (same.indexOf(node) + 1) + ")";
+      }
+      parts.unshift(part);
+      if (alone(parts.join(" > "))) break;
+    }
+    return parts.join(" > ").slice(0, 512);
+  };
+  const show = element => {
+    marked = element;
+    if (!element) { if (frame) frame.remove(); frame = null; return; }
+    if (!frame) {
+      frame = document.createElement("div");
+      frame.setAttribute("aria-hidden", "true");
+      frame.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;border:2px solid #2d72d2;border-radius:3px;background:rgba(45,114,210,.14);margin:0;padding:0;";
+    }
+    if (!frame.isConnected) document.documentElement.append(frame);
+    const box = element.getBoundingClientRect();
+    frame.style.left = box.left + "px"; frame.style.top = box.top + "px"; frame.style.width = box.width + "px"; frame.style.height = box.height + "px";
+  };
+  const pickMode = on => {
+    picking = on;
+    document.documentElement.style.cursor = on ? "crosshair" : "";
+    if (!on) show(null);
+  };
+  const pointed = event => {
+    const element = event.target instanceof Element ? event.target : null;
+    return element && element !== frame && element !== document.documentElement ? element : null;
+  };
+  const swallow = event => { if (picking) { event.preventDefault(); event.stopImmediatePropagation(); } };
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "contextmenu", "touchstart", "touchend", "submit"]) addEventListener(type, swallow, true);
+  addEventListener("pointermove", event => { if (picking) { const element = pointed(event); if (element && element !== marked) show(element); } }, true);
+  addEventListener("click", event => {
+    if (!picking) return;
+    swallow(event);
+    // The person chooses, with their pointer: a click the page makes up chooses nothing.
+    const element = event.isTrusted ? pointed(event) || marked : null;
+    if (!element) return;
+    // The choice stays shown until the window says the mode ended.
+    picking = false;
+    document.documentElement.style.cursor = "";
+    show(element);
+    const box = element.getBoundingClientRect();
+    notify("artifact/pick.selected", {
+      selector: selectorOf(element), tag: element.localName,
+      text: String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300),
+      rect: { x: Math.round(box.left + window.scrollX), y: Math.round(box.top + window.scrollY), width: Math.round(box.width), height: Math.round(box.height) },
+    });
+  }, true);
+  addEventListener("keydown", event => {
+    if (!picking || !event.isTrusted || event.key !== "Escape") return;
+    swallow(event);
+    pickMode(false);
+    notify("artifact/pick.cancelled", {});
+  }, true);
+  const follow = () => { if (marked && frame) show(marked.isConnected ? marked : null); };
+  addEventListener("scroll", follow, { passive: true, capture: true });
+  addEventListener("resize", follow, { passive: true });
 
   // What goes wrong in the page, for the bar of its tab and for the agent that wrote it.
   addEventListener("error", event => notify("artifact/error", {

@@ -18,7 +18,7 @@ namespace CodeAlta.Desktop.Rpc;
 /// <see cref="ArtifactPlaces"/>, as it is for the commands.
 /// </remarks>
 [NeoRpcService("artifacts", Version = 1)]
-internal sealed class ArtifactsService
+internal sealed partial class ArtifactsService
 {
     /// <summary>The longest path of a folder a request names.</summary>
     internal const int MaximumPathUnits = 4096;
@@ -29,6 +29,7 @@ internal sealed class ArtifactsService
     private readonly DesktopArtifactViews? _views;
     private readonly DesktopArtifactTabs? _tabs;
     private readonly ArtifactBrowserServer? _browser;
+    private readonly Func<string, string, CancellationToken, Task<string?>>? _send;
     private readonly string _epoch = string.Empty;
 
     /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
@@ -43,9 +44,11 @@ internal sealed class ArtifactsService
     /// <param name="epoch">The epoch of the host: a request of a page of another one is refused.</param>
     /// <param name="tabs">Where a command asks to show an artifact; null for a host whose commands ask for none.</param>
     /// <param name="browser">What shows an artifact in a web browser of this computer; null for a host that does not.</param>
+    /// <param name="send">Sends a prompt of the person to a session, by its id, and gives what went wrong or null; null for a host that sends none.</param>
     internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch, DesktopArtifactTabs? tabs = null,
-        ArtifactBrowserServer? browser = null)
+        ArtifactBrowserServer? browser = null, Func<string, string, CancellationToken, Task<string?>>? send = null)
     {
+        _send = send;
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentNullException.ThrowIfNull(places);
         ArgumentNullException.ThrowIfNull(views);
