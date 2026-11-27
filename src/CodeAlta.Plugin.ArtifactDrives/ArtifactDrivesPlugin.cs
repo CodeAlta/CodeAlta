@@ -21,6 +21,7 @@ public sealed class ArtifactDrivesPlugin : PluginBase
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
     private readonly DriveAccount _google;
+    private readonly DriveAccount _microsoft;
     private readonly ArtifactStoreContribution[] _stores;
 
     /// <summary>Creates the plugin.</summary>
@@ -31,7 +32,7 @@ public sealed class ArtifactDrivesPlugin : PluginBase
 
     // For the tests: the protection of a folder, the browser of the user, the provider and the clock.
     internal ArtifactDrivesPlugin(Func<string?, string, ISecretProtector> protection, Func<Uri, bool> openBrowser, HttpMessageHandler? handler, TimeProvider? time, DriveOAuthClient? google = null,
-        string? googlePickerApiKey = null)
+        string? googlePickerApiKey = null, DriveOAuthClient? microsoft = null)
     {
         ArgumentNullException.ThrowIfNull(protection);
         ArgumentNullException.ThrowIfNull(openBrowser);
@@ -47,8 +48,16 @@ public sealed class ArtifactDrivesPlugin : PluginBase
         _google = new DriveAccount(googleClient, oauth, StateFolder, "google-drive.bin", _protection, _time);
         var pickerKey = googlePickerApiKey ?? RegisteredClients.GooglePickerApiKey;
         var picker = RegisteredClients.IsPlaceholder(pickerKey) ? null : new GooglePicker(pickerKey, googleClient.ClientId, _openBrowser, _time);
+        _microsoft = new DriveAccount(microsoft ?? Microsoft365ArtifactStore.Client(), oauth, StateFolder, "microsoft-365.bin", _protection, _time);
         _stores =
         [
+            new()
+            {
+                Id = Microsoft365ArtifactStore.StoreId,
+                DisplayName = "Microsoft 365",
+                Description = "Artifacts kept in the OneDrive of the user, personal or of a work account, in the folder of CodeAlta there (Apps/CodeAlta).",
+                Handler = new Microsoft365ArtifactStore(new DriveHttp(_http, _microsoft)),
+            },
             new()
             {
                 Id = GoogleDriveArtifactStore.StoreId,
@@ -66,6 +75,7 @@ public sealed class ArtifactDrivesPlugin : PluginBase
     public override ValueTask DisposeAsync()
     {
         _google.Dispose();
+        _microsoft.Dispose();
         _http.Dispose();
         return base.DisposeAsync();
     }

@@ -246,7 +246,9 @@ internal sealed class DriveAccount : IDisposable
     private async Task<string> PublishAsync(DriveTokens tokens, int generation, bool fresh, CancellationToken cancellationToken)
     {
         // A user who leaves a permission out is not signed in to what CodeAlta needs it for.
-        if (tokens.Scope is { } granted && _client.RequiredScopes.FirstOrDefault(required => !granted.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(required, StringComparer.Ordinal)) is { } missing)
+        // (A provider names a permission by its short name, or by the address of that name.)
+        if (tokens.Scope is { } granted && _client.RequiredScopes.FirstOrDefault(required => !granted.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Any(given => given.Equals(required, StringComparison.OrdinalIgnoreCase) || given.EndsWith("/" + required, StringComparison.OrdinalIgnoreCase))) is { } missing)
             throw new UnauthorizedAccessException($"{_client.Provider} did not give CodeAlta the permission it needs for the files ({missing}): sign in again and leave it on.");
         // A sign-in is kept by what gets the next token: without it, the user would be asked again in an hour.
         if (fresh && tokens.RefreshToken is not { Length: > 0 }) throw new UnauthorizedAccessException($"{_client.Provider} gave no way to stay signed in: sign in again.");
