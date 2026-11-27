@@ -820,6 +820,16 @@ internal sealed partial class CdpPage : IChromiumPage
     }
 
     /// <inheritdoc />
+    public async Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken)
+    {
+        // What shows where the agent acts is no part of the page.
+        await using var overlay = await HideAgentOverlayAsync(cancellationToken).ConfigureAwait(false);
+        var printed = await _session.Page.PrintToPDFAsync(new PagePrintToPDFParams { Landscape = request.Landscape, PrintBackground = request.Backgrounds, PreferCSSPageSize = true },
+            cancellationToken).ConfigureAwait(false);
+        return Convert.FromBase64String(printed.Data);
+    }
+
+    /// <inheritdoc />
     public async Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken)
     {
         if (Dialog is null) throw new BrowserToolException("no-dialog", "No open dialog found");

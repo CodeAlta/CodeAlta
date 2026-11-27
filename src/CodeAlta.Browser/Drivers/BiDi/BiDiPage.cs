@@ -693,6 +693,14 @@ internal sealed class BiDiPage : IBrowserPage
     }
 
     /// <inheritdoc />
+    public async Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken)
+    {
+        var parameters = new PrintCommandParameters(Id) { Background = request.Backgrounds, Orientation = request.Landscape ? PrintOrientation.Landscape : PrintOrientation.Portrait };
+        var printed = await Driver.BrowsingContext.PrintAsync(parameters).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return Convert.FromBase64String(printed.Data);
+    }
+
+    /// <inheritdoc />
     public async Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken)
     {
         if (Dialog is null) throw new BrowserToolException("no-dialog", "No open dialog found");

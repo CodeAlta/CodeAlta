@@ -16,5 +16,6 @@ public sealed partial class ArtifactsPlugin : PluginBase
     public override IEnumerable<ArtifactTypeContribution> GetArtifactTypes() => [PageArtifactType.Contribution];
 
     /// <inheritdoc />
-    public override IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => [ZipArtifactExporter.Contribution, SingleHtmlArtifactExporter.Contribution, OfficeImoDocumentExporter.Contribution];
+    public override IEnumerable<ArtifactExporterContribution> GetArtifactExporters() =>
+        [ZipArtifactExporter.Contribution, SingleHtmlArtifactExporter.Contribution, OfficeImoDocumentExporter.Contribution, PrintedArtifactExporter.Pdf, PrintedArtifactExporter.Png];
 }

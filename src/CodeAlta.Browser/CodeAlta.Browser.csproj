@@ -22,5 +22,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Browser.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Plugin.Browser" />
+    <!-- The exports of a page that a browser prints (PDF, PNG). -->
+    <InternalsVisibleTo Include="CodeAlta.Plugin.Artifacts" />
   </ItemGroup>
 </Project>

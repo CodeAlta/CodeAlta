@@ -45,6 +45,16 @@ internal sealed record ScreenshotRequest
     public bool FullPage { get; init; }
 }
 
+/// <summary>How to print a page as a PDF document.</summary>
+internal sealed record PrintRequest
+{
+    /// <summary>Gets whether the paper lies on its long side.</summary>
+    public bool Landscape { get; init; }
+
+    /// <summary>Gets whether the backgrounds of the page are printed: they are what a page looks like on a screen.</summary>
+    public bool Backgrounds { get; init; } = true;
+}
+
 /// <summary>The emulation of a page, which a call of <c>emulate</c> replaces whole.</summary>
 internal sealed record EmulationSettings
 {
@@ -166,6 +176,9 @@ internal interface IBrowserPage
 
     /// <summary>Captures the page.</summary>
     Task<byte[]> ScreenshotAsync(ScreenshotRequest request, CancellationToken cancellationToken);
+
+    /// <summary>Prints the page as a PDF document, on the paper the page asks for or the one of the browser.</summary>
+    Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken);
 
     /// <summary>Answers the open dialog.</summary>
     Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken);

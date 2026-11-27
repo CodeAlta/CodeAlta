@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
+    <!-- Prints a page with a browser of the computer (the pdf and png exports). -->
+    <ProjectReference Include="..\CodeAlta.Browser\CodeAlta.Browser.csproj" />
     <!-- Reads the page of an artifact to write its files into it (the single HTML file). -->
     <PackageReference Include="AngleSharp" />
     <!-- Writes a page as a Word document (the docx export). -->

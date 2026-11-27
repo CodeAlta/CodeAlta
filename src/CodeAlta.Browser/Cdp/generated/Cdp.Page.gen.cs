@@ -337,6 +337,90 @@ internal sealed record PageCaptureScreenshotResult
     public string Data { get; init; } = "";
 }
 
+/// <summary>The parameters of <c>Page.printToPDF</c>.</summary>
+internal sealed record PagePrintToPDFParams
+{
+    /// <summary>Paper orientation. Defaults to false.</summary>
+    [JsonPropertyName("landscape")]
+    public bool? Landscape { get; init; }
+
+    /// <summary>Display header and footer. Defaults to false.</summary>
+    [JsonPropertyName("displayHeaderFooter")]
+    public bool? DisplayHeaderFooter { get; init; }
+
+    /// <summary>Print background graphics. Defaults to false.</summary>
+    [JsonPropertyName("printBackground")]
+    public bool? PrintBackground { get; init; }
+
+    /// <summary>Scale of the webpage rendering. Defaults to 1.</summary>
+    [JsonPropertyName("scale")]
+    public double? Scale { get; init; }
+
+    /// <summary>Paper width in inches. Defaults to 8.5 inches.</summary>
+    [JsonPropertyName("paperWidth")]
+    public double? PaperWidth { get; init; }
+
+    /// <summary>Paper height in inches. Defaults to 11 inches.</summary>
+    [JsonPropertyName("paperHeight")]
+    public double? PaperHeight { get; init; }
+
+    /// <summary>Top margin in inches. Defaults to 1cm (~0.4 inches).</summary>
+    [JsonPropertyName("marginTop")]
+    public double? MarginTop { get; init; }
+
+    /// <summary>Bottom margin in inches. Defaults to 1cm (~0.4 inches).</summary>
+    [JsonPropertyName("marginBottom")]
+    public double? MarginBottom { get; init; }
+
+    /// <summary>Left margin in inches. Defaults to 1cm (~0.4 inches).</summary>
+    [JsonPropertyName("marginLeft")]
+    public double? MarginLeft { get; init; }
+
+    /// <summary>Right margin in inches. Defaults to 1cm (~0.4 inches).</summary>
+    [JsonPropertyName("marginRight")]
+    public double? MarginRight { get; init; }
+
+    /// <summary>Paper ranges to print, one based, e.g., '1-5, 8, 11-13'. Pages are printed in the document order, not in the order specified, and no more than once. Defaults to empty string, which implies the entire document is printed. The page numbers are quietly capped to actual page count of the document, and ranges beyond the end of the document are ignored. If this results in no pages to print, an error is …</summary>
+    [JsonPropertyName("pageRanges")]
+    public string? PageRanges { get; init; }
+
+    /// <summary>HTML template for the print header. Should be valid HTML markup with following classes used to inject printing values into them: - `date`: formatted print date - `title`: document title - `url`: document location - `pageNumber`: current page number - `totalPages`: total pages in the document For example, `&lt;span class=title&gt;&lt;/span&gt;` would generate span containing the title.</summary>
+    [JsonPropertyName("headerTemplate")]
+    public string? HeaderTemplate { get; init; }
+
+    /// <summary>HTML template for the print footer. Should use the same format as the `headerTemplate`.</summary>
+    [JsonPropertyName("footerTemplate")]
+    public string? FooterTemplate { get; init; }
+
+    /// <summary>Whether or not to prefer page size as defined by css. Defaults to false, in which case the content will be scaled to fit the paper size.</summary>
+    [JsonPropertyName("preferCSSPageSize")]
+    public bool? PreferCSSPageSize { get; init; }
+
+    /// <summary>return as stream</summary>
+    [JsonPropertyName("transferMode")]
+    public string? TransferMode { get; init; }
+
+    /// <summary>Whether or not to generate tagged (accessible) PDF. Defaults to embedder choice.</summary>
+    [JsonPropertyName("generateTaggedPDF")]
+    public bool? GenerateTaggedPDF { get; init; }
+
+    /// <summary>Whether or not to embed the document outline into the PDF.</summary>
+    [JsonPropertyName("generateDocumentOutline")]
+    public bool? GenerateDocumentOutline { get; init; }
+}
+
+/// <summary>The result of <c>Page.printToPDF</c>.</summary>
+internal sealed record PagePrintToPDFResult
+{
+    /// <summary>Base64-encoded pdf data. Empty if |returnAsStream| is specified. (Encoded as a base64 string when passed over JSON)</summary>
+    [JsonPropertyName("data")]
+    public string Data { get; init; } = "";
+
+    /// <summary>A handle of the stream that holds resulting PDF data.</summary>
+    [JsonPropertyName("stream")]
+    public string? Stream { get; init; }
+}
+
 /// <summary>The parameters of <c>Page.getLayoutMetrics</c>.</summary>
 internal sealed record PageGetLayoutMetricsParams
 {
@@ -682,6 +766,10 @@ internal readonly struct CdpPageDomain(CdpSession session)
     /// <summary>Capture page screenshot.</summary>
     public Task<PageCaptureScreenshotResult> CaptureScreenshotAsync(PageCaptureScreenshotParams? parameters = null, CancellationToken cancellationToken = default)
         => session.SendAsync("Page.captureScreenshot", parameters ?? new(), CdpJsonContext.Default.PageCaptureScreenshotParams, CdpJsonContext.Default.PageCaptureScreenshotResult, cancellationToken);
+
+    /// <summary>Print page as PDF.</summary>
+    public Task<PagePrintToPDFResult> PrintToPDFAsync(PagePrintToPDFParams? parameters = null, CancellationToken cancellationToken = default)
+        => session.SendAsync("Page.printToPDF", parameters ?? new(), CdpJsonContext.Default.PagePrintToPDFParams, CdpJsonContext.Default.PagePrintToPDFResult, cancellationToken);
 
     /// <summary>Returns metrics relating to the layouting of the page, such as viewport bounds/scale.</summary>
     public Task<PageGetLayoutMetricsResult> GetLayoutMetricsAsync(PageGetLayoutMetricsParams? parameters = null, CancellationToken cancellationToken = default)

@@ -111,6 +111,8 @@ internal sealed class FakeAnnotatablePage(string url) : IBrowserPage, IAnnotatab
 
     public Task<byte[]> ScreenshotAsync(ScreenshotRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public IDisposable AnswerDialogs(Func<PageDialog, (bool Accept, string? Text)?> policy) => throw new NotSupportedException();
