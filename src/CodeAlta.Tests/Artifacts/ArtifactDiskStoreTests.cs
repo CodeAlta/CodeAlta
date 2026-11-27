@@ -97,7 +97,18 @@ public sealed class ArtifactDiskStoreTests
         await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(plain, null, new MemoryStream(), CancellationToken.None));
         await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = plain, ExpectedRevision = "x" }, zip, CancellationToken.None));
 
-        Assert.AreEqual(elsewhere, (await store.ConnectAsync(elsewhere, CancellationToken.None))!.Id);
+        // A place is a folder under its one spelling, through the links that lead to it.
+        Assert.AreEqual(PhysicalPath.Canonical(elsewhere), (await store.ConnectAsync(elsewhere, CancellationToken.None))!.Id);
+
+        // The folder is replaced whole by a new revision: one that holds what an artifact does not, which its revision
+        // does not cover, is not replaced.
+        zip.Position = 0;
+        var kept = (await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "page" }, zip, CancellationToken.None)).Item!;
+        File.WriteAllText(Path.Combine(kept.Reference, "AGENTS.md"), "Notes somebody keeps here.");
+        Assert.AreEqual(kept.Revision, ArtifactArchive.ContentHash(kept.Reference, includeReview: true), "The revision of the folder does not see the file.");
+        zip.Position = 0;
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = kept.Reference, ExpectedRevision = kept.Revision }, zip, CancellationToken.None));
+        Assert.IsTrue(File.Exists(Path.Combine(kept.Reference, "AGENTS.md")));
         Assert.IsNull(await store.ConnectAsync(null, CancellationToken.None), "Without a folder, the host asks the user for one.");
         await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(async () => await store.ConnectAsync(Path.Combine(_root, "missing"), CancellationToken.None));
     }
@@ -148,6 +159,26 @@ public sealed class ArtifactDiskStoreTests
         }
 
         Directory.Delete(Path.Combine(_place, "under"));
+        // What a link in the folder leads to is not in the folder: it is not listed, not read, and its place is not written.
+        if (!OperatingSystem.IsWindows())
+        {
+            var away = Path.Combine(_root, "away.alta-artifact.zip");
+            File.Copy(path, away);
+            var link = Path.Combine(_place, "linked.alta-artifact.zip");
+            File.CreateSymbolicLink(link, away);
+            Assert.IsFalse((await store.ListAsync(_place, CancellationToken.None)).Any(item => item.Reference == link));
+            await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync(link, null, new MemoryStream(), CancellationToken.None));
+            second.Position = 0;
+            Assert.IsTrue((await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "linked" }, second, CancellationToken.None)).Conflict, "A link is in the way of a new artifact.");
+            File.Delete(link);
+            // And a folder that is reached through a link is the folder it is: the place by another path is the same place.
+            var through = Path.Combine(_root, "through");
+            Directory.CreateSymbolicLink(through, _place);
+            using var read2 = new MemoryStream();
+            Assert.AreEqual(written.Item.Revision, (await store.ReadAsync(Path.Combine(through, "q4-metrics.alta-artifact.zip"), null, read2, CancellationToken.None)).Revision);
+            Directory.Delete(through);
+        }
+
         File.WriteAllText(Path.Combine(_place, "notes.zip"), "not an artifact");
         File.WriteAllText(Path.Combine(_place, "readme.txt"), "not a zip");
         var listed = await store.ListAsync(_place, CancellationToken.None);

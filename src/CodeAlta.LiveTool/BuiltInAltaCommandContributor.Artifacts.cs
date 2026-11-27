@@ -1722,57 +1722,67 @@ internal sealed partial class BuiltInAltaCommandContributor
     // (`Repository`) or of the user.
     private sealed record ArtifactInstallPlace(string Folder, string Name, string Installed, ProjectDescriptor? Repository, bool Global);
 
-    // The folder a copy from outside is installed in, for who asks: a session installs in the repository it works in,
-    // and only the user installs outside the projects.
+    // The folder the copies from outside are installed in, for a project (`Repository`) or for the user.
+    private sealed record ArtifactInstallRoot(string Installed, ProjectDescriptor? Repository, bool Global);
+
+    // The folder a copy from outside is installed in, for who asks, under a name that is free there.
     private static async Task<(ArtifactInstallPlace? Place, int ExitCode)> ResolveArtifactInstallPlaceAsync(AltaCommandContext context, string? projectRef, string? name, bool global, string commandPath)
     {
-        if (name is null || !ArtifactName.IsValid(name))
+        if (name is null || !ArtifactName.IsValid(name)) return ArtifactInstallPlaceOf(context, null, name, commandPath);
+        var (root, exitCode) = await ResolveArtifactInstallRootAsync(context, projectRef, global, commandPath).ConfigureAwait(false);
+        return root is null ? (null, exitCode) : ArtifactInstallPlaceOf(context, root, name, commandPath);
+    }
+
+    // The folder of a copy of a given name in the folder of such copies: a name that is one, and that is free.
+    private static (ArtifactInstallPlace? Place, int ExitCode) ArtifactInstallPlaceOf(AltaCommandContext context, ArtifactInstallRoot? root, string? name, string commandPath)
+    {
+        if (name is null || !ArtifactName.IsValid(name) || root is null)
         {
             return (null, UsageError(context, "artifact.invalidName",
                 $"An artifact is installed under a name of 1 to {ArtifactName.MaximumLength} lower-case letters, digits and `-`: give one with --name.", commandPath));
         }
 
+        var folder = NormalizePath(Path.Combine(root.Installed, name));
+        return Directory.Exists(folder) || File.Exists(folder)
+            ? (null, UsageError(context, "artifact.nameTaken", $"An artifact is already installed as `{name}` there: give another name with --name.", commandPath))
+            : (new(folder, name, root.Installed, root.Repository, root.Global), AltaExitCodes.Success);
+    }
+
+    // Where copies from outside are installed, for who asks: a session installs in the repository it works in, and only
+    // the user installs outside the projects.
+    private static async Task<(ArtifactInstallRoot? Root, int ExitCode)> ResolveArtifactInstallRootAsync(AltaCommandContext context, string? projectRef, bool global, string commandPath)
+    {
         var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
         var session = NormalizeOptionalText(context.Caller.SourceSessionId) is not null;
-        string installed;
-        ProjectDescriptor? repository = null;
         if (global)
         {
             if (NormalizeOptionalText(projectRef) is not null) return (null, UsageError(context, "usage.scopeConflict", "Use either --project or --global, not both.", commandPath));
             if (session) return (null, PermissionDenied(context, "artifact.userOnly", "Only the user installs an artifact outside the projects. Install it in the project of this session, or ask the user."));
             if (!context.TryGetRequired<CatalogOptions>(nameof(CatalogOptions), out var options)) return (null, AltaExitCodes.ServiceUnavailable);
-            installed = Path.Combine(options.GlobalRoot, "artifacts");
+            return (new(Path.Combine(options.GlobalRoot, "artifacts"), null, true), AltaExitCodes.Success);
         }
-        else
+
+        var (_, repository, projectExit) = await ResolveManifestRepositoryAsync(context, projectRef, commandPath).ConfigureAwait(false);
+        if (repository is null) return (null, projectExit);
+        var home = NormalizePath(caller.InCheckout(repository.ProjectPath));
+        // A session installs in the repository it works in, and nowhere else.
+        if (session && !(caller.CheckoutRoot is { } own && SameArtifactFolder(own, home)))
         {
-            (_, repository, var projectExit) = await ResolveManifestRepositoryAsync(context, projectRef, commandPath).ConfigureAwait(false);
-            if (repository is null) return (null, projectExit);
-            var home = NormalizePath(caller.InCheckout(repository.ProjectPath));
-            // A session installs in the repository it works in, and nowhere else.
-            if (session && !(caller.CheckoutRoot is { } own && SameArtifactFolder(own, home)))
-            {
-                return (null, PermissionDenied(context, "artifact.outsideProject", $"This session installs an artifact in the project it works in, not in '{repository.Slug}'. Ask the user."));
-            }
-
-            // And one that writes in the folder of its sub-project only writes nothing beside it.
-            if (session && caller.Project is { IsSubProject: true, WriteScope: not ProjectWriteScope.Repository })
-            {
-                return (null, PermissionDenied(context, "artifact.outsideProject",
-                    $"This session writes in the folder of its sub-project '{caller.Project.Slug}' only: an artifact is installed for the whole repository. Ask the user."));
-            }
-
-            installed = InstalledArtifactsRoot(home);
-            // A link on the way leads where the path does not say: a session installs nothing through it.
-            if (session && LinkedFolderBelow(home, installed) is { } link)
-            {
-                return (null, PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session installs nothing through it. Ask the user."));
-            }
+            return (null, PermissionDenied(context, "artifact.outsideProject", $"This session installs an artifact in the project it works in, not in '{repository.Slug}'. Ask the user."));
         }
 
-        var folder = NormalizePath(Path.Combine(installed, name));
-        return Directory.Exists(folder) || File.Exists(folder)
-            ? (null, UsageError(context, "artifact.nameTaken", $"An artifact is already installed as `{name}` there: give another name with --name.", commandPath))
-            : (new(folder, name, installed, repository, global), AltaExitCodes.Success);
+        // And one that writes in the folder of its sub-project only writes nothing beside it.
+        if (session && caller.Project is { IsSubProject: true, WriteScope: not ProjectWriteScope.Repository })
+        {
+            return (null, PermissionDenied(context, "artifact.outsideProject",
+                $"This session writes in the folder of its sub-project '{caller.Project.Slug}' only: an artifact is installed for the whole repository. Ask the user."));
+        }
+
+        var installed = InstalledArtifactsRoot(home);
+        // A link on the way leads where the path does not say: a session installs nothing through it.
+        return session && LinkedFolderBelow(home, installed) is { } link
+            ? (null, PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session installs nothing through it. Ask the user."))
+            : (new(installed, repository, false), AltaExitCodes.Success);
     }
 
     // What a command answers once a copy from outside is installed. What is installed in a project is no file of its

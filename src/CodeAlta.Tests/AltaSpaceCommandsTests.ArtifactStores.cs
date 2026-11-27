@@ -18,8 +18,9 @@ public sealed partial class AltaSpaceCommandsTests
             "alta.artifact.created");
         var id = created.GetProperty("id").GetString()!;
         var folder = created.GetProperty("path").GetString()!;
-        var shared = Directory.CreateDirectory(Path.Combine(fixture.Root, "shared")).FullName;
+        var given = Directory.CreateDirectory(Path.Combine(fixture.Root, "shared")).FullName;
         var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        var ofFabrikam = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = fabrikam.Id };
 
         // The stores: the two of this computer, which have no folder until the user connects one, and the drive of a plugin.
         var stores = Records(await fixture.OkAsync("artifact", "stores")).Where(static line => Type(line) == "alta.artifact.store").ToArray();
@@ -29,54 +30,95 @@ public sealed partial class AltaSpaceCommandsTests
             (stores[2].GetProperty("plugin").GetString(), stores[2].GetProperty("account").GetString(), stores[2].GetProperty("locations")[0].GetProperty("name").GetString()));
 
         // Only the user says what a store reaches; a folder is named.
-        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "connect", "zip", "--location", shared], caller: session);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "connect", "zip", "--location", given], caller: session);
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingLocation", "artifact", "store", "connect", "zip");
-        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "store", "connect", "nowhere", "--location", shared);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "store", "connect", "nowhere", "--location", given);
         // Nothing is written in a folder nobody connected.
-        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "q4-metrics", "--store", "zip", "--location", shared);
-        var connected = fixture.Single(await fixture.OkAsync("artifact", "store", "connect", "zip", "--location", shared), "alta.artifact.store.connected");
-        Assert.AreEqual((true, shared), (connected.GetProperty("connected").GetBoolean(), connected.GetProperty("location").GetString()));
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "q4-metrics", "--store", "zip", "--location", given);
+        var connected = fixture.Single(await fixture.OkAsync("artifact", "store", "connect", "zip", "--location", given), "alta.artifact.store.connected");
+        // The place is the folder under its one spelling, whichever path named it.
+        var shared = connected.GetProperty("location").GetString()!;
+        Assert.AreEqual((true, CodeAlta.Core.IO.PhysicalPath.Canonical(given)), (connected.GetProperty("connected").GetBoolean(), shared));
         Assert.AreEqual(shared, StoreOf(await fixture.OkAsync("artifact", "stores"), "zip").GetProperty("locations")[0].GetProperty("id").GetString());
 
         // An artifact that is in no store names one; then it is where the store keeps it.
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "q4-metrics");
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.noStore", "artifact", "revisions", "q4-metrics");
+        // A revision to start from is for an artifact the store keeps already.
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "q4-metrics", "--store", "zip", "--location", given, "--base-revision", "x");
         var zip = Path.Combine(shared, "q4-metrics.alta-artifact.zip");
-        var pushed = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "zip", "--location", shared), "alta.artifact.pushed");
+        var pushed = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "zip", "--location", given), "alta.artifact.pushed");
         Assert.AreEqual((id, "zip", zip, $"zip:{zip}"), (pushed.GetProperty("id").GetString(), pushed.GetProperty("store").GetString(), pushed.GetProperty("reference").GetString(), pushed.GetProperty("ref").GetString()));
         var first = pushed.GetProperty("revision").GetString()!;
         Assert.IsTrue(File.Exists(zip));
+        // Where a store keeps an artifact is recorded for the user, never in the artifact: its folder has no new file.
+        Assert.IsFalse(File.Exists(Path.Combine(folder, ".source.json")));
 
-        // A session of the project writes it again, where it is: a new revision of the same file.
+        // A session of the project writes it again, where it is: a new revision of the same file. Naming its place again is the same thing.
         await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, second</h1>");
-        var second = fixture.Single(await fixture.OkAsync(["artifact", "push", "q4-metrics"], caller: session), "alta.artifact.pushed").GetProperty("revision").GetString()!;
-        Assert.AreNotEqual(first, second);
+        var again = fixture.Single(await fixture.OkAsync(["artifact", "push", "q4-metrics"], caller: session), "alta.artifact.pushed").GetProperty("revision").GetString()!;
+        Assert.AreNotEqual(first, again);
+        await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, second again</h1>");
+        var second = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "zip", "--location", given), "alta.artifact.pushed").GetProperty("revision").GetString()!;
+        Assert.AreEqual(second, await RevisionOfAsync(zip));
+        // A session publishes what it may change: not the artifact of another project, which it can read.
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "push", folder], caller: ofFabrikam);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "push", folder, "--store", "fixture.drive"], caller: ofFabrikam);
 
-        // A secret keeps it from leaving: the store has what it had.
+        // Nothing a folder holds says where a push of it writes: a note somebody put in another artifact, which names
+        // the zip of this one, is not followed.
+        var other = fixture.Single(await fixture.OkAsync(["artifact", "create", "other", "--type", "page", "--project", contoso.Slug, "--title", "Other", "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        new ArtifactSourceNote { Kind = "store", Store = "zip", Reference = zip, Revision = second }.Write(other);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "other");
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.noStore", "artifact", "link", "other");
+        Assert.AreEqual(second, await RevisionOfAsync(zip));
+        File.Delete(Path.Combine(other, ".source.json"));
+
+        // A secret keeps it from leaving, in a file or in the name of one: the store has what it had.
         fixture.KnownSecrets.Add("correct-horse-battery-staple");
         await File.WriteAllTextAsync(Path.Combine(folder, "notes.md"), "The password is correct-horse-battery-staple.\n");
         var blocked = await fixture.RunAsync("artifact", "push", "q4-metrics");
         Assert.AreEqual((AltaExitCodes.PolicyDenied, "artifact.secretsDetected"), (blocked.ExitCode, fixture.Single(blocked, "alta.error").GetProperty("code").GetString()));
-        Assert.AreEqual(second, await RevisionOfAsync(zip));
         File.Delete(Path.Combine(folder, "notes.md"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "correct-horse-battery-staple.txt"), "Nothing here.\n");
+        var named = await fixture.RunAsync("artifact", "push", "q4-metrics");
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, named.ExitCode, named.Stdout);
+        Assert.AreEqual("(a name)", fixture.Single(named, "alta.artifact.secrets").GetProperty("findings")[0].GetProperty("path").GetString());
+        Assert.IsFalse(named.Stdout.Contains("correct-horse-battery-staple", StringComparison.Ordinal), "The answer never shows the secret.");
+        File.Delete(Path.Combine(folder, "correct-horse-battery-staple.txt"));
+        Assert.AreEqual(second, await RevisionOfAsync(zip));
 
-        // Read back in another project: a copy that came from outside, which remembers its store and its revision.
+        // Read back in another project: a copy that came from outside, whose store and revision CodeAlta remembers.
         var listed = StoreItem(await fixture.OkAsync("artifact", "store", "list", "zip"));
         Assert.AreEqual(("q4-metrics", $"zip:{zip}"), (listed.GetProperty("name").GetString(), listed.GetProperty("ref").GetString()));
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.missingStoreRef", "artifact", "pull", "q4-metrics");
-        // What is not in a folder the user connected is not read, whatever it is.
+        // What is not in a folder the user connected is not read, whatever it is; nor what a link there leads to.
         var elsewhere = Path.Combine(fixture.Root, "elsewhere", "q4-metrics.alta-artifact.zip");
         Directory.CreateDirectory(Path.GetDirectoryName(elsewhere)!);
         File.Copy(zip, elsewhere);
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "pull", $"zip:{elsewhere}", "--project", fabrikam.Slug);
+        if (!OperatingSystem.IsWindows())
+        {
+            var link = Path.Combine(shared, "linked.alta-artifact.zip");
+            File.CreateSymbolicLink(link, elsewhere);
+            await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "pull", $"zip:{link}", "--project", fabrikam.Slug);
+            Assert.AreEqual(1, Records(await fixture.OkAsync("artifact", "store", "list", "zip")).Count(static line => Type(line) == "alta.artifact.store.item"));
+            File.Delete(link);
+        }
+
+        // A session installs where it works, as for a zip: it is refused before anything is read.
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.outsideProject", ["artifact", "pull", $"zip:{zip}", "--project", fabrikam.Slug], caller: session);
         var pulled = fixture.Single(await fixture.OkAsync("artifact", "pull", $"zip:{zip}", "--project", fabrikam.Slug), "alta.artifact.pulled");
         var copy = pulled.GetProperty("path").GetString()!;
         Assert.AreEqual((id, "zip", zip, second, "notNeeded"),
             (pulled.GetProperty("id").GetString(), pulled.GetProperty("store").GetString(), pulled.GetProperty("reference").GetString(), pulled.GetProperty("storeRevision").GetString(), pulled.GetProperty("trust").GetString()));
         Assert.AreEqual(Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "q4-metrics"), copy);
+        // Its note says where it came from, for a person to read.
         var note = ArtifactSourceNote.Read(copy)!;
         Assert.AreEqual(("store", "zip", zip, second), (note.Kind, note.Store, note.Reference, note.Revision));
         Assert.IsTrue(File.Exists(Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", ".gitignore")));
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.nameTaken", "artifact", "pull", $"zip:{zip}", "--project", fabrikam.Slug);
 
         // The first writer saves again; the copy, which read the revision before, is refused, and nothing is lost.
         await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, third</h1>");
@@ -85,23 +127,34 @@ public sealed partial class AltaSpaceCommandsTests
         var refused = await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.conflict", "artifact", "push", copy);
         StringAssert.Contains(refused.GetProperty("message").GetString(), third);
         Assert.AreEqual(third, await RevisionOfAsync(zip));
-        // With the revision that is there, it is written, and the copy remembers the new one.
+        // With the revision that is there, it is written, and that revision is the one remembered for the copy.
         var merged = fixture.Single(await fixture.OkAsync("artifact", "push", copy, "--base-revision", third), "alta.artifact.pushed").GetProperty("revision").GetString()!;
-        Assert.AreEqual((merged, merged), (await RevisionOfAsync(zip), ArtifactSourceNote.Read(copy)!.Revision));
+        Assert.AreEqual(merged, await RevisionOfAsync(zip));
         // And the first writer is the one refused now.
         await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, fourth</h1>");
         await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.conflict", "artifact", "push", "q4-metrics");
 
         // A folder of zips keeps the artifact as it is: no older revision, and no address.
         var revisions = fixture.Single(await fixture.OkAsync("artifact", "revisions", copy), "alta.artifact.revisions.summary");
-        Assert.AreEqual(("zip", 0), (revisions.GetProperty("store").GetString(), revisions.GetProperty("count").GetInt32()));
+        Assert.AreEqual(("zip", 0, merged), (revisions.GetProperty("store").GetString(), revisions.GetProperty("count").GetInt32(), revisions.GetProperty("revision").GetString()));
         Assert.IsFalse(fixture.Single(await fixture.OkAsync("artifact", "link", copy), "alta.artifact.link").TryGetProperty("link", out var address) && address.ValueKind != JsonValueKind.Null);
 
+        // An artifact is not written onto itself, nor inside itself.
+        await fixture.OkAsync("artifact", "store", "connect", "folder", "--location", Path.GetDirectoryName(folder)!);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "other", "--store", "folder", "--location", Path.GetDirectoryName(folder)!);
+        await fixture.OkAsync("artifact", "store", "connect", "zip", "--location", other);
+        await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", "other", "--store", "zip", "--location", other);
+
         // The user forgets the folder: its zips stay, and nothing is written there any more.
-        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "disconnect", "zip", "--location", shared], caller: session);
-        await fixture.OkAsync("artifact", "store", "disconnect", "zip", "--location", shared);
+        await fixture.FailsWithAsync(AltaExitCodes.PolicyDenied, "artifact.userOnly", ["artifact", "store", "disconnect", "zip", "--location", given], caller: session);
+        await fixture.OkAsync("artifact", "store", "disconnect", "zip", "--location", given);
         Assert.IsTrue(File.Exists(zip));
         await fixture.FailsAsync(AltaExitCodes.Usage, "artifact.invalidInput", "artifact", "push", copy, "--base-revision", merged);
+
+        // A deleted artifact is forgotten by the record of the stores: another one in its folder later is in no store.
+        await fixture.OkAsync("artifact", "delete", "q4-metrics", "--delete-files");
+        await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 again", "--stdin"], stdin: PageInput);
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.noStore", "artifact", "revisions", "q4-metrics");
     }
 
     [TestMethod]
@@ -109,6 +162,7 @@ public sealed partial class AltaSpaceCommandsTests
     {
         using var fixture = await Fixture.CreateAsync(artifacts: true);
         var contoso = await fixture.AddProjectAsync("contoso");
+        var fabrikam = await fixture.AddProjectAsync("fabrikam");
         var created = fixture.Single(await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 metrics", "--stdin"], stdin: PageInput),
             "alta.artifact.created");
         var folder = created.GetProperty("path").GetString()!;
@@ -119,15 +173,27 @@ public sealed partial class AltaSpaceCommandsTests
             (pushed.GetProperty("ref").GetString(), pushed.GetProperty("revision").GetString(), pushed.GetProperty("name").GetString(), pushed.GetProperty("title").GetString(), pushed.GetProperty("artifactType").GetString()));
         await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, second</h1>");
         Assert.AreEqual("r2", fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics"), "alta.artifact.pushed").GetProperty("revision").GetString());
+        // The place the drive keeps it in names that same artifact: no second one is made there.
+        var same = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "fixture.drive", "--location", "root"), "alta.artifact.pushed");
+        Assert.AreEqual(("fixture.drive:file-1", "r3"), (same.GetProperty("ref").GetString(), same.GetProperty("revision").GetString()));
 
         // Its revisions, the latest first, and the address people who have access open.
         var revisions = Records(await fixture.OkAsync("artifact", "revisions", "q4-metrics", "--limit", "5")).Where(static line => Type(line) == "alta.artifact.revision").ToArray();
-        CollectionAssert.AreEqual(new[] { ("r2", true), ("r1", false) }, revisions.Select(static revision => (revision.GetProperty("revision").GetString()!, revision.GetProperty("current").GetBoolean())).ToArray());
+        CollectionAssert.AreEqual(new[] { ("r3", true), ("r2", false), ("r1", false) }, revisions.Select(static revision => (revision.GetProperty("revision").GetString()!, revision.GetProperty("current").GetBoolean())).ToArray());
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.invalidLimit", "artifact", "revisions", "q4-metrics", "--limit", "0");
         Assert.AreEqual("https://drive.example/file-1", fixture.Single(await fixture.OkAsync("artifact", "link", "q4-metrics"), "alta.artifact.link").GetProperty("link").GetString());
         Assert.AreEqual("https://drive.example/file-1?revision=r1", fixture.Single(await fixture.OkAsync("artifact", "link", "q4-metrics", "--revision", "r1"), "alta.artifact.link").GetProperty("link").GetString());
 
-        // An older revision is read as a copy of its own, under the name the drive lists the artifact by.
+        // It is installed under the name the drive gives it, not under what the drive names it by.
+        var named = fixture.Single(await fixture.OkAsync("artifact", "pull", "fixture.drive:file-1", "--project", fabrikam.Slug), "alta.artifact.pulled");
+        Assert.AreEqual((Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "q4-metrics"), "r3"), (named.GetProperty("path").GetString(), named.GetProperty("storeRevision").GetString()));
+        // A drive that gives another artifact than the one it announces, or another revision than the one asked for, installs nothing.
+        fixture.Drive.Announces = "0193a8f2-0000-7000-8000-000000000000";
+        await fixture.FailsAsync(AltaExitCodes.Failure, "artifact.invalid", "artifact", "pull", "fixture.drive:file-1", "--project", fabrikam.Slug, "--name", "forged");
+        Assert.IsFalse(Directory.Exists(Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "forged")));
+        fixture.Drive.Announces = null;
+
+        // An older revision is read as a copy of its own.
         var old = fixture.Single(await fixture.OkAsync("artifact", "pull", "fixture.drive:file-1", "--project", contoso.Slug, "--revision", "r1", "--name", "q4-first"), "alta.artifact.pulled");
         StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(old.GetProperty("path").GetString()!, "index.html")), "<h1>Q4</h1>");
         Assert.AreEqual("r1", old.GetProperty("storeRevision").GetString());
@@ -138,8 +204,9 @@ public sealed partial class AltaSpaceCommandsTests
         fixture.Drive.SomeoneElseWritesFirst = true;
         await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, third</h1>");
         var both = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics"), "alta.artifact.pushed");
-        Assert.AreEqual((true, "r4", "r3"), (both.GetProperty("conflict").GetBoolean(), both.GetProperty("revision").GetString(), both.GetProperty("currentRevision").GetString()));
-        Assert.AreEqual(4, fixture.Single(await fixture.OkAsync("artifact", "revisions", "q4-metrics"), "alta.artifact.revisions.summary").GetProperty("count").GetInt32());
+        Assert.AreEqual((true, "r5", "r4"), (both.GetProperty("conflict").GetBoolean(), both.GetProperty("revision").GetString(), both.GetProperty("currentRevision").GetString()));
+        var kept = fixture.Single(await fixture.OkAsync("artifact", "revisions", "q4-metrics"), "alta.artifact.revisions.summary");
+        Assert.AreEqual((5, "r5"), (kept.GetProperty("count").GetInt32(), kept.GetProperty("revision").GetString()), "The artifact of this computer is the revision it wrote.");
         fixture.Drive.SomeoneElseWritesFirst = false;
 
         // A drive that is not reachable is said as that, and the other stores are still listed.
@@ -171,6 +238,9 @@ public sealed partial class AltaSpaceCommandsTests
         public bool SomeoneElseWritesFirst { get; set; }
 
         public bool Offline { get; set; }
+
+        /// <summary>The identity the drive says an artifact has, in the place of the one its writer gave; null for that one.</summary>
+        public string? Announces { get; set; }
 
         public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
             => Offline ? throw new IOException("The drive cannot be reached.") : new(new ArtifactStoreStatus(true) { Account = "person@example.com", Locations = [new("root", "My Drive")] });
@@ -222,7 +292,7 @@ public sealed partial class AltaSpaceCommandsTests
         private ArtifactStoreItem Item(string reference, int? revision)
         {
             var (written, revisions) = _files[reference];
-            return new(reference, written.Name!) { Revision = $"r{revision ?? revisions.Count}", LocationId = "root", ArtifactId = written.ArtifactId, Type = written.Type, Title = written.Title };
+            return new(reference, written.Name!) { Revision = $"r{revision ?? revisions.Count}", LocationId = "root", ArtifactId = Announces ?? written.ArtifactId, Type = written.Type, Title = written.Title };
         }
     }
 }

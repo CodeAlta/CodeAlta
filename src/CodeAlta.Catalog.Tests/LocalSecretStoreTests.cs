@@ -161,6 +161,8 @@ public sealed class LocalSecretStoreTests
         var error = Assert.ThrowsExactly<SecretStoreUnavailableException>(() => FileStore(root.Path).TryGetSecret("TOKEN", out _));
         StringAssert.Contains(error.Message, "set it again");
         Assert.AreEqual(0, FileStore(root.Path).GetSecretValues().Count, "What cannot be read is not masked, and cannot leak.");
+        // For what is about to leave the computer, a value that cannot be read is one that cannot be looked for: a failure.
+        Assert.ThrowsExactly<SecretStoreUnavailableException>(() => FileStore(root.Path).ReadSecretValues());
     }
 
     [TestMethod]

@@ -78,7 +78,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         {
             Exporters = () => [.. pluginRuntime.GetArtifactExporters().Select(static exporter => new ArtifactExporterRegistration(exporter.Contribution, exporter.PluginId, exporter.ScopeProjectPath))],
             // The stores the plugins bring, beside the two of this computer, whose folders the user connected.
-            Stores = () => [.. pluginRuntime.GetArtifactStores().Select(static store => new ArtifactStoreRegistration(store.Contribution, store.PluginId))],
+            Stores = () => [.. pluginRuntime.GetArtifactStores().Select(static store => new ArtifactStoreRegistration(store.Contribution, store.PluginId, store.ScopeProjectPath))],
             Connections = new ArtifactStoreConnections(ArtifactStoreConnections.PathOf(catalogOptions.GlobalRoot)),
             Trust = ArtifactTrust,
             Code = ArtifactCode,
@@ -87,6 +87,19 @@ public sealed class CodeAltaHost : IAsyncDisposable
             Confirmer = new ArtifactPresenceConfirmer(userPresence),
             // The secrets of this computer, looked for in an artifact before it leaves.
             KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
+            SecretsOfWhatLeaves = () =>
+            {
+                try
+                {
+                    return new LocalSecretStore(catalogOptions.GlobalRoot).ReadSecretValues();
+                }
+                catch (SecretStoreUnavailableException exception)
+                {
+                    // A secret that cannot be read is one that cannot be looked for: nothing leaves meanwhile.
+                    throw new IOException("The secrets of this computer cannot be read now, so they cannot be looked for in what leaves it: nothing was written. "
+                        + "Unlock the key store of the system, or set the secret again, and run it again.", exception);
+                }
+            },
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath) { PluginKey = type.RuntimeKey })],
             ApplicationVersion = ApplicationVersion(),
             Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),

@@ -91,7 +91,36 @@ public static partial class ArtifactSecretScanner
                 }
             }
 
+            // The name of a file leaves with it.
+            findings.AddRange(ScanName(entry.FullName, knownSecrets));
             findings.AddRange(Scan(entry.FullName, content.GetBuffer().AsSpan(0, (int)content.Length), knownSecrets));
+        }
+
+        return findings;
+    }
+
+    /// <summary>The path of a finding in a name: the name itself holds the secret, and is not shown.</summary>
+    public const string NamePath = "(a name)";
+
+    /// <summary>
+    /// Scans a name that leaves with an artifact, the path of one of its files or the name a store is given for it, for
+    /// the secrets this computer knows. What only has the shape of a key is not looked for in a name: the names of files
+    /// that tools make have such shapes.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <param name="knownSecrets">The secrets this computer knows, as their plain values.</param>
+    /// <returns>What was found, under the path <see cref="NamePath"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="knownSecrets"/> is null.</exception>
+    public static IReadOnlyList<ArtifactSecretFinding> ScanName(string name, IReadOnlyCollection<string> knownSecrets)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(knownSecrets);
+        var findings = new List<ArtifactSecretFinding>();
+        foreach (var secret in knownSecrets)
+        {
+            if (secret is null || secret.Length < MinimumKnownSecretLength) continue;
+            if (WaysToWrite(secret).FirstOrDefault(written => name.Contains(written, StringComparison.Ordinal)) is { } found)
+                findings.Add(new(NamePath, 1, "known-secret", Preview(found, "known-secret")));
         }
 
         return findings;

@@ -1,3 +1,4 @@
+using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Artifacts;
@@ -5,7 +6,8 @@ namespace CodeAlta.Artifacts;
 /// <summary>A store of artifacts and the plugin that brings it.</summary>
 /// <param name="Contribution">The store.</param>
 /// <param name="PluginId">The id of its plugin; <c>builtin</c> for a store of the application itself.</param>
-public sealed record ArtifactStoreRegistration(ArtifactStoreContribution Contribution, string PluginId)
+/// <param name="ProjectPath">The folder of the project whose plugin brings the store, which only the artifacts of that project use; null for a store every project uses.</param>
+public sealed record ArtifactStoreRegistration(ArtifactStoreContribution Contribution, string PluginId, string? ProjectPath = null)
 {
     /// <summary>Gets the id of the store.</summary>
     public string Id => Contribution.Id;
@@ -20,11 +22,18 @@ public sealed record ArtifactPushRequest
     /// <summary>Gets the id of the store; null for the store the artifact is kept in already.</summary>
     public string? Store { get; init; }
 
-    /// <summary>Gets the place of the store a new artifact goes to; null to write the artifact where the store keeps it already, or at the place the store gives a new one by default.</summary>
+    /// <summary>
+    /// Gets a place of the store. Null writes the artifact where the store keeps it already, or, for an artifact the store
+    /// has not, at the place the store gives a new one by default. The place the store keeps the artifact in names that
+    /// same artifact; any other place makes a new artifact there.
+    /// </summary>
     public string? LocationId { get; init; }
 
-    /// <summary>Gets the revision the caller last read in the store; null for the one this computer last wrote or read there.</summary>
+    /// <summary>Gets the revision the caller last read in the store, for an artifact the store keeps already; null for the one this computer last wrote or read there.</summary>
     public string? BaseRevision { get; init; }
+
+    /// <summary>Gets the folder of the project the artifact is of, which says which stores of the plugins of a project it may use; null for none.</summary>
+    public string? ProjectPath { get; init; }
 
     /// <summary>Gets whether the review record travels with the artifact.</summary>
     public bool IncludeReview { get; init; }
@@ -38,7 +47,20 @@ public sealed record ArtifactPushRequest
 /// <param name="Findings">The secrets that were found: they kept the artifact from being written unless a person let them leave.</param>
 /// <param name="Files">The number of files of the zip.</param>
 /// <param name="Bytes">The bytes its files hold together.</param>
-public sealed record ArtifactPushResult(ArtifactStoreRegistration Store, ArtifactStoreItem? Item, bool Conflict, string? CurrentRevision, IReadOnlyList<ArtifactSecretFinding> Findings, int Files, long Bytes);
+public sealed record ArtifactPushResult(ArtifactStoreRegistration Store, ArtifactStoreItem? Item, bool Conflict, string? CurrentRevision, IReadOnlyList<ArtifactSecretFinding> Findings, int Files, long Bytes)
+{
+    /// <summary>
+    /// Gets why this computer could not record where the store keeps the artifact, although the store wrote it; null when
+    /// it is recorded. The next push then names the store again, and would make a second artifact there.
+    /// </summary>
+    public string? BindingProblem { get; init; }
+}
+
+/// <summary>What reading an artifact from a store and installing it gave.</summary>
+/// <param name="Artifact">The installed copy.</param>
+/// <param name="Item">The artifact as the store gave it.</param>
+/// <param name="BindingProblem">Why this computer could not record where the store keeps the artifact; null when it is recorded.</param>
+public sealed record ArtifactPullResult(ArtifactSnapshot Artifact, ArtifactStoreItem Item, string? BindingProblem);
 
 public sealed partial class ArtifactService
 {
@@ -50,13 +72,19 @@ public sealed partial class ArtifactService
 
     private ArtifactStoreRegistration[]? _diskStores;
 
-    /// <summary>Gets the stores of artifacts: the two of this computer, then those the running plugins bring.</summary>
+    /// <summary>Gets the stores every project uses: the two of this computer, then those the running plugins bring.</summary>
     /// <returns>The stores, each id once.</returns>
-    public IReadOnlyList<ArtifactStoreRegistration> GetStores()
+    public IReadOnlyList<ArtifactStoreRegistration> GetStores() => GetStores(null);
+
+    /// <summary>Gets the stores an artifact of a project may be kept in: those every project uses, then those of the plugins of that project.</summary>
+    /// <param name="projectPath">The folder of the project; null for the stores every project uses.</param>
+    /// <returns>The stores, each id once: for an id two plugins bring, the first one, a store every project uses before a store of the project.</returns>
+    public IReadOnlyList<ArtifactStoreRegistration> GetStores(string? projectPath)
     {
         var stores = new List<ArtifactStoreRegistration>(DiskStores());
-        foreach (var store in _options.Stores())
+        foreach (var store in _options.Stores().OrderBy(static store => store.ProjectPath is null ? 0 : 1))
         {
+            if (store.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, store.ProjectPath))) continue;
             if (!stores.Exists(existing => string.Equals(existing.Id, store.Id, StringComparison.Ordinal))) stores.Add(store);
         }
 
@@ -65,24 +93,26 @@ public sealed partial class ArtifactService
 
     /// <summary>Finds a store by its id.</summary>
     /// <param name="id">The id of the store.</param>
+    /// <param name="projectPath">The folder of the project whose artifact uses it; null for the stores every project uses.</param>
     /// <returns>The store.</returns>
-    /// <exception cref="ArgumentException">There is no such store.</exception>
-    public ArtifactStoreRegistration GetStore(string id)
+    /// <exception cref="ArgumentException">There is no such store for that project.</exception>
+    public ArtifactStoreRegistration GetStore(string id, string? projectPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        return GetStores().FirstOrDefault(store => string.Equals(store.Id, id, StringComparison.Ordinal))
+        return GetStores(projectPath).FirstOrDefault(store => string.Equals(store.Id, id, StringComparison.Ordinal))
             ?? throw new ArgumentException($"There is no store of artifacts `{id}`: `alta artifact stores` lists them.", nameof(id));
     }
 
     /// <summary>Connects a place of a store: a folder of this computer its caller names, or what the user chooses in the store's own way.</summary>
     /// <param name="storeId">The id of the store.</param>
     /// <param name="location">The place its caller names; null to let the user choose in the store's own way.</param>
+    /// <param name="projectPath">The folder of the project of whoever asks, which says which stores of a project's plugins there are; null for none.</param>
     /// <param name="cancellationToken">A token to cancel the connection.</param>
     /// <returns>The place that was connected, or <see langword="null"/> when the user chose none.</returns>
     /// <exception cref="ArgumentException">There is no such store, or it takes no such place.</exception>
-    public async ValueTask<ArtifactStoreLocation?> ConnectStoreAsync(string storeId, string? location, CancellationToken cancellationToken)
+    public async ValueTask<ArtifactStoreLocation?> ConnectStoreAsync(string storeId, string? location, string? projectPath, CancellationToken cancellationToken)
     {
-        var store = GetStore(storeId);
+        var store = GetStore(storeId, projectPath);
         var connected = await store.Contribution.Handler.ConnectAsync(location, cancellationToken).ConfigureAwait(false);
         // A store of this computer names a folder: the record of it is kept here. A store of a plugin keeps its own.
         if (connected is not null && store.PluginId == BuiltInStorePlugin && _options.Connections is { } connections)
@@ -93,24 +123,27 @@ public sealed partial class ArtifactService
     /// <summary>Forgets a connected place of a store. Nothing in the store is removed.</summary>
     /// <param name="storeId">The id of the store.</param>
     /// <param name="locationId">The id of the place.</param>
+    /// <param name="projectPath">The folder of the project of whoever asks; null for none.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>A task that ends when the place is forgotten.</returns>
     /// <exception cref="ArgumentException">There is no such store.</exception>
-    public async ValueTask DisconnectStoreAsync(string storeId, string locationId, CancellationToken cancellationToken)
+    public async ValueTask DisconnectStoreAsync(string storeId, string locationId, string? projectPath, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(locationId);
-        var store = GetStore(storeId);
-        if (store.PluginId == BuiltInStorePlugin && _options.Connections is { } connections) await connections.RemoveLocationAsync(store.Id, locationId, cancellationToken).ConfigureAwait(false);
+        var store = GetStore(storeId, projectPath);
+        if (store.PluginId == BuiltInStorePlugin && _options.Connections is { } connections) await connections.RemoveLocationAsync(store.Id, DiskLocation(locationId), cancellationToken).ConfigureAwait(false);
         else await store.Contribution.Handler.DisconnectAsync(locationId, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Gets where a store keeps an artifact: what a copy that came from a store says of itself, else what this computer recorded when it pushed the artifact.</summary>
+    /// <summary>
+    /// Gets where a store keeps an artifact, as this computer recorded it for its user when it pushed or pulled the
+    /// artifact. Nothing the folder holds says it: a file of a folder decides no place a push writes.
+    /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <returns>The place, or <see langword="null"/> for an artifact that is in no store.</returns>
     public ArtifactStoreBinding? GetStoreBinding(string folder)
     {
         var full = FullPath(folder);
-        if (ArtifactSourceNote.Read(full) is { Kind: "store", Store.Length: > 0, Reference.Length: > 0 } note) return new(note.Store, note.Reference, note.Revision);
         return _options.Connections?.BindingOf(full, ReadManifest(full).Manifest?.Id);
     }
 
@@ -123,7 +156,8 @@ public sealed partial class ArtifactService
     /// <param name="consent">What asks a person when secrets are found; null where no person can answer, and the answer is no.</param>
     /// <param name="cancellationToken">A token to cancel the work.</param>
     /// <returns>What the store keeps now, the conflict that kept it from being written, or the secrets that did.</returns>
-    /// <exception cref="ArgumentException">No store is named for an artifact that is in none, or there is no such store.</exception>
+    /// <exception cref="ArgumentException">No store is named for an artifact that is in none, there is no such store, a revision is given for an artifact the store has not, or the place is the artifact itself.</exception>
+    /// <exception cref="InvalidOperationException">This computer cannot record where the store keeps the artifact: nothing is written.</exception>
     /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
     /// <exception cref="IOException">The store could not be written.</exception>
     public async ValueTask<ArtifactPushResult> PushAsync(ArtifactPushRequest request, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
@@ -133,20 +167,33 @@ public sealed partial class ArtifactService
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         ArtifactFolderChange.Recover(full);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{request.Folder}' does not exist.");
-        var manifest = ReadManifest(full) is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;
-        var binding = GetStoreBinding(full);
-        var store = GetStore(request.Store ?? binding?.Store ?? throw new ArgumentException("The artifact is in no store yet: name the store to write it in (--store).", nameof(request)));
+        var read = ReadManifest(full);
+        // A manifest that does not read is refused by the pack, as it was; its identity is the one a record of it has.
+        var manifest = read is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;
+        var binding = _options.Connections?.BindingOf(full, read.Manifest?.Id);
+        var store = GetStore(request.Store ?? binding?.Store ?? throw new ArgumentException("The artifact is in no store yet: name the store to write it in (--store).", nameof(request)), request.ProjectPath);
+        var disk = store.PluginId == BuiltInStorePlugin;
+        var location = request.LocationId is { } named && disk ? DiskLocation(named) : request.LocationId;
         // The artifact stays where the store keeps it, unless its caller names another store or another place of it.
-        var kept = binding is not null && binding.Store == store.Id && request.LocationId is null ? binding : null;
+        var kept = binding is not null && binding.Store == store.Id && (location is null || string.Equals(location, binding.LocationId, StringComparison.Ordinal)) ? binding : null;
+        if (kept is null && request.BaseRevision is not null)
+            throw new ArgumentException("The store does not keep the artifact in that place yet: a revision to start from (--base-revision) is for an artifact it keeps already.", nameof(request));
         var folderName = Path.GetFileName(full);
         var name = ArtifactName.IsValid(folderName) ? folderName : ArtifactName.FromTitle(manifest?.Card?.Title ?? folderName);
+        // A store of this computer writes a folder or a file: never the artifact itself, nor anything inside it.
+        if (disk && (kept?.Reference ?? (location is null ? null : Path.Combine(location, name))) is { } destination && IsWithin(PhysicalPath.Canonical(destination), PhysicalPath.Canonical(full)))
+            throw new ArgumentException("An artifact is not written onto itself, nor inside itself: name another folder.", nameof(request));
+        // What cannot be recorded afterwards is found out before anything leaves.
+        _options.Connections?.EnsureWritable();
         var staged = NewStage(ArtifactName.ToZipFileName(name));
         try
         {
-            var (packed, findings, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, cancellationToken).ConfigureAwait(false);
-            var destination = $"{store.Contribution.DisplayName} ({kept?.Reference ?? request.LocationId ?? "a new artifact"})";
+            var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, cancellationToken).ConfigureAwait(false);
+            // The name the store is given is no file of the zip: it is looked at too.
+            IReadOnlyList<ArtifactSecretFinding> findings = kept is null ? [.. scanned, .. ArtifactSecretScanner.ScanName(name, SecretsOfWhatLeaves())] : scanned;
+            var destinationName = $"{store.Contribution.DisplayName} ({kept?.Reference ?? location ?? "a new artifact"})";
             // Only a person lets a secret leave, and for these bytes and this place alone.
-            if (findings.Count > 0 && (consent is null || !await consent(findings, digest, destination, cancellationToken).ConfigureAwait(false)))
+            if (findings.Count > 0 && (consent is null || !await consent(findings, digest, destinationName, cancellationToken).ConfigureAwait(false)))
             {
                 return new(store, null, false, null, findings, packed.Files, packed.Bytes);
             }
@@ -161,7 +208,7 @@ public sealed partial class ArtifactService
                 written = await store.Contribution.Handler.WriteAsync(new ArtifactStoreWrite
                 {
                     Reference = kept?.Reference,
-                    LocationId = kept is null ? request.LocationId : null,
+                    LocationId = kept is null ? location : null,
                     Name = kept is null ? name : null,
                     ExpectedRevision = kept is null ? null : request.BaseRevision ?? kept.Revision,
                     ArtifactId = manifest?.Id,
@@ -171,8 +218,10 @@ public sealed partial class ArtifactService
             }
 
             // What the store keeps now is remembered, also when someone else wrote too: this copy is the revision it wrote.
-            if (written.Item is { } item) await BindAsync(full, manifest?.Id, new(store.Id, item.Reference, item.Revision), CancellationToken.None).ConfigureAwait(false);
-            return new(store, written.Item, written.Conflict, written.CurrentRevision, findings, packed.Files, packed.Bytes);
+            var problem = written.Item is { } item
+                ? await BindAsync(full, read.Manifest?.Id, new(store.Id, item.Reference, item.Revision) { LocationId = item.LocationId ?? location ?? kept?.LocationId }).ConfigureAwait(false)
+                : null;
+            return new(store, written.Item, written.Conflict, written.CurrentRevision, findings, packed.Files, packed.Bytes) { BindingProblem = problem };
         }
         finally
         {
@@ -187,17 +236,19 @@ public sealed partial class ArtifactService
     /// <param name="storeId">The id of the store.</param>
     /// <param name="reference">The artifact, as the store names it.</param>
     /// <param name="revision">The revision to read; null for the current one.</param>
-    /// <param name="targetFolder">The folder to create.</param>
+    /// <param name="installedRoot">The folder the copies from outside are installed in: the copy is a folder of it.</param>
+    /// <param name="name">The name of that folder; null for the name the store gives the artifact.</param>
+    /// <param name="projectPath">The folder of the project the copy is installed for, which says which stores of a project's plugins there are; null for none.</param>
     /// <param name="cancellationToken">A token to cancel the work.</param>
-    /// <returns>The installed artifact.</returns>
-    /// <exception cref="ArgumentException">There is no such store.</exception>
+    /// <returns>The installed artifact, as the store gave it.</returns>
+    /// <exception cref="ArgumentException">There is no such store, or the store names the artifact by what is no name of a folder.</exception>
     /// <exception cref="FileNotFoundException">The store has no such artifact, or no such revision of it.</exception>
-    /// <exception cref="IOException">The target folder exists, the store could not be read, or what it gave is larger than an artifact.</exception>
-    /// <exception cref="InvalidDataException">What the store has there is not an artifact: nothing is left of it.</exception>
-    public async ValueTask<ArtifactSnapshot> PullAsync(string storeId, string reference, string? revision, string targetFolder, CancellationToken cancellationToken)
+    /// <exception cref="IOException">A copy of that name is installed already, the store could not be read, or what it gave is larger than an artifact.</exception>
+    /// <exception cref="InvalidDataException">What the store gave is not the artifact that was asked for, or no artifact: nothing is left of it.</exception>
+    public async ValueTask<ArtifactPullResult> PullAsync(string storeId, string reference, string? revision, string installedRoot, string? name, string? projectPath, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reference);
-        var store = GetStore(storeId);
+        var store = GetStore(storeId, projectPath);
         var staged = NewStage("pulled" + ArtifactArchive.FileSuffix);
         try
         {
@@ -208,8 +259,22 @@ public sealed partial class ArtifactService
                 item = await store.Contribution.Handler.ReadAsync(reference, revision, bounded, cancellationToken).ConfigureAwait(false);
             }
 
-            return await InstallAsync(staged, targetFolder, new ArtifactSourceNote { Kind = "store", Store = store.Id, Reference = item.Reference, Revision = item.Revision ?? revision }, cancellationToken)
+            if (revision is not null && item.Revision is { } given && given != revision) throw new InvalidDataException($"The store gave the revision `{given}` of the artifact, not `{revision}`: nothing was installed.");
+            name ??= item.Name;
+            if (!ArtifactName.IsValid(name)) throw new ArgumentException($"The store names the artifact `{name}`, which is no name to install it under: give one (--name).", nameof(name));
+            var target = Path.Combine(FullPath(installedRoot), name);
+            var artifact = await InstallAsync(staged, target, new ArtifactSourceNote { Kind = "store", Store = store.Id, Reference = item.Reference, Revision = item.Revision ?? revision }, cancellationToken)
                 .ConfigureAwait(false);
+            var id = artifact.Manifest.Manifest?.Id;
+            // What a store says of an artifact beside its zip is what a writer said: the zip is what the artifact is.
+            if (item.ArtifactId is { } announced && !string.Equals(announced, id, StringComparison.Ordinal))
+            {
+                RemoveCreated(target, existed: false);
+                throw new InvalidDataException("The store announces another artifact than the one its zip holds: nothing was installed.");
+            }
+
+            var problem = await BindAsync(target, id, new(store.Id, item.Reference, item.Revision ?? revision) { LocationId = item.LocationId }).ConfigureAwait(false);
+            return new(artifact, item, problem);
         }
         finally
         {
@@ -220,25 +285,28 @@ public sealed partial class ArtifactService
     /// <summary>Lists the revisions the store of an artifact keeps of it, the latest first.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="limit">The most revisions to give.</param>
+    /// <param name="projectPath">The folder of the project the artifact is of; null for none.</param>
     /// <param name="cancellationToken">A token to cancel the listing.</param>
     /// <returns>The store, where it keeps the artifact, and the revisions; no store for an artifact that is in none.</returns>
-    public async ValueTask<(ArtifactStoreRegistration? Store, ArtifactStoreBinding? Binding, IReadOnlyList<ArtifactStoreRevision> Revisions)> ListRevisionsAsync(string folder, int limit, CancellationToken cancellationToken)
+    public async ValueTask<(ArtifactStoreRegistration? Store, ArtifactStoreBinding? Binding, IReadOnlyList<ArtifactStoreRevision> Revisions)> ListRevisionsAsync(string folder, int limit, string? projectPath,
+        CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         if (GetStoreBinding(folder) is not { } binding) return (null, null, []);
-        var store = GetStore(binding.Store);
+        var store = GetStore(binding.Store, projectPath);
         return (store, binding, await store.Contribution.Handler.ListRevisionsAsync(binding.Reference, limit, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>Gives the address at which a person who has access to an artifact in its store opens it there. It changes no access.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="revision">The revision the address leads to; null for the artifact as it is.</param>
+    /// <param name="projectPath">The folder of the project the artifact is of; null for none.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The store, where it keeps the artifact, and the address; no store for an artifact that is in none, no address for a store that has none.</returns>
-    public async ValueTask<(ArtifactStoreRegistration? Store, ArtifactStoreBinding? Binding, Uri? Link)> GetLinkAsync(string folder, string? revision, CancellationToken cancellationToken)
+    public async ValueTask<(ArtifactStoreRegistration? Store, ArtifactStoreBinding? Binding, Uri? Link)> GetLinkAsync(string folder, string? revision, string? projectPath, CancellationToken cancellationToken)
     {
         if (GetStoreBinding(folder) is not { } binding) return (null, null, null);
-        var store = GetStore(binding.Store);
+        var store = GetStore(binding.Store, projectPath);
         return (store, binding, await store.Contribution.Handler.GetLinkAsync(binding.Reference, revision, cancellationToken).ConfigureAwait(false));
     }
 
@@ -266,16 +334,23 @@ public sealed partial class ArtifactService
         ];
     }
 
-    // Remembers where a store keeps an artifact: in the note of a copy that came from a store, else in the record of this computer.
-    private async ValueTask BindAsync(string folder, string? artifactId, ArtifactStoreBinding binding, CancellationToken cancellationToken)
-    {
-        if (ArtifactSourceNote.Read(folder) is { Kind: "store" } note)
-        {
-            (note with { Store = binding.Store, Reference = binding.Reference, Revision = binding.Revision }).Write(folder);
-            return;
-        }
+    // The place of a store of this computer, as the store names it: a folder by its one spelling.
+    private static string DiskLocation(string location) => PhysicalPath.Canonical(Path.GetFullPath(location));
 
-        if (_options.Connections is { } connections) await connections.BindAsync(folder, artifactId, binding, cancellationToken).ConfigureAwait(false);
+    // Records where a store keeps an artifact, for the user of this computer. The store wrote already: a record that
+    // cannot be made is said, not thrown, so that what the store keeps is still told.
+    private async ValueTask<string?> BindAsync(string folder, string? artifactId, ArtifactStoreBinding binding)
+    {
+        if (_options.Connections is not { } connections) return null;
+        try
+        {
+            await connections.BindAsync(folder, artifactId, binding, CancellationToken.None).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException)
+        {
+            return exception.Message;
+        }
     }
 
     // A stream that takes no more than a number of bytes: what a store gives for an artifact is no larger than one.
@@ -289,9 +364,9 @@ public sealed partial class ArtifactService
 
         public override bool CanWrite => true;
 
-        public override long Length => _written;
+        public override long Length => Interlocked.Read(ref _written);
 
-        public override long Position { get => _written; set => throw new NotSupportedException(); }
+        public override long Position { get => Length; set => throw new NotSupportedException(); }
 
         public override void Flush() => inner.Flush();
 
@@ -321,8 +396,7 @@ public sealed partial class ArtifactService
 
         private void Take(int count)
         {
-            if (_written + count > limit) throw new IOException($"What the store gave is larger than an artifact ({limit / (1024 * 1024)} MiB): it is not read.");
-            _written += count;
+            if (Interlocked.Add(ref _written, count) > limit) throw new IOException($"What the store gave is larger than an artifact ({limit / (1024 * 1024)} MiB): it is not read.");
         }
     }
 }

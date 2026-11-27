@@ -44,7 +44,8 @@ public sealed class FolderArtifactStore : IArtifactStore
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var manifest = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
-                if (!manifest.Exists) continue;
+                // What a link leads to is not in the place.
+                if (!manifest.Exists || ArtifactDiskStore.IsLink(folder)) continue;
                 items.Add(new ArtifactStoreItem(folder, ArtifactName.FromTitle(Path.GetFileName(folder))) { LocationId = location.Id, ModifiedAt = manifest.LastWriteTimeUtc });
             }
         }
@@ -77,14 +78,19 @@ public sealed class FolderArtifactStore : IArtifactStore
         ArtifactFolderChange.Recover(folder);
         if (write.Reference is null)
         {
-            // A new artifact never takes the place of what is there, an artifact or not.
-            if (Directory.Exists(folder) || File.Exists(folder)) return ArtifactStoreWriteResult.Conflicted(Current(folder));
+            // A new artifact never takes the place of what is there, an artifact or not, a link that leads nowhere included.
+            if (Directory.Exists(folder) || File.Exists(folder) || ArtifactDiskStore.IsLink(folder)) return ArtifactStoreWriteResult.Conflicted(Directory.Exists(folder) && !ArtifactDiskStore.IsLink(folder) ? Current(folder) : null);
             Unpack(zip, folder);
         }
         else
         {
             var current = Current(folder) ?? throw new FileNotFoundException($"'{write.Reference}' is not the folder of an artifact.", write.Reference);
             if (write.ExpectedRevision != current) return ArtifactStoreWriteResult.Conflicted(current);
+            // The folder is replaced whole. Its revision covers the files of the artifact: what else somebody put in the
+            // folder would go with them, unseen.
+            var beside = new List<ArtifactProblem>();
+            ArtifactArchive.ListContent(folder, includeReview: true, beside);
+            if (beside.Count > 0) throw new InvalidDataException(ArtifactDiskStore.Reasons($"The folder '{write.Reference}' holds what an artifact does not: it is not replaced", beside));
             await ArtifactFolderChange.ReplaceAsync(folder, (copy, _) =>
             {
                 Unpack(zip, copy);
@@ -112,7 +118,10 @@ public sealed class FolderArtifactStore : IArtifactStore
     }
 
     private static ArtifactStoreItem Item(string folder, string revision)
-        => new(folder, ArtifactName.FromTitle(Path.GetFileName(folder))) { Revision = revision, ModifiedAt = File.GetLastWriteTimeUtc(Path.Combine(folder, ArtifactManifest.FileName)) };
+        => new(folder, ArtifactName.FromTitle(Path.GetFileName(folder)))
+        {
+            Revision = revision, LocationId = Path.GetDirectoryName(folder), ModifiedAt = File.GetLastWriteTimeUtc(Path.Combine(folder, ArtifactManifest.FileName)),
+        };
 }
 
 /// <summary>
@@ -155,7 +164,7 @@ public sealed class ZipArtifactStore : IArtifactStore
             foreach (var file in new DirectoryInfo(location.Id).EnumerateFiles("*.zip").OrderBy(static file => file.Name, StringComparer.Ordinal))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!ArtifactName.TryFromZipFileName(file.Name, out var name)) continue;
+                if (!ArtifactName.TryFromZipFileName(file.Name, out var name) || file.LinkTarget is not null) continue;
                 items.Add(new ArtifactStoreItem(file.FullName, name) { LocationId = location.Id, ModifiedAt = file.LastWriteTimeUtc, Size = file.Length });
             }
         }
@@ -169,10 +178,12 @@ public sealed class ZipArtifactStore : IArtifactStore
         ArgumentNullException.ThrowIfNull(output);
         var path = ZipPath(reference);
         using var held = await _locks.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
-        var current = await CurrentAsync(path, cancellationToken).ConfigureAwait(false) ?? throw new FileNotFoundException($"There is no artifact at '{reference}'.", reference);
-        if (revision is not null && revision != current) throw new FileNotFoundException($"The file '{reference}' keeps the artifact as it is now, not its revision '{revision}'.", reference);
+        if (!File.Exists(path)) throw new FileNotFoundException($"There is no artifact at '{reference}'.", reference);
+        // The revision is the hash of the bytes that are given: a program that replaces the file meanwhile changes neither.
+        string current;
         await using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 81920, useAsync: true))
-            await file.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+            current = await CopyHashedAsync(file, output, cancellationToken).ConfigureAwait(false);
+        if (revision is not null && revision != current) throw new FileNotFoundException($"The file '{reference}' keeps the artifact as it is now, not its revision '{revision}'.", reference);
         return Item(path, current);
     }
 
@@ -185,9 +196,10 @@ public sealed class ZipArtifactStore : IArtifactStore
             ? ZipPath(reference)
             : Path.Combine(ArtifactDiskStore.Location(_locations, write.LocationId).Id, ArtifactName.ToZipFileName(ArtifactDiskStore.Name(write.Name)));
         using var held = await _locks.AcquireAsync(path, cancellationToken).ConfigureAwait(false);
-        var current = await CurrentAsync(path, cancellationToken).ConfigureAwait(false);
+        // (What a link leads to is not read, not even for its hash.)
+        var current = ArtifactDiskStore.IsLink(path) ? null : await CurrentAsync(path, cancellationToken).ConfigureAwait(false);
         // A new artifact never takes the place of a file; a new revision is written over the one its caller read.
-        if (write.Reference is null ? current is not null || Directory.Exists(path) : write.ExpectedRevision != current)
+        if (write.Reference is null ? current is not null || Directory.Exists(path) || ArtifactDiskStore.IsLink(path) : write.ExpectedRevision != current)
         {
             return current is null && write.Reference is not null
                 ? throw new FileNotFoundException($"There is no artifact at '{write.Reference}'.", write.Reference)
@@ -196,19 +208,35 @@ public sealed class ZipArtifactStore : IArtifactStore
 
         // Written beside the file and moved over it: a reader, or a program that syncs the folder, never sees half of a zip.
         var staged = StagedFileReplacement.StagedPathOf(path);
+        string written;
         try
         {
+            // The revision is the hash of the bytes that were written: nothing is read again once the file is in its place.
             await using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-                await zip.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
+                written = await CopyHashedAsync(zip, file, cancellationToken).ConfigureAwait(false);
             await StagedFileReplacement.MoveOverAsync(staged, path).ConfigureAwait(false);
         }
         catch
         {
-            File.Delete(staged);
+            try { File.Delete(staged); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The failure that is told is the first one. */ }
             throw;
         }
 
-        return new(Item(path, (await CurrentAsync(path, cancellationToken).ConfigureAwait(false))!));
+        return new(Item(path, written));
+    }
+
+    // Copies a stream and gives the SHA-256 of what was copied.
+    private static async ValueTask<string> CopyHashedAsync(Stream source, Stream target, CancellationToken cancellationToken)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        while (await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var read and > 0)
+        {
+            hash.AppendData(buffer, 0, read);
+            await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     /// <inheritdoc />
@@ -232,7 +260,7 @@ public sealed class ZipArtifactStore : IArtifactStore
     {
         ArtifactName.TryFromZipFileName(path, out var name);
         var file = new FileInfo(path);
-        return new(path, name) { Revision = revision, ModifiedAt = file.LastWriteTimeUtc, Size = file.Length };
+        return new(path, name) { Revision = revision, LocationId = file.DirectoryName, ModifiedAt = file.LastWriteTimeUtc, Size = file.Length };
     }
 }
 
@@ -247,39 +275,57 @@ internal static class ArtifactDiskStore
             : throw new ArgumentException($"'{reference}' is not a full path.", nameof(reference));
     }
 
-    // What a reference names is in a folder the user connected: a store reaches nothing else of this computer.
+    // What a reference names is directly in a folder the user connected, and is that thing itself: a store reaches
+    // nothing else of this computer. Folders are compared by their one spelling, through their links, so that a volume
+    // that tells the case of letters apart keeps two folders two; and what a link in the folder leads to is not in it.
     public static string Connected(Func<IReadOnlyList<ArtifactStoreLocation>> locations, string reference)
     {
         var path = FullPath(reference);
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return locations().Any(location => string.Equals(Path.GetDirectoryName(path), FullPath(location.Id), comparison))
-            ? path
-            : throw new ArgumentException($"'{reference}' is not in a folder the user connected.", nameof(reference));
+        var parent = PhysicalPath.Canonical(Path.GetDirectoryName(path) ?? path);
+        if (!locations().Any(location => !IsLink(location.Id) && string.Equals(PhysicalPath.Canonical(location.Id), parent, StringComparison.Ordinal)))
+            throw new ArgumentException($"'{reference}' is not in a folder the user connected.", nameof(reference));
+        return IsLink(path) ? throw new ArgumentException($"'{reference}' is a link: a store keeps what is in its folder, not what a link there leads to.", nameof(reference)) : path;
+    }
+
+    // Whether a path is a link (a symbolic link, a junction), also one that leads nowhere.
+    public static bool IsLink(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     public static string Name(string? name)
         => ArtifactName.IsValid(name) ? name! : throw new ArgumentException($"'{name}' is not the name of an artifact: lowercase letters, digits and hyphens.", nameof(name));
 
-    // The connected places that exist, or the one that is asked for.
+    // The connected places that exist, or the one that is asked for. A place that became a link is no longer the
+    // folder the user connected.
     public static IEnumerable<ArtifactStoreLocation> Locations(Func<IReadOnlyList<ArtifactStoreLocation>> locations, string? locationId)
-        => locationId is null ? locations().Where(static location => Directory.Exists(location.Id)) : [Location(locations, locationId)];
+        => locationId is null ? locations().Where(static location => Directory.Exists(location.Id) && !IsLink(location.Id)) : [Location(locations, locationId)];
 
     public static ArtifactStoreLocation Location(Func<IReadOnlyList<ArtifactStoreLocation>> locations, string? locationId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(locationId);
-        var id = FullPath(locationId);
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var location = locations().FirstOrDefault(candidate => string.Equals(FullPath(candidate.Id), id, comparison))
+        var id = PhysicalPath.Canonical(FullPath(locationId));
+        var location = locations().FirstOrDefault(candidate => !IsLink(candidate.Id) && string.Equals(PhysicalPath.Canonical(candidate.Id), id, StringComparison.Ordinal))
             ?? throw new ArgumentException($"The folder '{locationId}' is not one the user connected.", nameof(locationId));
         return Directory.Exists(location.Id) ? location : throw new DirectoryNotFoundException($"The connected folder '{location.Id}' does not exist.");
     }
 
-    // A folder its caller names becomes a place; without a name, the host asks the user for one and calls again.
+    // A folder its caller names becomes a place, under its one spelling; without a name, the host asks the user for one
+    // and calls again.
     public static ArtifactStoreLocation? Connect(string? location)
     {
         if (location is null) return null;
-        var folder = FullPath(location);
-        return Directory.Exists(folder) ? new(folder, Path.GetFileName(folder)) : throw new DirectoryNotFoundException($"The folder '{location}' does not exist.");
+        var folder = PhysicalPath.Canonical(FullPath(location));
+        return Directory.Exists(folder)
+            ? new(folder, Path.GetFileName(folder) is { Length: > 0 } name ? name : folder)
+            : throw new DirectoryNotFoundException($"The folder '{location}' does not exist.");
     }
 
     public static string Reasons(string what, IReadOnlyList<ArtifactProblem> problems)

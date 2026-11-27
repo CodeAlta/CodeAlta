@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
@@ -9,13 +10,18 @@ namespace CodeAlta.Artifacts;
 /// <param name="Store">The id of the store.</param>
 /// <param name="Reference">The artifact, as the store names it.</param>
 /// <param name="Revision">The revision of it this computer last wrote or read; null for a store that tells none.</param>
-public sealed record ArtifactStoreBinding(string Store, string Reference, string? Revision);
+public sealed record ArtifactStoreBinding(string Store, string Reference, string? Revision)
+{
+    /// <summary>Gets the place of the store the artifact is in, as the store names it; null when the store did not say.</summary>
+    public string? LocationId { get; init; }
+}
 
 /// <summary>
 /// What the user of this computer connected artifacts to (<c>artifacts/connections.json</c> of the folder of the user):
 /// the folders the two stores of this computer keep artifacts in, and, for each artifact of a project that was pushed,
-/// the place a store keeps it at. None of it is in an artifact: a manifest names no path and no account of its author.
-/// A copy that was pulled from a store carries its place in the note beside its files (<see cref="ArtifactSourceNote"/>).
+/// the place a store keeps it at. None of it is in an artifact: a manifest names no path and no account of its author,
+/// and nothing a folder holds says where a push of it writes. The note beside the files of a copy that came from outside
+/// (<see cref="ArtifactSourceNote"/>) says where the copy came from, for a person to read, and decides nothing.
 /// </summary>
 public sealed class ArtifactStoreConnections
 {
@@ -50,7 +56,7 @@ public sealed class ArtifactStoreConnections
     /// <param name="store">The id of the store.</param>
     /// <returns>The folders, as places of the store.</returns>
     public IReadOnlyList<ArtifactStoreLocation> LocationsOf(string store)
-        => [.. Read(forChange: false).Locations.Where(location => location.Store == store).Select(static location => new ArtifactStoreLocation(location.Id!, location.DisplayName ?? location.Id!))];
+        => [.. Read(out _, forChange: false).Locations.Where(location => location.Store == store).Select(static location => new ArtifactStoreLocation(location.Id!, location.DisplayName ?? location.Id!))];
 
     /// <summary>Records a folder as a place of a store. A folder that is one already keeps its place.</summary>
     /// <param name="store">The id of the store.</param>
@@ -63,7 +69,7 @@ public sealed class ArtifactStoreConnections
         ArgumentNullException.ThrowIfNull(location);
         return ChangeAsync(file =>
         {
-            if (file.Locations.Any(existing => existing.Store == store && SamePath(existing.Id!, location.Id))) return false;
+            if (file.Locations.Any(existing => existing.Store == store && string.Equals(existing.Id, location.Id, StringComparison.Ordinal))) return false;
             file.Locations = [.. file.Locations, new() { Store = store, Id = location.Id, DisplayName = location.DisplayName, ConnectedAt = _time.GetUtcNow() }];
             return true;
         }, cancellationToken);
@@ -80,7 +86,7 @@ public sealed class ArtifactStoreConnections
         ArgumentException.ThrowIfNullOrEmpty(locationId);
         return ChangeAsync(file =>
         {
-            var kept = file.Locations.Where(existing => !(existing.Store == store && SamePath(existing.Id!, locationId))).ToArray();
+            var kept = file.Locations.Where(existing => !(existing.Store == store && string.Equals(existing.Id, locationId, StringComparison.Ordinal))).ToArray();
             if (kept.Length == file.Locations.Count) return false;
             file.Locations = kept;
             return true;
@@ -94,8 +100,8 @@ public sealed class ArtifactStoreConnections
     public ArtifactStoreBinding? BindingOf(string folder, string? artifactId)
     {
         var key = Key(folder);
-        return Read(forChange: false).Artifacts.FirstOrDefault(record => SamePath(record.Folder!, key) && string.Equals(record.ArtifactId, artifactId, StringComparison.Ordinal)) is { } found
-            ? new(found.Store!, found.Reference!, found.Revision)
+        return Read(out _, forChange: false).Artifacts.FirstOrDefault(record => string.Equals(record.Folder, key, StringComparison.Ordinal) && string.Equals(record.ArtifactId, artifactId, StringComparison.Ordinal)) is { } found
+            ? new(found.Store!, found.Reference!, found.Revision) { LocationId = found.Location }
             : null;
     }
 
@@ -113,33 +119,73 @@ public sealed class ArtifactStoreConnections
         {
             file.Artifacts =
             [
-                .. file.Artifacts.Where(record => !SamePath(record.Folder!, key)),
-                new() { Folder = key, ArtifactId = artifactId, Store = binding.Store, Reference = binding.Reference, Revision = binding.Revision, WrittenAt = _time.GetUtcNow() },
+                .. file.Artifacts.Where(record => !string.Equals(record.Folder, key, StringComparison.Ordinal)),
+                new()
+                {
+                    Folder = key, ArtifactId = artifactId, Store = binding.Store, Reference = binding.Reference, Revision = binding.Revision, Location = binding.LocationId, WrittenAt = _time.GetUtcNow(),
+                },
             ];
             return true;
         }, cancellationToken);
     }
+
+    /// <summary>Forgets where a store keeps the artifact of a folder: the folder is gone, or holds another artifact. Nothing in the store changes.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>A task that ends when the place is forgotten.</returns>
+    public ValueTask UnbindAsync(string folder, CancellationToken cancellationToken)
+    {
+        var key = Key(folder);
+        return ChangeAsync(file =>
+        {
+            var kept = file.Artifacts.Where(record => !string.Equals(record.Folder, key, StringComparison.Ordinal)).ToArray();
+            if (kept.Length == file.Artifacts.Count) return false;
+            file.Artifacts = kept;
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <summary>Checks that the record can be changed, before something that cannot be undone is done on the promise of recording it.</summary>
+    /// <exception cref="InvalidOperationException">A newer CodeAlta wrote the record.</exception>
+    /// <exception cref="IOException">The record cannot be opened.</exception>
+    public void EnsureWritable()
+    {
+        if (Read(out _, forChange: true).SchemaVersion > CurrentSchemaVersion) throw new InvalidOperationException(NewerMessage);
+    }
+
+    private const string NewerMessage = "The record of the stores of artifacts was written by a newer CodeAlta: update CodeAlta to change it.";
 
     // Reads the file, changes it and writes it back, under the lock file: whoever else changes it waits.
     private async ValueTask ChangeAsync(Func<ArtifactStoreConnectionsFile, bool> change, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         await using var held = await LockFile.AcquireAsync(_path + ".lock", LockTimeout, cancellationToken).ConfigureAwait(false);
-        var file = Read(forChange: true);
+        // A file that is there and cannot be opened is not written over: the failure goes to the caller.
+        var file = Read(out var damaged, forChange: true);
         // A newer CodeAlta may record what this one would drop by writing the file again.
-        if (file.SchemaVersion > CurrentSchemaVersion) throw new InvalidOperationException("The record of the stores of artifacts was written by a newer CodeAlta: update CodeAlta to change it.");
+        if (file.SchemaVersion > CurrentSchemaVersion) throw new InvalidOperationException(NewerMessage);
         if (!change(file)) return;
+        // What is not a record is kept beside the new one: a person can still read what it held.
+        if (damaged) File.Move(_path, _path + ".damaged-" + _time.GetUtcNow().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture), overwrite: true);
         file.SchemaVersion = CurrentSchemaVersion;
         await SafeFile.WriteAllBytesAsync(_path, JsonSerializer.SerializeToUtf8Bytes(file, ArtifactStoreConnectionsJsonContext.Default.ArtifactStoreConnectionsFile), cancellationToken).ConfigureAwait(false);
     }
 
-    // A file that is not there, that is not a record or that a newer CodeAlta wrote, connects nothing here. One that
-    // cannot be opened is a failure for whoever is about to write, and connects nothing for whoever reads.
-    private ArtifactStoreConnectionsFile Read(bool forChange)
+    // A file that is not there, or that a newer CodeAlta wrote, connects nothing here. A file that is not a record is
+    // told apart (damaged); one that cannot be opened is a failure for whoever is about to write, and connects nothing
+    // for whoever reads.
+    private ArtifactStoreConnectionsFile Read(out bool damaged, bool forChange)
     {
+        damaged = false;
         try
         {
-            if (SafeFile.ReadAllBytes(_path) is not { } content || JsonSerializer.Deserialize(content, ArtifactStoreConnectionsJsonContext.Default.ArtifactStoreConnectionsFile) is not { } file) return new();
+            if (SafeFile.ReadAllBytes(_path) is not { } content) return new();
+            if (JsonSerializer.Deserialize(content, ArtifactStoreConnectionsJsonContext.Default.ArtifactStoreConnectionsFile) is not { } file)
+            {
+                damaged = true;
+                return new();
+            }
+
             if (file.SchemaVersion > CurrentSchemaVersion) return new() { SchemaVersion = file.SchemaVersion };
             file.Locations = [.. (file.Locations ?? []).Where(static location => location is { Store.Length: > 0, Id.Length: > 0 })];
             file.Artifacts = [.. (file.Artifacts ?? []).Where(static record => record is { Folder.Length: > 0, Store.Length: > 0, Reference.Length: > 0 })];
@@ -147,6 +193,7 @@ public sealed class ArtifactStoreConnections
         }
         catch (JsonException)
         {
+            damaged = true;
             return new();
         }
         catch (Exception exception) when (!forChange && exception is IOException or UnauthorizedAccessException)
@@ -155,14 +202,13 @@ public sealed class ArtifactStoreConnections
         }
     }
 
+    // The folder as the disk spells it, through its links: one folder has one key, by whichever path it is named, and
+    // two folders of a volume that tells the case of letters apart have two.
     private static string Key(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        return PhysicalPath.Canonical(folder);
     }
-
-    private static bool SamePath(string left, string right)
-        => string.Equals(Path.TrimEndingDirectorySeparator(left), Path.TrimEndingDirectorySeparator(right), OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }
 
 /// <summary>
@@ -171,6 +217,9 @@ public sealed class ArtifactStoreConnections
 /// </summary>
 public sealed record ArtifactSourceNote
 {
+    /// <summary>The most bytes a note holds.</summary>
+    public const int MaximumBytes = 64 * 1024;
+
     /// <summary>Gets the version of the note.</summary>
     public int SchemaVersion { get; set; } = 1;
 
@@ -186,7 +235,7 @@ public sealed record ArtifactSourceNote
     /// <summary>Gets the artifact as that store names it.</summary>
     public string? Reference { get; set; }
 
-    /// <summary>Gets the revision of it this copy last read or wrote; null for a store that tells none.</summary>
+    /// <summary>Gets the revision of it the copy was read at; null for a store that tells none.</summary>
     public string? Revision { get; set; }
 
     /// <summary>Gets the SHA-256 of the zip the copy was unpacked from.</summary>
@@ -207,9 +256,10 @@ public sealed record ArtifactSourceNote
         ArgumentException.ThrowIfNullOrEmpty(folder);
         try
         {
-            return SafeFile.ReadAllBytes(Path.Combine(folder, ArtifactPath.SourceFileName)) is { } content
-                ? JsonSerializer.Deserialize(content, ArtifactStoreConnectionsJsonContext.Default.ArtifactSourceNote)
-                : null;
+            // A note is a few lines: a file that is a link, or larger than any note, is none.
+            var file = new FileInfo(Path.Combine(folder, ArtifactPath.SourceFileName));
+            if (!file.Exists || file.LinkTarget is not null || file.Length > MaximumBytes) return null;
+            return SafeFile.ReadAllBytes(file.FullName) is { } content ? JsonSerializer.Deserialize(content, ArtifactStoreConnectionsJsonContext.Default.ArtifactSourceNote) : null;
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -263,6 +313,8 @@ internal sealed record ArtifactStoreBindingRecord
     public string? Reference { get; set; }
 
     public string? Revision { get; set; }
+
+    public string? Location { get; set; }
 
     public DateTimeOffset WrittenAt { get; set; }
 

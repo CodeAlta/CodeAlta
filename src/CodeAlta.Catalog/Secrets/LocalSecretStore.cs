@@ -397,7 +397,18 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
 
     /// <inheritdoc />
     /// <remarks>A value that cannot be read back is left out: what is not read cannot leak.</remarks>
-    public IReadOnlyCollection<string> GetSecretValues()
+    public IReadOnlyCollection<string> GetSecretValues() => SecretValues(required: false);
+
+    /// <summary>
+    /// Gets the values of the secrets to look for in what is about to leave this computer. Where
+    /// <see cref="GetSecretValues"/> leaves out a value that cannot be read back, which is right for masking, this
+    /// fails: a value that is not read cannot be looked for, and what holds a copy of it would leave unseen.
+    /// </summary>
+    /// <returns>The values.</returns>
+    /// <exception cref="SecretStoreUnavailableException">The protected store of the machine cannot be used now.</exception>
+    public IReadOnlyCollection<string> ReadSecretValues() => SecretValues(required: true);
+
+    private List<string> SecretValues(bool required)
     {
         var snapshot = Read();
         if (snapshot.Document.Secrets.Count == 0 && snapshot.Document.Fleet.Count == 0 && snapshot.Document.Retired.Count == 0) return [];
@@ -406,7 +417,7 @@ public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLook
         {
             values.AddRange(Values(snapshot).Values);
         }
-        catch (SecretStoreUnavailableException)
+        catch (SecretStoreUnavailableException) when (!required)
         {
             // What is not read cannot leak.
         }

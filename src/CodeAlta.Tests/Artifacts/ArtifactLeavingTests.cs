@@ -141,6 +141,41 @@ public sealed class ArtifactLeavingTests
         CollectionAssert.AreEqual(new[] { "report" }, Directory.GetFileSystemEntries(installed).Select(Path.GetFileName).ToArray());
     }
 
+    [TestMethod]
+    public async Task NothingLeaves_WhileTheSecretsOfTheComputerCannotBeRead()
+    {
+        // The key store of the system is locked: what cannot be looked for is not let out, in any way an artifact leaves.
+        var locked = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [new(PageArtifactType.Contribution, "artifacts")],
+            Exporters = () => [new(new ArtifactExporterContribution
+            {
+                Id = "fixture.echo", DisplayName = "Echo", Description = "Writes what it is told.", FileExtension = ".out", MediaType = "application/octet-stream", Handler = _exporter,
+            }, "fixture")],
+            // What masks a text reads what it can; what guards what leaves reads everything, or fails.
+            KnownSecrets = static () => [],
+            SecretsOfWhatLeaves = static () => throw new IOException("The secrets of this computer cannot be read now."),
+            Connections = new ArtifactStoreConnections(ArtifactStoreConnections.PathOf(Path.Combine(_root, "home"))),
+            StagingRoot = Path.Combine(_root, "staging"),
+        });
+        var folder = await CreateAsync("report");
+        File.WriteAllText(Path.Combine(folder, "notes.md"), $"The password is {Secret}.\n");
+        var zip = Path.Combine(_root, "out", "report.alta-artifact.zip");
+        var shared = Directory.CreateDirectory(Path.Combine(_root, "shared")).FullName;
+        await locked.ConnectStoreAsync(ZipArtifactStore.StoreId, shared, null, CancellationToken.None);
+        _exporter.Content = [1, 2, 3];
+
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await locked.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await locked.ExportAsync(folder, "fixture.echo", Path.Combine(_root, "out", "report.out"), includeReview: false, exportOptions: null,
+            static (_, _, _, _) => new(true), projectPath: null, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await locked.PushAsync(new ArtifactPushRequest { Folder = folder, Store = ZipArtifactStore.StoreId, LocationId = shared },
+            static (_, _, _, _) => new(true), CancellationToken.None));
+
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")) && Directory.EnumerateFileSystemEntries(Path.Combine(_root, "out")).Any(), "Nothing was written.");
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(shared).Length, "Nothing was given to the store.");
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "staging")) && Directory.EnumerateFileSystemEntries(Path.Combine(_root, "staging")).Any(), "And nothing is left of what was prepared.");
+    }
+
     private async Task<string> CreateAsync(string name)
     {
         var folder = Path.Combine(_root, name);

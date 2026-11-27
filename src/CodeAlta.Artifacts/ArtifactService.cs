@@ -56,6 +56,13 @@ public sealed class ArtifactServiceOptions
     /// </summary>
     public Func<IReadOnlyCollection<string>>? KnownSecrets { get; init; }
 
+    /// <summary>
+    /// Gets what gives the secrets this computer knows when something is about to leave it (a pack, an export, a push,
+    /// an analysis), and fails with an <see cref="IOException"/> when they cannot all be read: what cannot be looked
+    /// for is not let out. Null for <see cref="KnownSecrets"/>.
+    /// </summary>
+    public Func<IReadOnlyCollection<string>>? SecretsOfWhatLeaves { get; init; }
+
     /// <summary>Gets what asks a model for a safety analysis; null for a host that asks none.</summary>
     public IArtifactAnalyst? Analyst { get; init; }
 
@@ -849,7 +856,7 @@ public sealed partial class ArtifactService
         using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
         {
             if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
-            input = ArtifactAnalysis.Prepare(full, _options.KnownSecrets?.Invoke() ?? []);
+            input = ArtifactAnalysis.Prepare(full, SecretsOfWhatLeaves());
         }
 
         // Outside the lock: a model may take long. The answer is about the hash that was read, whatever changed since.
@@ -1225,7 +1232,8 @@ public sealed partial class ArtifactService
             var source = full;
             if (!LeavesAsItIs(full, manifest))
             {
-                source = withLibraries = Path.Combine(Path.GetTempPath(), "codealta-artifact-pack-" + Guid.NewGuid().ToString("N"));
+                // Beside the staged zip, in the folder that is the user's alone: these files are not scanned yet.
+                source = withLibraries = Path.Combine(Path.GetDirectoryName(staged)!, "with-libraries");
                 Directory.CreateDirectory(source);
                 CopyContent(full, source, includeReview, cancellationToken);
                 CarryDeclaredLibraries(source, manifest, cancellationToken);
@@ -1236,7 +1244,7 @@ public sealed partial class ArtifactService
             if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
             await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             stream.Position = 0;
-            var findings = ArtifactSecretScanner.ScanArchive(stream, _options.KnownSecrets?.Invoke() ?? []);
+            var findings = ArtifactSecretScanner.ScanArchive(stream, SecretsOfWhatLeaves());
             stream.Position = 0;
             return (packed, findings, Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false)));
         }
@@ -1329,7 +1337,7 @@ public sealed partial class ArtifactService
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
             if (!exporter.Handler.CanExport(new ArtifactTypeContext(copy, Clone(manifest)))) throw new ArgumentException($"The format `{format}` cannot export this artifact.", nameof(format));
-            var known = _options.KnownSecrets?.Invoke() ?? [];
+            var known = SecretsOfWhatLeaves();
             var findings = new List<ArtifactSecretFinding>();
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
@@ -1435,7 +1443,23 @@ public sealed partial class ArtifactService
         finally
         {
             RemoveCreated(staging, existed: false);
-            if (made is not null && !Directory.Exists(target)) RemoveCreated(made, existed: false);
+            // The folders made for this installation go when it failed, while they are empty: another installation may
+            // have put its artifact in one of them meanwhile.
+            if (made is not null && !Directory.Exists(target))
+            {
+                for (var folder = Path.GetDirectoryName(target); folder is not null && IsWithin(folder, made); folder = Path.GetDirectoryName(folder))
+                {
+                    try
+                    {
+                        if (!Directory.Exists(folder) || Directory.EnumerateFileSystemEntries(folder).Any()) break;
+                        Directory.Delete(folder);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        break;
+                    }
+                }
+            }
         }
 
         return Read(target);
@@ -1479,6 +1503,19 @@ public sealed partial class ArtifactService
             catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
             {
                 // The record cannot be changed now: a trust is for one hash, and what is trusted is that code alone.
+            }
+        }
+
+        // And where a store kept it is forgotten: nothing in the store changes.
+        if (_options.Connections is { } connections)
+        {
+            try
+            {
+                await connections.UnbindAsync(full, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                // The record cannot be changed now: it is for one artifact, by its identity, and names no other.
             }
         }
     }
@@ -1541,6 +1578,9 @@ public sealed partial class ArtifactService
     /// <summary>Gets the secrets this computer knows, as their plain values: what is looked for in what an artifact keeps or lets leave.</summary>
     /// <returns>The secrets; none for a host that knows none.</returns>
     public IReadOnlyCollection<string> GetKnownSecrets() => _options.KnownSecrets?.Invoke() ?? [];
+
+    // The secrets to look for in what is about to leave: all of them, or a failure.
+    private IReadOnlyCollection<string> SecretsOfWhatLeaves() => (_options.SecretsOfWhatLeaves ?? _options.KnownSecrets)?.Invoke() ?? [];
 
     /// <summary>Reads the manifest of an artifact folder, and nothing else of it: what a list of artifacts shows of each.</summary>
     /// <param name="folder">The folder of the artifact.</param>

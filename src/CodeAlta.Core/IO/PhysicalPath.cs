@@ -19,6 +19,31 @@ public static class PhysicalPath
     /// <exception cref="UnauthorizedAccessException">A folder could not be read.</exception>
     public static string Resolve(string fullPath) => Resolve(fullPath, 0);
 
+    /// <summary>
+    /// Gives the one spelling of a path: full, through its links (<see cref="Resolve(string)"/>) and with each name as its
+    /// folder stores it (<see cref="AsStored"/>). One folder has one such path, by whichever path it is named, and two
+    /// folders of a volume that tells the case of letters apart have two. A path that cannot be followed is kept as it
+    /// is written.
+    /// </summary>
+    /// <param name="path">A path.</param>
+    /// <returns>The path, without a separator at its end.</returns>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is null or empty.</exception>
+    public static string Canonical(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        try
+        {
+            full = Path.TrimEndingDirectorySeparator(Resolve(full));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A path that cannot be followed is kept as it is written.
+        }
+
+        return AsStored(full);
+    }
+
     private static string Resolve(string fullPath, int links)
     {
         var root = Path.GetPathRoot(fullPath);
