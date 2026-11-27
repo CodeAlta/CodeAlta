@@ -56,7 +56,7 @@ public sealed class FolderArtifactStore : IArtifactStore
     public async ValueTask<ArtifactStoreItem> ReadAsync(string reference, string? revision, Stream output, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(output);
-        var folder = ArtifactDiskStore.FullPath(reference);
+        var folder = ArtifactDiskStore.Connected(_locations, reference);
         using var held = await _locks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
         var current = Current(folder) ?? throw new FileNotFoundException($"'{reference}' is not the folder of an artifact.", reference);
         if (revision is not null && revision != current) throw new FileNotFoundException($"The folder '{reference}' keeps the artifact as it is now, not its revision '{revision}'.", reference);
@@ -71,7 +71,7 @@ public sealed class FolderArtifactStore : IArtifactStore
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(zip);
         var folder = write.Reference is { } reference
-            ? ArtifactDiskStore.FullPath(reference)
+            ? ArtifactDiskStore.Connected(_locations, reference)
             : Path.Combine(ArtifactDiskStore.Location(_locations, write.LocationId).Id, ArtifactDiskStore.Name(write.Name));
         using var held = await _locks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
         ArtifactFolderChange.Recover(folder);
@@ -214,9 +214,9 @@ public sealed class ZipArtifactStore : IArtifactStore
     /// <inheritdoc />
     public ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken) => new(ArtifactDiskStore.Connect(location));
 
-    private static string ZipPath(string reference)
+    private string ZipPath(string reference)
     {
-        var path = ArtifactDiskStore.FullPath(reference);
+        var path = ArtifactDiskStore.Connected(_locations, reference);
         return ArtifactName.TryFromZipFileName(path, out _) ? path : throw new ArgumentException($"'{reference}' is not named as the zip of an artifact: name{ArtifactArchive.FileSuffix}.", nameof(reference));
     }
 
@@ -245,6 +245,16 @@ internal static class ArtifactDiskStore
         return Path.IsPathFullyQualified(reference)
             ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(reference))
             : throw new ArgumentException($"'{reference}' is not a full path.", nameof(reference));
+    }
+
+    // What a reference names is in a folder the user connected: a store reaches nothing else of this computer.
+    public static string Connected(Func<IReadOnlyList<ArtifactStoreLocation>> locations, string reference)
+    {
+        var path = FullPath(reference);
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return locations().Any(location => string.Equals(Path.GetDirectoryName(path), FullPath(location.Id), comparison))
+            ? path
+            : throw new ArgumentException($"'{reference}' is not in a folder the user connected.", nameof(reference));
     }
 
     public static string Name(string? name)

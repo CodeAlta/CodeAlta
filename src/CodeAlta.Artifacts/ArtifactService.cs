@@ -29,6 +29,12 @@ public sealed class ArtifactServiceOptions
     /// <summary>Gets what gives the formats the running plugins export artifacts to, in their registration order.</summary>
     public Func<IReadOnlyList<ArtifactExporterRegistration>> Exporters { get; init; } = static () => [];
 
+    /// <summary>Gets what gives the stores of artifacts the running plugins bring, in their registration order.</summary>
+    public Func<IReadOnlyList<ArtifactStoreRegistration>> Stores { get; init; } = static () => [];
+
+    /// <summary>Gets the record of what the user connected artifacts to; null for a host that keeps none, where the stores of this computer have no folder.</summary>
+    public ArtifactStoreConnections? Connections { get; init; }
+
     /// <summary>Gets the locks that order, in this process, whoever changes one artifact.</summary>
     public FilePathLocks Locks { get; init; } = new();
 
@@ -198,7 +204,7 @@ public sealed class ArtifactTrustRequiredException : Exception
 /// A member takes the folder of an artifact: finding the folder an id or a name stands for is the work of the catalog.
 /// The service decides nothing about who may call it: its callers check that before they call.
 /// </remarks>
-public sealed class ArtifactService
+public sealed partial class ArtifactService
 {
     private readonly ArtifactServiceOptions _options;
 
@@ -1187,35 +1193,11 @@ public sealed class ArtifactService
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
         if (Directory.Exists(output) || (!replace && File.Exists(output))) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
         var staged = NewStage(output);
-        string? withLibraries = null;
         try
         {
-            // An artifact that names libraries it does not carry is packed from a copy that does.
-            var source = full;
-            // A manifest that does not read is refused by the pack below, as it was.
+            // A manifest that does not read is refused by the pack, as it was.
             var manifest = ReadManifest(full) is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;
-            if (!LeavesAsItIs(full, manifest))
-            {
-                source = withLibraries = Path.Combine(Path.GetTempPath(), "codealta-artifact-pack-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(source);
-                CopyContent(full, source, includeReview, cancellationToken);
-                CarryDeclaredLibraries(source, manifest, cancellationToken);
-            }
-
-            ArtifactArchiveResult packed;
-            IReadOnlyList<ArtifactSecretFinding> findings;
-            string digest;
-            await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
-            {
-                packed = ArtifactArchive.Pack(source, stream, includeReview);
-                if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                stream.Position = 0;
-                findings = ArtifactSecretScanner.ScanArchive(stream, _options.KnownSecrets?.Invoke() ?? []);
-                stream.Position = 0;
-                digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-            }
-
+            var (packed, findings, digest) = await PackStagedAsync(full, manifest, staged, includeReview, cancellationToken).ConfigureAwait(false);
             // Only a person lets a secret leave, and for these bytes and this place alone.
             if (findings.Count > 0 && (consent is null || !await consent(findings, digest, output, cancellationToken).ConfigureAwait(false)))
             {
@@ -1228,6 +1210,38 @@ public sealed class ArtifactService
         finally
         {
             RemoveStaged(Path.GetDirectoryName(staged)!);
+        }
+    }
+
+    // Packs an artifact into a staged zip and scans those bytes: what a pack and a push both do before anything leaves.
+    // The zip carries the libraries the artifact names; the folder is left as it is.
+    private async ValueTask<(ArtifactArchiveResult Packed, IReadOnlyList<ArtifactSecretFinding> Findings, string Digest)> PackStagedAsync(string full, ArtifactManifest? manifest, string staged,
+        bool includeReview, CancellationToken cancellationToken)
+    {
+        string? withLibraries = null;
+        try
+        {
+            // An artifact that names libraries it does not carry is packed from a copy that does.
+            var source = full;
+            if (!LeavesAsItIs(full, manifest))
+            {
+                source = withLibraries = Path.Combine(Path.GetTempPath(), "codealta-artifact-pack-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(source);
+                CopyContent(full, source, includeReview, cancellationToken);
+                CarryDeclaredLibraries(source, manifest, cancellationToken);
+            }
+
+            await using var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var packed = ArtifactArchive.Pack(source, stream, includeReview);
+            if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            stream.Position = 0;
+            var findings = ArtifactSecretScanner.ScanArchive(stream, _options.KnownSecrets?.Invoke() ?? []);
+            stream.Position = 0;
+            return (packed, findings, Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false)));
+        }
+        finally
+        {
             if (withLibraries is not null) RemoveStaged(withLibraries);
         }
     }
@@ -1371,9 +1385,15 @@ public sealed class ArtifactService
     /// <exception cref="FileNotFoundException">The zip does not exist.</exception>
     /// <exception cref="IOException">The target folder exists, or a file cannot be written.</exception>
     /// <exception cref="InvalidDataException">The zip is not one of an artifact, or holds what an artifact does not: nothing is left of it.</exception>
-    public async ValueTask<ArtifactSnapshot> InstallAsync(string zipPath, string targetFolder, CancellationToken cancellationToken)
+    public ValueTask<ArtifactSnapshot> InstallAsync(string zipPath, string targetFolder, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(zipPath);
+        return InstallAsync(zipPath, targetFolder, new ArtifactSourceNote { Kind = "zip", File = Path.GetFileName(zipPath) }, cancellationToken);
+    }
+
+    // Installs a zip with the note of where it came from, which gets the hash of the zip and the time here.
+    private async ValueTask<ArtifactSnapshot> InstallAsync(string zipPath, string targetFolder, ArtifactSourceNote note, CancellationToken cancellationToken)
+    {
         var zip = Path.GetFullPath(zipPath);
         var target = FullPath(targetFolder);
         using var held = await _options.Locks.AcquireAsync(target, cancellationToken).ConfigureAwait(false);
@@ -1408,19 +1428,7 @@ public sealed class ArtifactService
 
             var check = ArtifactCheck.Run(staging);
             if (!check.IsValid) throw new InvalidDataException(Reasons("What the zip holds is not an artifact", check.Problems));
-            using var source = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(source, new JsonWriterOptions { Indented = true }))
-            {
-                writer.WriteStartObject();
-                writer.WriteNumber("schemaVersion", 1);
-                writer.WriteString("kind", "zip");
-                writer.WriteString("file", Path.GetFileName(zip));
-                writer.WriteString("sha256", digest);
-                writer.WriteString("installedAt", _options.Time.GetUtcNow());
-                writer.WriteEndObject();
-            }
-
-            SafeFile.WriteAllBytes(Path.Combine(staging, ArtifactPath.SourceFileName), source.ToArray());
+            (note with { Sha256 = digest, InstalledAt = _options.Time.GetUtcNow() }).Write(staging);
             cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(staging, target);
         }

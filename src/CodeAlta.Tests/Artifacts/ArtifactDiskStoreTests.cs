@@ -88,8 +88,14 @@ public sealed class ArtifactDiskStoreTests
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.WriteAsync(new ArtifactStoreWrite { LocationId = elsewhere, Name = "page" }, zip, CancellationToken.None));
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "../escape" }, zip, CancellationToken.None));
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync("relative/folder", null, new MemoryStream(), CancellationToken.None));
-        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(elsewhere, null, new MemoryStream(), CancellationToken.None));
-        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = elsewhere, ExpectedRevision = "x" }, zip, CancellationToken.None));
+        // A folder that is not in a place the user connected is neither read nor written, artifact or not.
+        File.WriteAllText(Path.Combine(elsewhere, ArtifactManifest.FileName), "{}");
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync(elsewhere, null, new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = elsewhere, ExpectedRevision = "x" }, zip, CancellationToken.None));
+        // And a folder of such a place that is no artifact is none for the store.
+        var plain = Directory.CreateDirectory(Path.Combine(_place, "plain")).FullName;
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(plain, null, new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = plain, ExpectedRevision = "x" }, zip, CancellationToken.None));
 
         Assert.AreEqual(elsewhere, (await store.ConnectAsync(elsewhere, CancellationToken.None))!.Id);
         Assert.IsNull(await store.ConnectAsync(null, CancellationToken.None), "Without a folder, the host asks the user for one.");
@@ -130,6 +136,18 @@ public sealed class ArtifactDiskStoreTests
         CollectionAssert.AreEqual(second.ToArray(), read.ToArray());
         await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(path, created.Item.Revision, new MemoryStream(), CancellationToken.None));
 
+        // A store reaches what is in a folder the user connected, and nothing else of this computer: the same zip
+        // elsewhere, or in a folder under a connected one, is neither read nor written.
+        foreach (var outside in new[] { Path.Combine(_root, "q4-metrics.alta-artifact.zip"), Path.Combine(Directory.CreateDirectory(Path.Combine(_place, "under")).FullName, "q4-metrics.alta-artifact.zip") })
+        {
+            File.Copy(path, outside);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync(outside, null, new MemoryStream(), CancellationToken.None));
+            second.Position = 0;
+            await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = outside, ExpectedRevision = written.Item.Revision }, second, CancellationToken.None));
+            File.Delete(outside);
+        }
+
+        Directory.Delete(Path.Combine(_place, "under"));
         File.WriteAllText(Path.Combine(_place, "notes.zip"), "not an artifact");
         File.WriteAllText(Path.Combine(_place, "readme.txt"), "not a zip");
         var listed = await store.ListAsync(_place, CancellationToken.None);

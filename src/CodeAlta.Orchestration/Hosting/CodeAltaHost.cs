@@ -77,6 +77,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {
             Exporters = () => [.. pluginRuntime.GetArtifactExporters().Select(static exporter => new ArtifactExporterRegistration(exporter.Contribution, exporter.PluginId, exporter.ScopeProjectPath))],
+            // The stores the plugins bring, beside the two of this computer, whose folders the user connected.
+            Stores = () => [.. pluginRuntime.GetArtifactStores().Select(static store => new ArtifactStoreRegistration(store.Contribution, store.PluginId))],
+            Connections = new ArtifactStoreConnections(ArtifactStoreConnections.PathOf(catalogOptions.GlobalRoot)),
             Trust = ArtifactTrust,
             Code = ArtifactCode,
             Analyst = new ArtifactAnalyst(runtimeService),

@@ -11,6 +11,7 @@ public sealed partial class AltaSpaceCommandsTests
     [
         ["types"], ["list"], ["show"], ["open"], ["create"], ["remix"], ["keep"], ["pack"], ["unpack"], ["export"], ["op"], ["update"], ["check"], ["vendor"], ["analyze"], ["upgrade"], ["delete"],
         ["comment", "list"], ["comment", "add"], ["comment", "reply"], ["comment", "address"],
+        ["stores"], ["store", "connect"], ["store", "disconnect"], ["store", "list"], ["push"], ["pull"], ["revisions"], ["link"],
     ];
 
     [TestMethod]

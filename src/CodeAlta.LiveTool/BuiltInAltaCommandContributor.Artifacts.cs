@@ -39,6 +39,15 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact comment reply", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact comment address", requiresRuntime: false, supportsCatalogOnlyContext: true),
         new() { Path = "artifact delete", IsMutating = true, IsDisruptive = true, SupportsCatalogOnlyContext = true },
+        Read("artifact stores", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact store connect", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact store disconnect", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact store list", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        // It writes in a store, with the account of the user there.
+        Mutating("artifact push", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact pull", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact revisions", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact link", requiresRuntime: false, supportsCatalogOnlyContext: true),
     ];
 
     private static Command CreateArtifactCommand(AltaCommandContext context)
@@ -62,6 +71,12 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactUpgradeCommand(context));
         group.Add(CreateArtifactCommentCommand(context));
         group.Add(CreateArtifactDeleteCommand(context));
+        group.Add(CreateArtifactStoresCommand(context));
+        group.Add(CreateArtifactStoreCommand(context));
+        group.Add(CreateArtifactPushCommand(context));
+        group.Add(CreateArtifactPullCommand(context));
+        group.Add(CreateArtifactRevisionsCommand(context));
+        group.Add(CreateArtifactLinkCommand(context));
         AddHelpText(
             group,
             "An artifact is a folder with a manifest `artifact.json` (its card: title, description, icon; its type; what it asks for) and the files of its type. Its project declares it in its map, `.alta/projects.toml`, so it is listed like a sub-project.",
@@ -1688,10 +1703,33 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         if (!File.Exists(zip)) return NotFound(context, "artifact.zipNotFound", $"The file '{zip}' does not exist.");
         var name = NormalizeOptionalText(nameRef) ?? (ArtifactName.TryFromZipFileName(Path.GetFileName(zip), out var fromFile) ? fromFile : null);
+        var (place, placeExit) = await ResolveArtifactInstallPlaceAsync(context, projectRef, name, global, CommandPath).ConfigureAwait(false);
+        if (place is null) return placeExit;
+        try
+        {
+            var artifact = await artifacts.InstallAsync(zip, place.Folder, context.CancellationToken).ConfigureAwait(false);
+            AltaJsonlWriter.WriteRecord(context.Stdout, await ArtifactInstalledRecordAsync(context, "alta.artifact.unpacked", artifacts, place, artifact).ConfigureAwait(false));
+            NotifyArtifactsChanged(context);
+            return AltaExitCodes.Success;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception))
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+    }
+
+    // Where a copy that comes from outside is installed: its folder, under the folder of such copies of a project
+    // (`Repository`) or of the user.
+    private sealed record ArtifactInstallPlace(string Folder, string Name, string Installed, ProjectDescriptor? Repository, bool Global);
+
+    // The folder a copy from outside is installed in, for who asks: a session installs in the repository it works in,
+    // and only the user installs outside the projects.
+    private static async Task<(ArtifactInstallPlace? Place, int ExitCode)> ResolveArtifactInstallPlaceAsync(AltaCommandContext context, string? projectRef, string? name, bool global, string commandPath)
+    {
         if (name is null || !ArtifactName.IsValid(name))
         {
-            return UsageError(context, "artifact.invalidName",
-                $"An artifact is installed under a name of 1 to {ArtifactName.MaximumLength} lower-case letters, digits and `-`: the one of its zip (`<name>{ArtifactArchive.FileSuffix}`), or --name.", CommandPath);
+            return (null, UsageError(context, "artifact.invalidName",
+                $"An artifact is installed under a name of 1 to {ArtifactName.MaximumLength} lower-case letters, digits and `-`: give one with --name.", commandPath));
         }
 
         var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
@@ -1700,62 +1738,55 @@ internal sealed partial class BuiltInAltaCommandContributor
         ProjectDescriptor? repository = null;
         if (global)
         {
-            if (NormalizeOptionalText(projectRef) is not null) return UsageError(context, "usage.scopeConflict", "Use either --project or --global, not both.", CommandPath);
-            if (session) return PermissionDenied(context, "artifact.userOnly", "Only the user installs an artifact outside the projects. Install it in the project of this session, or ask the user.");
-            if (!context.TryGetRequired<CatalogOptions>(nameof(CatalogOptions), out var options)) return AltaExitCodes.ServiceUnavailable;
+            if (NormalizeOptionalText(projectRef) is not null) return (null, UsageError(context, "usage.scopeConflict", "Use either --project or --global, not both.", commandPath));
+            if (session) return (null, PermissionDenied(context, "artifact.userOnly", "Only the user installs an artifact outside the projects. Install it in the project of this session, or ask the user."));
+            if (!context.TryGetRequired<CatalogOptions>(nameof(CatalogOptions), out var options)) return (null, AltaExitCodes.ServiceUnavailable);
             installed = Path.Combine(options.GlobalRoot, "artifacts");
         }
         else
         {
-            (_, repository, var projectExit) = await ResolveManifestRepositoryAsync(context, projectRef, CommandPath).ConfigureAwait(false);
-            if (repository is null) return projectExit;
+            (_, repository, var projectExit) = await ResolveManifestRepositoryAsync(context, projectRef, commandPath).ConfigureAwait(false);
+            if (repository is null) return (null, projectExit);
             var home = NormalizePath(caller.InCheckout(repository.ProjectPath));
             // A session installs in the repository it works in, and nowhere else.
             if (session && !(caller.CheckoutRoot is { } own && SameArtifactFolder(own, home)))
             {
-                return PermissionDenied(context, "artifact.outsideProject", $"This session installs an artifact in the project it works in, not in '{repository.Slug}'. Ask the user.");
+                return (null, PermissionDenied(context, "artifact.outsideProject", $"This session installs an artifact in the project it works in, not in '{repository.Slug}'. Ask the user."));
             }
 
             // And one that writes in the folder of its sub-project only writes nothing beside it.
             if (session && caller.Project is { IsSubProject: true, WriteScope: not ProjectWriteScope.Repository })
             {
-                return PermissionDenied(context, "artifact.outsideProject",
-                    $"This session writes in the folder of its sub-project '{caller.Project.Slug}' only: an artifact is installed for the whole repository. Ask the user.");
+                return (null, PermissionDenied(context, "artifact.outsideProject",
+                    $"This session writes in the folder of its sub-project '{caller.Project.Slug}' only: an artifact is installed for the whole repository. Ask the user."));
             }
 
             installed = InstalledArtifactsRoot(home);
             // A link on the way leads where the path does not say: a session installs nothing through it.
             if (session && LinkedFolderBelow(home, installed) is { } link)
             {
-                return PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session installs nothing through it. Ask the user.");
+                return (null, PermissionDenied(context, "artifact.linkedFolder", $"'{link}' is a link: this session installs nothing through it. Ask the user."));
             }
         }
 
         var folder = NormalizePath(Path.Combine(installed, name));
-        if (Directory.Exists(folder) || File.Exists(folder))
-        {
-            return UsageError(context, "artifact.nameTaken", $"An artifact is already installed as `{name}` there: give another name with --name.", CommandPath);
-        }
+        return Directory.Exists(folder) || File.Exists(folder)
+            ? (null, UsageError(context, "artifact.nameTaken", $"An artifact is already installed as `{name}` there: give another name with --name.", commandPath))
+            : (new(folder, name, installed, repository, global), AltaExitCodes.Success);
+    }
 
-        try
-        {
-            var artifact = await artifacts.InstallAsync(zip, folder, context.CancellationToken).ConfigureAwait(false);
-            // What is installed in a project is no file of its repository. Written once something is installed: a zip
-            // that is refused leaves nothing in the project.
-            var ignore = Path.Combine(installed, ".gitignore");
-            if (!global && !File.Exists(ignore)) await File.WriteAllTextAsync(ignore, "*\n", context.CancellationToken).ConfigureAwait(false);
-            var target = new ArtifactTarget(folder, name, null, null, repository, folder, Installed: true);
-            var record = ArtifactDetailRecord(context, "alta.artifact.unpacked", target, artifact);
-            record["trust"] = TrustName(artifacts.GetTrust(folder, ofProject: false).State);
-            record["next"] = "It came from outside: its page is shown, and its code, if it has any, runs only once the user trusted it in the CodeAlta window.";
-            AltaJsonlWriter.WriteRecord(context.Stdout, record);
-            NotifyArtifactsChanged(context);
-            return AltaExitCodes.Success;
-        }
-        catch (Exception exception) when (IsArtifactFailure(exception))
-        {
-            return ArtifactFailure(context, exception, CommandPath);
-        }
+    // What a command answers once a copy from outside is installed. What is installed in a project is no file of its
+    // repository: the folder of such copies is ignored by git once something is in it, so a zip that is refused leaves
+    // nothing in the project.
+    private static async Task<Dictionary<string, object?>> ArtifactInstalledRecordAsync(AltaCommandContext context, string type, ArtifactService artifacts, ArtifactInstallPlace place,
+        ArtifactSnapshot artifact)
+    {
+        var ignore = Path.Combine(place.Installed, ".gitignore");
+        if (!place.Global && !File.Exists(ignore)) await File.WriteAllTextAsync(ignore, "*\n", context.CancellationToken).ConfigureAwait(false);
+        var record = ArtifactDetailRecord(context, type, new ArtifactTarget(place.Folder, place.Name, null, null, place.Repository, place.Folder, Installed: true), artifact);
+        record["trust"] = TrustName(artifacts.GetTrust(place.Folder, ofProject: false).State);
+        record["next"] = "It came from outside: its page is shown, and its code, if it has any, runs only once the user trusted it in the CodeAlta window.";
+        return record;
     }
 
     private static async ValueTask<int> HandleArtifactOperationAsync(AltaCommandContext context, string? reference, string? operationName, string? expectedRevision, bool useStdin)

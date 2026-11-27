@@ -616,6 +616,9 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>The server that shows an artifact in a browser, which here opens none.</summary>
         public CodeAlta.Artifacts.ArtifactBrowserServer? Browser { get; private set; }
 
+        /// <summary>Stands for a drive a plugin brings: it keeps every revision, and gives an address for each artifact.</summary>
+        public MemoryDrive Drive { get; } = new();
+
         /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
         public List<string> KnownSecrets { get; } = [];
 
@@ -636,6 +639,8 @@ public sealed partial class AltaSpaceCommandsTests
                 {
                     Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
                     Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts"), new(TextExporter.Contribution, "fixture")],
+                    Stores = () => [new(fixture.Drive.Contribution, "fixture")],
+                    Connections = new CodeAlta.Artifacts.ArtifactStoreConnections(CodeAlta.Artifacts.ArtifactStoreConnections.PathOf(fixture.Options.GlobalRoot)),
                     Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
                     KnownSecrets = () => fixture.KnownSecrets,
                     Code = fixture.Code,
