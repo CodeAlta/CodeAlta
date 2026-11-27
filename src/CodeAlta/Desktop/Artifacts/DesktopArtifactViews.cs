@@ -34,7 +34,6 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     internal const int MaximumViews = 64;
 
     private const string HelperPath = ArtifactPath.HostPrefix + "/helper.js";
-    private const string LibraryPrefix = ArtifactPath.HostPrefix + "/lib/";
     private const string HelperResource = "CodeAlta.Desktop.Artifacts.artifactHelper.js";
 
     private readonly Lock _gate = new();
@@ -158,25 +157,12 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
             return _helper.IsEmpty ? NotFound() : Answer(view, head ? default : _helper, "text/javascript; charset=utf-8");
         }
 
-        if (path.StartsWith(LibraryPrefix, StringComparison.Ordinal))
+        if (path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
         {
-            return Library(view, path[LibraryPrefix.Length..]) is { } library ? File(view, library, head) : NotFound();
+            return ArtifactContent.ResolveLibrary(view.Folder, path[ArtifactContent.LibraryPrefix.Length..], _vendorRoot) is { } library ? File(view, library, head) : NotFound();
         }
 
         return ArtifactContent.Resolve(view.Folder, path) is { } file ? File(view, file, head) : NotFound();
-    }
-
-    // A library of a page: the one its artifact carries under `vendor/`, which a zip brings with it, else the host's.
-    private ArtifactServedFile? Library(DesktopArtifactView view, string path)
-    {
-        if (!LibraryPath().IsMatch(path)) return null;
-        if (ArtifactContent.Resolve(view.Folder, "vendor/" + path) is { } carried) return carried;
-        if (_vendorRoot is null) return null;
-        // The set of the host is a folder of the application: a path is safe, and stays under it.
-        var full = Path.GetFullPath(Path.Combine(_vendorRoot, path.Replace('/', Path.DirectorySeparatorChar)));
-        return ArtifactPath.IsSafe(path) && full.StartsWith(_vendorRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal) && System.IO.File.Exists(full)
-            ? new(path, full, ArtifactContent.ContentTypeOf(path), IsDocument: false)
-            : null;
     }
 
     private NeoResourceResponse File(DesktopArtifactView view, ArtifactServedFile file, bool head)
@@ -238,10 +224,6 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
     [GeneratedRegex(@"^\s*<!doctype[^>]*>", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex DocumentType();
-
-    // `<name>@<major>/<file>`: a library by its name and its major version, then a file of it.
-    [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]{0,63}@[0-9]{1,4}/.+$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
-    private static partial Regex LibraryPath();
 }
 
 /// <summary>An open view of an artifact.</summary>

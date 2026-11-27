@@ -1,0 +1,290 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace CodeAlta.Artifacts;
+
+/// <summary>
+/// Shows artifacts in a web browser of this computer, for a host without a window of its own to show them in, and for
+/// "Open in browser": a server on the loopback that gives the browser, for each artifact it is asked to show, a page
+/// of CodeAlta whose only content is a frame on the artifact.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The frame is sandboxed without <c>allow-same-origin</c>: the page of the artifact gets an origin of its own that
+/// nothing else has, so it shares no cookie and no storage with another artifact or with another server of this
+/// computer, and keeps none from one visit to the next. Its files are the ones a page may load
+/// (<see cref="ArtifactContent"/>), under the headers of <see cref="ArtifactResponsePolicy"/>, with no network origin:
+/// nothing here asks a person to trust anything. There is no bridge to a window: the page works as it does alone.
+/// </para>
+/// <para>
+/// A view is named by a token in its address, which only who was given the address knows. Since the page has an
+/// origin that is not the server's, the files it loads from its own address are told to be readable from any origin:
+/// knowing the address is what reads them.
+/// </para>
+/// </remarks>
+public sealed partial class ArtifactBrowserServer : IAsyncDisposable
+{
+    /// <summary>The most artifacts shown at once; showing one more forgets the oldest.</summary>
+    public const int MaximumViews = 64;
+
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, string> _views = new(StringComparer.Ordinal);
+    private readonly Queue<string> _order = new();
+    private readonly string? _hostLibraries;
+    private HttpListener? _listener;
+    private int _port;
+    private Task? _loop;
+
+    /// <summary>Creates the server. It listens from the first artifact it is asked to show.</summary>
+    /// <param name="hostLibraries">The folder of the libraries the host gives the pages; null when it has none.</param>
+    public ArtifactBrowserServer(string? hostLibraries = null) => _hostLibraries = hostLibraries;
+
+    /// <summary>
+    /// Gets what opens an address in the web browser of the user: the system does, as it opens any address. A host
+    /// that opens addresses another way, and a test, give their own.
+    /// </summary>
+    public Func<Uri, bool> Launcher { get; init; } = OpenInBrowser;
+
+    /// <summary>Gets the number of artifacts shown.</summary>
+    public int Count { get { lock (_gate) return _views.Count; } }
+
+    /// <summary>Shows an artifact: its page is served at the address this returns, from now on and until it is closed.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <returns>The address to open in a browser of this computer.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
+    /// <exception cref="ObjectDisposedException">The server is stopped.</exception>
+    /// <exception cref="HttpListenerException">The server could not start.</exception>
+    public Uri Show(string folder)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        lock (_gate)
+        {
+            StartLocked();
+            _views[token] = Path.GetFullPath(folder);
+            _order.Enqueue(token);
+            while (_views.Count > MaximumViews && _order.TryDequeue(out var oldest)) _views.Remove(oldest);
+            return new($"http://127.0.0.1:{_port}/a/{token}/");
+        }
+    }
+
+    /// <summary>Stops showing an artifact: its address answers nothing more.</summary>
+    /// <param name="address">The address <see cref="Show"/> gave.</param>
+    /// <returns>Whether it was shown.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="address"/> is null.</exception>
+    public bool Close(Uri address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        lock (_gate) return ViewPath().Match(address.AbsolutePath) is { Success: true } match && _views.Remove(match.Groups[1].Value);
+    }
+
+    /// <summary>Stops the server.</summary>
+    /// <returns>A task that ends when it no longer listens.</returns>
+    public async ValueTask DisposeAsync()
+    {
+        HttpListener? listener;
+        Task? loop;
+        lock (_gate)
+        {
+            (listener, loop, _listener, _loop) = (_listener, _loop, null, null);
+            _views.Clear();
+            _port = -1;
+        }
+
+        if (listener is null) return;
+        try { listener.Close(); }
+        catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException) { /* stopped */ }
+        if (loop is not null) await loop.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    private void StartLocked()
+    {
+        ObjectDisposedException.ThrowIf(_port < 0, this);
+        if (_listener is not null) return;
+        for (var attempt = 0; ; attempt++)
+        {
+            var port = FreePort();
+            var listener = new HttpListener();
+            // The loopback by its number only: a name would let another computer's page reach the server by naming it.
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            try
+            {
+                listener.Start();
+            }
+            catch (HttpListenerException) when (attempt < 3)
+            {
+                // Another program took the port meanwhile.
+                listener.Close();
+                continue;
+            }
+
+            (_listener, _port) = (listener, port);
+            _loop = Task.Run(() => ServeAsync(listener));
+            return;
+        }
+    }
+
+    private async Task ServeAsync(HttpListener listener)
+    {
+        while (listener.IsListening)
+        {
+            HttpListenerContext context;
+            try
+            {
+                context = await listener.GetContextAsync().ConfigureAwait(false);
+            }
+            catch (HttpListenerException) when (listener.IsListening)
+            {
+                // A browser that went away before its request was accepted: the next ones are still answered.
+                continue;
+            }
+            catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+            {
+                return;
+            }
+
+            _ = Task.Run(() => Answer(context));
+        }
+    }
+
+    private void Answer(HttpListenerContext context)
+    {
+        var response = context.Response;
+        try
+        {
+            response.Headers["Cache-Control"] = "no-store";
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+            response.Headers["Referrer-Policy"] = "no-referrer";
+            var request = context.Request;
+            var head = request.HttpMethod == "HEAD";
+            // Asked by its number, as the address says: a page elsewhere that names this server by another name is not answered.
+            if ((!head && request.HttpMethod != "GET") || request.Url is not { } url || request.UserHostName != $"127.0.0.1:{_port}"
+                || ViewPath().Match(url.AbsolutePath) is not { Success: true } match)
+            {
+                response.StatusCode = head || request.HttpMethod == "GET" ? 404 : 405;
+                return;
+            }
+
+            string? folder;
+            lock (_gate) folder = _views.GetValueOrDefault(match.Groups[1].Value);
+            if (folder is null)
+            {
+                response.StatusCode = 404;
+                return;
+            }
+
+            var origin = $"http://127.0.0.1:{_port}";
+            var rest = match.Groups[2].Value;
+            if (rest.Length == 0)
+            {
+                Wrapper(response, folder, head);
+                return;
+            }
+
+            if (!rest.StartsWith(PagePrefix, StringComparison.Ordinal))
+            {
+                response.StatusCode = 404;
+                return;
+            }
+
+            string path;
+            try
+            {
+                path = Uri.UnescapeDataString(rest[PagePrefix.Length..]);
+            }
+            catch (UriFormatException)
+            {
+                response.StatusCode = 404;
+                return;
+            }
+
+            var file = path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
+                ? ArtifactContent.ResolveLibrary(folder, path[ArtifactContent.LibraryPrefix.Length..], _hostLibraries)
+                : ArtifactContent.Resolve(folder, path);
+            if (file is null)
+            {
+                response.StatusCode = 404;
+                return;
+            }
+
+            foreach (var (name, value) in ArtifactResponsePolicy.Build([], origin))
+            {
+                // The page has an origin of its own, which is not the server's: a rule that keeps a file to the origin
+                // of the server would keep the page from its own files.
+                if (!name.Equals("Cross-Origin-Resource-Policy", StringComparison.OrdinalIgnoreCase)) response.Headers[name] = value;
+            }
+
+            // Knowing the address of a view is what reads its files: the page that loads them is of no origin that can be named.
+            response.Headers["Access-Control-Allow-Origin"] = "*";
+            response.ContentType = file.ContentType;
+            using var stream = new FileStream(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            response.ContentLength64 = stream.Length;
+            if (!head) stream.CopyTo(response.OutputStream);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or HttpListenerException or InvalidOperationException or ArgumentException)
+        {
+            try { response.StatusCode = 500; }
+            catch (InvalidOperationException) { /* the answer had started */ }
+        }
+        finally
+        {
+            try { response.Close(); }
+            catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException or InvalidOperationException) { /* the browser went away */ }
+        }
+    }
+
+    // The page of CodeAlta around an artifact: nothing but a frame on its entry, which may run scripts and submit forms
+    // and has no origin of the server. The page itself loads nothing else and runs no script.
+    private static void Wrapper(HttpListenerResponse response, string folder, bool head)
+    {
+        var manifest = ArtifactManifestFile.Read(File.ReadAllBytes(Path.Combine(folder, ArtifactManifest.FileName))).Manifest;
+        var title = WebUtility.HtmlEncode(manifest?.Card?.Title is { Length: > 0 } named ? named : Path.GetFileName(folder));
+        var entry = string.Join('/', (manifest?.Entry ?? ArtifactContent.IndexDocument).Split('/').Select(Uri.EscapeDataString));
+        var html = Encoding.UTF8.GetBytes($$"""
+            <!doctype html>
+            <html><head><meta charset="utf-8"><title>{{title}}</title>
+            <style>html, body { height: 100%; margin: 0; } iframe { display: block; width: 100%; height: 100%; border: 0; }</style></head>
+            <body><iframe src="{{PagePrefix}}{{entry}}" title="{{title}}" sandbox="allow-scripts allow-forms" allow="" referrerpolicy="no-referrer"></iframe></body></html>
+            """);
+        response.ContentType = "text/html; charset=utf-8";
+        response.Headers["Content-Security-Policy"] = "default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        response.ContentLength64 = html.Length;
+        if (!head) response.OutputStream.Write(html);
+    }
+
+    private static bool OpenInBrowser(Uri address)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = address.AbsoluteUri, UseShellExecute = true });
+            return true;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    // Under the address of a view, the files of its artifact are below `page/`: the frame shows them, the wrapper is above.
+    private const string PagePrefix = "page/";
+
+    [GeneratedRegex("^/a/([0-9a-f]{32})/(.*)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex ViewPath();
+}

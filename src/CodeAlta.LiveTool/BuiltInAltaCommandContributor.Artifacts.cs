@@ -46,7 +46,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactTypesCommand(context));
         group.Add(CreateArtifactListCommand(context));
         group.Add(CreateArtifactShowCommand(context));
-        if (context.Services.Get<IAltaArtifactView>() is not null) group.Add(CreateArtifactOpenCommand(context));
+        if (context.Services.Get<IAltaArtifactView>() is not null || context.Services.Get<ArtifactBrowserServer>() is not null) group.Add(CreateArtifactOpenCommand(context));
         group.Add(CreateArtifactCreateCommand(context));
         group.Add(CreateArtifactRemixCommand(context));
         group.Add(CreateArtifactKeepCommand(context));
@@ -123,41 +123,77 @@ internal sealed partial class BuiltInAltaCommandContributor
         return command;
     }
 
-    // In a host with a window: the policy of the command is added where the command is (see the policies of the root).
+    // Where a host can show an artifact: the policy of the command is added where the command is (see the policies of the root).
     private static readonly AltaCommandPolicy ArtifactOpenPolicy = Read("artifact open", requiresRuntime: false, supportsCatalogOnlyContext: true);
 
     private static Command CreateArtifactOpenCommand(AltaCommandContext context)
     {
         string? reference = null;
-        var command = Leaf("open", "Show an artifact to the user, in a tab of the CodeAlta window.");
+        var browser = false;
+        var window = context.Services.Get<IAltaArtifactView>() is not null;
+        var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window." : "Show an artifact to the user, in the web browser of this computer.");
         command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
-        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference).ConfigureAwait(false));
+        if (window && context.Services.Get<ArtifactBrowserServer>() is not null)
+            command.Add("browser", "Show it in the web browser of this computer instead of a tab of the window.", value => browser = value is not null);
+        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser).ConfigureAwait(false));
         AddHelpText(command,
-            "The page of the artifact is shown in a frame of its own, which reaches nothing of the window. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
+            "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
+            "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next.",
             "Example: `alta artifact open q4-metrics`.");
         return command;
     }
 
-    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference)
+    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference, bool browser)
     {
         const string CommandPath = "alta artifact open";
-        if (context.Services.Get<IAltaArtifactView>() is not { } view)
+        var view = context.Services.Get<IAltaArtifactView>();
+        var server = context.Services.Get<ArtifactBrowserServer>();
+        if (view is null && server is null)
         {
-            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable, "Required in-process service 'IAltaArtifactView' is unavailable.");
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable, "Nothing of this host shows an artifact.");
             return AltaExitCodes.ServiceUnavailable;
         }
 
         var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         var read = ManifestOf(target.Folder);
-        if (!view.Show(target.Folder, read.Manifest?.Card?.Title, target.Repository?.Id, context.Caller.SourceSessionId))
+        var record = ArtifactRecord(context, "alta.artifact.opened", target, read);
+        if (view is not null && !(browser && server is not null))
         {
-            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
-                "No window of CodeAlta is there to show the artifact.", CommandPath);
-            return AltaExitCodes.ServiceUnavailable;
+            if (!view.Show(target.Folder, read.Manifest?.Card?.Title, target.Repository?.Id, context.Caller.SourceSessionId))
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
+                    "No window of CodeAlta is there to show the artifact.", CommandPath);
+                return AltaExitCodes.ServiceUnavailable;
+            }
+
+            record["shownIn"] = "window";
+        }
+        else
+        {
+            if (read.Manifest is null || read.State == ArtifactManifestState.Invalid)
+            {
+                return ArtifactFailure(context, new InvalidDataException("The manifest of this artifact cannot be read: there is no page to show. Run `alta artifact check` on it."), CommandPath);
+            }
+
+            Uri address;
+            try
+            {
+                address = server!.Show(target.Folder);
+            }
+            catch (Exception exception) when (exception is System.Net.HttpListenerException or ObjectDisposedException)
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable, "The page could not be served on this computer.", CommandPath);
+                return AltaExitCodes.ServiceUnavailable;
+            }
+
+            record["shownIn"] = "browser";
+            record["url"] = address.AbsoluteUri;
+            // The address is given also when no browser opened: the user opens it.
+            record["launched"] = server.Launcher(address);
         }
 
-        AltaJsonlWriter.WriteRecord(context.Stdout, ArtifactRecord(context, "alta.artifact.opened", target, read));
+        AltaJsonlWriter.WriteRecord(context.Stdout, record);
         return AltaExitCodes.Success;
     }
 

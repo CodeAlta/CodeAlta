@@ -610,12 +610,18 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>Stands for the window that shows an artifact in a tab.</summary>
         public RecordingArtifactView ArtifactView { get; } = new();
 
+        /// <summary>The addresses the browser of the user was asked to open.</summary>
+        public List<Uri> Launched { get; } = [];
+
+        /// <summary>The server that shows an artifact in a browser, which here opens none.</summary>
+        public CodeAlta.Artifacts.ArtifactBrowserServer? Browser { get; private set; }
+
         /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
         public List<string> KnownSecrets { get; } = [];
 
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
-        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true)
+        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true, bool browser = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "CodeAlta.AltaSpaceCommandsTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root, "home"));
@@ -636,6 +642,7 @@ public sealed partial class AltaSpaceCommandsTests
                     Analyst = fixture.Analyst,
                 }));
                 if (window) services.Add<IAltaArtifactView>(fixture.ArtifactView);
+                if (browser) services.Add(fixture.Browser = new CodeAlta.Artifacts.ArtifactBrowserServer { Launcher = address => { fixture.Launched.Add(address); return true; } });
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
                 if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
                 // And the index a search of the artifacts reads, in the application database of the instance.

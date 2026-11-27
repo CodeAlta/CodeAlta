@@ -556,10 +556,46 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", "report");
         Assert.AreEqual(2, fixture.ArtifactView.Shown.Count);
 
-        // A host without a window has no such command.
+        // A host that shows nothing has no such command.
         using var headless = await Fixture.CreateAsync(artifacts: true, window: false);
         Assert.IsFalse((await headless.RunAsync("tool", "list")).Stdout.Contains("artifact open", StringComparison.Ordinal));
         Assert.IsTrue((await headless.RunAsync("tool", "list")).Stdout.Contains("artifact show", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task Artifact_ACommandShowsAnArtifactInTheBrowser_WhereThereIsNoWindowOrWhenAsked()
+    {
+        // With a window: the tab, unless the browser is asked for.
+        using var fixture = await Fixture.CreateAsync(artifacts: true, browser: true);
+        await using var server = fixture.Browser!;
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var folder = fixture.Single(await fixture.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        Assert.AreEqual("window", fixture.Single(await fixture.OkAsync("artifact", "open", "report"), "alta.artifact.opened").GetProperty("shownIn").GetString());
+        Assert.AreEqual(0, fixture.Launched.Count);
+
+        var opened = fixture.Single(await fixture.OkAsync("artifact", "open", "report", "--browser"), "alta.artifact.opened");
+        Assert.AreEqual(("browser", true, 1), (opened.GetProperty("shownIn").GetString(), opened.GetProperty("launched").GetBoolean(), fixture.ArtifactView.Shown.Count));
+        var address = new Uri(opened.GetProperty("url").GetString()!);
+        Assert.AreEqual(address, fixture.Launched.Single());
+        Assert.AreEqual("127.0.0.1", address.Host);
+        // What the browser gets at that address is the page of the artifact, in a frame.
+        using var client = new HttpClient();
+        StringAssert.Contains(await client.GetStringAsync(address), "<iframe src=\"page/index.html\"");
+        StringAssert.Contains(await client.GetStringAsync(new Uri(address, "page/index.html")), "<h1>Q4</h1>");
+
+        // Without a window: the browser, with no flag to ask for it.
+        using var headless = await Fixture.CreateAsync(artifacts: true, window: false, browser: true);
+        await using var other = headless.Browser!;
+        var fabrikam = await headless.AddProjectAsync("fabrikam");
+        await headless.OkAsync(["artifact", "create", "deck", "--type", "page", "--project", fabrikam.Slug, "--stdin"], stdin: PageInput);
+        Assert.AreEqual("browser", headless.Single(await headless.OkAsync("artifact", "open", "deck"), "alta.artifact.opened").GetProperty("shownIn").GetString());
+        Assert.AreEqual(1, headless.Launched.Count);
+        Assert.IsFalse((await headless.RunAsync("artifact", "open", "--help")).Stdout.Contains("--browser", StringComparison.Ordinal));
+        // An artifact whose manifest cannot be read has no page to serve.
+        await File.WriteAllTextAsync(Path.Combine(fabrikam.ProjectPath, "artifacts", "deck", "artifact.json"), "{ not a manifest");
+        await headless.FailsAsync(AltaExitCodes.Failure, "artifact.invalid", "artifact", "open", "deck");
+        _ = folder;
     }
 
     [TestMethod]
