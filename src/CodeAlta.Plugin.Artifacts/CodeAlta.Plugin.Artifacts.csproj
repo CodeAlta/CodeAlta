@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
+    <!-- Reads the page of an artifact to write its files into it (the single HTML file). -->
+    <PackageReference Include="AngleSharp" />
     <InternalsVisibleTo Include="CodeAlta.Tests" />
   </ItemGroup>
 </Project>

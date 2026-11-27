@@ -9,6 +9,8 @@
     <PackageVersion Include="Jint" Version="4.18.0" />
     <PackageVersion Include="Anthropic" Version="13.11.0" />
     <PackageVersion Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
+    <!-- Reads the HTML page of an artifact that an export writes as one file (CodeAlta.Plugin.Artifacts). MIT. -->
+    <PackageVersion Include="AngleSharp" Version="1.8.3" />
     <PackageVersion Include="DiffPlex" Version="1.9.0" />
     <!-- Reads the enterprise managed settings of Copilot accounts; its runtime is pinned in CopilotPinnedRuntime, bumped with it. -->
     <PackageVersion Include="GitHub.Copilot.SDK" Version="1.0.34" />
