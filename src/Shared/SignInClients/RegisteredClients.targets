@@ -1,0 +1,40 @@
+<Project>
+  <!--
+    The clients of CodeAlta at Google are not in the source (RegisteredClients.cs): the build writes them into a generated
+    file from CODEALTA_SIGNIN_GOOGLE_CLIENT_ID, CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET and CODEALTA_GOOGLE_PICKER_API_KEY,
+    secrets of the repository's CI. A build without them, or with a value of unexpected characters, writes placeholders:
+    Google is then not offered. A project imports this file and compiles RegisteredClients.cs beside it.
+  -->
+  <PropertyGroup>
+    <_CodeAltaGoogleClientId Condition="'$(CODEALTA_SIGNIN_GOOGLE_CLIENT_ID)' != '' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(CODEALTA_SIGNIN_GOOGLE_CLIENT_ID)', '^[A-Za-z0-9._-]+$')) and '$(CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET)' != '' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET)', '^[A-Za-z0-9._-]+$'))">$(CODEALTA_SIGNIN_GOOGLE_CLIENT_ID)</_CodeAltaGoogleClientId>
+    <_CodeAltaGoogleClientSecret Condition="'$(_CodeAltaGoogleClientId)' != ''">$(CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET)</_CodeAltaGoogleClientSecret>
+    <_CodeAltaGoogleClientId Condition="'$(_CodeAltaGoogleClientId)' == ''">codealta-register-google-client-id</_CodeAltaGoogleClientId>
+    <_CodeAltaGoogleClientSecret Condition="'$(_CodeAltaGoogleClientSecret)' == ''">codealta-register-google-desktop-client-secret</_CodeAltaGoogleClientSecret>
+    <_CodeAltaGooglePickerApiKey Condition="'$(CODEALTA_GOOGLE_PICKER_API_KEY)' != '' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(CODEALTA_GOOGLE_PICKER_API_KEY)', '^[A-Za-z0-9._-]+$'))">$(CODEALTA_GOOGLE_PICKER_API_KEY)</_CodeAltaGooglePickerApiKey>
+    <_CodeAltaGooglePickerApiKey Condition="'$(_CodeAltaGooglePickerApiKey)' == ''">codealta-register-google-picker-api-key</_CodeAltaGooglePickerApiKey>
+  </PropertyGroup>
+
+  <Target Name="_CodeAltaWriteRegisteredClientsBuild" BeforeTargets="CoreCompile;BeforeCompile">
+    <!-- In the target, where the build has set its intermediate folder: never next to the source. -->
+    <PropertyGroup>
+      <_CodeAltaRegisteredClientsBuildFile>$([System.IO.Path]::Combine('$(ProjectDir)', '$(IntermediateOutputPath)', 'RegisteredClientsBuild.g.cs'))</_CodeAltaRegisteredClientsBuildFile>
+    </PropertyGroup>
+    <Error Condition="'$(IntermediateOutputPath)' == ''" Text="The intermediate folder of the build is not set: the values of the registered clients are never written next to the source." />
+    <ItemGroup>
+      <_CodeAltaRegisteredClientsBuildLine Include="// &lt;auto-generated/&gt; Written by RegisteredClients.targets from the CI secrets of the clients CodeAlta registers at Google." />
+      <_CodeAltaRegisteredClientsBuildLine Include="namespace CodeAlta.SignInClients%3B" />
+      <_CodeAltaRegisteredClientsBuildLine Include="internal static class RegisteredClientsBuild" />
+      <_CodeAltaRegisteredClientsBuildLine Include="{" />
+      <_CodeAltaRegisteredClientsBuildLine Include="    internal const string GoogleClientId = &quot;$(_CodeAltaGoogleClientId)&quot;%3B" />
+      <_CodeAltaRegisteredClientsBuildLine Include="    internal const string GoogleClientSecret = &quot;$(_CodeAltaGoogleClientSecret)&quot;%3B" />
+      <_CodeAltaRegisteredClientsBuildLine Include="    internal const string GooglePickerApiKey = &quot;$(_CodeAltaGooglePickerApiKey)&quot;%3B" />
+      <_CodeAltaRegisteredClientsBuildLine Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_CodeAltaRegisteredClientsBuildFile)" Lines="@(_CodeAltaRegisteredClientsBuildLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Remove="$(_CodeAltaRegisteredClientsBuildFile)" />
+      <Compile Include="$(_CodeAltaRegisteredClientsBuildFile)" />
+      <FileWrites Include="$(_CodeAltaRegisteredClientsBuildFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

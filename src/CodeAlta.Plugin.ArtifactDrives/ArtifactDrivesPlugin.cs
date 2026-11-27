@@ -1,0 +1,85 @@
+using CodeAlta.Catalog.Secrets;
+using CodeAlta.Plugins.Abstractions;
+using CodeAlta.SignInClients;
+
+namespace CodeAlta.Plugin.ArtifactDrives;
+
+/// <summary>
+/// Brings the drives of the user as stores of artifacts: Google Drive and Microsoft 365. CodeAlta has no place of its
+/// own: an artifact is kept where the user keeps files, in the part of a drive the user gave CodeAlta, and nowhere else
+/// of it. The sign-in of each drive is kept on this computer, protected by the secret store of the machine.
+/// </summary>
+[Plugin(Id, DisplayName = "Artifact drives", Description = "Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta.",
+    Frontends = PluginFrontends.All | PluginFrontends.Cli)]
+public sealed class ArtifactDrivesPlugin : PluginBase
+{
+    /// <summary>The id of the plugin.</summary>
+    public const string Id = "artifact-drives";
+
+    private readonly Func<string, ISecretProtector> _protection;
+    private readonly Func<Uri, bool> _openBrowser;
+    private readonly HttpClient _http;
+    private readonly TimeProvider _time;
+    private readonly DriveAccount _google;
+    private readonly ArtifactStoreContribution[] _stores;
+
+    /// <summary>Creates the plugin.</summary>
+    public ArtifactDrivesPlugin()
+        : this(LocalSecretStore.ForThisMachine, OpenInBrowser, handler: null, time: null)
+    {
+    }
+
+    // For the tests: the protection of a folder, the browser of the user, the provider and the clock.
+    internal ArtifactDrivesPlugin(Func<string, ISecretProtector> protection, Func<Uri, bool> openBrowser, HttpMessageHandler? handler, TimeProvider? time, DriveOAuthClient? google = null,
+        string? googlePickerApiKey = null)
+    {
+        ArgumentNullException.ThrowIfNull(protection);
+        ArgumentNullException.ThrowIfNull(openBrowser);
+        (_protection, _openBrowser, _time) = (protection, openBrowser, time ?? TimeProvider.System);
+        // No request of a drive follows a redirection to another host with the token of the user.
+        _http = handler is null ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) : new HttpClient(handler);
+        _http.Timeout = TimeSpan.FromMinutes(10);
+        var oauth = new DriveOAuth(_http, _openBrowser, _time);
+        var googleClient = google ?? GoogleDriveArtifactStore.Client();
+        _google = new DriveAccount(googleClient, oauth, StateFolder, "google-drive.bin", _protection, _time);
+        var pickerKey = googlePickerApiKey ?? RegisteredClients.GooglePickerApiKey;
+        var picker = RegisteredClients.IsPlaceholder(pickerKey) ? null : new GooglePicker(pickerKey, googleClient.ClientId, _openBrowser, _time);
+        _stores =
+        [
+            new()
+            {
+                Id = GoogleDriveArtifactStore.StoreId,
+                DisplayName = "Google Drive",
+                Description = "Artifacts kept in the Google Drive of the user: the files CodeAlta put there, and the folders the user gave it in the Picker of Google.",
+                Handler = new GoogleDriveArtifactStore(new DriveHttp(_http, _google), picker),
+            },
+        ];
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<ArtifactStoreContribution> GetArtifactStores() => _stores;
+
+    /// <inheritdoc />
+    public override ValueTask DisposeAsync()
+    {
+        _google.Dispose();
+        _http.Dispose();
+        return base.DisposeAsync();
+    }
+
+    // The folder of the sign-ins of the drives, for the user of this computer: asked for when a store first needs it.
+    private string StateFolder() => Services.State.GetDirectory(PluginStateScope.User);
+
+    private static bool OpenInBrowser(Uri address)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = address.AbsoluteUri, UseShellExecute = true });
+            return true;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+    }
+}

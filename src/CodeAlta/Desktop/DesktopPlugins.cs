@@ -55,6 +55,13 @@ internal static class DesktopPlugins
         },
         new()
         {
+            Id = CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin.Id, DisplayName = "Artifact drives",
+            Description = "Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta.",
+            PluginType = typeof(CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin), Factory = static () => new CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
             Id = "statistics", DisplayName = "Statistics",
             Description = "Projects transient per-turn and session statistics from normalized agent events.",
             PluginType = typeof(StatisticsPlugin), Factory = static () => new StatisticsPlugin(),

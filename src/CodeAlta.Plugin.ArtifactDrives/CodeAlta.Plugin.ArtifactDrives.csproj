@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Built-in plugin for CodeAlta that keeps artifacts in the drives of the user: Google Drive and Microsoft 365.</Description>
+    <Authors>Alexandre Mutel</Authors>
+    <PackageTags>codealta;plugin;artifacts;drive;agentic;ai</PackageTags>
+    <PackageProjectUrl>https://github.com/xoofx/CodeAlta</PackageProjectUrl>
+    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
+    <!-- The clients CodeAlta registers at the providers of the drives, shared as source with the server. -->
+    <Compile Include="..\Shared\SignInClients\RegisteredClients.cs" Link="SignIn\RegisteredClients.cs" />
+    <InternalsVisibleTo Include="CodeAlta.Tests" />
+  </ItemGroup>
+
+  <Import Project="..\Shared\SignInClients\RegisteredClients.targets" />
+</Project>

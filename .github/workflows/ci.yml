@@ -218,6 +218,7 @@ jobs:
       - name: "Build, Test, Pack and Publish"
         uses: xoofx/.github/.github/actions/dotnet-releaser-action@main
         env:
-          # The Google client of CodeAlta sign-in, built into CodeAlta Server (CodeAlta.Server.csproj): never in the source.
+          # The clients of CodeAlta at Google, built into CodeAlta Server and the drive plugin (src/Shared/SignInClients): never in the source.
           CODEALTA_SIGNIN_GOOGLE_CLIENT_ID: ${{ secrets.CODEALTA_SIGNIN_GOOGLE_CLIENT_ID }}
           CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET: ${{ secrets.CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET }}
+          CODEALTA_GOOGLE_PICKER_API_KEY: ${{ secrets.CODEALTA_GOOGLE_PICKER_API_KEY }}

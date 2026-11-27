@@ -68,6 +68,7 @@
     <Project Path="CodeAlta.Plugin.Mobile/CodeAlta.Plugin.Mobile.csproj" />
     <Project Path="CodeAlta.Plugin.Pseudonymizer/CodeAlta.Plugin.Pseudonymizer.csproj" />
     <Project Path="CodeAlta.Plugin.Statistics/CodeAlta.Plugin.Statistics.csproj" />
+    <Project Path="CodeAlta.Plugin.ArtifactDrives/CodeAlta.Plugin.ArtifactDrives.csproj" />
     <Project Path="CodeAlta.Plugin.Artifacts/CodeAlta.Plugin.Artifacts.csproj" />
     <Project Path="CodeAlta.Plugins.Abstractions/CodeAlta.Plugins.Abstractions.csproj" />
     <Project Path="CodeAlta.Plugins.Tui/CodeAlta.Plugins.Tui.csproj" />

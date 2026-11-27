@@ -60,6 +60,16 @@ internal static class CodeAltaBuiltInPlugins
         });
         registry.Add(new BuiltInPluginDefinition
         {
+            Id = CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin.Id,
+            DisplayName = SR.T("Artifact drives"),
+            Description = SR.T("Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta."),
+            EnabledByDefault = true,
+            PluginType = typeof(CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin),
+            Factory = static () => new CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
             Id = "statistics",
             DisplayName = SR.T("Statistics"),
             Description = SR.T("Projects transient per-turn and session statistics from normalized agent events."),
