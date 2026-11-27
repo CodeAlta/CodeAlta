@@ -48,6 +48,25 @@ public sealed class ArtifactServiceOptions
 
     /// <summary>Gets what asks a model for a safety analysis; null for a host that asks none.</summary>
     public IArtifactAnalyst? Analyst { get; init; }
+
+    /// <summary>Gets what asks the person at this computer to confirm; null for a host where nobody can be asked, and nothing is confirmed.</summary>
+    public IArtifactConfirmer? Confirmer { get; init; }
+}
+
+/// <summary>What became of a request to trust an artifact.</summary>
+public enum ArtifactTrustOutcome
+{
+    /// <summary>The person confirmed: the trust is recorded.</summary>
+    Trusted,
+
+    /// <summary>The person said no, or did not answer: nothing changed.</summary>
+    Declined,
+
+    /// <summary>Nobody can be asked here: nothing changed.</summary>
+    Unavailable,
+
+    /// <summary>The code of the artifact, or what it asks for, is not what the person was shown: nothing changed.</summary>
+    Changed,
 }
 
 /// <summary>
@@ -676,6 +695,71 @@ public sealed class ArtifactService
     // The manifest of an artifact when a trust can be read from it: one that cannot be read, or that is not valid, gives none.
     private static ArtifactManifest? Judged(string full)
         => ReadManifest(full) is { State: not ArtifactManifestState.Invalid, Manifest: { } manifest } ? manifest : null;
+
+    /// <summary>
+    /// Records that the person at this computer trusts a copy of an artifact: its code, and what it asks for beyond
+    /// its page, exactly as they were shown. The person confirms with the verification of the user of the system,
+    /// which no agent answers; the trust is for the hash they were shown, and the files are hashed again after the
+    /// answer, so that what is trusted is what was shown and what is there.
+    /// </summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <param name="shownHash">The hash of what the person was shown (<see cref="ArtifactTrustSubject.Hash"/>).</param>
+    /// <param name="cancellationToken">A token to stop asking: nothing is then recorded.</param>
+    /// <returns>What became of the request.</returns>
+    /// <exception cref="ArgumentException"><paramref name="shownHash"/> is empty.</exception>
+    /// <exception cref="NotSupportedException">This host keeps no record of trusts.</exception>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="InvalidOperationException">Nothing of the copy needs trust, it cannot be trusted, or its manifest is not one.</exception>
+    /// <exception cref="IOException">A file of the artifact cannot be read, or the record cannot be written.</exception>
+    public async ValueTask<ArtifactTrustOutcome> TrustAsync(string folder, string shownHash, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(shownHash);
+        if (_options.Trust is not { } trust) throw new NotSupportedException("This run of CodeAlta keeps no record of trusted artifacts.");
+        var full = FullPath(folder);
+        ArtifactManifest manifest;
+        using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
+        {
+            if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"The artifact folder '{folder}' does not exist.");
+            manifest = Judged(full) ?? throw new InvalidOperationException("The manifest of this artifact cannot be read, or is not valid: there is nothing to trust it on.");
+            var subject = ArtifactTrust.Describe(full, manifest);
+            if (!subject.NeedsTrust) throw new InvalidOperationException("Nothing of this artifact needs trust.");
+            if (!subject.CanBeTrusted) throw new InvalidOperationException("This artifact cannot be trusted: " + string.Join(" ", subject.Problems.Take(3).Select(static problem => problem.Message)));
+            if (subject.Hash != shownHash) return ArtifactTrustOutcome.Changed;
+        }
+
+        if (_options.Confirmer is not { } confirmer) return ArtifactTrustOutcome.Unavailable;
+        // Outside the lock: a person takes the time they take.
+        var title = manifest.Card?.Title is { Length: > 0 } named ? named.Length <= 80 ? named : named[..80] : Path.GetFileName(full);
+        var answer = await confirmer.ConfirmAsync(new(ArtifactConfirmation.Trust, $"Trust the code of the artifact \u201c{title}\u201d and what it asks for?", shownHash), cancellationToken)
+            .ConfigureAwait(false);
+        if (answer != ArtifactConfirmationResult.Confirmed) return answer == ArtifactConfirmationResult.Unavailable ? ArtifactTrustOutcome.Unavailable : ArtifactTrustOutcome.Declined;
+
+        using (await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false))
+        {
+            // Hashed again after the answer: what is recorded is what is there now, and it is what was shown.
+            if (Judged(full) is not { } now) return ArtifactTrustOutcome.Changed;
+            var subject = ArtifactTrust.Describe(full, now);
+            if (!subject.CanBeTrusted || subject.Hash != shownHash) return ArtifactTrustOutcome.Changed;
+            await trust.TrustAsync(full, subject, now.Id, cancellationToken).ConfigureAwait(false);
+            return ArtifactTrustOutcome.Trusted;
+        }
+    }
+
+    /// <summary>Takes back the trust a person gave to a copy of an artifact: its code stops, and its page reaches no network.</summary>
+    /// <param name="folder">The folder of the copy.</param>
+    /// <param name="cancellationToken">A token to cancel the wait for the artifact.</param>
+    /// <returns>Whether a trust was recorded for it.</returns>
+    /// <exception cref="NotSupportedException">This host keeps no record of trusts.</exception>
+    /// <exception cref="IOException">The record cannot be written.</exception>
+    public async ValueTask<bool> RevokeTrustAsync(string folder, CancellationToken cancellationToken)
+    {
+        if (_options.Trust is not { } trust) throw new NotSupportedException("This run of CodeAlta keeps no record of trusted artifacts.");
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var revoked = await trust.RevokeAsync(full, cancellationToken).ConfigureAwait(false);
+        _options.Code?.Unload(full);
+        return revoked;
+    }
 
     /// <summary>
     /// Asks a model what an artifact does, for the person who decides whether to trust it, and keeps what it said

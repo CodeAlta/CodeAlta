@@ -52,7 +52,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
         bool enableOwnedUserInput,
         IStartupScratchpadCleanup? startupScratchpadCleanup,
         SessionRetentionProtection retentionProtection,
-        bool followExternalSessions)
+        bool followExternalSessions,
+        CodeAlta.Credentials.IUserPresenceVerifier? userPresence)
     {
         CatalogOptions = catalogOptions;
         StartupScratchpadCleanup = startupScratchpadCleanup;
@@ -78,6 +79,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
             Trust = ArtifactTrust,
             Code = ArtifactCode,
             Analyst = new ArtifactAnalyst(runtimeService),
+            // What a person decides about an artifact is confirmed by the verification of the user of this system.
+            Confirmer = new ArtifactPresenceConfirmer(userPresence),
             // The secrets of this computer, looked for in an artifact before it leaves.
             KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath))],
@@ -829,7 +832,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 options.EnableOwnedUserInput,
                 startupScratchpadCleanup,
                 retentionProtection,
-                options.FollowExternalSessions);
+                options.FollowExternalSessions,
+                options.UserPresenceVerifier);
             // The markers written while no instance ran are read at once, beside the start of the frontend.
             host.ExternalSessions?.Start();
             // The policies of the organization kept from the last start apply before the first session attaches.
