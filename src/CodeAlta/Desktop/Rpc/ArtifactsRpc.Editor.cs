@@ -72,9 +72,24 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(request);
         if (_artifacts is null) return new("unavailable", []);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", []);
-        if (request.ProjectPath is { Length: 0 or > 4096 }) return new("invalid", []);
-        return new("ok", [.. _artifacts.GetTypes(request.ProjectPath).Take(MaximumListedTypes).Select(static type => type.Contribution).Select(static type =>
-            new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName))]);
+        // The folder of a project, as the window knows it: a full path, which says which plugins of a project bring types.
+        string? project = null;
+        if (request.ProjectPath is { } given)
+        {
+            if (given.Length is 0 or > 4096 || given.Any(char.IsControl) || !Path.IsPathFullyQualified(given)) return new("invalid", []);
+            try
+            {
+                project = Path.GetFullPath(given);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return new("invalid", []);
+            }
+        }
+
+        var types = _artifacts.GetTypes(project);
+        return new("ok", [.. types.Take(MaximumListedTypes).Select(static type => type.Contribution).Select(static type =>
+            new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName))]) { More = types.Count > MaximumListedTypes };
     }
 
     /// <summary>The most types of artifact the window is told of.</summary>
@@ -148,7 +163,11 @@ internal sealed record ArtifactTypesRequest(string ExpectedEpoch, string? Projec
 /// <summary>The types of artifact.</summary>
 /// <param name="Status"><c>ok</c>, <c>invalid</c>, <c>stale_epoch</c> or <c>unavailable</c>.</param>
 /// <param name="Types">The types, one per id.</param>
-internal sealed record ArtifactTypesResponse(string Status, IReadOnlyList<ArtifactTypeCard> Types);
+internal sealed record ArtifactTypesResponse(string Status, IReadOnlyList<ArtifactTypeCard> Types)
+{
+    /// <summary>Gets a value indicating whether there are more types than the window is told of.</summary>
+    public bool More { get; init; }
+}
 
 /// <summary>A type of artifact, as its card shows it.</summary>
 /// <param name="Id">Its id.</param>

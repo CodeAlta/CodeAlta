@@ -18,8 +18,11 @@ export const ArtifactTypesContext = createContext<ArtifactTypesSource | null>(nu
  * to the model when the prompt is sent, as for any skill the person names. A type without a skill is named in words.
  * Nothing is created by the choice: the person says what they want, and the agent makes the artifact.
  */
-export function artifactTypeCall(type: ArtifactTypeCard): Readonly<{ skill: string } | { text: string }> {
-  return type.skill ? { skill: `/${type.skill}` } : { text: `Create an artifact of type \`${type.id}\` (${type.name}): ` };
+export function artifactTypeCall(type: ArtifactTypeCard): Readonly<{ skill: string } | { text: string }> | null {
+  // Only what the host checked goes in the prompt: the name of a skill, or the id of a type. The name a plugin shows
+  // its type under is words of the plugin, which stay in the menu.
+  if (type.skill) return /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(type.skill) ? { skill: `/${type.skill}` } : null;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)?$/u.test(type.id) ? { text: `Create an artifact of type \`${type.id}\`: ` } : null;
 }
 
 /**
@@ -30,7 +33,7 @@ export function ArtifactTypeChoice({ projectPath, disabled, onSkill, onText }: {
   /** The folder of the project of the session; null for a session of no project. */
   projectPath: string | null;
   disabled?: boolean;
-  /** Writes the call of a skill (`/name`) at the caret of the prompt; false when it could not. */
+  /** Writes the call of a skill (`/name`) at the caret of the prompt; false when it could not (the prompt names no skill here). */
   onSkill: (call: string) => boolean;
   /** Writes plain text at the caret of the prompt. */
   onText: (text: string) => void;
@@ -39,19 +42,24 @@ export function ArtifactTypeChoice({ projectPath, disabled, onSkill, onText }: {
   const source = useContext(ArtifactTypesContext);
   const [open, setOpen] = useState(false);
   const [types, setTypes] = useState<readonly ArtifactTypeCard[] | null>(null);
-  // Read when the choice opens: a plugin loaded since then brings its types.
+  // Read when the choice opens: a plugin loaded since then brings its types, and those of another project are not shown meanwhile.
   useEffect(() => {
+    setTypes(null);
     if (!open || !source) return;
     let current = true;
     void source(projectPath).then(listed => { if (current) setTypes(listed); }, () => { if (current) setTypes([]); });
     return () => { current = false; };
   }, [open, source, projectPath]);
+  // A prompt that takes nothing now (it is being sent, or edited in its large window) closes the choice.
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   if (!source) return null;
   const choose = (type: ArtifactTypeCard) => {
+    if (disabled) return;
     const call = artifactTypeCall(type);
-    if ("skill" in call) { if (!onSkill(call.skill)) onText(`${call.skill} `); } else onText(call.text);
+    if (!call) return;
+    if ("skill" in call) onSkill(call.skill); else onText(call.text);
   };
-  return <Popover isOpen={open} onInteraction={next => setOpen(next)} placement="top-start" minimal
+  return <Popover isOpen={open && !disabled} onInteraction={next => setOpen(next && !disabled)} placement="top-start" minimal
     content={<Menu className="artifact-type-choice" aria-label={t("New artifact")}>
       {types === null ? <MenuItem disabled text={t("Loading…")} />
         : types.length === 0 ? <MenuItem disabled text={t("No type of artifact is available here.")} />

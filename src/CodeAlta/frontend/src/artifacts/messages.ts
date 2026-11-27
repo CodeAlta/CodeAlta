@@ -25,6 +25,10 @@ export const artifactMessages = {
   "Came from outside": ["Vino de fuera", "Venu de l’extérieur", "Von außen", "外部から", "来自外部"],
   "Needs an upgrade": ["Necesita una actualización", "À mettre à niveau", "Braucht ein Upgrade", "アップグレードが必要", "需要升级"],
   "In no project": ["En ningún proyecto", "Dans aucun projet", "In keinem Projekt", "プロジェクト外", "不属于任何项目"],
+  "Choose a project": ["Elija un proyecto", "Choisissez un projet", "Projekt wählen", "プロジェクトを選択", "选择项目"],
+  "The artifact could not be shown.": ["No se pudo mostrar el artefacto.", "L’artefact n’a pas pu être affiché.", "Das Artefakt konnte nicht angezeigt werden.", "アーティファクトを表示できませんでした。", "无法显示工件。"],
+  "There are more artifacts than are listed here: narrow the search.": ["Hay más artefactos de los que se muestran aquí: acote la búsqueda.", "Il y a plus d’artefacts que ceux listés ici : affinez la recherche.", "Es gibt mehr Artefakte, als hier aufgelistet sind: Suche eingrenzen.", "ここに表示されている以上のアーティファクトがあります。検索を絞り込んでください。", "工件多于此处所列：请缩小搜索范围。"],
+  "From a newer CodeAlta": ["De un CodeAlta más reciente", "D’un CodeAlta plus récent", "Von einem neueren CodeAlta", "新しい CodeAlta のもの", "来自较新的 CodeAlta"],
   // The tweaks of an artifact, beside its page.
   "Tweaks": ["Ajustes", "Réglages", "Anpassungen", "調整", "调整"],
   "The page shows the values of the artifact.": ["La página muestra los valores del artefacto.", "La page montre les valeurs de l’artefact.", "Die Seite zeigt die Werte des Artefakts.", "ページにはアーティファクトの値が表示されています。", "页面显示的是工件的值。"],

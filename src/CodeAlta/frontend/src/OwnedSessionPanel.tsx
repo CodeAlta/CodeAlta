@@ -993,11 +993,18 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   // caret goes after it, where the user goes on typing.
   // Writes plain text at the caret of the prompt, where the user goes on typing.
   function insertTextAtCaret(value: string) {
+    // Not in a command for a shell, and not while the prompt takes nothing.
+    if (shell.mode || pending || invalidEpoch || expanded) return;
     const input = promptInput.current, current = latestText.current;
-    const caret = input?.isConnected && input.value === current ? Math.min(input.selectionEnd, current.length) : current.length;
-    const next = current.slice(0, caret) + value + current.slice(caret);
+    const known = !!input?.isConnected && input.value === current;
+    // What is selected is replaced; without the editor, or when it holds another text, the text goes at the end.
+    const end = known ? Math.min(input.selectionEnd, current.length) : current.length;
+    const start = known ? Math.min(input.selectionStart, end) : end;
+    const next = current.slice(0, start) + value + current.slice(end);
+    // No longer than a prompt can be: the editor would take the text back.
+    if (next.length > 32768) return;
     editText(next);
-    if (latestText.current === next) caretAfterEdit(promptInput, caret + value.length);
+    if (latestText.current === next) caretAfterEdit(promptInput, start + value.length);
   }
   function insertAtCaret(value: string): boolean {
     // Not where the prompt names no skill: a command for a shell, a session whose prompts are not read for skills.

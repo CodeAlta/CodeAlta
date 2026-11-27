@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactNameOf, artifactsOf, byProject, isArtifactName, problemOf, projectsOf, recordsOf, typesOf, type CatalogAnswer } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, typesOf, type CatalogAnswer } from "./catalogModel";
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -31,13 +31,24 @@ test("the types, the artifacts and the projects are what the commands list", () 
   assert.deepEqual(artifacts[0].labels, ["finance"]);
   assert.deepEqual([artifacts[1].title, artifacts[1].state, artifacts[1].id], ["deck", "needsUpgrade", null], "An artifact without a title is named by its folder.");
 
-  const projects = projectsOf(answer([
-    { type: "alta.project", projectId: "fabrikam", name: "fabrikam", projectPath: "/code/fabrikam", archived: false },
-    { type: "alta.project", projectId: "contoso", name: "contoso", displayName: "Contoso", projectPath: "/code/contoso", archived: false },
-    { type: "alta.project", projectId: "billing", name: "billing", projectPath: "/code/contoso/services/billing", parentId: "contoso", archived: false },
-    { type: "alta.project", projectId: "old", name: "old", projectPath: "/code/old", archived: true },
+  // The records of `alta project list --detailed --all`, as the command writes them; the compact list (`alta.project.refs`) names no project the catalog can use.
+  const listed = projectsOf(answer([
+    { type: "alta.result", version: 1, exitCode: 0, recordCount: 4 },
+    { type: "alta.project.item", version: 1, projectId: "fabrikam", slug: "fabrikam", name: "fabrikam", displayName: "fabrikam", projectPath: "/code/fabrikam", archived: false, tags: [], spaces: [], labels: [] },
+    { type: "alta.project.item", version: 1, projectId: "contoso", slug: "contoso", name: "contoso", displayName: "Contoso", projectPath: "/code/contoso", archived: false },
+    { type: "alta.project.item", version: 1, projectId: "billing", slug: "contoso-billing", name: "billing", displayName: "Billing", projectPath: "/code/contoso/services/billing", archived: false, parentId: "contoso", subPath: "services/billing", key: "billing" },
+    { type: "alta.project.item", version: 1, projectId: "old", name: "old", projectPath: "/code/old", archived: true },
+    { type: "alta.project.refs", version: 1, projects: [["loose", "/code/loose"]] },
   ]));
-  assert.deepEqual(projects.map(project => project.name), ["Contoso", "fabrikam"], "An artifact is created in a repository that is listed, not in a folder a map declares.");
+  assert.deepEqual(listed.map(project => project.name), ["Billing", "Contoso", "fabrikam"]);
+  const projects = creationProjects(listed);
+  assert.deepEqual(projects.map(project => project.name), ["Contoso", "fabrikam"], "An artifact is created in a project of its own, not in a folder a map declares.");
+  // The project the window shows, as the project a new artifact goes in: itself, or the repository above it; never a guess.
+  assert.equal(repositoryOf(listed, "contoso")?.id, "contoso");
+  assert.equal(repositoryOf(listed, "billing")?.id, "contoso");
+  assert.equal(repositoryOf(listed, "unknown"), null);
+  assert.equal(repositoryOf(listed, null), null);
+  assert.equal(repositoryOf([{ id: "orphan", name: "Orphan", path: "/x", parentId: "gone" }], "orphan"), null);
 
   const groups = byProject([...artifacts, { ...artifacts[0], path: "/tmp/loose", repositoryId: null }], projects);
   assert.deepEqual(groups.map(group => [group.project?.name ?? null, group.artifacts.length]), [["Contoso", 1], ["fabrikam", 1], [null, 1]]);
@@ -51,10 +62,22 @@ test("a command that failed says why", () => {
   assert.equal(problemOf(null), "unavailable");
 });
 
-test("the name of an artifact is made from its title", () => {
+test("the name of an artifact is made from its title, as the host makes and takes one", () => {
   assert.equal(artifactNameOf("Q4 — Résultats & coûts!"), "q4-resultats-couts");
-  assert.equal(artifactNameOf("  --  "), "");
+  assert.equal(artifactNameOf("  --  "), "artifact", "A title that holds nothing of a name gives the name the host gives.");
+  assert.equal(artifactNameOf("NUL"), "artifact-nul", "The name of a device keeps its word behind the default name.");
   assert.equal(artifactNameOf("x".repeat(63) + " y z"), "x".repeat(63));
-  for (const name of ["q4", "q4-report", "a".repeat(64)]) assert.ok(isArtifactName(name), name);
-  for (const name of ["", "-q4", "q4-", "q4--report", "Q4", "q4 report", "a".repeat(65)]) assert.ok(!isArtifactName(name), name);
+  for (const name of ["q4", "q4-report", "a".repeat(64), "console", "com10"]) assert.ok(isArtifactName(name), name);
+  for (const name of ["", "-q4", "q4-", "q4--report", "Q4", "q4 report", "a".repeat(65), "con", "nul", "com1", "lpt9"]) assert.ok(!isArtifactName(name), name);
+});
+
+test("what a creation made is read from its record, and a list that was cut says so", () => {
+  const made = createdOf(answer([{ type: "alta.result", exitCode: 0 },
+    { type: "alta.artifact.created", id: "a9", title: 'The "alta.artifact.created" page', typeId: "page", state: "current", path: "/code/contoso/artifacts/q4", repositoryId: "contoso", scope: "repo" }]));
+  assert.deepEqual([made?.path, made?.title], ["/code/contoso/artifacts/q4", 'The "alta.artifact.created" page']);
+  assert.equal(createdOf(answer([{ type: "alta.result", exitCode: 0 }])), null);
+
+  assert.equal(isPartial(answer([{ type: "alta.artifact.item", path: "/a" }])), false);
+  assert.equal(isPartial({ ...answer([{ type: "alta.artifact.item", path: "/a" }]), truncated: true }), true);
+  assert.equal(isPartial(answer([{ type: "alta.artifact.summary", count: 500, truncated: true }])), true);
 });

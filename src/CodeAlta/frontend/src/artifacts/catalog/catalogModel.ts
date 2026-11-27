@@ -20,8 +20,8 @@ export type CatalogArtifact = Readonly<{
   labels: readonly string[];
 }>;
 
-/** A project an artifact can be created in: a repository, not a folder a map declares inside one. */
-export type CatalogProject = Readonly<{ id: string; name: string; path: string }>;
+/** A project of the catalog; `parentId` names the repository whose map declares it, for a folder inside one. */
+export type CatalogProject = Readonly<{ id: string; name: string; path: string; parentId?: string | null }>;
 
 type Wire = Record<string, unknown>;
 const text = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
@@ -66,11 +66,39 @@ export function artifactsOf(answer: CatalogAnswer | null | undefined): CatalogAr
   }));
 }
 
-/** The projects of an answer of `alta project list` an artifact can be created in, by name. */
+/** The projects of an answer of `alta project list --detailed` that are not archived, by name. */
 export function projectsOf(answer: CatalogAnswer | null | undefined): CatalogProject[] {
-  return recordsOf(answer).filter(record => text(record.projectId) && text(record.projectPath) && record.archived !== true && !text(record.parentId))
-    .map(record => ({ id: record.projectId as string, name: text(record.displayName) ?? text(record.name) ?? record.projectId as string, path: record.projectPath as string }))
+  return recordsOf(answer).filter(record => record.type === "alta.project.item" && text(record.projectId) && text(record.projectPath) && record.archived !== true)
+    .map(record => ({ id: record.projectId as string, name: text(record.displayName) ?? text(record.name) ?? record.projectId as string, path: record.projectPath as string,
+      parentId: text(record.parentId) }))
     .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** The projects an artifact can be created in: those of their own, not a folder a map declares inside one. */
+export function creationProjects(projects: readonly CatalogProject[]): CatalogProject[] {
+  return projects.filter(project => !project.parentId);
+}
+
+/**
+ * The project of its own that holds a project: itself, or the repository above a folder a map declares. Null when the
+ * project is not listed, or its repository is not: nothing is guessed in its place.
+ */
+export function repositoryOf(projects: readonly CatalogProject[], projectId: string | null | undefined): CatalogProject | null {
+  const byId = new Map(projects.map(project => [project.id, project]));
+  let current = projectId ? byId.get(projectId) ?? null : null;
+  for (let depth = 0; current?.parentId && depth < 16; depth++) current = byId.get(current.parentId) ?? null;
+  return current && !current.parentId ? current : null;
+}
+
+/** The artifact a command of creation made, as its record says; null when the answer names none. */
+export function createdOf(answer: CatalogAnswer | null | undefined): CatalogArtifact | null {
+  const record = recordsOf(answer).find(candidate => candidate.type === "alta.artifact.created" && text(candidate.path));
+  return record ? artifactsOf({ exitCode: 0, records: JSON.stringify({ ...record, type: "alta.artifact.item" }) })[0] ?? null : null;
+}
+
+/** Whether an answer holds less than there is: it was cut, or the command says that it listed only the first ones. */
+export function isPartial(answer: CatalogAnswer | null | undefined): boolean {
+  return answer?.truncated === true || recordsOf(answer).some(record => record.truncated === true);
 }
 
 /** The last name of a path, whatever its separators. */
@@ -78,17 +106,31 @@ export function nameOfPath(path: string): string {
   return path.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? path;
 }
 
+// The names Windows keeps for devices, which no folder is given (`ArtifactPath` of the host has the same).
+const deviceName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/u;
+const defaultName = "artifact";
+
 /**
- * The name of an artifact made from its title: the name of its folder, 1 to 64 lowercase letters, digits and hyphens,
- * no hyphen at either end and no two in a row. Empty when the title has no letter or digit a name can hold.
+ * The name of an artifact made from its title, as the host makes one (`ArtifactName.FromTitle`): its letters without
+ * their accents, in lowercase, and a hyphen for everything else, 64 characters at most. A title with no letter or digit
+ * a name can hold gives `artifact`, and the name of a device keeps its word behind it (`artifact-nul`).
  */
 export function artifactNameOf(title: string): string {
-  return title.normalize("NFKD").replace(/[\u0300-\u036f]/gu, "").toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 64).replace(/-+$/u, "");
+  let name = "";
+  for (const character of title.normalize("NFD")) {
+    if (name.length === 64) break;
+    if (/\p{Mn}/u.test(character)) continue;
+    const lower = character.toLowerCase();
+    if (/^[a-z0-9]$/u.test(lower)) name += lower;
+    else if (name.length > 0 && !name.endsWith("-")) name += "-";
+  }
+  name = name.replace(/-+$/u, "");
+  return name === "" ? defaultName : deviceName.test(name) ? `${defaultName}-${name}` : name;
 }
 
-/** Whether a text is the name of an artifact. */
+/** Whether a text is the name of an artifact, as the host takes one (`ArtifactName.IsValid`). */
 export function isArtifactName(name: string): boolean {
-  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name) && name.length <= 64;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name) && name.length <= 64 && !deviceName.test(name);
 }
 
 /** The artifacts of a list, grouped by the project that holds them, the projects by name and those of no project last. */

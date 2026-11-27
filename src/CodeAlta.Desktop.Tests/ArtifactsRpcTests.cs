@@ -509,6 +509,8 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual(("ok", "page", "artifact-page", "page"), (listed.Status, listed.Types.Single().Id, listed.Types.Single().Skill, listed.Types.Single().Command));
         Assert.AreEqual("stale_epoch", service.Types(new("other", null)).Status);
         Assert.AreEqual("invalid", service.Types(new(Epoch, string.Empty)).Status);
+        Assert.AreEqual("invalid", service.Types(new(Epoch, "artifacts/report")).Status, "The folder of a project is a full path.");
+        Assert.AreEqual(("ok", false), (service.Types(new(Epoch, _contoso.ProjectPath)).Status, service.Types(new(Epoch, _contoso.ProjectPath)).More));
 
         var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
         Assert.AreEqual(new ArtifactViewEditor("/plugin/key/1/editor.js", "builtin:artifacts"), view.Editor);

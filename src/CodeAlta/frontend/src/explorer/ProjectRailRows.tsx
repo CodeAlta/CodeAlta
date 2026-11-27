@@ -203,7 +203,8 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
       {artifacts && project.artifact && !project.archived && <button type="button" className="icon-button project-row-action project-artifact-trigger" data-open={artifacts.open(project.id)}
         aria-label={t("Show the artifact {name}", { name: project.name })} title={t("Show the artifact")} onClick={() => artifacts.show(project)}>
         <AppIcon name="artifact" size={15} /></button>}
-      {changes && !project.archived && !project.noRepository && <button type="button" className="icon-button project-row-action project-changes-trigger" data-open={changing}
+      {/* A copy that came from outside is none of the files git follows: it has no changes to show. */}
+      {changes && !project.archived && !project.noRepository && project.artifact !== "installed" && <button type="button" className="icon-button project-row-action project-changes-trigger" data-open={changing}
         aria-label={t("Changes of {name}", { name: project.name })} title={t(changing ? "Show the changes" : "Open the changes")} onClick={() => changes.show(project)}>
         <AppIcon name="changes" size={15} /></button>}
       {editor && !project.archived && <button type="button" className="icon-button project-row-action project-editor-trigger" data-open={editing}

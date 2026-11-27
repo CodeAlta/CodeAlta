@@ -4,7 +4,7 @@ import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
-import { artifactNameOf, artifactsOf, byProject, isArtifactName, problemOf, projectsOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
 export type CatalogApi = Readonly<{
@@ -35,30 +35,41 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [words, setWords] = useState("");
   const [query, setQuery] = useState("");
   const [artifacts, setArtifacts] = useState<readonly CatalogArtifact[] | null>(null);
+  // Why the list could not be read, apart from why an artifact could not be shown: one does not hide the other.
   const [problem, setProblem] = useState<string | null>(null);
+  const [openProblem, setOpenProblem] = useState<string | null>(null);
+  const [partial, setPartial] = useState(false);
   const [version, setVersion] = useState(0);
   // The artifact being started: its type, and what the person wrote of it.
   const [draft, setDraft] = useState<Readonly<{ type: CatalogType; title: string; name: string | null; projectId: string }> | null>(null);
   const [creating, setCreating] = useState(false);
   const [createProblem, setCreateProblem] = useState<string | null>(null);
 
-  // The projects and the one the window shows, once.
+  // The projects, read again with the list; the one the window shows is the one listed first, once: the project of
+  // its own, or the repository above a folder a map declares. When that is not known, all of them.
   useEffect(() => {
+    if (!visible) return;
     let current = true;
     void Promise.all([api.projects(), api.context()]).then(([listed, context]) => {
       if (!current) return;
       const known = projectsOf(listed);
       setProjects(known);
-      setProjectId(known.some(project => project.id === context.projectId) ? context.projectId! : allProjects);
-    }, () => { if (current) setProjectId(allProjects); });
+      setProjectId(chosen => chosen !== null ? chosen : repositoryOf(known, context.projectId)?.id ?? allProjects);
+    }, () => { if (current) setProjectId(chosen => chosen ?? allProjects); });
     return () => { current = false; };
-  }, [api]);
+  }, [api, visible, version]);
+  const holders = useMemo(() => creationProjects(projects), [projects]);
 
-  // The types of the project, or those every project has.
+  // The types of the project, or those every project has. A type the project has not is no longer asked for.
   useEffect(() => {
     if (projectId === null) return;
     let current = true;
-    void api.types(projectId || null).then(answer => { if (current) setTypes(typesOf(answer)); }, () => { if (current) setTypes([]); });
+    void api.types(projectId || null).then(answer => {
+      if (!current) return;
+      const listed = typesOf(answer);
+      setTypes(listed);
+      setType(asked => asked && !listed.some(candidate => candidate.id === asked) ? "" : asked);
+    }, () => { if (current) setTypes([]); });
     return () => { current = false; };
   }, [api, projectId]);
 
@@ -76,30 +87,41 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       const failed = problemOf(answer);
       setProblem(failed);
       setArtifacts(failed ? [] : artifactsOf(answer));
-    }, () => { if (current) { setProblem("unavailable"); setArtifacts([]); } });
+      setPartial(!failed && isPartial(answer));
+    }, () => { if (current) { setProblem("unavailable"); setArtifacts([]); setPartial(false); } });
     return () => { current = false; };
   }, [api, projectId, type, query, visible, version]);
 
   const groups = useMemo(() => byProject(artifacts ?? [], projects), [artifacts, projects]);
   const typeOf = (id: string | null) => types.find(candidate => candidate.id === id) ?? null;
-  const open = (artifact: CatalogArtifact) => void api.open(artifact.path).then(answer => setProblem(problemOf(answer)), () => setProblem("unavailable"));
-  const start = (chosen: CatalogType) => {
-    setCreateProblem(null);
-    setDraft({ type: chosen, title: "", name: null, projectId: projectId || projects[0]?.id || "" });
+  const show = async (path: string) => {
+    try { setOpenProblem(problemOf(await api.open(path))); } catch { setOpenProblem("unavailable"); }
   };
-  const name = draft ? draft.name ?? artifactNameOf(draft.title) : "";
-  const create = () => {
+  const open = (artifact: CatalogArtifact) => void show(artifact.path);
+  // A new artifact goes in the project that is listed when it can hold one; with all of them listed, the person chooses.
+  const start = (chosen: CatalogType) => {
+    if (creating) return;
+    setCreateProblem(null);
+    setDraft({ type: chosen, title: "", name: null, projectId: holders.some(project => project.id === projectId) ? projectId! : holders.length === 1 ? holders[0].id : "" });
+  };
+  const name = draft ? draft.name ?? (draft.title.trim() ? artifactNameOf(draft.title) : "") : "";
+  const create = async () => {
     if (!draft || !isArtifactName(name) || !draft.projectId || creating) return;
     setCreating(true); setCreateProblem(null);
-    void api.create({ name, type: draft.type.id, title: draft.title.trim() || name, projectId: draft.projectId }).then(async answer => {
+    try {
+      const answer = await api.create({ name, type: draft.type.id, title: draft.title.trim() || name, projectId: draft.projectId });
       const failed = problemOf(answer);
       if (failed) { setCreateProblem(failed); return; }
       setDraft(null);
       setVersion(value => value + 1);
-      // The artifact that was made is shown at once, in its tab.
-      const made = artifactsOf({ ...answer, records: answer.records.replaceAll('"alta.artifact.created"', '"alta.artifact.item"') })[0];
-      if (made) setProblem(problemOf(await api.open(made.path)));
-    }, () => setCreateProblem("unavailable")).finally(() => setCreating(false));
+      // The artifact that was made is shown at once, in its tab. One that was made and cannot be shown is in the list.
+      const made = createdOf(answer);
+      if (made) await show(made.path); else setOpenProblem("unavailable");
+    } catch {
+      setCreateProblem("unavailable");
+    } finally {
+      setCreating(false);
+    }
   };
 
   return <div className="artifact-catalog">
@@ -107,7 +129,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       <h2>{t("New artifact")}</h2>
       <div className="artifact-catalog-cards">
         {types.map(card => <button key={card.id} type="button" className="artifact-catalog-card" data-active={draft?.type.id === card.id || undefined}
-          style={card.color ? { borderTopColor: card.color } : undefined} onClick={() => start(card)}>
+          aria-pressed={draft?.type.id === card.id} disabled={creating} style={card.color ? { borderTopColor: card.color } : undefined} onClick={() => start(card)}>
           <span className="artifact-catalog-card-icon" style={card.color ? { color: card.color } : undefined}><PluginIcon icon={card.icon} pluginKey={pluginKey} size={20} /></span>
           <strong>{card.name}</strong>
           {card.command && <code>{card.command}</code>}
@@ -115,24 +137,27 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         </button>)}
         {types.length === 0 && <p className="artifact-catalog-empty">{t("No type of artifact is available here.")}</p>}
       </div>
-      {draft && <form className="artifact-catalog-draft" onSubmit={event => { event.preventDefault(); create(); }}>
-        <label>{t("Title")}<InputGroup autoFocus value={draft.title} maxLength={120} onValueChange={title => setDraft({ ...draft, title })} /></label>
-        <label>{t("Name")}<InputGroup value={name} maxLength={64} intent={name && !isArtifactName(name) ? "danger" : "none"} onValueChange={value => setDraft({ ...draft, name: value })} /></label>
-        <label>{t("Project")}<HTMLSelect value={draft.projectId} onChange={event => setDraft({ ...draft, projectId: event.currentTarget.value })}>
-          {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+      {draft && <form className="artifact-catalog-draft" onSubmit={event => { event.preventDefault(); void create(); }}>
+        <label>{t("Title")}<InputGroup autoFocus value={draft.title} maxLength={120} disabled={creating} onValueChange={title => setDraft({ ...draft, title })} /></label>
+        <label>{t("Name")}<InputGroup value={name} maxLength={64} disabled={creating} intent={name && !isArtifactName(name) ? "danger" : "none"} aria-invalid={!!name && !isArtifactName(name)}
+          onValueChange={value => setDraft({ ...draft, name: value })} /></label>
+        <label>{t("Project")}<HTMLSelect value={draft.projectId} disabled={creating} onChange={event => setDraft({ ...draft, projectId: event.currentTarget.value })}>
+          {!draft.projectId && <option value="">{t("Choose a project")}</option>}
+          {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </HTMLSelect></label>
         <Button type="submit" intent="primary" loading={creating} disabled={!isArtifactName(name) || !draft.projectId}>{t("Create")}</Button>
-        <Button variant="minimal" onClick={() => setDraft(null)}>{t("Cancel")}</Button>
+        <Button variant="minimal" disabled={creating} onClick={() => setDraft(null)}>{t("Cancel")}</Button>
         {createProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be created.")} <span>{createProblem}</span></p>}
       </form>}
     </section>
     <section className="artifact-catalog-list" aria-label={t("Artifacts")}>
       <header>
         <h2>{t("Artifacts")}</h2>
-        <InputGroup className="artifact-catalog-search" type="search" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} placeholder={t("Find an artifact")} value={words} onValueChange={setWords} />
+        <InputGroup className="artifact-catalog-search" type="search" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} placeholder={t("Find an artifact")}
+          aria-label={t("Find an artifact")} value={words} onValueChange={setWords} />
         <HTMLSelect aria-label={t("Project")} value={projectId ?? allProjects} onChange={event => setProjectId(event.currentTarget.value)}>
           <option value={allProjects}>{t("All projects")}</option>
-          {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+          {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </HTMLSelect>
         <HTMLSelect aria-label={t("Type")} value={type} onChange={event => setType(event.currentTarget.value)}>
           <option value="">{t("All types")}</option>
@@ -141,7 +166,9 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         <Button variant="minimal" icon={<AppIcon name="refresh" size={14} />} aria-label={t("Refresh")} title={t("Refresh")} onClick={() => setVersion(value => value + 1)} />
       </header>
       {problem && <p className="artifact-catalog-problem" role="alert">{t("The artifacts could not be read.")} <span>{problem}</span></p>}
-      {artifacts === null ? <p className="artifact-catalog-empty"><ActivitySpinner size={16} /></p>
+      {openProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be shown.")} <span>{openProblem}</span></p>}
+      {partial && <p className="artifact-catalog-empty" role="status">{t("There are more artifacts than are listed here: narrow the search.")}</p>}
+      {artifacts === null ? <p className="artifact-catalog-empty" role="status" aria-label={t("Loading…")}><ActivitySpinner size={16} /></p>
         : artifacts.length === 0 && !problem ? <p className="artifact-catalog-empty">{query || type ? t("No artifact matches.") : t("No artifact here yet.")}</p>
         : groups.map(group => <div key={group.project?.id ?? ""} className="artifact-catalog-group">
           {(projectId === allProjects || !group.project) && <h3>{group.project?.name ?? t("In no project")}</h3>}
@@ -156,6 +183,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
                 {artifact.labels.map(label => <Tag key={label} minimal>{label}</Tag>)}
                 {(artifact.scope === "installed" || artifact.scope === "global") && <Tag minimal intent="warning">{t("Came from outside")}</Tag>}
                 {artifact.state === "needsUpgrade" && <Tag minimal>{t("Needs an upgrade")}</Tag>}
+                {artifact.state === "newer" && <Tag minimal>{t("From a newer CodeAlta")}</Tag>}
                 {artifact.state === "invalid" && <Tag minimal intent="danger">{t("Invalid")}</Tag>}
                 <span className="artifact-catalog-row-type">{typeOf(artifact.typeId)?.name ?? artifact.typeId}</span>
               </button>

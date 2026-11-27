@@ -28,8 +28,12 @@ public sealed partial class ArtifactsPlugin
     /// <summary>The name of the module the application builds for the canvas.</summary>
     internal const string CatalogModuleName = "artifacts";
 
-    /// <summary>The most characters of what one command answers that the canvas is given.</summary>
-    internal const int MaximumCatalogAnswerBytes = 2 * 1024 * 1024;
+    /// <summary>
+    /// The most bytes of what one command answers that the canvas is given: what is carried to the window is that text
+    /// as a JSON string, which can be several times longer, and a frame holds 4 MiB. A longer answer is cut between two
+    /// records, and the canvas says that there is more.
+    /// </summary>
+    internal const int MaximumCatalogAnswerBytes = 512 * 1024;
 
     // Only the window has canvases: the terminal and the command line list and create artifacts with the commands.
     // Known once the host attached the plugin: before that it brings no catalog.
@@ -89,11 +93,15 @@ public sealed partial class ArtifactsPlugin
         {
             ProjectId = Services.Workspace.SelectedProjectId,
         }));
-        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.projects", (_, token) => RunAsync(["project", "list"], token));
+        // What this tab listed: an artifact is created in a project it listed as one that can hold one, and what it
+        // opens is an artifact it listed or made. A call that names anything else is refused, whatever the command would take.
+        var listed = new CatalogListed();
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.projects", async (_, token) => listed.Projects(await RunAsync(ProjectsArguments, token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.types", (call, token) => RunAsync(TypesArguments(call), token));
-        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.list", (call, token) => RunAsync(ListArguments(call), token));
-        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.create", (call, token) => RunAsync(CreateArguments(call), token));
-        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.open", (call, token) => RunAsync(OpenArguments(call), token));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.list", async (call, token) => listed.Artifacts(await RunAsync(ListArguments(call), token).ConfigureAwait(false)));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.create", async (call, token) =>
+            listed.Artifacts(await RunAsync(listed.HoldsProject(call.ProjectId) ? CreateArguments(call) : [], token).ConfigureAwait(false)));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.open", (call, token) => RunAsync(listed.HoldsArtifact(call.Folder) ? OpenArguments(call) : [], token));
         return new(new PluginCanvasView
         {
             Fragment = "<div class=\"alta-muted\">Loading the artifacts…</div>",
@@ -102,39 +110,140 @@ public sealed partial class ArtifactsPlugin
         });
     }
 
-    /// <summary>The arguments of <c>alta artifact types</c> for a call of the canvas.</summary>
-    internal static IReadOnlyList<string> TypesArguments(ArtifactCatalogCall call)
-        => Text(call.ProjectId) is { } project ? ["artifact", "types", "--project", project] : ["artifact", "types"];
+    /// <summary>The arguments of <c>alta project list</c> for the canvas: one record per project, whatever its spaces, as the artifacts are listed.</summary>
+    internal static IReadOnlyList<string> ProjectsArguments { get; } = ["project", "list", "--detailed", "--all"];
 
-    /// <summary>The arguments of <c>alta artifact list</c> for a call of the canvas: the artifacts of one project, or of all of them.</summary>
+    /// <summary>The arguments of <c>alta artifact types</c> for a call of the canvas; an empty list for a call that is not valid.</summary>
+    internal static IReadOnlyList<string> TypesArguments(ArtifactCatalogCall call)
+        => !Text(call.ProjectId, out var project) ? [] : project is null ? ["artifact", "types"] : ["artifact", "types", "--project", project];
+
+    /// <summary>
+    /// The arguments of <c>alta artifact list</c> for a call of the canvas: the artifacts of one project, or of all of
+    /// them. An empty list for a call that is not valid: a value that cannot be given to the command never widens what is listed.
+    /// </summary>
     internal static IReadOnlyList<string> ListArguments(ArtifactCatalogCall call)
     {
+        if (!Text(call.ProjectId, out var project) || !Text(call.Type, out var type) || !Text(call.Label, out var label) || !Text(call.Query, out var query)) return [];
         var arguments = new List<string> { "artifact", "list" };
-        if (Text(call.ProjectId) is { } project) arguments.AddRange(["--project", project]);
+        if (project is not null) arguments.AddRange(["--project", project]);
         else arguments.Add("--all");
-        if (Text(call.Type) is { } type) arguments.AddRange(["--type", type]);
-        if (Text(call.Label) is { } label) arguments.AddRange(["--label", label]);
-        if (Text(call.Query) is { } query) arguments.AddRange(["--query", query]);
+        if (type is not null) arguments.AddRange(["--type", type]);
+        if (label is not null) arguments.AddRange(["--label", label]);
+        if (query is not null) arguments.AddRange(["--query", query]);
         return arguments;
     }
 
-    /// <summary>The arguments of <c>alta artifact create</c> for a call of the canvas; an empty list when the call names no artifact, type or project.</summary>
+    /// <summary>The arguments of <c>alta artifact create</c> for a call of the canvas; an empty list when the call names no artifact, type or project, or is not valid.</summary>
     internal static IReadOnlyList<string> CreateArguments(ArtifactCatalogCall call)
     {
-        if (Text(call.Name) is not { } name || Text(call.Type) is not { } type || Text(call.ProjectId) is not { } project) return [];
+        if (!Text(call.Name, out var name) || !Text(call.Type, out var type) || !Text(call.ProjectId, out var project) || !Text(call.Title, out var title) || !Text(call.Description, out var description)
+            || name is null || type is null || project is null || !CodeAlta.Artifacts.ArtifactName.IsValid(name) || !CodeAlta.Artifacts.ArtifactManifest.IsTypeId(type))
+        {
+            return [];
+        }
+
         var arguments = new List<string> { "artifact", "create", name, "--type", type, "--project", project };
-        if (Text(call.Title) is { } title) arguments.AddRange(["--title", title]);
-        if (Text(call.Description) is { } description) arguments.AddRange(["--description", description]);
+        if (title is not null) arguments.AddRange(["--title", title]);
+        if (description is not null) arguments.AddRange(["--description", description]);
         return arguments;
     }
 
-    /// <summary>The arguments of <c>alta artifact open</c> for a call of the canvas; an empty list when the call names no folder.</summary>
+    /// <summary>The arguments of <c>alta artifact open</c> for a call of the canvas; an empty list when the call names no folder, or is not valid.</summary>
     internal static IReadOnlyList<string> OpenArguments(ArtifactCatalogCall call)
-        => Text(call.Folder) is { } folder ? ["artifact", "open", folder] : [];
+        => Text(call.Folder, out var folder) && folder is not null && Path.IsPathFullyQualified(folder) ? ["artifact", "open", folder] : [];
 
-    // A value of a call as an argument of a command: one line, and never read as an option.
-    private static string? Text(string? value)
-        => string.IsNullOrWhiteSpace(value) || value.Length > 1024 || value.StartsWith('-') || value.Any(char.IsControl) ? null : value.Trim();
+    // A value of a call as an argument of a command: null when the call gives none, the value without the spaces around
+    // it otherwise. False for a value a command is not given: more than a line, too long, or one a command would read
+    // as an option.
+    private static bool Text(string? value, out string? text)
+    {
+        text = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        return text is null || (text.Length <= 1024 && !text.StartsWith('-') && !text.Any(char.IsControl));
+    }
+
+    /// <summary>What a tab of the catalog listed: the projects an artifact can be created in, and the folders of the artifacts.</summary>
+    internal sealed class CatalogListed
+    {
+        private readonly HashSet<string> _projects = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _folders = new(StringComparer.Ordinal);
+
+        /// <summary>Tells whether a project was listed as one that can hold a new artifact: one of its own, not archived.</summary>
+        public bool HoldsProject(string? projectId)
+        {
+            lock (_projects) return projectId is not null && _projects.Contains(projectId.Trim());
+        }
+
+        /// <summary>Tells whether a folder is the one of an artifact that was listed or made.</summary>
+        public bool HoldsArtifact(string? folder)
+        {
+            lock (_folders) return folder is not null && _folders.Contains(folder.Trim());
+        }
+
+        /// <summary>Keeps the projects of an answer of <c>alta project list --detailed</c>, in place of those before.</summary>
+        public ArtifactCatalogAnswer Projects(ArtifactCatalogAnswer answer)
+        {
+            var found = new List<string>();
+            foreach (var record in Records(answer))
+            {
+                if (Value(record, "type") == "alta.project.item" && Value(record, "projectId") is { } id && Value(record, "parentId") is null
+                    && !(record.TryGetProperty("archived", out var archived) && archived.ValueKind == JsonValueKind.True))
+                {
+                    found.Add(id);
+                }
+            }
+
+            lock (_projects)
+            {
+                _projects.Clear();
+                _projects.UnionWith(found);
+            }
+
+            return answer;
+        }
+
+        /// <summary>Keeps the folders of the artifacts an answer of <c>alta artifact list</c> or <c>create</c> names, beside those before.</summary>
+        public ArtifactCatalogAnswer Artifacts(ArtifactCatalogAnswer answer)
+        {
+            foreach (var record in Records(answer))
+            {
+                if (Value(record, "type") is "alta.artifact.item" or "alta.artifact.created" && Value(record, "path") is { } path)
+                {
+                    lock (_folders)
+                    {
+                        // What a tab remembers is bounded: a list that long is listed again before one of it is opened.
+                        if (_folders.Count >= MaximumRememberedFolders) _folders.Clear();
+                        _folders.Add(path);
+                    }
+                }
+            }
+
+            return answer;
+        }
+
+        private const int MaximumRememberedFolders = 20_000;
+
+        private static string? Value(JsonElement record, string name)
+            => record.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
+
+        private static IEnumerable<JsonElement> Records(ArtifactCatalogAnswer answer)
+        {
+            foreach (var line in answer.Records.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                JsonElement record;
+                try
+                {
+                    using var document = JsonDocument.Parse(line);
+                    record = document.RootElement.Clone();
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+
+                if (record.ValueKind == JsonValueKind.Object) yield return record;
+            }
+        }
+    }
 
     private async ValueTask<ArtifactCatalogAnswer> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
