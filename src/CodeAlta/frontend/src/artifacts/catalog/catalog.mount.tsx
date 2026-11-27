@@ -34,7 +34,12 @@ const stores: Wire[] = [
   { type: "alta.artifact.store", id: "zip", name: "Folder of zips", plugin: null,
     description: "Artifacts kept as `<name>.alta-artifact.zip` files in a folder of this computer the user connected, such as one a drive keeps in sync, which is a long sentence for a narrow tab.", ready: true, message: null, account: null,
     locations: [{ id: "/Users/me/Drive/Artifacts", name: "Artifacts", permanent: false }] },
-  { type: "alta.artifact.store", id: "acme-drive", name: "Acme Drive", description: "A drive.", plugin: "acme", ready: false, message: "Nobody is signed in to Acme on this computer.", account: null, locations: [] },
+  { type: "alta.artifact.store", id: "acme-drive", name: "Acme Drive", description: "A drive.", plugin: "acme", ready: false, message: "Nobody is signed in to Acme on this computer.", account: null, signedIn: false, locations: [] },
+  // A drive whose account has no name the store can show, and one whose sign-in cannot be read now: both are signed out of.
+  { type: "alta.artifact.store", id: "nameless-drive", name: "Nameless Drive", description: "A drive.", plugin: "acme", ready: true, message: null, account: null, signedIn: true,
+    locations: [{ id: "root", name: "My Drive", permanent: true }] },
+  { type: "alta.artifact.store", id: "locked-drive", name: "Locked Drive", description: "A drive.", plugin: "acme", ready: false, account: null, signedIn: true, locations: [],
+    message: "The sign-in kept on this computer cannot be read now: sign out (`alta artifact store signout`) and connect it again." },
 ];
 
 /** What the page asked of the commands, and what the test makes them answer. */
@@ -88,7 +93,7 @@ const api: CatalogApi = {
       signal.addEventListener("abort", () => { fixture.abandoned = true; fixture.browser = null; reject(new Error("aborted")); });
       fixture.browser = chosen => {
         fixture.browser = null;
-        Object.assign(store, { ready: true, message: null, account: "me@example.com" });
+        Object.assign(store, { ready: true, message: null, account: "me@example.com", signedIn: true });
         if (places.length === 0) places.push({ id: "root", name: "My Drive", permanent: true });
         if (chosen) places.push({ id: "-team_1", name: "Team", permanent: false });
         resolve(answer([{ type: "alta.artifact.store.connected", store: store.id, connected: chosen, location: chosen ? "-team_1" : null }]));
@@ -101,7 +106,7 @@ const api: CatalogApi = {
     return answer([{ type: "alta.artifact.store.disconnected", store: store.id, location: request.location }]);
   }),
   storeSignOut: store => call("storeSignOut", { store }, () => {
-    Object.assign(stores.find(candidate => candidate.id === store)!, { ready: false, message: "Nobody is signed in to Acme on this computer.", account: null, locations: [] });
+    Object.assign(stores.find(candidate => candidate.id === store)!, { ready: false, message: "Nobody is signed in to Acme on this computer.", account: null, signedIn: false, locations: [] });
     return answer([{ type: "alta.artifact.store.signedOut", store }]);
   }),
 };

@@ -93,6 +93,10 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       assert.deepEqual(await page.value(places("zip")), [["/Users/me/Drive/Artifacts", true]]);
       assert.equal(await page.value(`${store("acme-drive")}.querySelector(".artifact-catalog-empty").textContent`), "Nobody is signed in to Acme on this computer.");
       assert.equal(await page.value(`!!${button("acme-drive", "Sign in")} && !${button("acme-drive", "Sign out")}`), true);
+      // A drive is signed out of whenever it keeps a sign-in: one whose account has no name, and one whose sign-in cannot be read now.
+      assert.equal(await page.value(`!!${button("nameless-drive", "Connect a place")} && !!${button("nameless-drive", "Sign out")} && !${store("nameless-drive")}.querySelector(".bp6-tag")`), true);
+      assert.equal(await page.value(`!!${button("locked-drive", "Sign in")} && !!${button("locked-drive", "Sign out")}`), true);
+      assert.equal(await page.value(`${store("locked-drive")}.querySelector(".artifact-catalog-empty code").textContent`), "alta artifact store signout");
       // A long sentence of a store wraps: its buttons stay in the tab, and what it names between backquotes is drawn as code.
       assert.equal(await page.value(`(() => { const catalog = document.querySelector(".artifact-catalog").getBoundingClientRect();
         return [...document.querySelectorAll(".artifact-catalog-store button")].every(element => element.getBoundingClientRect().right <= catalog.right); })()`), true);
@@ -134,7 +138,7 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`${places("acme-drive")}.length === 1`, places("acme-drive"));
       assert.deepEqual(await page.value(places("acme-drive")), [["My Drive", false]]);
       assert.equal(await page.value(`${store("acme-drive")}.querySelector(".bp6-tag").textContent`), "me@example.com");
-      await page.until(`[...${store("acme-drive")}.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent.includes("No place was chosen"))`);
+      await page.until(`[...${store("acme-drive")}.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent.trim() === "No place was chosen.")`);
 
       // A folder chosen there is a place of the drive; signing out forgets them all.
       await page.evaluate(`${button("acme-drive", "Connect a place")}.click()`);

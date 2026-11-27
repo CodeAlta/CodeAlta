@@ -88,13 +88,13 @@ test("the stores are what the command lists, with the places a person connected 
     { type: "alta.artifact.store", id: "zip", name: "Folder of zips", description: "A zip per artifact.", plugin: null, ready: true, message: null, account: null,
       locations: [{ id: "/Users/me/Drive", name: "Drive", permanent: false }, { name: "No id" }, "text", null] },
     { type: "alta.artifact.store", id: "google-drive", plugin: "artifact-drives", ready: false, message: "Nobody is signed in.", locations: "none" },
-    { type: "alta.artifact.store", id: "microsoft-365", name: "Microsoft 365", plugin: "artifact-drives", ready: true, account: "me@example.com", locations: [{ id: "approot", permanent: true }] },
+    { type: "alta.artifact.store", id: "microsoft-365", name: "Microsoft 365", plugin: "artifact-drives", ready: true, account: "me@example.com", signedIn: true, locations: [{ id: "approot", permanent: true }] },
     { type: "alta.artifact.store", name: "No id" },
     { type: "alta.artifact.stores.summary", count: 3 },
   ])), [
-    { id: "zip", name: "Folder of zips", description: "A zip per artifact.", local: true, ready: true, message: null, account: null, places: [{ id: "/Users/me/Drive", name: "Drive", permanent: false }] },
-    { id: "google-drive", name: "google-drive", description: "", local: false, ready: false, message: "Nobody is signed in.", account: null, places: [] },
-    { id: "microsoft-365", name: "Microsoft 365", description: "", local: false, ready: true, message: null, account: "me@example.com", places: [{ id: "approot", name: "approot", permanent: true }] },
+    { id: "zip", name: "Folder of zips", description: "A zip per artifact.", local: true, ready: true, message: null, account: null, signedIn: false, places: [{ id: "/Users/me/Drive", name: "Drive", permanent: false }] },
+    { id: "google-drive", name: "google-drive", description: "", local: false, ready: false, message: "Nobody is signed in.", account: null, signedIn: false, places: [] },
+    { id: "microsoft-365", name: "Microsoft 365", description: "", local: false, ready: true, message: null, account: "me@example.com", signedIn: true, places: [{ id: "approot", name: "approot", permanent: true }] },
   ]);
   assert.deepEqual(storesOf(null), []);
 });

@@ -131,8 +131,16 @@ public sealed partial class ArtifactService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(locationId);
         var store = GetStore(storeId, projectPath);
-        if (store.PluginId == BuiltInStorePlugin && _options.Connections is { } connections) await connections.RemoveLocationAsync(store.Id, DiskLocation(locationId), cancellationToken).ConfigureAwait(false);
-        else await store.Contribution.Handler.DisconnectAsync(locationId, cancellationToken).ConfigureAwait(false);
+        if (store.PluginId != BuiltInStorePlugin || _options.Connections is not { } connections)
+        {
+            await store.Contribution.Handler.DisconnectAsync(locationId, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // The place as it was recorded, when it is given so: a folder that became a link since is still the place that
+        // was connected, not the one its link leads to now. Else the folder a path names.
+        var recorded = connections.LocationsOf(store.Id).Any(location => string.Equals(location.Id, locationId, StringComparison.Ordinal));
+        await connections.RemoveLocationAsync(store.Id, recorded ? locationId : DiskLocation(locationId), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Signs the user out of a store on this computer. Nothing in the store is removed.</summary>
@@ -213,12 +221,20 @@ public sealed partial class ArtifactService
         try
         {
             var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, cancellationToken).ConfigureAwait(false);
-            // The name a new artifact is given in the store leaves too, and is no file of the zip as it was scanned: it
-            // is looked at here, as a text is, for what this computer knows and for what has the shape of a credential.
-            // (What else the store is told, the title, the type and the identity, is in `artifact.json`, which was scanned.)
-            IReadOnlyList<ArtifactSecretFinding> findings = kept is null
-                ? [.. scanned, .. ArtifactSecretScanner.Scan(ArtifactSecretScanner.NamePath, System.Text.Encoding.UTF8.GetBytes(name), SecretsOfWhatLeaves())]
-                : scanned;
+            // What the store is told beside the zip leaves too, as it is told: the name of a new artifact, which is
+            // no file of the zip, and the title, the type and the identity, which the zip holds as JSON writes them
+            // (an escape there can hide from the scan of the zip what the store is then given in clear). A name, a
+            // type and an identity are looked at for the secrets this computer knows: an ordinary name has the shape
+            // of a key (`sk-telecom-q4-revenue-report`). A title is free text, and is looked at as a text is.
+            var secrets = SecretsOfWhatLeaves();
+            var names = string.Join('\n', kept is null ? name : string.Empty, manifest?.Type, manifest?.Id);
+            IReadOnlyList<ArtifactSecretFinding> told =
+            [
+                .. ArtifactSecretScanner.ScanName(names, secrets),
+                .. ArtifactSecretScanner.Scan(ArtifactSecretScanner.NamePath, System.Text.Encoding.UTF8.GetBytes(manifest?.Card?.Title ?? string.Empty), secrets),
+            ];
+            // (What the scan of the zip already found in a file is not said twice.)
+            IReadOnlyList<ArtifactSecretFinding> findings = [.. scanned, .. told.Where(finding => !scanned.Any(found => found.Rule == finding.Rule && found.Preview == finding.Preview))];
             var destinationName = $"{store.Contribution.DisplayName} ({kept?.Reference ?? location ?? "a new artifact"})";
             // Only a person lets a secret leave, and for these bytes and this place alone.
             if (findings.Count > 0 && (consent is null || !await consent(findings, digest, destinationName, cancellationToken).ConfigureAwait(false)))

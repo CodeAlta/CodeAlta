@@ -188,6 +188,42 @@ public sealed class Microsoft365StoreTests
         Assert.AreEqual(("notes", graph.Files["item-3"].Tag), (notes.Item!.Name, notes.Item.Revision));
         graph.BareReceipt = false;
 
+        // An answer that names the file and nothing more, and somebody wrote right after this write: what the file is
+        // now is not what was written, so its tag is not taken for the one of this write, and the conflict is said.
+        graph.BareReceipt = true;
+        graph.OnTheLastPart = () => file.Versions.Add(other);
+        var after = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, (string?)null, file.Tag), (after.Conflict, after.Item!.Revision, after.CurrentRevision));
+        // The same for bytes of the same length, where Microsoft gives the sum of the file.
+        file.Sums = true;
+        var same = Second.Reverse().ToArray();
+        graph.OnTheLastPart = () => file.Versions.Add(same);
+        var summed = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, (string?)null, file.Tag), (summed.Conflict, summed.Item!.Revision, summed.CurrentRevision));
+        graph.OnTheLastPart = null;
+        // With nobody after it, the file holds what was written: it is this write.
+        var alone = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((false, file.Tag), (alone.Conflict, alone.Item!.Revision));
+        graph.BareReceipt = false;
+        // An answer that names another file than the one that was written is not the answer to this write.
+        graph.ReceiptOf = "item-2";
+        var mine = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(First), CancellationToken.None);
+        Assert.AreEqual((item.Reference, file.Tag, false), (mine.Item!.Reference, mine.Item.Revision, mine.Conflict));
+        graph.ReceiptOf = null;
+
+        // Somebody writes once the upload of a small zip has started, before its one part: nothing is written over.
+        var ended = graph.SessionsEnded;
+        graph.AfterSession = () => file.Versions.Add(other);
+        var small = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, file.Tag, ended + 1), (small.Conflict, small.CurrentRevision, graph.SessionsEnded));
+        CollectionAssert.AreEqual(other, file.Versions[^1]);
+
+        // The address Microsoft gave for the bytes of a file is refused: that says nothing of the sign-in of the user.
+        graph.FailDownload = HttpStatusCode.Unauthorized;
+        var address = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.ReadAsync(item.Reference, null, new MemoryStream(), CancellationToken.None));
+        Assert.IsFalse(address.Message.Contains("sign-in", StringComparison.Ordinal), address.Message);
+        graph.FailDownload = null;
+
         // The revisions are read between two looks at the file: a list read across a write is read again.
         graph.BeforeVersions = () => { graph.BeforeVersions = null; file.Versions.Add(other); };
         var revisions = await drive.Store.ListRevisionsAsync(item.Reference, 2, CancellationToken.None);
@@ -337,6 +373,15 @@ public sealed class Microsoft365StoreTests
 
         public Action? BeforeSession { get; set; }
 
+        /// <summary>Runs once an upload was started, before any of its parts.</summary>
+        public Action? AfterSession { get; set; }
+
+        /// <summary>The item the answer to the last part of an upload names, in place of the one that was written.</summary>
+        public string? ReceiptOf { get; set; }
+
+        /// <summary>What the address of the bytes of a file answers, in place of the bytes.</summary>
+        public HttpStatusCode? FailDownload { get; set; }
+
         public Action? BeforeContent { get; set; }
 
         public Action? BeforeVersions { get; set; }
@@ -485,6 +530,7 @@ public sealed class Microsoft365StoreTests
             {
                 Downloads++;
                 if (withToken) DownloadsWithAToken++;
+                if (FailDownload is { } refused) return Error(refused, "unauthenticated", "The address is no longer good.");
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Files[id].Versions[int.Parse(version, System.Globalization.CultureInfo.InvariantCulture) - 1]) };
             }
 
@@ -522,6 +568,12 @@ public sealed class Microsoft365StoreTests
             OnTheLastPart?.Invoke();
             return Json(writer =>
             {
+                if (ReceiptOf is { } another)
+                {
+                    Write(writer, another, Files[another]);
+                    return;
+                }
+
                 if (!BareReceipt)
                 {
                     Write(writer, item, Files[item]);
@@ -541,6 +593,12 @@ public sealed class Microsoft365StoreTests
             Sessions++;
             var id = $"session-{++_ids}";
             _sessions[id] = (itemId, name, new MemoryStream());
+            if (AfterSession is { } after)
+            {
+                AfterSession = null;
+                after();
+            }
+
             return Json(writer => writer.WriteString("uploadUrl", $"https://files.contoso.example/upload/{id}"));
         }
 
@@ -586,6 +644,13 @@ public sealed class Microsoft365StoreTests
             writer.WriteEndObject();
             // What an item is: a file has the facet of one, and what was removed says so beside it.
             writer.WriteStartObject(file.Kind == "deleted" ? "file" : file.Kind);
+            if (file.Sums)
+            {
+                writer.WriteStartObject("hashes");
+                writer.WriteString("sha256Hash", Convert.ToHexString(SHA256.HashData(file.Versions[^1])));
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
             if (file.Kind == "deleted")
             {
@@ -634,6 +699,9 @@ public sealed class Microsoft365StoreTests
 
         /// <summary>What the item is: a file, or what is none (<c>package</c>, <c>folder</c>, <c>deleted</c>).</summary>
         public string Kind { get; set; } = "file";
+
+        /// <summary>Whether Microsoft gives the SHA-256 of the file, as a personal drive does.</summary>
+        public bool Sums { get; set; }
 
         /// <summary>Whether its tag is written in quotes, as a work account has it; a personal account has it without.</summary>
         public bool Quoted { get; set; } = true;

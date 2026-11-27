@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
@@ -43,8 +44,8 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     private static readonly TimeSpan SessionEnd = TimeSpan.FromSeconds(10);
 
     private readonly DriveHttp _http;
-    // The folder of the application in the drive of the account that is signed in.
-    private (string? Account, string? Drive, string Id)? _folder;
+    // The folder of the application in the drive of the sign-in it was asked for.
+    private AppFolderOf? _folder;
 
     /// <summary>Creates the store.</summary>
     /// <param name="http">The requests of the account of the user.</param>
@@ -73,15 +74,17 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
         if (!Account.IsRegistered) return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Microsoft: Microsoft 365 cannot be used with it."));
-        if (Account.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable));
+        // (A sign-in that cannot be read is still one the user can end.)
+        if (Account.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true });
         if (!Account.IsSignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Microsoft on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
-        return new(new ArtifactStoreStatus(true) { Account = Account.Account, Locations = Places });
+        return new(new ArtifactStoreStatus(true) { Account = Account.Account, Locations = Places, SignedIn = true });
     }
 
     /// <inheritdoc />
     public async ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken)
     {
         if (location is not null && location != AppFolder) throw new ArgumentException($"Microsoft 365 keeps the artifacts of CodeAlta in one place, the folder of the application: give no place, or `{AppFolder}`.", nameof(location));
+        using var operation = _http.Operation();
         // The user signs in, in the browser; the folder of the application is made by Microsoft when it is first asked for.
         await Account.GetAccessTokenAsync(interactive: true, cancellationToken).ConfigureAwait(false);
         await FolderAsync(cancellationToken).ConfigureAwait(false);
@@ -92,13 +95,14 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     public async ValueTask SignOutAsync(CancellationToken cancellationToken)
     {
         await Account.SignOutAsync(cancellationToken).ConfigureAwait(false);
-        _folder = null;
+        Volatile.Write(ref _folder, null);
     }
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken)
     {
         if (locationId is not null && locationId != AppFolder) throw new ArgumentException($"`{locationId}` is not a place of Microsoft 365 the user connected.", nameof(locationId));
+        using var operation = _http.Operation();
         var items = new List<ArtifactStoreItem>();
         await foreach (var child in PagesAsync($"{Root}/children?{Select}&$top=200", "listing the artifacts", cancellationToken).ConfigureAwait(false))
         {
@@ -114,6 +118,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     {
         ArgumentNullException.ThrowIfNull(output);
         var address = Address(reference, nameof(reference));
+        using var operation = _http.Operation();
         var item = await ItemAsync(address, reference, cancellationToken).ConfigureAwait(false);
         if (revision is null || revision == item.Revision)
         {
@@ -138,6 +143,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         var start = zip.Position;
         var length = zip.Length - start;
         if (length <= 0) throw new ArgumentException("The zip of an artifact is not empty.", nameof(zip));
+        using var operation = _http.Operation();
         // The address the upload starts at, the address of the file it makes, and the tag its writer read.
         string address, file;
         string? tag, place = AppFolder;
@@ -159,6 +165,8 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             file = $"{Root}:/{Uri.EscapeDataString(ArtifactName.ToZipFileName(write.Name!))}";
             address = file + ":";
             tag = null;
+            // (The drive of the folder is known before anything is written: the file that is made is then asked for by its id.)
+            await FolderAsync(cancellationToken).ConfigureAwait(false);
         }
 
         // The session: a new artifact never takes the place of a file of that name, and a new revision names the tag its writer read.
@@ -193,7 +201,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
                 var (from, last) = (sent, sent + size >= length);
                 // Microsoft compared the tag when the session started, not when it ends: before the part that ends
                 // it, the file is looked at once more, and what somebody wrote during the upload is not written over.
-                if (last && tag is not null && sent > 0)
+                if (last && tag is not null)
                 {
                     using var now = await GetAsync(file, cancellationToken).ConfigureAwait(false);
                     if (DriveHttp.Text(now.RootElement, "eTag") is var head && head != tag) return ArtifactStoreWriteResult.Conflicted(head);
@@ -219,7 +227,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
                 committed = true;
                 // Microsoft has the write: what it says of the file is read whatever the caller does meanwhile, within a time of its own.
                 using var receipt = await _http.TryReadJsonAsync(part, AfterWrite, CancellationToken.None).ConfigureAwait(false);
-                return new(await WrittenAsync(receipt, file, place).ConfigureAwait(false));
+                return await WrittenAsync(receipt, file, write.Reference, place, zip, start, length).ConfigureAwait(false);
             }
         }
         finally
@@ -234,6 +242,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     {
         if (limit <= 0) return [];
         var address = Address(reference, nameof(reference));
+        using var operation = _http.Operation();
         // The latest version is the file as it is, and is named as the file is, by its tag: the tag is read before
         // and after the versions, and a list read across a write is read again.
         for (var attempt = 0; attempt < 2; attempt++)
@@ -273,19 +282,21 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     {
         var folder = await FolderAsync(cancellationToken).ConfigureAwait(false);
         using var file = await GetAsync(address, cancellationToken).ConfigureAwait(false);
-        var inFolder = file.RootElement.TryGetProperty("parentReference", out var parent) && DriveHttp.Text(parent, "id") == folder;
+        var inFolder = file.RootElement.TryGetProperty("parentReference", out var parent) && DriveHttp.Text(parent, "id") == folder.Id
+            && (folder.Drive is null || DriveHttp.Text(parent, "driveId") is not { } drive || drive == folder.Drive);
         return Item(file.RootElement, inFolder ? AppFolder : null) ?? throw new InvalidDataException($"The file `{reference}` of Microsoft 365 is not the zip of an artifact.");
     }
 
-    // The id of the folder of the application, asked once for the account that is signed in.
-    private async Task<string> FolderAsync(CancellationToken cancellationToken)
+    // The folder of the application, asked once for the sign-in the requests are made under.
+    private async Task<AppFolderOf> FolderAsync(CancellationToken cancellationToken)
     {
-        var account = Account.Account;
-        if (_folder is { } known && known.Account == account) return known.Id;
+        var signIn = Account.SignIn;
+        if (Volatile.Read(ref _folder) is { } known && known.SignIn == signIn) return known;
         using var folder = await _http.JsonAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Root}?$select=id,parentReference"), "reading the folder of the application", cancellationToken).ConfigureAwait(false);
         var id = DriveHttp.Text(folder.RootElement, "id") is { Length: > 0 } given ? given : throw new IOException("Microsoft 365 did not give the folder of the application.");
-        _folder = (account, folder.RootElement.TryGetProperty("parentReference", out var parent) ? DriveHttp.Text(parent, "driveId") : null, id);
-        return id;
+        var found = new AppFolderOf(signIn, folder.RootElement.TryGetProperty("parentReference", out var parent) && DriveHttp.Text(parent, "driveId") is { } drive && IsId(drive) ? drive : null, id);
+        Volatile.Write(ref _folder, found);
+        return found;
     }
 
     // The items of a list, page after page. A page is one of Microsoft Graph: the token goes to no other host. A list
@@ -340,17 +351,27 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         }
     }
 
-    // The file a write made, from what Microsoft answered. Its answer may name the file and nothing more (the
-    // documentation shows such an answer): the file is then asked for, and the tag it gives is the one of this write
-    // unless somebody wrote within that moment.
-    private async Task<ArtifactStoreItem> WrittenAsync(JsonDocument? receipt, string file, string? place)
+    // What a write made, from what Microsoft answered. The answer is taken when it says all of the file and names the
+    // file that was written. It may name the file and nothing more (the documentation shows such an answer), or be
+    // lost: the file is then asked for, by the id of the answer or where it was written, and is this write when it
+    // holds what was written, its size and its SHA-256 where Microsoft gives one. A file that holds something else was
+    // written by somebody after this write: its tag is not taken for the one of this write, and the conflict is said.
+    private async Task<ArtifactStoreWriteResult> WrittenAsync(JsonDocument? receipt, string file, string? reference, string? place, Stream zip, long start, long length)
     {
-        if (receipt is not null && Item(receipt.RootElement, place) is { Revision.Length: > 0 } told) return told;
+        if (receipt is not null && Item(receipt.RootElement, place) is { Revision.Length: > 0 } told && (reference is null || told.Reference == reference)) return new(told);
+        var address = reference is null && receipt is not null && DriveHttp.Text(receipt.RootElement, "id") is { } id && IsId(id) && Volatile.Read(ref _folder) is { Drive: { } drive }
+            ? $"{Graph}/drives/{Uri.EscapeDataString(drive)}/items/{Uri.EscapeDataString(id)}"
+            : file;
         using var time = new CancellationTokenSource(AfterWrite);
         try
         {
-            using var now = await GetAsync(file, time.Token).ConfigureAwait(false);
-            if (Item(now.RootElement, place) is { } found) return found;
+            using var now = await GetAsync(address, time.Token).ConfigureAwait(false);
+            if (Item(now.RootElement, place) is { } found && (reference is null || found.Reference == reference))
+            {
+                return found.Revision is { Length: > 0 } && found.Size == length && await HoldsAsync(now.RootElement, zip, start, time.Token).ConfigureAwait(false)
+                    ? new(found)
+                    : new(found with { Revision = null }, Conflict: true, CurrentRevision: found.Revision);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException)
         {
@@ -358,6 +379,15 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         }
 
         throw new IOException($"Microsoft 365 wrote the artifact, and did not say what it wrote: `alta artifact store list {StoreId}` gives it.");
+    }
+
+    // Whether a file holds the bytes that were written, by the SHA-256 Microsoft gives of it; a drive that gives none
+    // (a work account gives another sum) is believed on the size of the file.
+    private static async Task<bool> HoldsAsync(JsonElement file, Stream zip, long start, CancellationToken cancellationToken)
+    {
+        if (!file.TryGetProperty("file", out var facet) || !facet.TryGetProperty("hashes", out var hashes) || DriveHttp.Text(hashes, "sha256Hash") is not { Length: > 0 } sum) return true;
+        zip.Position = start;
+        return string.Equals(sum, Convert.ToHexString(await SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase);
     }
 
     // Ends an upload that is given up, so that Microsoft keeps nothing of it. Its failure changes nothing: Microsoft
@@ -379,6 +409,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     private async Task DownloadAsync(string address, Stream output, string what, CancellationToken cancellationToken)
     {
         var response = await _http.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, address), cancellationToken, headersOnly: true).ConfigureAwait(false);
+        var plain = false;
         try
         {
             for (var hops = 0; response.StatusCode is HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect && response.Headers.Location is { IsAbsoluteUri: true } elsewhere; hops++)
@@ -386,9 +417,11 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
                 if (hops == MaximumHops) throw new IOException($"Microsoft 365 sends the bytes of the file from address to address ({what}).");
                 response.Dispose();
                 response = await _http.PlainAsync(() => new HttpRequestMessage(HttpMethod.Get, elsewhere), cancellationToken, headersOnly: true).ConfigureAwait(false);
+                plain = true;
             }
 
-            if (!response.IsSuccessStatusCode) throw await _http.FailureAsync(response, what, cancellationToken).ConfigureAwait(false);
+            // (What the address of the bytes refuses says nothing of the sign-in of the user.)
+            if (!response.IsSuccessStatusCode) throw await _http.FailureAsync(response, what, cancellationToken, plain).ConfigureAwait(false);
             await _http.CopyBodyAsync(response, output, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -412,6 +445,8 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             Size = file.TryGetProperty("size", out var size) && size.TryGetInt64(out var bytes) ? bytes : null,
         };
     }
+
+    private sealed record AppFolderOf(string SignIn, string? Drive, string Id);
 
     private static DateTimeOffset? Time(JsonElement element)
         => DateTimeOffset.TryParse(DriveHttp.Text(element, "lastModifiedDateTime"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time) ? time : null;

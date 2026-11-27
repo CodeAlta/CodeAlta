@@ -20,6 +20,8 @@ internal sealed class DriveHttp
 
     private readonly HttpClient _http;
     private readonly DriveAccount _account;
+    // The operation of a store that runs here, with the sign-in its requests are made under.
+    private readonly AsyncLocal<Pinned?> _operation = new();
 
     /// <summary>Creates the requests of an account.</summary>
     /// <param name="http">The client.</param>
@@ -34,6 +36,19 @@ internal sealed class DriveHttp
     /// <summary>Gets the account.</summary>
     public DriveAccount Account => _account;
 
+    /// <summary>
+    /// Starts an operation of a store, which may make several requests: all of them are made under the sign-in of the
+    /// first one. Another CodeAlta that signs the user in as somebody else in the middle of it ends it, so that what
+    /// was looked at in the drive of one account is never written in the drive of another.
+    /// </summary>
+    /// <returns>What ends the operation.</returns>
+    public IDisposable Operation()
+    {
+        if (_operation.Value is not null) return Nested.Instance;
+        _operation.Value = new Pinned();
+        return new Scope(this);
+    }
+
     /// <summary>Sends a request, and gives its answer whatever its status.</summary>
     /// <param name="make">Makes the request: it is made again when it is sent again.</param>
     /// <param name="cancellationToken">A token to give up.</param>
@@ -46,7 +61,14 @@ internal sealed class DriveHttp
     {
         for (var attempt = 0; ; attempt++)
         {
-            var token = await _account.GetAccessTokenAsync(interactive, cancellationToken).ConfigureAwait(false);
+            var (token, signIn) = await _account.GetTokenAsync(interactive, cancellationToken).ConfigureAwait(false);
+            if (_operation.Value is { } pinned)
+            {
+                // (A request that may sign the user in makes the sign-in of the operation.)
+                if (pinned.SignIn is null || interactive) pinned.SignIn = signIn;
+                else if (pinned.SignIn != signIn) throw new IOException($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
+            }
+
             using var request = make();
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             HttpResponseMessage response;
@@ -229,6 +251,26 @@ internal sealed class DriveHttp
         // { "error": { "message": "...", "code": "..." (Microsoft), "errors": [ { "reason": "..." } ] (Google) } }
         if (json is null || json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return (null, null);
         return (Text(error, "message"), error.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0 ? Text(errors[0], "reason") : Text(error, "code"));
+    }
+
+    private sealed class Pinned
+    {
+        public string? SignIn { get; set; }
+    }
+
+    private sealed class Scope(DriveHttp owner) : IDisposable
+    {
+        public void Dispose() => owner._operation.Value = null;
+    }
+
+    // An operation inside another is part of it.
+    private sealed class Nested : IDisposable
+    {
+        public static Nested Instance { get; } = new();
+
+        public void Dispose()
+        {
+        }
     }
 
     /// <summary>Gives the text of a member of a JSON object; null when it has none.</summary>

@@ -225,11 +225,29 @@ public sealed partial class AltaSpaceCommandsTests
         await fixture.OkAsync("artifact", "store", "signout", "fixture.drive");
         Assert.IsTrue(fixture.Drive.SignedOut);
 
-        // The name a new artifact is given in a store leaves with it: one that has the shape of a credential does not.
-        var token = "glpat-" + new string('a', 20);
-        await fixture.OkAsync(["artifact", "create", token, "--type", "page", "--project", contoso.Slug, "--title", "Notes", "--stdin"], stdin: PageInput);
-        var shaped = await fixture.RunAsync("artifact", "push", token, "--store", "fixture.drive");
-        Assert.AreEqual((AltaExitCodes.PolicyDenied, "(a name)"), (shaped.ExitCode, fixture.Single(shaped, "alta.artifact.secrets").GetProperty("findings")[0].GetProperty("path").GetString()));
+        // What a store is told beside the zip leaves with it. A name that holds a secret of this computer does not
+        // leave, and the answer does not show it, not even in the folder it names.
+        const string Secret = "correct-horse-battery-staple";
+        fixture.KnownSecrets.Add(Secret);
+        await fixture.OkAsync(["artifact", "create", Secret, "--type", "page", "--project", contoso.Slug, "--title", "Notes", "--stdin"], stdin: PageInput);
+        var withSecret = await fixture.RunAsync("artifact", "push", Secret, "--store", "fixture.drive");
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "(a name)"), (withSecret.ExitCode, fixture.Single(withSecret, "alta.artifact.secrets").GetProperty("findings")[0].GetProperty("path").GetString()));
+        Assert.IsFalse(withSecret.Stdout.Contains(Secret, StringComparison.Ordinal), "The answer never shows what was found.");
+        // Nor does a title the manifest writes with an escape, which the store would be given in clear.
+        var titled = fixture.Single(await fixture.OkAsync(["artifact", "create", "roadmap", "--type", "page", "--project", contoso.Slug, "--title", "Roadmap", "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        var manifest = Path.Combine(titled, "artifact.json");
+        var written = await File.ReadAllTextAsync(manifest);
+        StringAssert.Contains(written, "\"Roadmap\"");
+        await File.WriteAllTextAsync(manifest, written.Replace("\"Roadmap\"", "\"\\u0063" + Secret[1..] + "\"", StringComparison.Ordinal));
+        var escaped = await fixture.RunAsync("artifact", "push", "roadmap", "--store", "fixture.drive");
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, 1), (escaped.ExitCode, fixture.Single(escaped, "alta.artifact.secrets").GetProperty("count").GetInt32()));
+        await File.WriteAllTextAsync(manifest, written);
+        // An ordinary name that has the shape of a key is the name of an artifact.
+        var plain = fixture.Single(await fixture.OkAsync(["artifact", "create", "sk-telecom-q4-revenue-report", "--type", "page", "--project", contoso.Slug, "--title", "SK Telecom", "--stdin"], stdin: PageInput),
+            "alta.artifact.created");
+        Assert.AreEqual("fixture.drive:file-2", fixture.Single(await fixture.OkAsync("artifact", "push", "sk-telecom-q4-revenue-report", "--store", "fixture.drive"), "alta.artifact.pushed").GetProperty("ref").GetString());
+        Assert.IsNotNull(plain.GetProperty("path").GetString());
 
         // An artifact somebody moved out of the places the user connected is in none, as its drive says: it is written
         // where it is when no place is named, and a place that is named afterwards is a new artifact there.
@@ -238,7 +256,7 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.AreEqual(("fixture.drive:file-1", JsonValueKind.Null, (string?)null), (moved.GetProperty("ref").GetString(), moved.GetProperty("location").ValueKind, fixture.Drive.LastPlace));
         fixture.Drive.InNoPlace = false;
         var copy = fixture.Single(await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "fixture.drive", "--location", "root"), "alta.artifact.pushed");
-        Assert.AreEqual("fixture.drive:file-2", copy.GetProperty("ref").GetString());
+        Assert.AreEqual("fixture.drive:file-3", copy.GetProperty("ref").GetString());
 
         // A drive that is not reachable is said as that, and the other stores are still listed.
         fixture.Drive.Offline = true;

@@ -46,7 +46,7 @@ export const artifactMessages = {
   "Forget the place {name}": ["Olvidar el lugar {name}", "Oublier l’emplacement {name}", "Ort {name} vergessen", "場所 {name} の接続を解除", "取消连接位置 {name}"],
   "Forget this place. Nothing in it is removed.": ["Olvidar este lugar. No se elimina nada de lo que contiene.", "Oublier cet emplacement. Rien de ce qu’il contient n’est supprimé.", "Diesen Ort vergessen. Nichts darin wird entfernt.", "この場所の接続を解除します。中身は削除されません。", "取消连接此位置。其中的内容不会被删除。"],
   "Continue in your web browser: CodeAlta waits for you there.": ["Continúe en su navegador web: CodeAlta le espera allí.", "Continuez dans votre navigateur web : CodeAlta vous y attend.", "Fahren Sie im Webbrowser fort: CodeAlta wartet dort auf Sie.", "Web ブラウザーで続けてください。CodeAlta はそこで待機しています。", "请在网页浏览器中继续：CodeAlta 正在那里等待。"],
-  "No place was chosen: nothing changed.": ["No se eligió ningún lugar: no ha cambiado nada.", "Aucun emplacement n’a été choisi : rien n’a changé.", "Es wurde kein Ort gewählt: Nichts hat sich geändert.", "場所が選択されなかったため、何も変更されていません。", "未选择任何位置：没有任何更改。"],
+  "No place was chosen.": ["No se eligió ningún lugar.", "Aucun emplacement n’a été choisi.", "Es wurde kein Ort gewählt.", "場所は選択されませんでした。", "未选择任何位置。"],
   "The place could not be connected.": ["No se pudo conectar el lugar.", "L’emplacement n’a pas pu être connecté.", "Der Ort konnte nicht verbunden werden.", "場所を接続できませんでした。", "无法连接该位置。"],
   "The place could not be forgotten.": ["No se pudo olvidar el lugar.", "L’emplacement n’a pas pu être oublié.", "Der Ort konnte nicht vergessen werden.", "場所の接続を解除できませんでした。", "无法取消连接该位置。"],
   "The sign-out failed.": ["No se pudo cerrar la sesión.", "La déconnexion a échoué.", "Die Abmeldung ist fehlgeschlagen.", "サインアウトできませんでした。", "退出登录失败。"],

@@ -1609,12 +1609,15 @@ internal sealed partial class BuiltInAltaCommandContributor
     // secret itself. Nothing was written.
     private static int SecretsDetected(AltaCommandContext context, ArtifactTarget target, IReadOnlyList<ArtifactSecretFinding> findings)
     {
+        // What was found in a name may be in the name of the folder of the artifact: the folder is then given without
+        // its last name, which its caller knows.
+        var inAName = findings.Any(static finding => finding.Path == ArtifactSecretScanner.NamePath);
         AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["type"] = "alta.artifact.secrets",
             ["version"] = 1,
             ["correlationId"] = context.CorrelationId,
-            ["path"] = target.Folder,
+            ["path"] = inAName ? Path.GetDirectoryName(target.Folder) : target.Folder,
             ["count"] = findings.Count,
             ["findings"] = findings.Take(100).Select(static finding => new Dictionary<string, object?>(StringComparer.Ordinal)
             {

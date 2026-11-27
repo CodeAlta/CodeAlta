@@ -139,6 +139,12 @@ internal sealed class DriveAccount : IDisposable
     /// <summary>Gets the account that is signed in, as the provider shows it; null for none.</summary>
     public string? Account => Read().State.Account;
 
+    /// <summary>
+    /// Gets what names the sign-in the file holds now, empty when nobody is signed in: what a store keeps of a drive
+    /// for one sign-in is asked again for another, whatever the two accounts are called.
+    /// </summary>
+    public string SignIn => IdOf(Read().State);
+
     /// <summary>Gets the places of the drive the user connected.</summary>
     public IReadOnlyList<ArtifactStoreLocation> Locations
         => [.. Read().State.Locations.Where(static location => location is { Id.Length: > 0 }).Select(static location => new ArtifactStoreLocation(location.Id!, location.Name ?? location.Id!))];
@@ -150,6 +156,15 @@ internal sealed class DriveAccount : IDisposable
     /// <exception cref="UnauthorizedAccessException">Nobody is signed in and no person can answer, or the provider refused.</exception>
     /// <exception cref="IOException">The provider could not be reached, no browser could be opened, the sign-in kept on this computer cannot be read, or it kept changing while it was used.</exception>
     public async Task<string> GetAccessTokenAsync(bool interactive, CancellationToken cancellationToken)
+        => (await GetTokenAsync(interactive, cancellationToken).ConfigureAwait(false)).Token;
+
+    /// <summary>Gives a token as <see cref="GetAccessTokenAsync"/> does, with what names the sign-in it is of (<see cref="SignIn"/>).</summary>
+    /// <param name="interactive">Whether the browser of the user may be opened to sign in.</param>
+    /// <param name="cancellationToken">A token to give up.</param>
+    /// <returns>The access token, and the sign-in it was given for.</returns>
+    /// <exception cref="UnauthorizedAccessException">Nobody is signed in and no person can answer, or the provider refused.</exception>
+    /// <exception cref="IOException">The provider could not be reached, no browser could be opened, the sign-in kept on this computer cannot be read, or it kept changing while it was used.</exception>
+    public async Task<(string Token, string SignIn)> GetTokenAsync(bool interactive, CancellationToken cancellationToken)
     {
         if (!IsRegistered) throw new UnauthorizedAccessException($"This build of CodeAlta is not registered at {_client.Provider}: its drive cannot be used.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
@@ -159,7 +174,7 @@ internal sealed class DriveAccount : IDisposable
             // Before a token that is kept is given: a caller that gave up, or an account that ended, gets none.
             token.ThrowIfCancellationRequested();
             var state = Readable();
-            if (Valid(state) is { } current) return current;
+            if (Valid(state) is { } current) return (current, IdOf(state));
             if (state.RefreshToken is { Length: > 0 })
             {
                 await _refreshing.WaitAsync(token).ConfigureAwait(false);
@@ -168,7 +183,7 @@ internal sealed class DriveAccount : IDisposable
                     // The state as it is now that this caller has its turn: whoever waited before may have asked
                     // already, and the user may have signed out, or in again, meanwhile.
                     state = Readable();
-                    if (Valid(state) is { } asked) return asked;
+                    if (Valid(state) is { } asked) return (asked, IdOf(state));
                     if (state.RefreshToken is { Length: > 0 } refresh)
                     {
                         var signOuts = Volatile.Read(ref _signOuts);
@@ -176,9 +191,13 @@ internal sealed class DriveAccount : IDisposable
                         {
                             return await PublishAsync(await _oauth.RefreshAsync(_client, refresh, token).ConfigureAwait(false), state, fresh: false, signOuts).ConfigureAwait(false);
                         }
-                        catch (DriveSignInExpiredException) when (interactive)
+                        catch (DriveSignInExpiredException)
                         {
-                            // The provider took the sign-in back: the user signs in again, below.
+                            // The provider no longer takes what was sent. Another CodeAlta may have replaced it while
+                            // it was asked (a provider that gives a new refresh token may end the one before): what
+                            // the file holds now is tried. Else the user signs in again, below, when a person can answer.
+                            if (attempt < Attempts && !SameSignIn(Readable(), state)) continue;
+                            if (!interactive) throw;
                         }
                         catch (DriveStateChangedException) when (attempt < Attempts)
                         {
@@ -199,6 +218,7 @@ internal sealed class DriveAccount : IDisposable
             {
                 // Whoever waited before this caller may have signed in: the browser is not opened a second time.
                 var now = Readable();
+                if (Valid(now) is { } signed) return (signed, IdOf(now));
                 if (attempt < Attempts && now.RefreshToken is { Length: > 0 } && !SameSignIn(now, state)) continue;
                 var signOuts = Volatile.Read(ref _signOuts);
                 return await PublishAsync(await _oauth.AuthorizeAsync(_client, SignInTime, token).ConfigureAwait(false), now, fresh: true, signOuts).ConfigureAwait(false);
@@ -237,7 +257,9 @@ internal sealed class DriveAccount : IDisposable
     /// <param name="cancellationToken">A token to give up.</param>
     /// <returns>A task that ends when the place is forgotten.</returns>
     public Task DisconnectAsync(string locationId, CancellationToken cancellationToken)
-        => ChangeAsync(state => state with { Locations = [.. state.Locations.Where(existing => existing.Id != locationId)] }, cancellationToken);
+        => ChangeAsync(state => state.Locations.Exists(existing => existing.Id == locationId)
+            ? state with { Locations = [.. state.Locations.Where(existing => existing.Id != locationId)] }
+            : state, cancellationToken);
 
     /// <summary>
     /// Signs the user out on this computer: the file of the state is removed, with the places, and a sign-in or a
@@ -249,20 +271,28 @@ internal sealed class DriveAccount : IDisposable
     public async Task SignOutAsync(CancellationToken cancellationToken)
     {
         var path = StatePath();
-        if (Directory.Exists(Path.GetDirectoryName(path)))
+        if (!Directory.Exists(Path.GetDirectoryName(path)))
         {
-            await using var held = await LockAsync(path, cancellationToken).ConfigureAwait(false);
-            // The file first: when it cannot be removed, the user is told, and is still signed in.
-            File.Delete(path);
+            Forget();
+            return;
         }
 
-        lock (_sync)
+        await using var held = await LockAsync(path, cancellationToken).ConfigureAwait(false);
+        // The file first: when it cannot be removed, the user is told, and is still signed in.
+        File.Delete(path);
+        // Under the lock of the file: what a sign-in of this CodeAlta writes after it finds the sign-out counted.
+        Forget();
+
+        void Forget()
         {
-            _signOuts++;
-            _tokens = null;
-            _read = null;
-            // What protects the next sign-in is chosen again: the key store of the system may be there now.
-            _protector = null;
+            lock (_sync)
+            {
+                _signOuts++;
+                _tokens = null;
+                _read = null;
+                // What protects the next sign-in is chosen again: the key store of the system may be there now.
+                _protector = null;
+            }
         }
     }
 
@@ -279,13 +309,15 @@ internal sealed class DriveAccount : IDisposable
         lock (_sync) return _tokens is { } kept && kept.SignIn == IdOf(state) && kept.Tokens.ExpiresAt - _time.GetUtcNow() > Margin ? kept.Tokens.AccessToken : null;
     }
 
-    private static string IdOf(DriveState state) => state.SignIn ?? string.Empty;
+    // What names a sign-in: the id drawn for it, or, for a file an older build wrote without one, what it kept.
+    private static string IdOf(DriveState state)
+        => state.SignIn is { Length: > 0 } id ? "s:" + id : state.RefreshToken is { Length: > 0 } kept ? "r:" + kept : string.Empty;
 
     private static bool SameSignIn(DriveState left, DriveState right)
         => string.Equals(left.RefreshToken ?? string.Empty, right.RefreshToken ?? string.Empty, StringComparison.Ordinal) && IdOf(left) == IdOf(right);
 
     // Keeps what a sign-in or a refresh gave, when the file still holds what it was asked for and the provider gave what CodeAlta asked for.
-    private async Task<string> PublishAsync(DriveTokens tokens, DriveState basis, bool fresh, int signOuts)
+    private async Task<(string Token, string SignIn)> PublishAsync(DriveTokens tokens, DriveState basis, bool fresh, int signOuts)
     {
         // A user who leaves a permission out is not signed in to what CodeAlta needs it for.
         // (A provider names a permission by its short name, or by the address of that name.)
@@ -302,15 +334,18 @@ internal sealed class DriveAccount : IDisposable
             // CodeAlta, is not signed in again by an answer that was on its way, and a refresh token another
             // CodeAlta replaced is not put back.
             if (Volatile.Read(ref _signOuts) != signOuts || !SameSignIn(state, basis)) throw new DriveStateChangedException(_client.Provider);
-            // A provider that gives no new refresh token keeps the one it has. Another account has none of the places of the one before.
-            var same = state.Account is null || account is null || string.Equals(state.Account, account, StringComparison.OrdinalIgnoreCase);
+            // A provider that gives no new refresh token keeps the one it has. Another account has none of the places
+            // of the one before; and who signs in without a name the provider tells is not taken for the one before.
+            var named = account is not null && string.Equals(state.Account, account, StringComparison.OrdinalIgnoreCase);
+            var same = fresh ? named || state.RefreshToken is not { Length: > 0 } : state.Account is null || account is null || named;
             var refresh = tokens.RefreshToken is { Length: > 0 } ? tokens.RefreshToken : state.RefreshToken;
-            var name = account ?? state.Account;
-            if (!fresh && same && refresh == state.RefreshToken && name == state.Account) return written = state;
+            var name = fresh ? account : account ?? state.Account;
+            if (!fresh && same && state.SignIn is { Length: > 0 } && refresh == state.RefreshToken && name == state.Account) return written = state;
             return written = state with
             {
                 RefreshToken = refresh,
-                SignIn = fresh ? Guid.NewGuid().ToString("N") : state.SignIn,
+                // A sign-in has an id of its own; a state an older build wrote gets one the first time it is used.
+                SignIn = fresh || state.SignIn is not { Length: > 0 } ? Guid.NewGuid().ToString("N") : state.SignIn,
                 Account = name,
                 Locations = same ? state.Locations : [],
             };
@@ -322,7 +357,7 @@ internal sealed class DriveAccount : IDisposable
             _tokens = (tokens, IdOf(written));
         }
 
-        return tokens.AccessToken;
+        return (tokens.AccessToken, IdOf(written));
     }
 
     private string StatePath()

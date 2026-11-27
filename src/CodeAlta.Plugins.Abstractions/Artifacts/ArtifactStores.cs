@@ -147,8 +147,15 @@ public interface IArtifactStore
 /// <param name="Message">Why it cannot, or what the user has to do, in a sentence; null when there is nothing to say.</param>
 public sealed record ArtifactStoreStatus(bool Ready, string? Message = null)
 {
-    /// <summary>Gets the account the store is signed in with, as the store shows it; null for a store without an account.</summary>
+    /// <summary>Gets the account the store is signed in with, as the store shows it; null for a store without an account, and for an account the store has no name for.</summary>
     public string? Account { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the store keeps a sign-in on this computer, which the user can end
+    /// (<see cref="IArtifactStore.SignOutAsync"/>): somebody is signed in, with a name the store shows or without, or a
+    /// sign-in is kept that cannot be read now.
+    /// </summary>
+    public bool SignedIn { get; init; }
 
     /// <summary>Gets the places of the store the user connected.</summary>
     public IReadOnlyList<ArtifactStoreLocation> Locations { get; init; } = [];
@@ -203,7 +210,11 @@ public sealed record ArtifactStoreWrite
     /// <summary>Gets the artifact to write a new revision of, as the store names it; null for a new artifact.</summary>
     public string? Reference { get; init; }
 
-    /// <summary>Gets the place of the store a new artifact goes to; null for the place the store gives it by default.</summary>
+    /// <summary>
+    /// Gets the place of the store its writer names: where a new artifact goes, null for the place the store gives it by
+    /// default; for an artifact the store keeps, the place its writer believes it is in, which the store refuses when the
+    /// artifact is no longer there, and null when its writer names none.
+    /// </summary>
     public string? LocationId { get; init; }
 
     /// <summary>

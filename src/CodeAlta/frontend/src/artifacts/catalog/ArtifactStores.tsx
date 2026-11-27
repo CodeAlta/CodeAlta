@@ -58,7 +58,8 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
   useEffect(() => () => waiting.current?.abort(), []);
 
   const run = async (next: Action, call: (signal: AbortSignal) => Promise<CatalogAnswer>, failure: string) => {
-    if (action) return;
+    // (What runs is told by the ref, which a second click finds set before the page is drawn again.)
+    if (waiting.current || action) return;
     const controller = new AbortController();
     waiting.current = controller;
     setAction(next); setSaid(null);
@@ -67,9 +68,9 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
       const failed = problemOf(answer);
       if (failed) setSaid({ store: next.store, text: failure, detail: failed, failed: true });
       else {
-        // A drive whose person chose nothing says so: nothing changed.
+        // A drive whose person chose no place says so. (They may be signed in to it all the same.)
         const nothing = next.kind === "connect" && recordsOf(answer).some(record => record.type === "alta.artifact.store.connected" && record.connected === false);
-        if (nothing) setSaid({ store: next.store, text: t("No place was chosen: nothing changed."), failed: false });
+        if (nothing) setSaid({ store: next.store, text: t("No place was chosen."), failed: false });
         if (next.kind === "connect") setDraft(null);
       }
     } catch {
@@ -105,9 +106,9 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
             {store.local
               ? <Button size="small" disabled={!!action} onClick={() => { setSaid(null); setDraft({ store: store.id, folder: "" }); }}>{t("Connect a folder")}</Button>
               : <Button size="small" disabled={!!action && !doing(store, "connect")} loading={doing(store, "connect")} onClick={() => connect(store, null)}>
-                {store.account ? t("Connect a place") : t("Sign in")}
+                {store.ready ? t("Connect a place") : t("Sign in")}
               </Button>}
-            {!store.local && store.account && <Button size="small" variant="minimal" disabled={!!action} loading={doing(store, "signOut")} onClick={() => signOut(store)}>{t("Sign out")}</Button>}
+            {!store.local && store.signedIn && <Button size="small" variant="minimal" disabled={!!action} loading={doing(store, "signOut")} onClick={() => signOut(store)}>{t("Sign out")}</Button>}
           </span>
         </div>
         {store.description && <p className="artifact-catalog-store-description">{sentence(store.description)}</p>}
@@ -115,7 +116,7 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
         {store.places.length > 0 && <ul className="artifact-catalog-places" aria-label={t("Connected places")}>
           {store.places.map(place => <li key={place.id} className="artifact-catalog-place" title={place.id}>
             <span>{store.local ? place.id : place.name}</span>
-            {!place.permanent && <button type="button" disabled={!!action} aria-label={t("Forget the place {name}", { name: place.name })} title={t("Forget this place. Nothing in it is removed.")}
+            {!place.permanent && <button type="button" disabled={!!action} aria-label={t("Forget the place {name}", { name: store.local ? place.id : place.name })} title={t("Forget this place. Nothing in it is removed.")}
               onClick={() => disconnect(store, place.id)}><AppIcon name="close" size={12} /></button>}
           </li>)}
         </ul>}
@@ -123,13 +124,13 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
           <label>{t("Full path of the folder")}<InputGroup autoFocus className="artifact-catalog-store-folder" value={draft.folder} maxLength={1024} disabled={!!action}
             intent={draft.folder.trim() && !isFullPath(draft.folder.trim()) ? "danger" : "none"} aria-invalid={!!draft.folder.trim() && !isFullPath(draft.folder.trim())}
             onValueChange={folder => setDraft({ store: store.id, folder })} /></label>
-          <Button type="submit" intent="primary" loading={doing(store, "connect")} disabled={!isFullPath(draft.folder.trim())}>{t("Connect")}</Button>
+          <Button type="submit" intent="primary" loading={doing(store, "connect")} disabled={!!action || !isFullPath(draft.folder.trim())}>{t("Connect")}</Button>
           <Button variant="minimal" disabled={!!action} onClick={() => setDraft(null)}>{t("Cancel")}</Button>
         </form>}
         {!store.local && doing(store, "connect") && <p className="artifact-catalog-store-waiting" role="status">
           {t("Continue in your web browser: CodeAlta waits for you there.")} <Button size="small" variant="minimal" onClick={() => waiting.current?.abort()}>{t("Cancel")}</Button>
         </p>}
-        {said?.store === store.id && <p className={said.failed ? "artifact-catalog-problem" : "artifact-catalog-empty"} role={said.failed ? "alert" : "status"}>{said.text}{said.detail && <> <span>{said.detail}</span></>}</p>}
+        {said?.store === store.id && <p className={said.failed ? "artifact-catalog-problem" : "artifact-catalog-empty"} role={said.failed ? "alert" : "status"}>{said.text}{said.detail && <> <span>{sentence(said.detail)}</span></>}</p>}
       </li>)}
     </ul>}
   </section>;
