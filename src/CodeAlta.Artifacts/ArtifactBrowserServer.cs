@@ -49,7 +49,7 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     /// Gets what opens an address in the web browser of the user: the system does, as it opens any address. A host
     /// that opens addresses another way, and a test, give their own.
     /// </summary>
-    public Func<Uri, bool> Launcher { get; init; } = OpenInBrowser;
+    public Func<Uri, bool> Launcher { get; set; } = OpenInBrowser;
 
     /// <summary>Gets the number of artifacts shown.</summary>
     public int Count { get { lock (_gate) return _views.Count; } }

@@ -42,6 +42,12 @@ public sealed record HeadlessAltaToolsOptions
     /// </summary>
     public bool OwnsReminders { get; init; }
 
+    /// <summary>
+    /// Gets whether <c>alta artifact open</c> shows an artifact in the web browser of this computer, served by the host
+    /// for as long as it runs. False, the default: a host nobody sits at shows nothing.
+    /// </summary>
+    public bool ShowsArtifacts { get; init; }
+
     /// <summary>Gets the model servers the <c>alta llama</c> commands manage; null, the default, for none (the commands do not exist).</summary>
     public IAltaModelServers? ModelServers { get; init; }
 
@@ -104,6 +110,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(options);
         var services = CreateServices(host);
+        if (options.ShowsArtifacts) services.Add(host.ArtifactBrowser);
         if (options.ModelServers is not null) services.Add(options.ModelServers);
         if (options.ProviderConfiguration is not null) services.Add(options.ProviderConfiguration);
         var registry = new AltaCommandRegistry(options.Registry);

@@ -35,6 +35,9 @@ internal sealed record CliHostRequest
 
     public bool ListsSkills { get; init; } = true;
 
+    /// <summary>Gets whether <c>alta artifact open</c> shows an artifact in the web browser of this computer: for a command a person runs, not for a run.</summary>
+    public bool ShowsArtifacts { get; init; }
+
     public bool Offline { get; init; }
 
     /// <summary>Gets whether someone is there to answer a vault (<c>--interactive-vault</c>): a run may then ask one to unlock.</summary>
@@ -239,6 +242,7 @@ internal sealed class CliHost : IAsyncDisposable
             {
                 Registry = request.ListsSkills ? AltaCommandRegistryOptions.Cli : WithoutSkills(AltaCommandRegistryOptions.Cli),
                 CodeMode = request.CodeMode,
+                ShowsArtifacts = request.ShowsArtifacts,
             }).Dispatcher;
             // The MCP plugin that runs: one that was created but did not start is not used.
             var started = Volatile.Read(ref mcp) is { } created && host.PluginRuntime.ActivePlugins.Any(plugin => ReferenceEquals(plugin.Instance, created)) ? created : null;

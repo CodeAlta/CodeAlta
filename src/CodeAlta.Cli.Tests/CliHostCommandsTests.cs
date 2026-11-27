@@ -104,6 +104,42 @@ public sealed class CliHostCommandsTests
     }
 
     [TestMethod]
+    public async Task Alta_ArtifactOpen_ServesTheArtifactToTheBrowser_UntilItIsInterrupted()
+    {
+        using var root = new CliTestRoot();
+        var folder = Directory.CreateDirectory(Path.Combine(root.ProjectRoot, "report")).FullName;
+        File.WriteAllText(Path.Combine(folder, "artifact.json"), """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d21", "type": "page", "card": { "title": "Report" } }""");
+        File.WriteAllText(Path.Combine(folder, "index.html"), "<h1>Report</h1>");
+        // The browser of this computer is not started by a test: the address it would be given is kept.
+        var opened = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var environment = root.Environment(new FakeProvider()) with
+        {
+            HostCreated = host => host.ArtifactBrowser.Launcher = address =>
+            {
+                opened.TrySetResult(address);
+                return false;
+            },
+        };
+        using var signal = new CancellationTokenSource();
+
+        var running = root.RunWithEnvironmentAsync(environment, ["alta", Plain, "artifact", "open", folder], cancellationToken: signal.Token);
+        var address = await opened.Task.WithinAsync(TestTime.Seconds(30));
+
+        // The command stays, and serves: the page of the artifact is read while it does.
+        using var client = new HttpClient();
+        Assert.AreEqual("<h1>Report</h1>", await client.GetStringAsync(new Uri(address, "page/index.html")).WithinAsync(TestTime.Seconds(30)));
+        Assert.IsFalse(running.IsCompleted);
+        signal.Cancel();
+        var run = await running;
+
+        Assert.AreEqual(CliExitCodes.Completed, run.ExitCode, run.Stderr);
+        StringAssert.Contains(run.Stdout, "\"shownIn\":\"browser\"");
+        StringAssert.Contains(run.Stdout, address.AbsoluteUri);
+        StringAssert.Contains(run.Stderr, "until this command is interrupted");
+        await Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetStringAsync(address));
+    }
+
+    [TestMethod]
     public async Task Models_ListsTheModelsOfTheReadyProviders()
     {
         using var root = new CliTestRoot();

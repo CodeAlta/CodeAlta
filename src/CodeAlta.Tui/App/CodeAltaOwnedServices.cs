@@ -119,6 +119,9 @@ internal sealed class CodeAltaOwnedServices : IAsyncDisposable
     /// <summary>Creates and changes the artifacts, for <c>alta artifact</c> (<see cref="CodeAltaHost.Artifacts"/>).</summary>
     public CodeAlta.Artifacts.ArtifactService Artifacts => _host.Artifacts;
 
+    /// <summary>Shows an artifact in the web browser of this computer, for <c>alta artifact open</c> (<see cref="CodeAltaHost.ArtifactBrowser"/>).</summary>
+    public CodeAlta.Artifacts.ArtifactBrowserServer ArtifactBrowser => _host.ArtifactBrowser;
+
     /// <summary>Searches the artifacts, for <c>alta artifact list --query</c> (<see cref="CodeAltaHost.ArtifactCatalog"/>).</summary>
     public CodeAlta.Artifacts.ArtifactCatalogIndex ArtifactCatalog => _host.ArtifactCatalog;
 
