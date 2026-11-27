@@ -49,7 +49,7 @@ internal static class DesktopPlugins
         new()
         {
             Id = ArtifactsPlugin.Id, DisplayName = "Artifacts",
-            Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
+            Description = "Brings the page, the plain type of artifact (an HTML or Markdown page with its files), and the catalog of artifacts.",
             PluginType = typeof(ArtifactsPlugin), Factory = static () => new ArtifactsPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         },

@@ -14,6 +14,7 @@ export type AppModule = Readonly<{
  */
 export const appModules: readonly AppModule[] = [
   { name: "statistics", entry: "src/statistics/canvas.tsx" },
+  { name: "artifacts", entry: "src/artifacts/catalog/canvas.tsx" },
   { name: "landing", entry: "src/landing/canvas.tsx" },
   { name: "search", entry: "src/search/canvas/canvas.tsx" },
   { name: "fleet", entry: "src/fleet/canvas/canvas.tsx" },

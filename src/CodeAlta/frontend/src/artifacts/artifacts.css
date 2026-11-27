@@ -81,3 +81,29 @@
 .artifact-strip { display: flex; align-items: center; gap: 10px; flex: none; margin: 0; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
 .artifact-link > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-link > svg { flex: none; color: var(--muted); }
+
+/* The catalog of artifacts: the cards of the types, then the artifacts of the projects. */
+.artifact-catalog { display: flex; flex-direction: column; gap: 20px; height: 100%; min-height: 0; padding: 16px 20px; overflow: auto; font-size: 13px; }
+.artifact-catalog h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.artifact-catalog h3 { margin: 12px 0 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.artifact-catalog-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
+.artifact-catalog-card { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 8px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 4px; background: var(--panel); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.artifact-catalog-card:hover, .artifact-catalog-card[data-active] { border-color: var(--accent); }
+.artifact-catalog-card > span:last-child { grid-column: 1 / -1; color: var(--muted); }
+.artifact-catalog-card code { color: var(--muted); font-size: 12px; }
+.artifact-catalog-draft { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+.artifact-catalog-draft label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.artifact-catalog-list > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.artifact-catalog-list > header h2 { margin-right: auto; }
+.artifact-catalog-search { width: 260px; max-width: 100%; }
+/* A choice keeps the width of what it reads: the row wraps instead. */
+.artifact-catalog .bp6-html-select { flex: none; }
+.artifact-catalog-group ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.artifact-catalog-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 6px 8px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.artifact-catalog-row:hover { background: var(--panel); }
+.artifact-catalog-row strong { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.artifact-catalog-row-description { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.artifact-catalog-row-type { flex: none; color: var(--muted); font-size: 12px; }
+.artifact-catalog-empty { margin: 12px 0; color: var(--muted); }
+.artifact-catalog-problem { flex: 1 0 100%; margin: 8px 0 0; color: var(--red); }
+.artifact-catalog-problem span { color: var(--muted); }
