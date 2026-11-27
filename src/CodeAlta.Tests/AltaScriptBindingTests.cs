@@ -108,6 +108,65 @@ public sealed class AltaScriptBindingTests
     }
 
     [TestMethod]
+    public async Task AScript_TakesAnArtifactFromItsCreationToItsExports_WithoutAWindow()
+    {
+        using var root = TestTempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(root.Path, "home") };
+        Directory.CreateDirectory(options.GlobalRoot);
+        var projects = new ProjectCatalog(options);
+        var contoso = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root.Path, "contoso")).FullName);
+        var fabrikam = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root.Path, "fabrikam")).FullName);
+        var registry = new AltaCommandRegistry();
+        var services = new AltaServiceCollection().Add(options).Add(projects).Add(registry)
+            .Add(new CodeAlta.Artifacts.ArtifactService(new CodeAlta.Artifacts.ArtifactServiceOptions
+            {
+                Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+                // The formats the built-in plugin brings, as a host gives them.
+                Exporters = static () => [.. new CodeAlta.Plugin.Artifacts.ArtifactsPlugin().GetArtifactExporters().Select(static exporter => new CodeAlta.Artifacts.ArtifactExporterRegistration(exporter, "artifacts"))],
+            }));
+        var dispatcher = new AltaCommandDispatcher(registry, services);
+        var binding = new AltaScriptBinding(dispatcher.Describe(AltaCallerIdentity.Cli, options.GlobalRoot), runsCommandLines: true);
+        var output = Directory.CreateDirectory(Path.Combine(root.Path, "out")).FullName;
+        string Js(string name) => JsonSerializer.Serialize(Path.Combine(output, name));
+
+        // One script, no window and no person: the page, its tweaks, its check, its zip, a copy of it in another
+        // project, and the formats for the people who have no CodeAlta.
+        var result = await RunAsync(dispatcher, binding, $$"""
+            const created = await alta.artifact.create({ name: "q4-metrics", type: "page", title: "Q4 metrics", project: "{{contoso.Slug}}" });
+            const page = JSON.stringify({ path: "index.html", content: "<!doctype html><html><head><title>Q4</title><style>h1 { color: var(--tweak-accent, #2d72d2) }</style></head><body><h1>Q4</h1><p>Revenue and churn.</p></body></html>" });
+            await alta.artifact.op({ ref: created.id, operation: "write-file", expectedRevision: created.revision, stdin: page });
+            await alta.artifact.op({ ref: created.id, operation: "set-tweaks", stdin: JSON.stringify({ tweaks: [{ id: "accent", label: "Accent", kind: "color", default: "#2d72d2" }] }) });
+            const check = await alta.artifact.check({ ref: created.id });
+            const packed = await alta.artifact.pack({ ref: created.id, out: {{Js("q4-metrics.alta-artifact.zip")}} });
+            const copy = await alta.artifact.unpack({ zip: packed.out, project: "{{fabrikam.Slug}}" });
+            const html = await alta.artifact.export({ ref: created.id, format: "html", out: {{Js("q4.html")}} });
+            const docx = await alta.artifact.export({ ref: created.id, format: "docx", out: {{Js("q4.docx")}} });
+            let pdf;
+            try { pdf = (await alta.artifact.export({ ref: created.id, format: "pdf", out: {{Js("q4.pdf")}} })).out; }
+            catch (e) { pdf = "refused: " + e.message; }
+            return { valid: check.valid, zip: packed.out, copy: [copy.scope, copy.path, String(copy.id === created.id)], html: html.out, docx: docx.out, pdf };
+            """);
+
+        Assert.AreEqual(CodeModeRunStatus.Completed, result.Status, result.Error?.Message);
+        using var value = JsonDocument.Parse(result.ValueJson!);
+        var answer = value.RootElement;
+        Assert.IsTrue(answer.GetProperty("valid").GetBoolean());
+        Assert.IsTrue(File.Exists(answer.GetProperty("zip").GetString()));
+        // The copy is one that came from outside, of the same artifact, with what the script declared.
+        var installed = Path.Combine(fabrikam.ProjectPath, ".alta", "artifacts", "q4-metrics");
+        CollectionAssert.AreEqual(new[] { "installed", installed, "true" }, answer.GetProperty("copy").EnumerateArray().Select(static part => part.GetString()).ToArray());
+        StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(installed, "artifact.json")), "\"accent\"");
+        StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(installed, "index.html")), "<h1>Q4</h1>");
+        // One HTML file that holds the page, and a Word document.
+        StringAssert.Contains(await File.ReadAllTextAsync(answer.GetProperty("html").GetString()!), "Revenue and churn.");
+        CollectionAssert.AreEqual("PK"u8.ToArray(), (await File.ReadAllBytesAsync(answer.GetProperty("docx").GetString()!)).Take(2).ToArray());
+        // A PDF where a Chromium browser is installed: the refusal says so where there is none.
+        var pdf = answer.GetProperty("pdf").GetString()!;
+        if (pdf.StartsWith("refused: ", StringComparison.Ordinal)) StringAssert.Contains(pdf, "Chromium");
+        else CollectionAssert.AreEqual("%PDF-"u8.ToArray(), (await File.ReadAllBytesAsync(pdf)).Take(5).ToArray());
+    }
+
+    [TestMethod]
     public async Task AFailedCommand_ThrowsAnAltaErrorWithItsCode()
     {
         using var root = TestTempDirectory.Create();
