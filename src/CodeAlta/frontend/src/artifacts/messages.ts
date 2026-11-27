@@ -3,6 +3,7 @@ export const artifactMessages = {
   // The tab of an artifact: a page, slides or a design shown in a frame of its own.
   "Artifact": ["Artefacto", "Artefact", "Artefakt", "アーティファクト", "工件"],
   "Opening the artifact…": ["Abriendo el artefacto…", "Ouverture de l’artefact…", "Artefakt wird geöffnet…", "アーティファクトを開いています…", "正在打开工件…"],
+  "Open in the browser": ["Abrir en el navegador", "Ouvrir dans le navigateur", "Im Browser öffnen", "ブラウザーで開く", "在浏览器中打开"],
   "Reload the artifact": ["Recargar el artefacto", "Recharger l’artefact", "Artefakt neu laden", "アーティファクトを再読み込み", "重新加载工件"],
   "There is no artifact in this folder.": ["No hay ningún artefacto en esta carpeta.", "Il n’y a pas d’artefact dans ce dossier.", "In diesem Ordner befindet sich kein Artefakt.", "このフォルダーにアーティファクトはありません。", "此文件夹中没有工件。"],
   "The manifest of this artifact cannot be read. Run `alta artifact check` on it.": [

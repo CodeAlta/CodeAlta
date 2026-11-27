@@ -147,6 +147,33 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task TheArtifactOfAView_IsShownInABrowserOfThisComputer_AtAnAddressTheWindowOpens()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Report");
+        await using var browser = new ArtifactBrowserServer { Launcher = static _ => false };
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [] }), new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch,
+            browser: browser);
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var shown = service.Browse(new(Epoch, view.Token));
+
+        Assert.AreEqual("ok", shown.Status);
+        var address = new Uri(shown.Url!);
+        Assert.AreEqual(("http", "127.0.0.1"), (address.Scheme, address.Host));
+        using var client = new HttpClient();
+        StringAssert.Contains(await client.GetStringAsync(address), "sandbox=\"allow-scripts allow-forms\"");
+        StringAssert.Contains(await client.GetStringAsync(new Uri(address, "page/index.html")), "<h1>Page</h1>");
+
+        Assert.AreEqual("stale_epoch", service.Browse(new("epoch-0", view.Token)).Status);
+        service.Close(new(Epoch, view.Token));
+        Assert.AreEqual(("closed", null), (service.Browse(new(Epoch, view.Token)).Status, service.Browse(new(Epoch, view.Token)).Url));
+        // A host that serves no browser, and one that has not started.
+        Assert.AreEqual("unavailable", _service.Browse(new(Epoch, "t")).Status);
+        Assert.AreEqual("unavailable", new ArtifactsService().Browse(new(Epoch, "t")).Status);
+    }
+
+    [TestMethod]
     public async Task ThePersonAtTheComputer_TrustsWhatTheViewShowed_AndTakesItBack()
     {
         var installed = Artifact(Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report"), "Report", network: "https://cdn.example.com", code: true);

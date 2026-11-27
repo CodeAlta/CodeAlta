@@ -27,6 +27,7 @@ export type ArtifactsApi = Readonly<{
   stamp(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; stamp?: string | null }>>;
   trust(request: { expectedEpoch: string; token: string; hash: string }): Promise<Readonly<{ status: string }>>;
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
+  browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
 }>;
 
 /** A view that opened, or why it did not: the status the host gave (`not_found`, `invalid_artifact`, `failed`…). */
@@ -44,6 +45,8 @@ export type ArtifactsHost = Readonly<{
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
   /** Takes back the trust of the artifact of a view; false when it could not be. */
   revoke(view: ArtifactViewOpened): Promise<boolean>;
+  /** The address at which a web browser of this computer shows the artifact of a view; null when the host serves none. */
+  browse(view: ArtifactViewOpened): Promise<string | null>;
 }>;
 
 /** The host of the artifact views of a window of an owned host. */
@@ -65,6 +68,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     },
     async revoke(view) {
       try { const status = (await api.revoke({ expectedEpoch: epoch, token: view.token })).status; return status === "ok" || status === "none"; } catch { return false; }
+    },
+    async browse(view) {
+      try {
+        const reply = await api.browse({ expectedEpoch: epoch, token: view.token });
+        // Only an address of this computer, as the host says it serves: nothing else is opened in its name.
+        return reply.status === "ok" && typeof reply.url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/a\/[0-9a-f]{32}\/$/u.test(reply.url) ? reply.url : null;
+      } catch { return null; }
     },
     async changed(view) {
       try {

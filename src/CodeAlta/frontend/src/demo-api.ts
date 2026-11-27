@@ -296,7 +296,7 @@ export const toolCalls = unavailableService("read", "readJob", "observe");
 // A browser preview runs no MCP server: no tool call has a view to open.
 export const mcpApps = unavailableService("open", "callTool", "readResource", "close");
 // A browser preview has no host that serves the page of an artifact in a frame of its own.
-export const artifacts = unavailableService("open", "reload", "close", "stamp", "watch", "trust", "revoke");
+export const artifacts = unavailableService("open", "reload", "close", "stamp", "watch", "trust", "revoke", "browse");
 // The demo keeps the user's color schemes in the browser, where the desktop keeps a file for each.
 const demoSchemesKey = "codealta.demo.colorSchemes.v1";
 const noColors: ColorSchemeColors = { background: null, text: null, muted: null, accent: null, success: null, warning: null, danger: null };

@@ -14,7 +14,7 @@ test("a view of an artifact opens for a folder, and what does not open says why"
     reload: async () => ({ status: "closed" }),
     close: async () => undefined,
     stamp: async () => ({ status: "closed" }),
-    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
   };
   const host = createArtifactsHost(api, "epoch-1");
 
@@ -34,7 +34,7 @@ test("a reload gives the view of an artifact a new token, and opens from the fol
     reload: async request => { calls.push(`reload ${request.token}`); return known ? { status: "ok", view: opened("b") } : { status: "closed" }; },
     close: async request => { calls.push(`close ${request.token}`); throw new Error("the host is gone"); },
     stamp: async () => ({ status: "closed" }),
-    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
   };
   const host = createArtifactsHost(api, "epoch-1");
 
@@ -51,7 +51,7 @@ test("the files of a view changed when their stamp is another one, and a host th
   let reply: { status: string; stamp?: string | null } | Error = { status: "ok", stamp: "s1" };
   const api: ArtifactsApi = {
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined,
-    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
     stamp: async request => { assert.deepEqual(request, { expectedEpoch: "epoch-1", token: "a" }); if (reply instanceof Error) throw reply; return reply; },
   };
   const host = createArtifactsHost(api, "epoch-1");
@@ -70,6 +70,7 @@ test("a trust is asked for the hash the view showed, and only a confirmation of 
   let status: string | Error = "trusted";
   const api: ArtifactsApi = {
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    browse: async () => ({ status: "unavailable" }),
     trust: async request => { requests.push(request); if (status instanceof Error) throw status; return { status }; },
     revoke: async request => { requests.push(request); if (status instanceof Error) throw status; return { status }; },
   };
@@ -98,6 +99,24 @@ test("a trust is asked for the hash the view showed, and only a confirmation of 
   assert.equal(await host.revoke(asking), false);
   status = new Error("the host is gone");
   assert.equal(await host.revoke(asking), false);
+});
+
+test("the address of an artifact in the browser is one of this computer, as the host serves it, or none", async () => {
+  let reply: { status: string; url?: string | null } | Error = { status: "ok", url: "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/" };
+  const api: ArtifactsApi = {
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }),
+    browse: async request => { assert.deepEqual(request, { expectedEpoch: "epoch-1", token: "a" }); if (reply instanceof Error) throw reply; return reply; },
+  };
+  const host = createArtifactsHost(api, "epoch-1");
+
+  assert.equal(await host.browse(opened("a")), "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/");
+  for (const other of [{ status: "unavailable" }, { status: "closed", url: null }, { status: "ok" }, { status: "ok", url: "https://example.com/a/20ca62d1670c68cb711d4df41abb3e9e/" },
+    { status: "ok", url: "http://localhost:54961/a/20ca62d1670c68cb711d4df41abb3e9e/" }, { status: "ok", url: "http://127.0.0.1:54961/a/20ca62d1670c68cb711d4df41abb3e9e/page/../../x" },
+    { status: "ok", url: "file:///etc/hosts" }, new Error("the host is gone")]) {
+    reply = other;
+    assert.equal(await host.browse(opened("a")), null);
+  }
 });
 
 test("a frame of an artifact shows only the documents under the prefix of its view", () => {

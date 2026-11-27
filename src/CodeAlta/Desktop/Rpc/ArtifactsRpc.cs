@@ -28,6 +28,7 @@ internal sealed class ArtifactsService
     private readonly ArtifactPlaces? _places;
     private readonly DesktopArtifactViews? _views;
     private readonly DesktopArtifactTabs? _tabs;
+    private readonly ArtifactBrowserServer? _browser;
     private readonly string _epoch = string.Empty;
 
     /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
@@ -41,13 +42,37 @@ internal sealed class ArtifactsService
     /// <param name="views">The views the window serves.</param>
     /// <param name="epoch">The epoch of the host: a request of a page of another one is refused.</param>
     /// <param name="tabs">Where a command asks to show an artifact; null for a host whose commands ask for none.</param>
-    internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch, DesktopArtifactTabs? tabs = null)
+    /// <param name="browser">What shows an artifact in a web browser of this computer; null for a host that does not.</param>
+    internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch, DesktopArtifactTabs? tabs = null,
+        ArtifactBrowserServer? browser = null)
     {
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentNullException.ThrowIfNull(places);
         ArgumentNullException.ThrowIfNull(views);
         ArgumentNullException.ThrowIfNull(epoch);
-        (_artifacts, _places, _views, _epoch, _tabs) = (artifacts, places, views, epoch, tabs);
+        (_artifacts, _places, _views, _epoch, _tabs, _browser) = (artifacts, places, views, epoch, tabs, browser);
+    }
+
+    /// <summary>
+    /// Gives the address at which a web browser of this computer shows the artifact of a view: the window opens it as
+    /// it opens any link. The page there has an origin of its own and no network, whatever the view is trusted with.
+    /// </summary>
+    [NeoRpcMethod("browse")]
+    public ArtifactBrowseResponse Browse(ArtifactViewRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_views is null || _browser is null) return new("unavailable", null);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
+        if (_views.Find(request.Token) is not { } view) return new("closed", null);
+        try
+        {
+            return new("ok", _browser.Show(view.Folder).AbsoluteUri);
+        }
+        catch (Exception exception) when (exception is System.Net.HttpListenerException or ObjectDisposedException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The page of an artifact could not be served to a browser.");
+            return new("failed", null);
+        }
     }
 
     /// <summary>Tells the page of a window which artifacts to show in a tab, as a command asks for them.</summary>
@@ -302,6 +327,11 @@ internal sealed record ArtifactShowEvent(string Folder, string? Title, string? P
 /// <param name="Status"><c>ok</c>, <c>closed</c> (no view under the token), <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</param>
 /// <param name="Stamp">The stamp of the files; null unless the status is <c>ok</c>.</param>
 internal sealed record ArtifactViewStampResponse(string Status, string? Stamp);
+
+/// <summary>Where a web browser of this computer shows the artifact of a view.</summary>
+/// <param name="Status"><c>ok</c>, <c>closed</c> (no view under the token), <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</param>
+/// <param name="Url">The address, on this computer only; null unless the status is <c>ok</c>.</param>
+internal sealed record ArtifactBrowseResponse(string Status, string? Url);
 
 /// <summary>The answer to a request that closes a view.</summary>
 /// <param name="Status"><c>ok</c>, <c>closed</c> (it was not open), <c>unavailable</c> or <c>stale_epoch</c>.</param>

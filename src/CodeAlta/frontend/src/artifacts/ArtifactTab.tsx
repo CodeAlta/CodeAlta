@@ -185,6 +185,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     else void host.revoke(current).then(done => decided(done, done ? null : "The trust could not be recorded."));
   };
 
+  // The same page in the web browser of the computer, where it has no window around it and keeps nothing.
+  const browse = () => {
+    const current = open.current;
+    if (!host || !current) return;
+    void host.browse(current).then(url => { if (url && open.current === current) openLink.current?.(url); });
+  };
+
   const name = view?.title || title || t("Artifact");
   const trust = view ? trustLook(view.trust) : null;
   return <div className="artifact-tab" data-trust={view?.trust} onPointerDown={onActivate}>
@@ -199,6 +206,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
+      <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
+        title={t("Open in the browser")} onClick={browse} />
       <Button variant="minimal" size="small" disabled={!view || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={reload} />
     </header>
