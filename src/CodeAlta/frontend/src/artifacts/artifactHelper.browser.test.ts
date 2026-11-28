@@ -105,6 +105,35 @@ test("a page declares a control of its own and sets its value: the window keeps 
   }
 });
 
+test("a page asks the plugin its artifact carries, and is answered with what the handler gave or with why not", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const shown = await openReviewPage(new URL("./artifactHelper.mount.tsx", import.meta.url), ready);
+  try {
+    // A page that asks while it loads (before the window answered its first message) and when it is told to.
+    const body = `<script>
+      window.answers = [];
+      addEventListener("codealta:invoked", event => answers.push(event.detail));
+      window.ask = (id, handler, input) => dispatchEvent(new CustomEvent("codealta:invoke", { detail: { id, handler, input } }));
+      ask("first", "echo", { rows: [1, 2] });
+    </script><p>Page</p>`;
+    await shown.evaluate(`${fixture}.show(${JSON.stringify(helper)}, ${JSON.stringify(body)})`);
+    await shown.until(`${fixture}.documents === 1 && ${inPage}.answers?.length === 1`);
+    assert.deepEqual(await shown.value(`${inPage}.answers[0]`), { id: "first", handler: "echo", ok: true, result: { sent: { rows: [1, 2] } } });
+    assert.deepEqual(await shown.value(`${fixture}.calls`), [{ handler: "echo", input: '{"rows":[1,2]}' }]);
+
+    // Without an input; a handler the plugin does not have; a name that is none; and what is not data, which is no call.
+    await shown.evaluate(`${inPage}.ask(2, "echo"); ${inPage}.ask(3, "nothing"); ${inPage}.ask(4, "Not A Name"); ${inPage}.ask(5, "echo", { self: ${inPage} })`);
+    await shown.until(`${inPage}.answers.length === 5`);
+    assert.deepEqual(await shown.value(`${inPage}.answers.slice(1).sort((left, right) => left.id - right.id)`), [
+      { id: 2, handler: "echo", ok: true, result: { sent: null } }, { id: 3, handler: "nothing", ok: false, error: "unknown" },
+      { id: 4, handler: "Not A Name", ok: false, error: "invalid" }, { id: 5, handler: "echo", ok: false, error: "invalid" },
+    ]);
+    assert.deepEqual(await shown.value(`${fixture}.calls.map(call => call.handler)`), ["echo", "echo", "nothing"]);
+    assert.deepEqual(shown.errors, [], "The page threw nothing and wrote no error.");
+  } finally {
+    await shown.close();
+  }
+});
+
 test("the elements and the areas the open comments are about are marked on the page, and nothing of the page finds or hides the marks", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
   const shown = await openReviewPage(new URL("./artifactHelper.mount.tsx", import.meta.url), ready);
   const marks = `${drawn}.filter(box => box.className === "mark" && box.style.display !== "none")`;

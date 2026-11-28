@@ -445,6 +445,24 @@
     request("artifact/send-message", { text }).then(result => messageProposed(!!(result && result.proposed)), () => messageProposed(false));
   });
 
+  // A page asks the plugin its artifact carries (`codealta:invoke`, with `detail.handler`, `detail.input` as JSON and
+  // an `id` of the page's own): what needs a computer is done there, once the artifact is trusted. The page is
+  // answered with `codealta:invoked`: `detail.id`, `detail.handler`, `detail.ok`, then `detail.result` or
+  // `detail.error` (`untrusted`, `unknown`, `busy`, `too_large`, `invalid`, `failed`).
+  addEventListener("codealta:invoke", event => {
+    const detail = event && event.detail;
+    if (!detail || typeof detail.handler !== "string") return;
+    const id = detail.id, handler = detail.handler;
+    const invoked = answer => window.dispatchEvent(new CustomEvent("codealta:invoked", { detail: Object.assign({ id, handler }, answer) }));
+    let input;
+    // (What is sent is data: a value that is not JSON is not sent, and is no call.)
+    try { input = detail.input === undefined ? null : JSON.parse(JSON.stringify(detail.input)); }
+    catch { invoked({ ok: false, error: "invalid" }); return; }
+    request("artifact/plugin.invoke", { handler, input }).then(
+      result => invoked(result && result.ok ? { ok: true, result: result.result } : { ok: false, error: String((result && result.error) || "failed") }),
+      () => invoked({ ok: false, error: "failed" }));
+  });
+
   // Whether the keys go to a field of the page: the window then keeps its shortcuts to itself.
   const editable = element => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
   let typing = false;

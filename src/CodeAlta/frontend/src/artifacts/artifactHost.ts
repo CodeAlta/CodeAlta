@@ -135,6 +135,7 @@ export type ArtifactsApi = Readonly<{
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
   operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string }): Promise<ArtifactOperated>;
+  invoke(request: { expectedEpoch: string; token: string; handler: string; input: string | null }): Promise<Readonly<{ status: string; output?: string | null }>>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -188,6 +189,8 @@ export type ArtifactsHost = Readonly<{
   saveTweaks(view: ArtifactViewOpened, values: readonly { id: string; value: string }[]): Promise<string>;
   /** Runs an operation of the type of the artifact of a view, for the editor of that type, when the artifact still has the revision given. */
   operate(view: ArtifactViewOpened, operation: string, input: unknown, revision: string): Promise<ArtifactOperated>;
+  /** Calls a handler of the plugin the artifact of a view carries, for its page, with an input as JSON: `ok` and what it answered as JSON, or why not (`untrusted`, `unknown`, `busy`, `failed`…). */
+  invoke(view: ArtifactViewOpened, handler: string, input: string | null): Promise<Readonly<{ status: string; output?: string | null }>>;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -260,6 +263,9 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
       try {
         return await api.operate({ expectedEpoch: epoch, token: view.token, operation, input: input === null || input === undefined ? null : JSON.stringify(input), expectedRevision: revision });
       } catch { return { status: "failed" }; }
+    },
+    async invoke(view, handler, input) {
+      try { return await api.invoke({ expectedEpoch: epoch, token: view.token, handler, input }); } catch { return { status: "failed" }; }
     },
     async saveTweaks(view, values) {
       try { return (await api.saveTweaks({ expectedEpoch: epoch, token: view.token, values: values.map(value => ({ id: value.id, value: value.value })) })).status; } catch { return "failed"; }

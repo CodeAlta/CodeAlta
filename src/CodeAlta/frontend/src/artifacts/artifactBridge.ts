@@ -14,6 +14,10 @@ const linkInterval = 1000;
 /** A page proposes a message for a session once in this time at most, in milliseconds; and the longest such message. */
 const draftInterval = 2000;
 export const maximumDraftLength = 16 * 1024;
+/** The longest input of a call of a page to the plugin of its artifact, as JSON, in characters. */
+export const maximumInvokeLength = 256 * 1024;
+/** The most calls of a page to the plugin of its artifact that run at a time. */
+export const maximumInvokes = 4;
 /** The longest selector and the longest text of an element a page gives for a comment. */
 const pickSelectorLimit = 512, pickTextLimit = 300;
 /** The longest id of a request a page gives, which the answer carries back. */
@@ -84,6 +88,12 @@ export type ArtifactBridgeHost = Readonly<{
    * when nothing changed and nothing was refused.
    */
   onTweaksChanged?(values: Readonly<Record<string, string>>): Readonly<Record<string, string>> | null;
+  /**
+   * The page calls a handler of the plugin its artifact carries, with an input as JSON (null for none). Given only
+   * for an artifact whose code may run; the host of the window decides again at each call. The answer: `ok` with what
+   * the handler answered as JSON, or why not.
+   */
+  invokePlugin?(handler: string, input: string | null): Promise<Readonly<{ status: string; output?: string | null }>>;
 }>;
 
 /** The end of the port a page hands over, as much of it as the bridge uses: a `MessagePort` is one. */
@@ -110,6 +120,9 @@ export class ArtifactBridge {
   private linkedAt = Number.NEGATIVE_INFINITY;
   private draftedAt = Number.NEGATIVE_INFINITY;
   private picking = false;
+  // The calls to the plugin of the artifact that run. They stay with the bridge, as the pacing does: a page that hands
+  // over a new port is not given more of them for it.
+  private invoking = 0;
   // What a page says often (what is selected; its controls and their values): each is heard once per interval, and
   // what was said in between is heard at its end, the last only. When each was last heard stays with the bridge: a
   // page hands over a new port whenever it wants, and is not heard more often for it.
@@ -278,6 +291,30 @@ export class ArtifactBridge {
         this.answer(message.id, { sent: false, proposed: allowed && this.host.proposeMessage?.(text as string) === true });
         return;
       }
+      case "artifact/plugin.invoke": {
+        if (!asked) return;
+        // The answer goes to the document that asked: one that is gone by then is told nothing.
+        const port = this.port, id = message.id;
+        const answer = (result: unknown) => { if (this.port === port) this.answer(id, result); };
+        const handler = params.handler;
+        const input = invokeInputOf(params.input);
+        // (No code that may run: the page is told so, whatever it asked.)
+        if (!this.host.invokePlugin) { answer({ ok: false, error: "untrusted" }); return; }
+        if (typeof handler !== "string" || !/^[a-z0-9-]{1,64}$/u.test(handler) || input === undefined) { answer({ ok: false, error: "invalid" }); return; }
+        if (this.invoking >= maximumInvokes) { answer({ ok: false, error: "busy" }); return; }
+        this.invoking++;
+        void this.host.invokePlugin(handler, input).then(result => result, () => ({ status: "failed" as string, output: null })).then(result => {
+          this.invoking--;
+          let status = invokeErrors.has(result.status) || result.status === "ok" ? result.status : "failed";
+          let value: unknown = null;
+          if (status === "ok" && typeof result.output === "string") {
+            try { value = JSON.parse(result.output); } catch { status = "failed"; }
+          }
+
+          answer(status === "ok" ? { ok: true, result: value } : { ok: false, error: status });
+        });
+        return;
+      }
       default:
         if (asked) this.port?.postMessage({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "The window has no such method." } });
     }
@@ -336,6 +373,20 @@ export function compactSteps(waiting: ArtifactTweakStep[]): ArtifactTweakStep[] 
   const last = waiting[at].declared!;
   const along = last.filter(tweak => waiting.slice(0, at).every(step => !step.declared || step.declared.some(known => known.id === tweak.id && known.kind === tweak.kind)));
   return [...along.length < last.length ? [{ declared: along, values: {} }] : [], ...waiting.slice(at)];
+}
+
+// Why a call to the plugin of an artifact gave nothing, as a page is told.
+const invokeErrors = new Set(["untrusted", "unknown", "busy", "too_large", "invalid", "failed"]);
+
+/** What a page sends to a handler of the plugin of its artifact, as JSON: null for nothing, undefined for what cannot be sent (not JSON, or too long). */
+export function invokeInputOf(input: unknown): string | null | undefined {
+  if (input === undefined || input === null) return null;
+  try {
+    const text = JSON.stringify(input);
+    return typeof text === "string" && text.length <= maximumInvokeLength ? text : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The ids of the elements a page says are selected: those that can be the id of one, once each, and no more than a selection holds. */

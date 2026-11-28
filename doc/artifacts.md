@@ -90,6 +90,11 @@ The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`
   service of the application. Only the operations and page handlers it declares are kept. Its hash is checked each
   time the code is asked for: code that changed, or whose trust ended, is not used again and is unloaded after that;
   nothing is loaded when plugins are turned off.
+- A **page handler** is called by the page of the artifact in the window (`artifact/plugin.invoke`, which the
+  helper sends for the event `codealta:invoke`): the bridge takes a name and an input as JSON, a few calls at a time,
+  and answers the document that asked; `artifacts.invoke` calls `ArtifactService.InvokePageHandlerAsync`, which
+  judges the copy again at each call, so a view opened before a trust was taken back calls nothing. The page is told
+  that a handler failed, never what it threw.
 - The **analysis** (`alta artifact analyze`) is one request that belongs to no session, with no tool and nothing of
   the project, on bounded text between marks drawn for the prompt. Its answer is kept beside the trust and grants
   none.

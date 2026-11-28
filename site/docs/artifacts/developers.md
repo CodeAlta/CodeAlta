@@ -94,7 +94,19 @@ The page and the export formats come with CodeAlta, in the built-in plugin `arti
 
 ## Code of an artifact
 
-An artifact can carry C# code in `plugin/plugin.cs`, written as a plugin: it adds operations to this artifact (`GetArtifactOperations()`), which `alta artifact op` runs beside those of its type. What the artifact asks for besides, such as the origins its page reaches, is in its manifest (`capabilities`), and a trust covers both.
+An artifact can carry C# code in `plugin/plugin.cs`, written as a plugin: it adds operations to this artifact (`GetArtifactOperations()`), which `alta artifact op` runs beside those of its type, and handlers its page calls (`GetArtifactPageHandlers()`). What the artifact asks for besides, such as the origins its page reaches, is in its manifest (`capabilities`), and a trust covers both.
+
+A page is plain HTML in a sandbox: what needs a computer (a file to read, a computation, a service) is done in a handler, in C#. In CodeAlta Desktop the page calls one with an event and is answered with another:
+
+```js
+addEventListener("codealta:invoked", event => {
+  const { id, ok, result, error } = event.detail;      // error: untrusted, unknown, busy, too_large, invalid, failed
+  if (id === "rows" && ok) draw(result);
+});
+dispatchEvent(new CustomEvent("codealta:invoke", { detail: { id: "rows", handler: "rows", input: { from: 2024 } } }));
+```
+
+The input and the answer are JSON (256 KiB and 1 MiB at most), four calls of a page run at a time, and a handler has two minutes. A handler checks what it is sent as anything that comes from outside: a page that reaches the network shows what the network gave it. In a web browser or in an export nothing answers, so a page draws what it has without its plugin.
 
 In an artifact of a project, the code runs as the code of the project does. In a copy from outside it is neither built nor run until the user [trusts it](readme.md#copies-from-outside). The code gets no service of the application and is built outside the folder of the artifact. When one byte of it changes, it is not used again: the trust is checked each time the code is asked for. `CODEALTA_DISABLE_PLUGINS=1` turns it off with the other plugins, as `--no-plugins` does for `altatui` and `altacli`.
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, compactSteps, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, compactSteps, invokeInputOf, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -446,6 +446,80 @@ test("a page declares controls of its own and says the values the person set in 
   assert.deepEqual(heard, ["said gap"], "The new port is within the interval of the bridge.");
   await wait();
   assert.deepEqual([heard, said], [["said gap", "said gap"], { gap: "36" }]);
+});
+
+test("a page calls the plugin of its artifact only where its code may run: bounded, a few at a time, and answered to the document that asked", async () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const invoke = (page: ReturnType<ReturnType<typeof harness>["port"]>, id: unknown, handler: unknown, input?: unknown) =>
+    page.say({ jsonrpc: "2.0", ...id === undefined ? {} : { id }, method: "artifact/plugin.invoke", params: { handler, input } });
+  // An artifact whose code does not run (it has none, or nobody trusted it): the page is told so, whatever it asks.
+  const plain = harness();
+  const alone = plain.port();
+  plain.bridge.connect(plain.initialize(), alone);
+  invoke(alone, 1, "rows", { from: 1 });
+  assert.deepEqual(alone.posted.at(-1), { jsonrpc: "2.0", id: 1, result: { ok: false, error: "untrusted" } });
+
+  const calls: { handler: string; input: string | null }[] = [];
+  const waiting: ((answer: { status: string; output?: string | null }) => void)[] = [];
+  const { bridge, port, initialize } = harness({
+    invokePlugin: (handler, input) => {
+      calls.push({ handler, input });
+      if (handler === "gone") return Promise.reject(new Error("the host is gone"));
+      return new Promise(resolve => { waiting.push(resolve); });
+    },
+  });
+  const page = port();
+  bridge.connect(initialize(), page);
+  const answers = () => page.posted.filter(message => message.id !== 0 && "result" in message).map(message => [message.id, message.result]);
+
+  // The handler is named as the plugin names one, and the input is data, as JSON: what is neither is no call.
+  invoke(page, 1, "rows", { from: 1, names: ["a"] });
+  invoke(page, 2, "Rows");
+  invoke(page, 3, "rows", "x".repeat(maximumInvokeLength));
+  invoke(page, 4, "rows", 10n);
+  invoke(page, undefined, "rows");
+  assert.deepEqual(calls, [{ handler: "rows", input: '{"from":1,"names":["a"]}' }]);
+  assert.deepEqual(answers(), [[2, { ok: false, error: "invalid" }], [3, { ok: false, error: "invalid" }], [4, { ok: false, error: "invalid" }]]);
+  assert.deepEqual([invokeInputOf(undefined), invokeInputOf(null), invokeInputOf(0), invokeInputOf(() => 1)], [null, null, "0", undefined]);
+  // What the handler answered is given as the value it is; what the host says went wrong, as a word the page knows.
+  waiting.shift()!({ status: "ok", output: '{"rows":[1,2]}' });
+  await settle();
+  assert.deepEqual(answers().at(-1), [1, { ok: true, result: { rows: [1, 2] } }]);
+  for (const [id, answer, told] of [[5, { status: "ok", output: null }, { ok: true, result: null }], [6, { status: "unknown" }, { ok: false, error: "unknown" }],
+    [7, { status: "closed" }, { ok: false, error: "failed" }], [8, { status: "ok", output: "{not json" }, { ok: false, error: "failed" }]] as const) {
+    invoke(page, id, "rows");
+    waiting.shift()!(answer);
+    await settle();
+    assert.deepEqual(answers().at(-1), [id, told]);
+  }
+
+  invoke(page, 9, "gone");
+  await settle();
+  assert.deepEqual(answers().at(-1), [9, { ok: false, error: "failed" }]);
+
+  // A few at a time: a page that asks for more is told to wait, and has its turn once one ended.
+  calls.length = 0;
+  for (let id = 10; id < 10 + maximumInvokes + 1; id++) invoke(page, id, "slow");
+  assert.equal(calls.length, maximumInvokes);
+  assert.deepEqual(answers().at(-1), [10 + maximumInvokes, { ok: false, error: "busy" }]);
+  waiting.shift()!({ status: "ok", output: "1" });
+  await settle();
+  invoke(page, 20, "slow");
+  assert.equal(calls.length, maximumInvokes + 1);
+
+  // The document is gone (a link of the page led elsewhere): what was asked for it is answered to nobody, and the
+  // document that follows is not given more calls for having a new port.
+  const next = port();
+  bridge.connect(initialize("two.html"), next);
+  invoke(next, 1, "slow");
+  assert.deepEqual(next.posted.at(-1), { jsonrpc: "2.0", id: 1, result: { ok: false, error: "busy" } });
+  const posted = [page.posted.length, next.posted.length];
+  for (const answer of waiting.splice(0)) answer({ status: "ok", output: '"late"' });
+  await settle();
+  assert.deepEqual([page.posted.length, next.posted.length], posted);
+  invoke(next, 2, "slow");
+  assert.equal(calls.at(-1)!.handler, "slow");
+  assert.equal(waiting.length, 1);
 });
 
 test("the controls and the values a page gives are taken for what they can be, and no more", () => {

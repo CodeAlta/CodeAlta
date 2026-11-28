@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Artifacts;
@@ -1288,6 +1289,101 @@ public sealed class ArtifactsRpcTests
         var after = (await service.OpenAsync(new(Epoch, linked), CancellationToken.None)).View!;
         Assert.AreEqual((2, "untrusted", 0, "ok", "closed"), (registrations, after.Trust, after.Network.Count, service.Stamp(new(Epoch, after.Token)).Status, service.Stamp(new(Epoch, held.Token)).Status));
         Assert.AreEqual(1, views.Count);
+    }
+
+    [TestMethod]
+    public async Task ThePageOfAnArtifact_CallsThePluginItCarries_OnlyWhereItsCodeMayRun()
+    {
+        // The code of an artifact, as the host that builds it would give it: one handler that answers what it was
+        // sent, one that answers nothing, one that fails, one that answers more than the window carries.
+        var code = new PageCode(
+            new ArtifactPageHandler { Name = "echo", Handler = static (call, _) => new(call.Input) },
+            new ArtifactPageHandler { Name = "quiet", Handler = static (_, _) => new((JsonElement?)null) },
+            new ArtifactPageHandler { Name = "fail", Handler = static (_, _) => throw new InvalidOperationException("/Users/somebody/secret.txt could not be read") },
+            new ArtifactPageHandler { Name = "large", Handler = static (_, _) => new(JsonSerializer.SerializeToElement(new string('x', ArtifactsService.MaximumOperationJsonLength))) });
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var projects = new ProjectCatalog(options);
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person, Code = code }),
+            new ArtifactPlaces(projects, options), _views, Epoch);
+
+        // An artifact of the project: its code runs, as the code of the project does.
+        var own = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "board"), "Board", code: true);
+        var view = (await service.OpenAsync(new(Epoch, own), CancellationToken.None)).View!;
+        Assert.AreEqual(("project", true), (view.Trust, view.HasCode));
+        var answered = await service.InvokeAsync(new(Epoch, view.Token, "echo", """{ "rows": [1, 2] }"""), CancellationToken.None);
+        Assert.AreEqual(("ok", "[1,2]"), (answered.Status, JsonDocument.Parse(answered.Output!).RootElement.GetProperty("rows").GetRawText().Replace(" ", string.Empty)));
+        var quiet = await service.InvokeAsync(new(Epoch, view.Token, "quiet", null), CancellationToken.None);
+        Assert.AreEqual(("ok", (string?)null), (quiet.Status, quiet.Output));
+        // What is no call, a handler the code does not have, one that fails (the page is not told what it threw), and
+        // an answer the window does not carry.
+        Assert.AreEqual("unknown", (await service.InvokeAsync(new(Epoch, view.Token, "nothing", null), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.InvokeAsync(new(Epoch, view.Token, "Not A Name", null), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.InvokeAsync(new(Epoch, view.Token, "echo", "{ not json"), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.InvokeAsync(new(Epoch, view.Token, "echo", new string(' ', ArtifactsService.MaximumOperationJsonLength + 1)), CancellationToken.None)).Status);
+        var failed = await service.InvokeAsync(new(Epoch, view.Token, "fail", null), CancellationToken.None);
+        Assert.AreEqual(("failed", (string?)null), (failed.Status, failed.Output));
+        Assert.AreEqual("too_large", (await service.InvokeAsync(new(Epoch, view.Token, "large", null), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await service.InvokeAsync(new(Epoch, new string('0', 32), "echo", null), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.InvokeAsync(new("another-epoch", view.Token, "echo", null), CancellationToken.None)).Status);
+
+        // A copy that came from outside: nothing of its code runs until a person trusted it, and nothing once they
+        // took that back, also for a view that was opened while it was trusted.
+        var installed = Artifact(Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report"), "Report", code: true);
+        var shown = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        var loads = code.Loads;
+        Assert.AreEqual("untrusted", (await service.InvokeAsync(new(Epoch, shown.Token, "echo", "1"), CancellationToken.None)).Status);
+        Assert.AreEqual(loads, code.Loads, "Code nobody trusted is not even built.");
+        _person.Answer = ArtifactConfirmationResult.Confirmed;
+        Assert.AreEqual("trusted", (await service.TrustAsync(new(Epoch, shown.Token, shown.Asks!.Hash), CancellationToken.None)).Status);
+        var trusted = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        var once = await service.InvokeAsync(new(Epoch, trusted.Token, "echo", "1"), CancellationToken.None);
+        Assert.AreEqual(("ok", "1"), (once.Status, once.Output));
+        Assert.IsTrue(await _trust.RevokeAsync(installed));
+        Assert.AreEqual("untrusted", (await service.InvokeAsync(new(Epoch, trusted.Token, "echo", "1"), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
+    public async Task TheCallsOfThePagesOfOneCopy_AreAFewAtATime()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = 0;
+        var code = new PageCode(new ArtifactPageHandler
+        {
+            Name = "wait",
+            Handler = async (_, token) => { Interlocked.Increment(ref running); await gate.Task.WaitAsync(token); return null; },
+        });
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person, Code = code }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch);
+        var own = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "board"), "Board", code: true);
+        var view = (await service.OpenAsync(new(Epoch, own), CancellationToken.None)).View!;
+        // Two views of the copy (a page read again has another): their calls are counted together.
+        var other = (await service.OpenAsync(new(Epoch, own), CancellationToken.None)).View!;
+
+        var calls = Enumerable.Range(0, ArtifactsService.MaximumPageCalls).Select(index => service.InvokeAsync(new(Epoch, index % 2 == 0 ? view.Token : other.Token, "wait", null), CancellationToken.None)).ToArray();
+        for (var waited = 0; Volatile.Read(ref running) < ArtifactsService.MaximumPageCalls && waited < 400; waited++) await Task.Delay(25);
+        Assert.AreEqual(ArtifactsService.MaximumPageCalls, Volatile.Read(ref running));
+        Assert.AreEqual("busy", (await service.InvokeAsync(new(Epoch, other.Token, "wait", null), CancellationToken.None)).Status);
+        gate.SetResult();
+        Assert.IsTrue((await Task.WhenAll(calls)).All(static call => call.Status == "ok"));
+        // Once they ended, the copy has its calls again.
+        Assert.AreEqual("ok", (await service.InvokeAsync(new(Epoch, view.Token, "wait", null), CancellationToken.None)).Status);
+    }
+
+    // Stands for the host that builds the code of an artifact: it gives the handlers of a page it was made with.
+    private sealed class PageCode(params ArtifactPageHandler[] handlers) : IArtifactCodeHost
+    {
+        public int Loads { get; private set; }
+
+        public ValueTask<ArtifactCode> LoadAsync(ArtifactCodeRequest request, CancellationToken cancellationToken)
+        {
+            Loads++;
+            return new(new ArtifactCode([], handlers, []));
+        }
+
+        public void Unload(string folder)
+        {
+        }
     }
 
     [TestMethod]

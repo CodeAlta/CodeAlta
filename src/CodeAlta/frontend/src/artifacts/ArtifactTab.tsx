@@ -343,6 +343,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         return said.answer ? givenNow(view.tweaks ?? []) : null;
       },
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
+      // The plugin the artifact carries answers its page only where its code may run; the host decides again at each call.
+      ...host && view.hasCode && (view.trust === "project" || view.trust === "trusted") ? { invokePlugin: (handler: string, input: string | null) => host.invoke(view, handler, input) } : {},
       // Only a page the person sees, in a tab that shows, beside a session; a copy that came from outside says nothing to a session.
       proposeMessage: text => {
         const session = beside.current;
