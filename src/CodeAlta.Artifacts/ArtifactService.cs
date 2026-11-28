@@ -639,6 +639,20 @@ public sealed partial class ArtifactService
     }
 
     /// <summary>
+    /// Lists the libraries an artifact names that are nowhere: it does not carry them and this host does not have them.
+    /// Its page asks for them and is served nothing.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="manifest">Its manifest; null for an artifact whose manifest cannot be read, which names none.</param>
+    /// <returns>The libraries, as the manifest names them (<c>name@major</c>).</returns>
+    public IReadOnlyList<string> GetMissingLibraries(string folder, ArtifactManifest? manifest)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        var full = FullPath(folder);
+        return [.. DeclaredLibraries(manifest).Where(id => !ArtifactLibraryFiles.IsCarried(full, id) && _options.Libraries?.Libraries.ContainsKey(id) != true)];
+    }
+
+    /// <summary>
     /// Checks an artifact as a whole, without changing it: what the format checks, then what only its type knows.
     /// </summary>
     /// <param name="folder">The folder of the artifact.</param>
@@ -653,8 +667,7 @@ public sealed partial class ArtifactService
         var artifact = Read(full, projectPath);
         var check = ArtifactCheck.Run(full);
         // A library the page names, that the artifact does not carry and this host does not have, is not served.
-        var absent = DeclaredLibraries(artifact.Manifest.Manifest)
-            .Where(id => !ArtifactLibraryFiles.IsCarried(full, id) && _options.Libraries?.Libraries.ContainsKey(id) != true)
+        var absent = GetMissingLibraries(full, artifact.Manifest.Manifest)
             .Select(id => new ArtifactProblem("library.missing", LibraryMissing(id, artifact.Manifest.Manifest), "capabilities.libraries")).ToArray();
         if (absent.Length > 0) check = check with { Problems = [.. check.Problems, .. absent] };
         if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;

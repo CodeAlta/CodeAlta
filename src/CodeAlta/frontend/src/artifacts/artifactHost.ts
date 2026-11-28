@@ -5,6 +5,8 @@ export type ArtifactViewOpened = Readonly<{
   typeId?: string | null; revision: string; trust: string; hasCode: boolean; scope?: string | null; projectId?: string | null; network: readonly string[];
   /** Whether the copy came from outside the projects: its page says nothing to a session. */
   fromOutside?: boolean | null;
+  /** The libraries its manifest names that are nowhere (`name@major`): its page is served nothing for them. */
+  missingLibraries?: readonly string[] | null;
   /** What its files were when the view opened: see `ArtifactsHost.changed`. */
   stamp: string;
   /** What a trust of this copy covers; null when nothing of it needs trust. */

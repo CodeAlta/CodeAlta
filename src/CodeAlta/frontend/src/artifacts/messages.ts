@@ -198,6 +198,12 @@ export const artifactMessages = {
   "Put it in the prompt": ["Ponerlo en el prompt", "Le mettre dans le prompt", "In den Prompt übernehmen", "プロンプトに入れる", "放入提示中"],
   "The prompt of the session could not take the message.": ["El prompt de la sesión no pudo recibir el mensaje.", "Le prompt de la session n’a pas pu recevoir le message.",
     "Der Prompt der Sitzung konnte die Nachricht nicht übernehmen.", "セッションのプロンプトにメッセージを入れられませんでした。", "会话的提示无法接收该消息。"],
+  "This page names libraries that are not here: {libraries}. What it draws with them is missing.": [
+    "Esta página nombra bibliotecas que no están aquí: {libraries}. Lo que dibuja con ellas falta.",
+    "Cette page nomme des bibliothèques qui ne sont pas ici : {libraries}. Ce qu’elle dessine avec elles manque.",
+    "Diese Seite nennt Bibliotheken, die hier nicht vorhanden sind: {libraries}. Was sie damit zeichnet, fehlt.",
+    "このページはここにないライブラリを指定しています: {libraries}。それらで描画される内容は表示されません。",
+    "此页面指定了此处没有的库：{libraries}。用它们绘制的内容将缺失。"],
   "This page asks to open {url}": ["Esta página pide abrir {url}", "Cette page demande à ouvrir {url}", "Diese Seite möchte {url} öffnen", "このページは {url} を開こうとしています", "此页面请求打开 {url}"],
   "Open the link": ["Abrir el enlace", "Ouvrir le lien", "Link öffnen", "リンクを開く", "打开链接"],
   "Not now": ["Ahora no", "Pas maintenant", "Nicht jetzt", "今はしない", "暂不"],

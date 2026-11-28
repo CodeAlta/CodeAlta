@@ -559,6 +559,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       {view.trust === "untrusted" && <Button intent="warning" variant="outlined" disabled={deciding || busy} onClick={() => decide("trust")}>{t("Trust this artifact…")}</Button>}
     </section>}
     {trustNote && <p className="artifact-strip" role="alert">{t(trustNote)}</p>}
+    {view?.missingLibraries && view.missingLibraries.length > 0 && <p className="artifact-strip" role="status">
+      <AppIcon name="warning" size={16} /> {t("This page names libraries that are not here: {libraries}. What it draws with them is missing.", { libraries: view.missingLibraries.join(", ") })}
+    </p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
     {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} onClose={() => setExporting(false)}
       onExport={(format, includeReview) => host.export(view, format, includeReview)} onPush={(place, includeReview) => host.push(view, place, includeReview)}

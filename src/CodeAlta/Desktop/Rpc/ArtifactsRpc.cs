@@ -280,7 +280,11 @@ internal sealed partial class ArtifactsService
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,
-                WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest)) { Editor = editor, FromOutside = place.FromOutside ? true : null });
+                WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest))
+            {
+                Editor = editor, FromOutside = place.FromOutside ? true : null,
+                MissingLibraries = _artifacts!.GetMissingLibraries(place.Folder, manifest) is { Count: > 0 } missing ? [.. missing.Take(16)] : null,
+            });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -437,6 +441,13 @@ internal sealed record ArtifactViewOpened(string Token, string Url, string Prefi
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? FromOutside { get; init; }
+
+    /// <summary>
+    /// Gets the libraries its manifest names that are nowhere: the artifact does not carry them and this CodeAlta does
+    /// not have them, so its page is served nothing for them. Absent when there is none.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? MissingLibraries { get; init; }
 };
 
 /// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>

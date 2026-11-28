@@ -854,6 +854,14 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual(view.Prefix + "pages/start.html", view.Url);
         StringAssert.StartsWith(view.Prefix, "artifact://");
         CollectionAssert.AreEqual(new[] { "https://cdn.example.com" }, view.Network.ToArray(), "A folder of a project is trusted with what it asks for.");
+        Assert.IsNull(view.MissingLibraries, "It names no library.");
+        // A library its manifest names that is nowhere (this host has no set, and the artifact carries none) is said
+        // with the view: its page asks for it and is served nothing. One the artifact carries is there.
+        var charts = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "charts"), "Charts");
+        var named = Path.Combine(charts, "artifact.json");
+        File.WriteAllText(named, File.ReadAllText(named).Replace("\"card\"", "\"capabilities\": { \"libraries\": [\"echarts@6\", \"katex@0\"] }, \"card\"", StringComparison.Ordinal));
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(charts, "vendor", "katex@0")).FullName, "katex.min.js"), "// katex");
+        CollectionAssert.AreEqual(new[] { "echarts@6" }, (await _service.OpenAsync(new(Epoch, charts), CancellationToken.None)).View!.MissingLibraries!.ToArray());
         // What the frame is given is served, with the network of the view in its policy.
         var document = _views.GetResponse(Request(view.Url))!;
         Assert.AreEqual(200, document.StatusCode);
