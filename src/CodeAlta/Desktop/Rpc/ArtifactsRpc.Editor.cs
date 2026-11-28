@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeAlta.Artifacts;
+using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Plugins.Abstractions;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
@@ -17,7 +18,7 @@ internal sealed partial class ArtifactsService
     /// script, it answers the path of its module on the origin of the application, or null when the plugin is not
     /// active, is not available where the window is, or the script cannot be served. Null for a host that shows no editor.
     /// </summary>
-    internal Func<string, PluginScript, string?>? PublishEditor { get; init; }
+    internal Func<string, PluginScript, string?, string?>? PublishEditor { get; init; }
 
     // The type whose editor may change an artifact: none for a copy that came from outside or through a link, which is
     // read and not changed, none for an artifact this version does not change (a manifest or a version of its type
@@ -32,8 +33,8 @@ internal sealed partial class ArtifactsService
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string PluginKey, PluginScript Script)> _editors = new(StringComparer.Ordinal);
 
     // The editor of the type of an artifact, as the window loads it.
-    private ArtifactViewEditor? EditorOf(ArtifactSnapshot artifact, ArtifactPlace place)
-        => EditedBy(artifact, place) is { } type && Published(type.PluginKey!, type.Contribution.Editor!) is { } path ? new(path, type.PluginKey!) : null;
+    private ArtifactViewEditor? EditorOf(ArtifactSnapshot artifact, ArtifactPlace place, string? space)
+        => EditedBy(artifact, place) is { } type && Published(type.PluginKey!, type.Contribution.Editor!, space) is { } path ? new(path, type.PluginKey!) : null;
 
     // Remembers the editor a view was given, and marks its stamp with it.
     private string WithEditor(string stamp, string token, ArtifactSnapshot artifact, ArtifactViewEditor? editor)
@@ -45,15 +46,16 @@ internal sealed partial class ArtifactsService
 
     // The stamp of a view with the editor it was given, as the plugin of its type serves that script now: a plugin
     // that was loaded again serves it elsewhere, and one that is gone does not serve it, so the tab opens the view again.
-    private string EditorStampOf(string stamp, string token)
-        => _editors.TryGetValue(token, out var given) ? $"{stamp}:{Published(given.PluginKey, given.Script) ?? "gone"}" : stamp;
+    private string EditorStampOf(string stamp, DesktopArtifactView view)
+        => _editors.TryGetValue(view.Token, out var given) ? $"{stamp}:{Published(given.PluginKey, given.Script, view.Space) ?? "gone"}" : stamp;
 
-    private string? Published(string pluginKey, PluginScript script)
+    // (In the space of the view: a window that shows another space does not take the editor of this one away.)
+    private string? Published(string pluginKey, PluginScript script, string? space)
     {
         if (PublishEditor is not { } publish) return null;
         try
         {
-            return publish(pluginKey, script) is { Length: > 0 } path ? path : null;
+            return publish(pluginKey, script, space) is { Length: > 0 } path ? path : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {

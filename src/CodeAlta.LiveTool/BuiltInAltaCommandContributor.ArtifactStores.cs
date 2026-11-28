@@ -529,7 +529,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (limitRef is <= 0 or > 200) return UsageError(context, "usage.invalidLimit", "--limit is a number from 1 to 200.", CommandPath);
         try
         {
-            var (store, binding, revisions) = await artifacts.ListRevisionsAsync(target.Folder, limitRef ?? DefaultArtifactRevisions, target.Scope, context.CancellationToken).ConfigureAwait(false);
+            var (store, binding, revisions) = await artifacts.ListRevisionsAsync(target.Folder, limitRef ?? DefaultArtifactRevisions, target.Scope, IsOfProject(target), context.CancellationToken).ConfigureAwait(false);
             // An artifact of a project that is in no store has the history of its project: the commits of git.
             if ((store is null || binding is null) && revisions.Count == 0) return ArtifactInNoStore(context);
             foreach (var revision in revisions)

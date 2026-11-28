@@ -189,8 +189,8 @@ internal sealed partial class ArtifactsService
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, []);
         try
         {
-            var project = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).Repository?.ProjectPath;
-            var (store, binding, revisions) = await Of(view).ListRevisionsAsync(view.Folder, MaximumShownRevisions, project, cancellationToken).ConfigureAwait(false);
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            var (store, binding, revisions) = await Of(view).ListRevisionsAsync(view.Folder, MaximumShownRevisions, place.Repository?.ProjectPath, place.OfProject, cancellationToken).ConfigureAwait(false);
             // (An artifact of a project that is in no store has the commits of git that changed its folder, when there are some.)
             if ((store is null || binding is null) && revisions.Count == 0) return new("not_kept", null, []);
             return new("ok", store is null ? null : Shown(store.Contribution.DisplayName, 200), [.. revisions.Take(MaximumShownRevisions).Select(revision => new ArtifactRevisionView(

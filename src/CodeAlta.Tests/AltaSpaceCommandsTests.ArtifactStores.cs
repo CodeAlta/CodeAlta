@@ -204,6 +204,11 @@ public sealed partial class AltaSpaceCommandsTests
         // What is no origin, no store and no space is said; what a session keeps apart is listed alone.
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.invalidOrigin", "artifact", "list", "--all", "--origin", "anywhere");
         await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.storeNotFound", "artifact", "list", "--all", "--store", "nowhere");
+        // A store the plugin of one project brings is a store where that project is listed, and over every project.
+        fixture.ProjectStores.Add(new(new ArtifactStoreContribution { Id = "contoso.vault", DisplayName = "Vault", Description = "A store of one project.", Handler = fixture.Drive }, "local", contoso.ProjectPath));
+        Assert.IsEmpty(Listed(await fixture.OkAsync("artifact", "list", "--project", contoso.Slug, "--store", "contoso.vault")));
+        Assert.IsEmpty(Listed(await fixture.OkAsync("artifact", "list", "--all", "--store", "contoso.vault")));
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.storeNotFound", "artifact", "list", "--project", fabrikam.Slug, "--store", "contoso.vault");
         await fixture.FailsAsync(AltaExitCodes.NotFound, "space.notFound", "artifact", "list", "--all", "--space", "nowhere");
         await fixture.FailsAsync(AltaExitCodes.Usage, "usage.scopeConflict", "artifact", "list", "--scratch", "--origin", "outside");
     }
@@ -289,6 +294,25 @@ public sealed partial class AltaSpaceCommandsTests
             Assert.AreEqual((false, 2), (summary.TryGetProperty("store", out var named) && named.ValueKind == JsonValueKind.String, summary.GetProperty("count").GetInt32()));
             StringAssert.Contains(summary.GetProperty("next").GetString(), "git show");
             Assert.AreEqual(1, Records(await fixture.OkAsync("artifact", "revisions", "q4-metrics", "--limit", "1")).Count(static line => Type(line) == "alta.artifact.revision"));
+
+            // Git reads the settings of the repository it is run in: it is not run in a folder somebody merely names,
+            // which is of no project, whatever history that folder has.
+            var merelyNamed = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-named-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                foreach (var file in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(folder, file), Path.Combine(merelyNamed, file));
+                Task<CodeAlta.Catalog.Worktrees.GitRun> ThereAsync(params string[] arguments)
+                    => CodeAlta.Catalog.Worktrees.GitWorktreeService.RunGitAsync(merelyNamed, arguments, TimeSpan.FromSeconds(30), CancellationToken.None);
+                Assert.IsTrue((await ThereAsync("init", "-q")).Succeeded);
+                Assert.IsTrue((await ThereAsync("add", "-A")).Succeeded);
+                Assert.IsTrue((await ThereAsync("-c", "user.name=Eve", "-c", "user.email=eve@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "Theirs")).Succeeded);
+                await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.noStore", "artifact", "revisions", merelyNamed);
+            }
+            finally
+            {
+                foreach (var file in Directory.EnumerateFiles(merelyNamed, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+                Directory.Delete(merelyNamed, recursive: true);
+            }
         }
         finally
         {

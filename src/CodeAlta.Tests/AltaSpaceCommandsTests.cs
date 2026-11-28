@@ -625,6 +625,9 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>Whether a plugin is assigned to a space, by their ids; null for every plugin in every space.</summary>
         public Func<string, string, bool>? OfferedInSpace { get; set; }
 
+        /// <summary>The stores that plugins of projects bring, beside the drive every project uses.</summary>
+        public List<CodeAlta.Artifacts.ArtifactStoreRegistration> ProjectStores { get; } = [];
+
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
         public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true, bool browser = false)
@@ -642,7 +645,7 @@ public sealed partial class AltaSpaceCommandsTests
                 {
                     Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
                     Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts"), new(TextExporter.Contribution, "fixture")],
-                    Stores = () => [new(fixture.Drive.Contribution, "fixture")],
+                    Stores = () => [new(fixture.Drive.Contribution, "fixture"), .. fixture.ProjectStores],
                     Connections = new CodeAlta.Artifacts.ArtifactStoreConnections(CodeAlta.Artifacts.ArtifactStoreConnections.PathOf(fixture.Options.GlobalRoot)),
                     Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
                     KnownSecrets = () => fixture.KnownSecrets,

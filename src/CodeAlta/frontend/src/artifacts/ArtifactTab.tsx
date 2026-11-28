@@ -5,7 +5,7 @@ import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { askPluginComposer } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
-import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, actsInFrame, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, shownPartOf, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
@@ -314,6 +314,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const documents = useRef(0);
   // Whether a page is kept in front of this one: what the page that is not seen proposes is not shown.
   unseen.current = !!kept;
+  // Whether the tab shows: a tab behind another, or under the settings, takes no picture of the window and opens no dialog.
+  const shows = useRef(visible); shows.current = visible;
   // A layout effect: the listener is there before the document of the frame can speak, in the task that inserts it.
   useLayoutEffect(() => {
     if (!view) return;
@@ -329,9 +331,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         setDraft({ anchor });
         // A picture of it, as the person sees it now (the page still shows what they chose): taken of that part of
         // the window, and kept with the comment they write. A comment is written as well without one.
-        const shown = frame.current, box = shown?.getBoundingClientRect();
-        const region = shown && box ? pictureRegionOf(pick.seen, { left: box.left + shown.clientLeft, top: box.top + shown.clientTop, width: box.width, height: box.height,
-          innerWidth: shown.clientWidth, innerHeight: shown.clientHeight }, { width: window.innerWidth, height: window.innerHeight }) : null;
+        // Only of what the frame shows: a frame wider than the box it scrolls in lies behind the panels beside it.
+        const shown = frame.current, box = shown?.getBoundingClientRect(), stage = shown?.closest(".artifact-stage"), clip = stage?.getBoundingClientRect();
+        const region = shown && box && shows.current ? pictureRegionOf(pick.seen, { left: box.left + shown.clientLeft, top: box.top + shown.clientTop, width: box.width, height: box.height,
+          innerWidth: shown.clientWidth, innerHeight: shown.clientHeight }, shownPartOf({ width: window.innerWidth, height: window.innerHeight },
+          stage && clip ? { left: clip.left + stage.clientLeft, top: clip.top + stage.clientTop, width: stage.clientWidth, height: stage.clientHeight } : null)) : null;
         if (region && host) void host.capture(view, region).then(picture => { if (picture) setDraft(current => current?.anchor === anchor ? { anchor, picture } : current); });
       },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
@@ -358,8 +362,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
       // The plugin the artifact carries answers its page only where its code may run; the host decides again at each call.
       ...host && view.hasCode && (view.trust === "project" || view.trust === "trusted") ? { invokePlugin: (handler: string, input: string | null) => host.invoke(view, handler, input) } : {},
-      // A page saves a file only where its manifest asks for it and what it asks for may run; only a page the person sees.
-      ...host && view.downloads ? { download: (name: string, content: string) => unseen.current ? Promise.resolve("failed") : host.download(view, name, content) } : {},
+      // A page saves a file only where its manifest asks for it and what it asks for may run; only a page the person
+      // sees and acts on, as the window sees it (what the page says of a click is its own word).
+      ...host && view.downloads ? { download: (name: string, content: string) => unseen.current ? Promise.resolve("failed")
+        : !shows.current || !actsInFrame(frame.current, document) ? Promise.resolve("invalid") : host.download(view, name, content) } : {},
       // Only a page the person sees, in a tab that shows, beside a session; a copy that came from outside says nothing to a session.
       proposeMessage: text => {
         const session = beside.current;
@@ -513,6 +519,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [pointing]);
+  // A tab that shows no more is pointed at no more: what its page says then is no choice of the person.
+  useEffect(() => { if (!visible && pointing) { setPointing(false); bridgeOf.current?.pickMode(false); } }, [visible, pointing]);
   // A change of the review; resolves to whether it was kept.
   const reviewed = async (ask: (current: ArtifactViewOpened) => Promise<ArtifactThreadsResult>, done?: () => void): Promise<boolean> => {
     const current = open.current;
@@ -657,7 +665,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       <AppIcon name="warning" size={16} /> {t("This page names libraries that are not here: {libraries}. What it draws with them is missing.", { libraries: view.missingLibraries.join(", ") })}
     </p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
-    {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId} onClose={() => setExporting(false)}
+    {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId && !view.fromOutside} onClose={() => setExporting(false)}
       onExport={(format, includeReview) => host.export(view, format, includeReview)} onPush={(place, includeReview) => host.push(view, place, includeReview)}
       onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">

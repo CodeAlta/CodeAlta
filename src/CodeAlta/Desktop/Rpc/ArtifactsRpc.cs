@@ -116,7 +116,7 @@ internal sealed partial class ArtifactsService
         try
         {
             return new("ok", view.Document is null
-                ? EditorStampOf(StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)), view.Token)
+                ? EditorStampOf(StampOf(ArtifactService.GetStamp(view.Folder), _artifacts.GetTrust(view.Folder, view.OfProject)), view)
                 : DocumentStamp(view.Folder, view.Document));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -340,7 +340,7 @@ internal sealed partial class ArtifactsService
             // (A view that opens may close the oldest of too many: what waited on it is over.)
             EndExportsOfClosedViews();
             // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.
-            var editor = EditorOf(artifact, place);
+            var editor = EditorOf(artifact, place, view.Space);
             var asks = trust.Subject is { NeedsTrust: true } covered
                 ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,
                     [.. covered.Problems.Take(8).Select(static problem => problem.Message)])

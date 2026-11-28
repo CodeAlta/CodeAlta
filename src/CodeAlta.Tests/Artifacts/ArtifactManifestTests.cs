@@ -48,6 +48,21 @@ public sealed class ArtifactManifestTests
     }
 
     [TestMethod]
+    public void AManifestOfALaterTypeAndALaterBridge_IsRead_AndWrittenBackAsItNamesThem()
+    {
+        // The version of its type and the bridge its page was written for are not the format of the manifest: this
+        // version reads it, and what it writes names them as they were. The plugin of the type refuses what is newer
+        // than it writes, and a page of another bridge is told so when it starts.
+        var read = Read(Valid.Replace("\"typeVersion\": 1", "\"typeVersion\": 9", StringComparison.Ordinal).Replace("\"bridgeVersion\": \"1.0\"", "\"bridgeVersion\": \"3.2\"", StringComparison.Ordinal));
+
+        Assert.AreEqual((ArtifactManifestState.Current, 9, "3.2"), (read.State, read.Manifest!.TypeVersion, read.Manifest.BridgeVersion));
+        Assert.IsEmpty(read.Problems);
+        var root = JsonNode.Parse(ArtifactManifestFile.Write(read.Manifest with { Card = read.Manifest.Card! with { Title = "Renamed" } }))!.AsObject();
+        Assert.AreEqual((9, "3.2", "Renamed"), (root["typeVersion"]!.GetValue<int>(), root["bridgeVersion"]!.GetValue<string>(), root["card"]!["title"]!.GetValue<string>()));
+        Assert.IsTrue(root["addedByALaterCodeAlta"]!["keep"]!.GetValue<bool>());
+    }
+
+    [TestMethod]
     public void EveryProblemOfAManifest_IsReported_NotTheFirstOnly()
     {
         var read = Read("""

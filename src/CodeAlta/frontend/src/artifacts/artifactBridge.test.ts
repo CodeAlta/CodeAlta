@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, compactSteps, pictureRegionOf, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, actsInFrame, artifactBridgeVersion, compactSteps, downloadPause, pictureRegionOf, shownPartOf, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -535,7 +535,7 @@ test("a page asks to save a file it made only where its artifact may: a name, bo
 
   const asked: { name: string; content: string }[] = [];
   const waiting: ((status: string) => void)[] = [];
-  const { bridge, port, initialize } = harness({ download: (name, content) => { asked.push({ name, content }); return new Promise(resolve => { waiting.push(resolve); }); } });
+  const { bridge, port, initialize, advance } = harness({ download: (name, content) => { asked.push({ name, content }); return new Promise(resolve => { waiting.push(resolve); }); } });
   const page = port();
   bridge.connect(initialize(), page);
   const last = () => page.posted.at(-1).result;
@@ -554,6 +554,11 @@ test("a page asks to save a file it made only where its artifact may: a name, bo
   waiting.shift()!("cancelled");
   await settle();
   assert.deepEqual(last(), { saved: false, error: "cancelled" });
+  // The person closed the dialog: the page does not open it again at once, whatever it asks.
+  advance(downloadPause - 1);
+  save(page, 30, { name: "chart.png", base64: "iVBORw==" });
+  assert.deepEqual([last(), asked.length], [{ saved: false, error: "busy" }, 2]);
+  advance(1);
   // What is no name of a file, no bytes, or too large, is no call; what the host says, the page is told in words it knows.
   for (const bad of [{ name: "../rows.csv", text: "x" }, { name: "a/b.csv", text: "x" }, { name: "", text: "x" }, { name: "rows.csv" }, { name: "rows.csv", base64: "not base64!" },
     { name: "rows.csv", base64: "QQ" }, { name: "rows.csv", text: "x".repeat(maximumDownloadBytes + 1) }, { name: "rows.csv", text: "é".repeat(maximumDownloadBytes / 2 + 1) }, { name: 7, text: "x" }]) {
@@ -654,12 +659,22 @@ test("a pick says where it is seen in its frame, and a picture is taken of that 
   // The part of the window a picture is taken of: the rectangle of the frame, scaled as the frame is, with a margin,
   // and never more than the frame and the window show.
   const frameAt = { left: 400, top: 100, width: 800, height: 600, innerWidth: 800, innerHeight: 600 };
-  const windowSize = { width: 1280, height: 860 };
+  const windowSize = shownPartOf({ width: 1280, height: 860 });
+  assert.deepEqual(windowSize, { left: 0, top: 0, right: 1280, bottom: 860 });
   assert.deepEqual(pictureRegionOf({ x: 50, y: 40, width: 200, height: 100 }, frameAt, windowSize), { x: 438, y: 128, width: 224, height: 124 });
   assert.deepEqual(pictureRegionOf({ x: 50, y: 40, width: 200, height: 100 }, { ...frameAt, width: 400, height: 300 }, windowSize), { x: 413, y: 108, width: 124, height: 74 }, "A frame shown at half its size.");
   assert.deepEqual(pictureRegionOf({ x: -20, y: -80, width: 2000, height: 120 }, frameAt, windowSize), { x: 400, y: 100, width: 800, height: 52 }, "What the frame does not show is not in the picture.");
   assert.deepEqual(pictureRegionOf({ x: 300, y: 500, width: 400, height: 400 }, { ...frameAt, left: 900 }, windowSize), { x: 1188, y: 588, width: 92, height: 112 }, "Nor what the window does not show.");
   assert.equal(pictureRegionOf({ x: 50, y: 900, width: 10, height: 10 }, frameAt, windowSize), null, "Nothing of it shows.");
   assert.equal(pictureRegionOf(null, frameAt, windowSize), null);
+  // A frame wider than the box it scrolls in lies behind the panel beside that box: the picture ends where the box does.
+  const stage = shownPartOf({ width: 1280, height: 860 }, { left: 400, top: 100, width: 500, height: 900 });
+  assert.deepEqual(stage, { left: 400, top: 100, right: 900, bottom: 860 });
+  assert.deepEqual(pictureRegionOf({ x: 300, y: 40, width: 400, height: 100 }, frameAt, stage), { x: 688, y: 128, width: 212, height: 124 });
+  assert.equal(pictureRegionOf({ x: 600, y: 40, width: 100, height: 100 }, frameAt, stage), null, "What is behind the panel is no picture.");
+  // The person acts on a page when the window has the keys and they are in its frame.
+  const frame = {};
+  assert.deepEqual([actsInFrame(frame, { activeElement: frame, hasFocus: () => true }), actsInFrame(frame, { activeElement: {}, hasFocus: () => true }),
+    actsInFrame(frame, { activeElement: frame, hasFocus: () => false }), actsInFrame(null, { activeElement: null, hasFocus: () => true })], [true, false, false, false]);
   assert.equal(pictureRegionOf({ x: 0, y: 0, width: 10, height: 10 }, { ...frameAt, innerWidth: 0 }, windowSize), null);
 });

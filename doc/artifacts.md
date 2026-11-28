@@ -97,14 +97,20 @@ The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`
   that a handler failed, never what it threw.
 - A **picture of what is commented** is a part of the page of the window, taken when the person points
   (`artifacts.capture`, `NeoView.CaptureAsync` with the region the tab computes from where the helper says the pick
-  is seen in its frame). It waits in the host for the comment, then is written as `review/pictures/<thread>.png` with
-  the comments, under the lock of the artifact (`ArtifactService.ChangeReviewWithFilesAsync`), and named by the
-  comment (`attachments`). The prompt that gives a session the threads names the file.
+  is seen in its frame). The region is cut to what the frame shows: the window, and the box the frame scrolls in
+  (`shownPartOf`), and none is taken for a tab that does not show. It waits in the host until its comment is written,
+  then is `review/pictures/<thread>.png` with the comments, under the lock of the artifact
+  (`ArtifactService.ChangeReviewWithFilesAsync`), and named by the comment (`attachments`). One check says what the
+  picture of a thread is (`PictureFileOf`: a PNG file of the review folder itself, no link), for the panel, for the
+  stamp of the thread and for the prompt that names the file to a session.
 - A **file a page saves** (`artifact/download`, for the event `codealta:download`) goes through the dialog of the
   system an export uses (`ArtifactsService.DownloadAsync`): only for a copy whose manifest declares
   `capabilities.downloads` and that is a folder of a project or trusted, judged at the call; a name of a document or
-  of data, bounded bytes, one dialog of a copy at a time, and only while the person acts on the page. It is not
-  scanned for secrets: it is written where the user of this computer says, and leaves nothing.
+  of data, bounded bytes, one dialog of a copy at a time, none for a few seconds after the person closed one, and
+  only while the person acts on the page: the tab shows and the keys are in its frame, as the window sees it
+  (`actsInFrame`; what the helper checks in the page is the word of the page). The copy is judged again once the
+  person said where. It is not scanned for secrets: it is written where the user of this computer says, and leaves
+  nothing.
 - The **analysis** (`alta artifact analyze`) is one request that belongs to no session, with no tool and nothing of
   the project, on bounded text between marks drawn for the prompt. Its answer is kept beside the trust and grants
   none.

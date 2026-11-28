@@ -428,19 +428,23 @@ public sealed partial class ArtifactService
     /// <summary>Lists the revisions the store of an artifact keeps of it, the latest first.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <param name="limit">The most revisions to give.</param>
-    /// <param name="projectPath">The folder of the project the artifact is of; null for none.</param>
+    /// <param name="projectPath">The folder of the project whose stores are looked in; null for the stores every project uses.</param>
+    /// <param name="ofProject">
+    /// Whether the folder is one of a project, which the user trusts as a whole: not a copy that came from outside, a
+    /// folder reached through a link, or a folder somebody merely named. Git is run only there, since it reads the
+    /// settings of the repository it is run in.
+    /// </param>
     /// <param name="cancellationToken">A token to cancel the listing.</param>
     /// <returns>
     /// The store, where it keeps the artifact, and the revisions. An artifact that is in no store has no store here;
     /// when it is of a project, its revisions are the commits of git that changed its folder, if any.
     /// </returns>
     public async ValueTask<(ArtifactStoreRegistration? Store, ArtifactStoreBinding? Binding, IReadOnlyList<ArtifactStoreRevision> Revisions)> ListRevisionsAsync(string folder, int limit, string? projectPath,
-        CancellationToken cancellationToken)
+        bool ofProject, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        // (Git is run only in a folder of a project: not in a folder somebody merely named.)
         if (GetStoreBinding(folder) is not { } binding)
-            return (null, null, projectPath is null ? [] : await ArtifactGitHistory.ListAsync(Path.GetFullPath(folder), limit, cancellationToken).ConfigureAwait(false));
+            return (null, null, ofProject ? await ArtifactGitHistory.ListAsync(Path.GetFullPath(folder), limit, cancellationToken).ConfigureAwait(false) : []);
         var store = GetStore(binding.Store, projectPath);
         return (store, binding, await store.Contribution.Handler.ListRevisionsAsync(binding.Reference, limit, cancellationToken).ConfigureAwait(false));
     }

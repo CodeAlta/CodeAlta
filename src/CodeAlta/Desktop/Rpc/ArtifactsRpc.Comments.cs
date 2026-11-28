@@ -77,7 +77,7 @@ internal sealed partial class ArtifactsService
         try
         {
             // A review that does not read shows nothing: what is shown is what can be sent.
-            return _artifacts!.ReadReview(view.Folder) is { State: not ArtifactManifestState.Invalid, Comments: { } comments } ? new("ok", Threads(comments)) : new("invalid_review", []);
+            return _artifacts!.ReadReview(view.Folder) is { State: not ArtifactManifestState.Invalid, Comments: { } comments } ? new("ok", Threads(comments, view.Folder)) : new("invalid_review", []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -114,8 +114,8 @@ internal sealed partial class ArtifactsService
             Rect = request.Rect is { } rect ? new ArtifactReviewRect { X = rect.X, Y = rect.Y, Width = rect.Width, Height = rect.Height } : null,
         };
         // The picture the person was shown what they point at with, when one waits: kept beside the comments, and named by the comment.
-        var picture = anchor.Kind is ArtifactReviewAnchorKinds.Element or ArtifactReviewAnchorKinds.Area ? TakePicture(request.Picture, view.Token) : null;
-        return ChangeAsync(view, (comments, now) =>
+        var picture = anchor.Kind is ArtifactReviewAnchorKinds.Element or ArtifactReviewAnchorKinds.Area ? WaitingPicture(request.Picture, view.Token) : null;
+        return WrittenAsync(ChangeAsync(view, (comments, now) =>
         {
             var opened = ArtifactReview.Open(comments, anchor, ArtifactArchive.ContentHash(view.Folder, includeReview: false), "user", ArtifactReviewAuthorKinds.User, body, now);
             if (picture is null) return (opened, null);
@@ -123,7 +123,15 @@ internal sealed partial class ArtifactsService
             var path = $"{PicturesFolder}/{thread.Id}.png";
             thread.Comments[0].Attachments = [path];
             return (opened, new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal) { [path] = picture });
-        }, cancellationToken);
+        }, cancellationToken));
+
+        // (The picture waits until its comment is written: a comment that failed is written again with it.)
+        async Task<ArtifactCommentsResponse> WrittenAsync(Task<ArtifactCommentsResponse> writing)
+        {
+            var written = await writing.ConfigureAwait(false);
+            if (written.Status == "ok") Forget(request.Picture);
+            return written;
+        }
     }
 
     /// <summary>Adds a comment of the person to a thread: a thread that was answered or resolved is open again.</summary>
@@ -172,16 +180,17 @@ internal sealed partial class ArtifactsService
         try
         {
             if (_artifacts!.ReadReview(view.Folder) is not { State: not ArtifactManifestState.Invalid, Comments: { } comments }) return new("invalid_review", 0);
+            var reviewFolder = ArtifactService.GetReviewFolder(view.Folder);
             // Each thread the person saw, still open and still what they saw: a review that changed since is shown again first.
             var open = new List<ArtifactReviewThread>();
             foreach (var seen in shown)
             {
-                if (comments.Threads.FirstOrDefault(thread => thread?.Id == seen.Id) is not { Status: ArtifactReviewStatuses.Open } thread || StampOf(thread) != seen.Stamp) return new("changed", 0);
+                if (comments.Threads.FirstOrDefault(thread => thread?.Id == seen.Id) is not { Status: ArtifactReviewStatuses.Open } thread || StampOf(thread, reviewFolder) != seen.Stamp) return new("changed", 0);
                 open.Add(thread);
             }
 
             var title = ArtifactService.ReadManifest(view.Folder).Manifest?.Card?.Title;
-            var prompt = ReviewPrompt(title, view.Folder, open, ArtifactService.GetReviewFolder(view.Folder));
+            var prompt = ReviewPrompt(title, view.Folder, open, reviewFolder);
             // What leaves for a model provider is looked at whole, whoever wrote it.
             if (LooksSecret(prompt)) return new("secrets", 0);
             var problem = await _send(request.SessionId, prompt, cancellationToken).ConfigureAwait(false);
@@ -209,7 +218,7 @@ internal sealed partial class ArtifactsService
     /// <param name="title">The title of the artifact; null when it has none.</param>
     /// <param name="folder">The folder of the artifact, which names it in the commands.</param>
     /// <param name="threads">The open threads.</param>
-    /// <param name="reviewFolder">The folder of the review, where the pictures are; null for <c>review</c> in the folder of the artifact.</param>
+    /// <param name="reviewFolder">The folder of the review, where the pictures are; null to name no picture.</param>
     /// <returns>The prompt.</returns>
     internal static string ReviewPrompt(string? title, string folder, IReadOnlyList<ArtifactReviewThread> threads, string? reviewFolder)
     {
@@ -235,7 +244,7 @@ internal sealed partial class ArtifactsService
                 text.Append(System.Globalization.CultureInfo.InvariantCulture, $"- Area of the page: x {rect.X:0}, y {rect.Y:0}, {rect.Width:0} by {rect.Height:0}\n");
             if (anchor.Page is null && anchor.Selector is null && anchor.Kind is not ArtifactReviewAnchorKinds.Area) text.Append("- About the artifact as a whole\n");
             // The picture the person was shown what they pointed at with: a file of the review, which a session can look at.
-            if (PictureOf(thread) is { } picture) text.Append("- A picture of it, as the person saw it: ").Append(Fenced(OneLine(Path.Combine(reviewFolder ?? Path.Combine(folder, "review"), picture), 1024))).Append('\n');
+            if (reviewFolder is not null && PictureFileOf(reviewFolder, thread) is { } picture) text.Append("- A picture of it, as the person saw it: ").Append(Fenced(OneLine(picture.FullName, 1024))).Append('\n');
             foreach (var comment in thread.Comments)
             {
                 if (comment is null) continue;
@@ -250,7 +259,7 @@ internal sealed partial class ArtifactsService
     }
 
     // What says whether a thread is still the one the person was shown: everything of it that the prompt tells.
-    private static string StampOf(ArtifactReviewThread thread)
+    private static string StampOf(ArtifactReviewThread thread, string reviewFolder)
     {
         var text = new StringBuilder();
         void Add(string? value) => text.Append(value?.Length ?? -1).Append(':').Append(value).Append('\n');
@@ -261,7 +270,8 @@ internal sealed partial class ArtifactsService
             Add(comment?.Id); Add(comment?.Author); Add(comment?.AuthorKind); Add(comment?.Body);
         }
 
-        Add(PictureOf(thread));
+        // (Its picture as the file is: one that was put in its place is another.)
+        Add(PictureFileOf(reviewFolder, thread) is { } picture ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{picture.Name}|{picture.Length}|{picture.LastWriteTimeUtc.Ticks}") : null);
 
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
@@ -333,7 +343,7 @@ internal sealed partial class ArtifactsService
         try
         {
             var changed = await _artifacts!.ChangeReviewWithFilesAsync(view.Folder, change, cancellationToken).ConfigureAwait(false);
-            return new("ok", Threads(changed));
+            return new("ok", Threads(changed, view.Folder));
         }
         catch (KeyNotFoundException)
         {
@@ -352,12 +362,15 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    private static ArtifactCommentThread[] Threads(ArtifactReviewComments comments)
-        => [.. comments.Threads.Where(static thread => thread is { Id: not null }).Select(static thread => new ArtifactCommentThread(thread.Id!, thread.Status ?? ArtifactReviewStatuses.Open,
+    private static ArtifactCommentThread[] Threads(ArtifactReviewComments comments, string folder)
+    {
+        var reviewFolder = ArtifactService.GetReviewFolder(folder);
+        return [.. comments.Threads.Where(static thread => thread is { Id: not null }).Select(thread => new ArtifactCommentThread(thread.Id!, thread.Status ?? ArtifactReviewStatuses.Open,
             thread.Anchor?.Kind ?? ArtifactReviewAnchorKinds.Document, thread.Anchor?.Page, thread.Anchor?.Selector, thread.Anchor?.TextSnippet,
             [.. thread.Comments.Where(static comment => comment is not null).Select(static comment => new ArtifactCommentEntry(comment.Id ?? string.Empty, comment.Author ?? string.Empty,
                 comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty))],
-            StampOf(thread)) { Rect = AreaOf(thread.Anchor), HasPicture = PictureOf(thread) is not null ? true : null })];
+            StampOf(thread, reviewFolder)) { Rect = AreaOf(thread.Anchor), HasPicture = PictureFileOf(reviewFolder, thread) is not null ? true : null })];
+    }
 
     // The area a thread is about, for the page that marks it: one that a page can have, of a thread about no element.
     private static ArtifactCommentRect? AreaOf(ArtifactReviewAnchor? anchor)

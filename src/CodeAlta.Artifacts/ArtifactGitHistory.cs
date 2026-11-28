@@ -66,7 +66,9 @@ internal static class ArtifactGitHistory
         ArgumentNullException.ThrowIfNull(output);
         if (!IsCommit(commit)) throw new ArgumentException($"'{commit}' is not the id of a commit.", nameof(commit));
         var staging = Path.Combine(Path.GetTempPath(), "codealta-artifact-history-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(staging);
+        // (A folder of the user alone: what a commit has of a project is read by nobody else of this computer.)
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(staging);
+        else Directory.CreateDirectory(staging, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         try
         {
             // What the commit has of this folder (git writes out the folder it is run in, with the paths from it). It is

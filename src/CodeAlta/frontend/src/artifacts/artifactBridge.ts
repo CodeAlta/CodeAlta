@@ -13,6 +13,8 @@ const messageLimit = 2000;
 const linkInterval = 1000;
 /** A page proposes a message for a session once in this time at most, in milliseconds; and the longest such message. */
 const draftInterval = 2000;
+/** How long after the person closed the dialog of a file to save a page is not heard for another, in milliseconds. */
+export const downloadPause = 5000;
 export const maximumDraftLength = 16 * 1024;
 /** The longest input of a call of a page to the plugin of its artifact, as JSON, in characters. */
 export const maximumInvokeLength = 256 * 1024;
@@ -137,6 +139,7 @@ export class ArtifactBridge {
   private invoking = 0;
   // Whether a file of the page waits for the person to say where it goes: one dialog at a time, whatever the ports.
   private downloading = false;
+  private downloadClosedAt = Number.NEGATIVE_INFINITY;
   // What a page says often (what is selected; its controls and their values): each is heard once per interval, and
   // what was said in between is heard at its end, the last only. When each was last heard stays with the bridge: a
   // page hands over a new port whenever it wants, and is not heard more often for it.
@@ -314,11 +317,13 @@ export class ArtifactBridge {
         const port = this.port, id = message.id;
         const answer = (result: unknown) => { if (this.port === port) this.answer(id, result); };
         const handler = params.handler;
-        const input = invokeInputOf(params.input);
-        // (No code that may run: the page is told so, whatever it asked.)
+        // (No code that may run: the page is told so, whatever it asked. What it sent is read only for a call that
+        // can be made: a page that may call nothing, or that waits for its calls, costs the window nothing.)
         if (!this.host.invokePlugin) { answer({ ok: false, error: "untrusted" }); return; }
-        if (typeof handler !== "string" || !/^[a-z0-9-]{1,64}$/u.test(handler) || input === undefined) { answer({ ok: false, error: "invalid" }); return; }
+        if (typeof handler !== "string" || !/^[a-z0-9-]{1,64}$/u.test(handler)) { answer({ ok: false, error: "invalid" }); return; }
         if (this.invoking >= maximumInvokes) { answer({ ok: false, error: "busy" }); return; }
+        const input = invokeInputOf(params.input);
+        if (input === undefined) { answer({ ok: false, error: "invalid" }); return; }
         this.invoking++;
         void this.host.invokePlugin(handler, input).then(result => result, () => ({ status: "failed" as string, output: null })).then(result => {
           this.invoking--;
@@ -337,13 +342,16 @@ export class ArtifactBridge {
         const port = this.port, id = message.id;
         const answer = (error: string | null) => { if (this.port === port) this.answer(id, error ? { saved: false, error } : { saved: true }); };
         const name = params.name;
-        const content = downloadContentOf(params);
         if (!this.host.download) { answer("untrusted"); return; }
-        if (typeof name !== "string" || !/^[^\u0000-\u001f/\\:]{1,100}$/u.test(name) || content === null) { answer("invalid"); return; }
-        if (this.downloading) { answer("busy"); return; }
+        if (typeof name !== "string" || !/^[^\u0000-\u001f/\\:]{1,100}$/u.test(name)) { answer("invalid"); return; }
+        // One dialog at a time, and none right after the person closed one: a page does not open it again in a loop.
+        if (this.downloading || this.now() - this.downloadClosedAt < downloadPause) { answer("busy"); return; }
+        const content = downloadContentOf(params);
+        if (content === null) { answer("invalid"); return; }
         this.downloading = true;
         void this.host.download(name, content).then(status => status, () => "failed").then(status => {
           this.downloading = false;
+          if (status === "cancelled") this.downloadClosedAt = this.now();
           answer(status === "ok" ? null : status === "invalid_name" ? "invalid" : downloadErrors.has(status) ? status : "failed");
         });
         return;
@@ -443,19 +451,39 @@ export function invokeInputOf(input: unknown): string | null | undefined {
 /**
  * The part of the page of the window that shows what was chosen in the page of an artifact: the rectangle the frame
  * says (`seen`, in its own pixels), where the frame is in the window (`frame`, with its inner size, which says how
- * much the frame is scaled), a margin around it, and no more than the frame and the window show. Null when nothing of
- * it shows, or when it is too small to be a picture.
+ * much the frame is scaled), a margin around it, and no more than the frame shows of it in the window (`shown`: the
+ * window, cut by the box the frame scrolls in, so that nothing beside the frame is in the picture). Null when nothing
+ * of it shows, or when it is too small to be a picture.
  */
 export function pictureRegionOf(seen: Readonly<{ x: number; y: number; width: number; height: number }> | null | undefined,
   frame: Readonly<{ left: number; top: number; width: number; height: number; innerWidth: number; innerHeight: number }>,
-  viewport: Readonly<{ width: number; height: number }>, margin = 12): { x: number; y: number; width: number; height: number } | null {
+  shown: Readonly<{ left: number; top: number; right: number; bottom: number }>, margin = 12): { x: number; y: number; width: number; height: number } | null {
   if (!seen || !(frame.innerWidth > 0) || !(frame.innerHeight > 0) || !(frame.width > 0) || !(frame.height > 0)) return null;
   const [scaleX, scaleY] = [frame.width / frame.innerWidth, frame.height / frame.innerHeight];
-  const left = Math.max(frame.left, 0, frame.left + seen.x * scaleX - margin), top = Math.max(frame.top, 0, frame.top + seen.y * scaleY - margin);
-  const right = Math.min(frame.left + frame.width, viewport.width, frame.left + (seen.x + seen.width) * scaleX + margin);
-  const bottom = Math.min(frame.top + frame.height, viewport.height, frame.top + (seen.y + seen.height) * scaleY + margin);
+  const left = Math.max(frame.left, shown.left, frame.left + seen.x * scaleX - margin), top = Math.max(frame.top, shown.top, frame.top + seen.y * scaleY - margin);
+  const right = Math.min(frame.left + frame.width, shown.right, frame.left + (seen.x + seen.width) * scaleX + margin);
+  const bottom = Math.min(frame.top + frame.height, shown.bottom, frame.top + (seen.y + seen.height) * scaleY + margin);
   const region = { x: Math.floor(left), y: Math.floor(top), width: Math.ceil(right - left), height: Math.ceil(bottom - top) };
   return region.width >= 8 && region.height >= 8 && [region.x, region.y, region.width, region.height].every(Number.isFinite) ? region : null;
+}
+
+/**
+ * The part of the window in which a frame can show: the window, and no more than the box that clips the frame (the one
+ * it scrolls in), given by its inner rectangle. A frame wider than that box lies behind what is beside the box.
+ */
+export function shownPartOf(viewport: Readonly<{ width: number; height: number }>,
+  clip?: Readonly<{ left: number; top: number; width: number; height: number }> | null): { left: number; top: number; right: number; bottom: number } {
+  return clip
+    ? { left: Math.max(0, clip.left), top: Math.max(0, clip.top), right: Math.min(viewport.width, clip.left + clip.width), bottom: Math.min(viewport.height, clip.top + clip.height) }
+    : { left: 0, top: 0, right: viewport.width, bottom: viewport.height };
+}
+
+/**
+ * Whether the person acts on the page of a frame: the window has the keys, and they are in that frame (the person
+ * clicked or typed in it last). What a page says of this itself is the word of the page; this is what the window sees.
+ */
+export function actsInFrame(frame: unknown, shownDocument: Readonly<{ activeElement: unknown; hasFocus(): boolean }>): boolean {
+  return !!frame && shownDocument.hasFocus() && shownDocument.activeElement === frame;
 }
 
 /** The ids of the elements a page says are selected: those that can be the id of one, once each, and no more than a selection holds. */

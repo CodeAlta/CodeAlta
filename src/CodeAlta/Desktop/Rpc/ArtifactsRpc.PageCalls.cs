@@ -32,16 +32,6 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(request);
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
         if (!ArtifactName.IsValid(request.Handler) || request.Input is { Length: > MaximumOperationJsonLength }) return new("invalid");
-        JsonDocument? input = null;
-        try
-        {
-            if (request.Input is { } text) input = JsonDocument.Parse(text);
-        }
-        catch (JsonException)
-        {
-            return new("invalid");
-        }
-
         var copy = DesktopArtifactViews.CopyOf(view.Folder);
         lock (_pageCalls)
         {
@@ -52,6 +42,16 @@ internal sealed partial class ArtifactsService
 
         try
         {
+            JsonDocument? input;
+            try
+            {
+                input = request.Input is { } text ? JsonDocument.Parse(text) : null;
+            }
+            catch (JsonException)
+            {
+                return new("invalid");
+            }
+
             using (input)
             {
                 var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
@@ -140,6 +140,10 @@ internal sealed partial class ArtifactsService
             var extension = Path.GetExtension(name);
             var output = await choose("Save a file of the artifact", name, extension[1..].ToUpperInvariant(), extension[1..], cancellationToken).ConfigureAwait(false);
             if (output is null) return new("cancelled");
+            // The dialog was open as long as the person left it: the copy may save files only if it still may now, and
+            // only for a view that is still there.
+            if (_views!.Find(view.Token) is null) return new("closed");
+            if (_artifacts!.GetTrust(view.Folder, place.OfProject) is not { State: ArtifactTrustState.Project or ArtifactTrustState.Trusted, Subject.Downloads: true }) return new("untrusted");
             // The name the person gave the file is still one of its kind: a page does not choose a kind the person renames into.
             if (!output.EndsWith(extension, StringComparison.OrdinalIgnoreCase) || Directory.Exists(output)) return new("invalid_name");
             // The dialog of the system asked before it gave the name of a file that exists. The file is written beside

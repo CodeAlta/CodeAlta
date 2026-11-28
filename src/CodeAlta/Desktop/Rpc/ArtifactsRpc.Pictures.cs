@@ -80,19 +80,23 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    // The picture that waits under an id for a view, taken from those that wait; null when there is none (it was
-    // replaced, or its view is gone): the comment is then written without a picture.
-    private byte[]? TakePicture(string? id, string token)
+    // The picture that waits under an id for a view; null when there is none (it was replaced, or its view is gone):
+    // the comment is then written without a picture. It waits on until its comment is written (`Forget`), so that a
+    // comment that could not be written is written again with it.
+    private byte[]? WaitingPicture(string? id, string token)
     {
         if (string.IsNullOrEmpty(id)) return null;
         lock (_waitingPictures)
         {
             var at = _waitingPictures.FindIndex(waiting => waiting.Id == id && waiting.Token == token);
-            if (at < 0) return null;
-            var bytes = _waitingPictures[at].Bytes;
-            _waitingPictures.RemoveAt(at);
-            return bytes;
+            return at < 0 ? null : _waitingPictures[at].Bytes;
         }
+    }
+
+    // The picture of a comment that was written is one that waits no more.
+    private void Forget(string? id)
+    {
+        lock (_waitingPictures) _waitingPictures.RemoveAll(waiting => waiting.Id == id);
     }
 
     // The path, inside the review folder, of the picture of a thread: the one its first comment names, when it is one.
@@ -102,6 +106,26 @@ internal sealed partial class ArtifactsService
 
     // The folder of the pictures, inside the review folder.
     internal const string PicturesFolder = "pictures";
+
+    // The file of the picture of a thread, when it is one: a file of the review folder itself (no link, and in no
+    // folder that is a link), of the size of a picture, that starts as a PNG does. The one check for whoever shows the
+    // picture or tells a session where it is: a file put under its name later is given to neither.
+    internal static FileInfo? PictureFileOf(string reviewFolder, ArtifactReviewThread? thread)
+    {
+        if (PictureOf(thread) is not { } path) return null;
+        try
+        {
+            var file = new FileInfo(ArtifactPath.Combine(reviewFolder, path));
+            if (!file.Exists || file.LinkTarget is not null || file.Directory is not { LinkTarget: null } || file.Length is 0 or > ArtifactService.MaximumReviewAttachmentBytes) return null;
+            Span<byte> start = stackalloc byte[8];
+            using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return stream.ReadAtLeast(start, start.Length, throwOnEndOfStream: false) == start.Length && start.SequenceEqual(PngSignature) ? file : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Gives the picture of what a thread is about, for the panel of the comments: its bytes in base64.</summary>
     [NeoRpcMethod("picture")]
@@ -113,12 +137,9 @@ internal sealed partial class ArtifactsService
         try
         {
             if (_artifacts!.ReadReview(view.Folder) is not { State: not ArtifactManifestState.Invalid, Comments: { } comments }) return new("invalid_review");
-            if (PictureOf(comments.Threads.FirstOrDefault(thread => thread?.Id == request.Thread)) is not { } path) return new("not_found");
-            var file = new FileInfo(ArtifactPath.Combine(ArtifactService.GetReviewFolder(view.Folder), path));
-            // (A link is not followed, and a file that is no picture of this size is none.)
-            if (!file.Exists || file.LinkTarget is not null || file.Length is 0 or > ArtifactService.MaximumReviewAttachmentBytes) return new("not_found");
+            if (PictureFileOf(ArtifactService.GetReviewFolder(view.Folder), comments.Threads.FirstOrDefault(thread => thread?.Id == request.Thread)) is not { } file) return new("not_found");
             var bytes = await File.ReadAllBytesAsync(file.FullName, cancellationToken).ConfigureAwait(false);
-            return bytes.AsSpan().StartsWith(PngSignature) ? new("ok", Convert.ToBase64String(bytes)) : new("not_found");
+            return bytes.Length <= ArtifactService.MaximumReviewAttachmentBytes && bytes.AsSpan().StartsWith(PngSignature) ? new("ok", Convert.ToBase64String(bytes)) : new("not_found");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {

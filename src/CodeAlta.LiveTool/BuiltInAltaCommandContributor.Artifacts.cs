@@ -1189,11 +1189,6 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         if (origin is not (null or "project" or "outside")) return UsageError(context, "usage.invalidOrigin", "--origin is `project` or `outside`.", CommandPath);
-        if (store is not null && !artifacts.GetStores(null).Any(candidate => string.Equals(candidate.Id, store, StringComparison.Ordinal)))
-        {
-            return NotFound(context, "artifact.storeNotFound", $"There is no store of artifacts `{store}`: `alta artifact stores` lists them.");
-        }
-
         // The projects of the space: an artifact is of a space when its project, or the repository of its project, is.
         HashSet<string>? members = null;
         if (NormalizeOptionalText(filters.Space) is { } spaceRef)
@@ -1248,6 +1243,20 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             mainRoot = caller.MainRoot;
             root = caller.CheckoutRoot;
+        }
+
+        // A store is one of those the listed project may use, its own included (`alta artifact stores`); over every
+        // project, one that some project may use.
+        if (store is not null)
+        {
+            bool Has(string? project) => artifacts.GetStores(project).Any(candidate => string.Equals(candidate.Id, store, StringComparison.Ordinal));
+            var known = Has(mainRoot);
+            if (!known && all && context.Services.Get<ProjectCatalog>() is { } projects)
+            {
+                known = (await projects.LoadAsync(context.CancellationToken).ConfigureAwait(false)).Any(project => Has(project.ProjectPath));
+            }
+
+            if (!known) return NotFound(context, "artifact.storeNotFound", $"There is no store of artifacts `{store}`: `alta artifact stores` lists them.");
         }
 
         var type = NormalizeOptionalText(typeRef);

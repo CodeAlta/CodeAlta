@@ -144,9 +144,39 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("closed", (await service.CaptureAsync(new(Epoch, new string('0', 32), 0, 0, 100, 100), "main", CancellationToken.None)).Status);
         var without = new ArtifactsService(artifacts, places, _views, Epoch);
         Assert.AreEqual("unavailable", (await without.CaptureAsync(new(Epoch, view.Token, 0, 0, 100, 100), "main", CancellationToken.None)).Status);
-        // A file under the name of the picture that is no picture is not given as one.
+        // A file under the name of the picture that is no picture is not given as one: not to the panel, and not to a
+        // session, which is sent the thread only as the person is shown it now.
         File.WriteAllText(file, "<script>alert(1)</script>");
         Assert.AreEqual("not_found", (await service.PictureAsync(new(Epoch, view.Token, thread.Id), CancellationToken.None)).Status);
+        sent.Clear();
+        Assert.AreEqual("changed", (await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2", [new(thread.Id, thread.Stamp)]), CancellationToken.None)).Status);
+        var now = service.Comments(new(Epoch, view.Token)).Threads.Single(candidate => candidate.Id == thread.Id);
+        Assert.AreEqual(((bool?)null, false), (now.HasPicture, now.Stamp == thread.Stamp));
+        Assert.AreEqual("ok", (await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2", [new(now.Id, now.Stamp)]), CancellationToken.None)).Status);
+        Assert.IsFalse(sent.Single().Contains("A picture of it", StringComparison.Ordinal));
+        // Neither is a link put in its place, whatever it leads to.
+        var elsewhere = Path.Combine(_root, "elsewhere.png");
+        File.WriteAllBytes(elsewhere, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9]);
+        File.Delete(file);
+        var linked = true;
+        try { File.CreateSymbolicLink(file, elsewhere); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { linked = false; /* Windows without the right to make links. */ }
+        if (linked)
+        {
+            Assert.AreEqual("not_found", (await service.PictureAsync(new(Epoch, view.Token, thread.Id), CancellationToken.None)).Status);
+            Assert.IsNull(service.Comments(new(Epoch, view.Token)).Threads.Single(candidate => candidate.Id == thread.Id).HasPicture);
+        }
+
+        // A comment that could not be written is written again with its picture: the picture waits until it is.
+        png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 7];
+        var draft = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "draft"), "Draft");
+        var ofDraft = (await service.OpenAsync(new(Epoch, draft), CancellationToken.None)).View!;
+        var waiting = await service.CaptureAsync(new(Epoch, ofDraft.Token, 0, 0, 100, 100), "main", CancellationToken.None);
+        ArtifactCommentRequest Again() => new(Epoch, ofDraft.Token, "index.html", "h1", "Page", new(8, 16, 320, 40), "Shorter.") { Picture = waiting.Id };
+        File.WriteAllText(Path.Combine(draft, "review"), "in the way");
+        Assert.AreNotEqual("ok", (await service.CommentAsync(Again(), CancellationToken.None)).Status);
+        File.Delete(Path.Combine(draft, "review"));
+        Assert.AreEqual(true, (await service.CommentAsync(Again(), CancellationToken.None)).Threads.Single().HasPicture);
     }
 
     [TestMethod]
@@ -976,9 +1006,10 @@ public sealed class ArtifactsRpcTests
         var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = () => [brought] });
         var places = new ArtifactPlaces(new ProjectCatalog(catalog), catalog);
         var published = new List<string>();
+        var spaces = new List<string?>();
         var service = new ArtifactsService(artifacts, places, _views, Epoch)
         {
-            PublishEditor = (pluginKey, script) => { published.Add(pluginKey); return script.HasEntry ? "/plugin/key/1/editor.js" : null; },
+            PublishEditor = (pluginKey, script, space) => { published.Add(pluginKey); spaces.Add(space); return script.HasEntry ? "/plugin/key/1/editor.js" : null; },
         };
         var report = Path.Combine(_contoso.ProjectPath, "artifacts", "report");
         await artifacts.CreateAsync(new ArtifactCreateRequest { Folder = report, Type = "page", Title = "Report" }, CancellationToken.None);
@@ -996,7 +1027,14 @@ public sealed class ArtifactsRpcTests
         CollectionAssert.AreEqual(new[] { "builtin:artifacts" }, published, "The very plugin that brings the type, by its key.");
         // The stamp of the view says which script it was given: a plugin loaded again serves it elsewhere, and the tab opens the view again.
         Assert.AreEqual(view.Stamp, service.Stamp(new(Epoch, view.Token)).Stamp);
-        var moved = new ArtifactsService(artifacts, places, _views, Epoch) { PublishEditor = (_, _) => "/plugin/key/2/editor.js" };
+        // The script is asked for in the space of the view, when it opens and each time its stamp is read: the space
+        // another window shows meanwhile takes no editor away.
+        var inSpace = (await service.OpenAsync(new(Epoch, report, "business"), CancellationToken.None)).View!;
+        spaces.Clear();
+        Assert.AreEqual(inSpace.Stamp, service.Stamp(new(Epoch, inSpace.Token)).Stamp);
+        Assert.AreEqual(view.Stamp, service.Stamp(new(Epoch, view.Token)).Stamp);
+        CollectionAssert.AreEqual(new string?[] { "business", null }, spaces);
+        var moved = new ArtifactsService(artifacts, places, _views, Epoch) { PublishEditor = (_, _, _) => "/plugin/key/2/editor.js" };
         var before = (await moved.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
         Assert.AreEqual(before.Stamp, moved.Stamp(new(Epoch, before.Token)).Stamp);
         StringAssert.EndsWith(before.Stamp, ":/plugin/key/2/editor.js");
@@ -1380,7 +1418,7 @@ public sealed class ArtifactsRpcTests
             Exporters = static () => [new(new ArtifactExporterContribution { Id = "text", DisplayName = "Text", FileExtension = ".txt", MediaType = "text/plain", Handler = new NoExporter() }, "artifacts")],
             OfferedInSpace = static (_, space) => space == "business",
         });
-        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch) { PublishEditor = static (_, _) => "/plugin/key/1/editor.js" };
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch) { PublishEditor = static (_, _, _) => "/plugin/key/1/editor.js" };
         var report = Path.Combine(_contoso.ProjectPath, "artifacts", "report");
         await artifacts.CreateAsync(new ArtifactCreateRequest { Folder = report, Type = "page", Title = "Report" }, CancellationToken.None);
 
@@ -1473,14 +1511,16 @@ public sealed class ArtifactsRpcTests
     {
         var asked = new List<(string Name, string Kind, string Extension)>();
         string? chosen = null;
+        Func<Task>? whileTheDialogIsOpen = null;
         var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
         var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
             new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
         {
-            ChooseSavePath = (_, name, kind, extension, _) =>
+            ChooseSavePath = async (_, name, kind, extension, _) =>
             {
                 asked.Add((name, kind, extension));
-                return Task.FromResult(chosen);
+                if (whileTheDialogIsOpen is { } happens) await happens();
+                return chosen;
             },
         };
         static string Saving(string folder)
@@ -1538,7 +1578,12 @@ public sealed class ArtifactsRpcTests
         var trusted = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
         Assert.AreEqual(((bool?)true, dialogs), (trusted.Downloads, asked.Count));
         Assert.AreEqual("ok", (await service.DownloadAsync(new(Epoch, trusted.Token, "rows.csv", content), CancellationToken.None)).Status);
-        Assert.IsTrue(await _trust.RevokeAsync(installed));
+        // The trust is taken back while the dialog is open: where the person then says, nothing is written.
+        var late = Path.Combine(_root, "out", "late.csv");
+        (chosen, whileTheDialogIsOpen) = (late, async () => Assert.IsTrue(await _trust.RevokeAsync(installed)));
+        Assert.AreEqual("untrusted", (await service.DownloadAsync(new(Epoch, trusted.Token, "rows.csv", content), CancellationToken.None)).Status);
+        Assert.IsFalse(File.Exists(late));
+        whileTheDialogIsOpen = null;
         dialogs = asked.Count;
         Assert.AreEqual(("untrusted", dialogs), ((await service.DownloadAsync(new(Epoch, trusted.Token, "rows.csv", content), CancellationToken.None)).Status, asked.Count));
         // A service without a dialog of the system saves nothing.
