@@ -110,6 +110,10 @@ public sealed partial class ArtifactsPlugin
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.list", async (call, token) => listed.Artifacts(await RunAsync(ListArguments(call), token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.create", async (call, token) =>
             listed.Artifacts(await RunAsync(listed.HoldsProject(call.ProjectId) ? CreateArguments(call) : [], token).ConfigureAwait(false)));
+        // A copy somebody gave the person, installed from its zip in a project the tab listed. (A canvas has no way to
+        // ask for a file: the person writes where the zip is.)
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.install", async (call, token) =>
+            listed.Artifacts(await RunAsync(listed.HoldsProject(call.ProjectId) ? InstallArguments(call) : [], token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.open", (call, token) => RunAsync(listed.HoldsArtifact(call.Folder) ? OpenArguments(call) : [], token));
         // The stores: a place is connected to, or forgotten of, a store this tab listed, and the place forgotten is one it listed.
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.stores", async (_, token) => listed.Stores(await RunAsync(StoresArguments, token).ConfigureAwait(false)));
@@ -163,6 +167,22 @@ public sealed partial class ArtifactsPlugin
         if (title is not null) arguments.AddRange(["--title", title]);
         if (description is not null) arguments.AddRange(["--description", description]);
         return arguments;
+    }
+
+    /// <summary>
+    /// The arguments of <c>alta artifact unpack</c> for a call of the canvas: the zip of an artifact, named by its full
+    /// path, installed in a project as a copy that came from outside. An empty list when the call names no such zip or
+    /// no project, or is not valid.
+    /// </summary>
+    internal static IReadOnlyList<string> InstallArguments(ArtifactCatalogCall call)
+    {
+        if (!Text(call.Zip, out var zip) || !Text(call.ProjectId, out var project) || zip is null || project is null || !Path.IsPathFullyQualified(zip)
+            || !CodeAlta.Artifacts.ArtifactName.TryFromZipFileName(Path.GetFileName(zip), out _))
+        {
+            return [];
+        }
+
+        return ["artifact", "unpack", zip, "--project", project];
     }
 
     /// <summary>The arguments of <c>alta artifact open</c> for a call of the canvas; an empty list when the call names no folder, or is not valid.</summary>
@@ -321,12 +341,12 @@ public sealed partial class ArtifactsPlugin
             return answer;
         }
 
-        /// <summary>Keeps the folders of the artifacts an answer of <c>alta artifact list</c> or <c>create</c> names, beside those before.</summary>
+        /// <summary>Keeps the folders of the artifacts an answer of <c>alta artifact list</c>, <c>create</c> or <c>unpack</c> names, beside those before.</summary>
         public ArtifactCatalogAnswer Artifacts(ArtifactCatalogAnswer answer)
         {
             foreach (var record in Records(answer))
             {
-                if (Value(record, "type") is "alta.artifact.item" or "alta.artifact.created" && Value(record, "path") is { } path)
+                if (Value(record, "type") is "alta.artifact.item" or "alta.artifact.created" or "alta.artifact.unpacked" && Value(record, "path") is { } path)
                 {
                     lock (_folders)
                     {
@@ -392,6 +412,9 @@ internal sealed record ArtifactCatalogCall
     public string? Description { get; init; }
 
     public string? Folder { get; init; }
+
+    /// <summary>Gets the full path of the zip of an artifact to install.</summary>
+    public string? Zip { get; init; }
 
     /// <summary>Gets the id of a store, for the calls of the stores.</summary>
     public string? Store { get; init; }

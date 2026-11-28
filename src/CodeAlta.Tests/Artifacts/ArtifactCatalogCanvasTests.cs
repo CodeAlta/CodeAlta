@@ -22,7 +22,14 @@ public sealed class ArtifactCatalogCanvasTests
 
         CollectionAssert.AreEqual(new[] { "artifact", "create", "q4-metrics", "--type", "page", "--project", "contoso", "--title", "Q4 metrics", "--description", "Numbers." },
             ArtifactsPlugin.CreateArguments(new() { Name = "q4-metrics", Type = "page", ProjectId = "contoso", Title = "Q4 metrics", Description = "Numbers." }).ToArray());
-        CollectionAssert.AreEqual(new[] { "artifact", "open", "/code/contoso/artifacts/q4-metrics" }, ArtifactsPlugin.OpenArguments(new() { Folder = "/code/contoso/artifacts/q4-metrics" }).ToArray());
+        // (A full path of the system the test runs on.)
+        var folder = OperatingSystem.IsWindows() ? @"C:\code\contoso\artifacts\q4-metrics" : "/code/contoso/artifacts/q4-metrics";
+        CollectionAssert.AreEqual(new[] { "artifact", "open", folder }, ArtifactsPlugin.OpenArguments(new() { Folder = folder }).ToArray());
+        // A copy somebody gave the person is installed from its zip, in a project.
+        var zip = OperatingSystem.IsWindows() ? @"C:\Users\me\Downloads\Vendor deck\vendor-deck.alta-artifact.zip" : "/Users/me/Downloads/Vendor deck/vendor-deck.alta-artifact.zip";
+        // (Its file may be named anything: the copy gets a name made from it.)
+        CollectionAssert.AreEqual(new[] { "artifact", "unpack", zip, "--project", "contoso" }, ArtifactsPlugin.InstallArguments(new() { Zip = $" {zip} ", ProjectId = "contoso" }).ToArray());
+        Assert.AreEqual(5, ArtifactsPlugin.InstallArguments(new() { Zip = zip.Replace("vendor-deck", "Vendor Deck (2)", StringComparison.Ordinal), ProjectId = "contoso" }).Count);
     }
 
     [TestMethod]
@@ -51,6 +58,17 @@ public sealed class ArtifactCatalogCanvasTests
         Assert.AreEqual(0, ArtifactsPlugin.CreateArguments(new() { Name = "nul", Type = "page", ProjectId = "contoso" }).Count);
         Assert.AreEqual(0, ArtifactsPlugin.CreateArguments(new() { Name = "q4", Type = "Page!", ProjectId = "contoso" }).Count);
         Assert.AreEqual(0, ArtifactsPlugin.OpenArguments(new() { Folder = "artifacts/q4" }).Count);
+        // What is installed is the zip of an artifact, named by its full path, in a project: nothing else is given to the command.
+        var downloads = OperatingSystem.IsWindows() ? @"C:\Users\me\Downloads\" : "/Users/me/Downloads/";
+        foreach (var bad in new ArtifactCatalogCall[]
+        {
+            new() { Zip = downloads + "deck.alta-artifact.zip" }, new() { Zip = "deck.alta-artifact.zip", ProjectId = "contoso" }, new() { Zip = downloads + "deck.zip", ProjectId = "contoso" },
+            new() { Zip = downloads + ".alta-artifact.zip", ProjectId = "contoso" }, new() { Zip = "--global", ProjectId = "contoso" },
+            new() { Zip = downloads + "deck.alta-artifact.zip", ProjectId = "--global" }, new() { Zip = downloads + "a\nb.alta-artifact.zip", ProjectId = "contoso" }, new() { ProjectId = "contoso" },
+        })
+        {
+            Assert.AreEqual(0, ArtifactsPlugin.InstallArguments(bad).Count, bad.Zip);
+        }
     }
 
     [TestMethod]
@@ -71,7 +89,8 @@ public sealed class ArtifactCatalogCanvasTests
 
         listed.Artifacts(new(0, """{"type":"alta.artifact.item","path":"/code/contoso/artifacts/q4"}""" + "\n" + """{"type":"alta.artifact.summary","path":"/elsewhere"}"""));
         listed.Artifacts(new(0, """{"type":"alta.artifact.created","path":"/code/contoso/artifacts/new"}"""));
-        Assert.IsTrue(listed.HoldsArtifact("/code/contoso/artifacts/q4") && listed.HoldsArtifact("/code/contoso/artifacts/new"));
+        listed.Artifacts(new(0, """{"type":"alta.artifact.unpacked","path":"/code/contoso/.alta/artifacts/deck"}"""));
+        Assert.IsTrue(listed.HoldsArtifact("/code/contoso/artifacts/q4") && listed.HoldsArtifact("/code/contoso/artifacts/new") && listed.HoldsArtifact("/code/contoso/.alta/artifacts/deck"));
         Assert.IsFalse(listed.HoldsArtifact("/elsewhere") || listed.HoldsArtifact("/code/contoso") || listed.HoldsArtifact(null));
         // The projects listed again take the place of those before.
         listed.Projects(new(0, """{"type":"alta.project.item","projectId":"fabrikam","archived":false}"""));
@@ -154,7 +173,7 @@ public sealed class ArtifactCatalogCanvasTests
         var view = await plugin.OpenCatalogAsync(new Canvas(rpc), CancellationToken.None);
         Assert.IsNotNull(view.Script);
         CollectionAssert.AreEquivalent(
-            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.list", "artifacts.create", "artifacts.open", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
+            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.list", "artifacts.create", "artifacts.install", "artifacts.open", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
             rpc.Names.ToArray());
 
         // Nothing of a store is changed before the tab listed it: a connection is answered as a command that failed, and nothing ran.

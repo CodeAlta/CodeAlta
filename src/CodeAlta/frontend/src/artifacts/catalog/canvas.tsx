@@ -15,7 +15,7 @@ export default function Canvas() {
     const call = (name: string, input?: unknown) => alta.rpc.invoke(`artifacts.${name}`, input ?? {}, { signal: alta.closed }) as Promise<CatalogAnswer>;
     return {
       context: () => call("context"), projects: () => call("projects"), types: projectId => call("types", { projectId }),
-      list: request => call("list", request), create: request => call("create", request), open: folder => call("open", { folder }),
+      list: request => call("list", request), create: request => call("create", request), install: request => call("install", request), open: folder => call("open", { folder }),
       stores: () => call("stores"), storeDisconnect: request => call("store-disconnect", request), storeSignOut: store => call("store-signout", { store }),
       // A drive waits for the person in a web browser, longer than a call may last: the answer is the one item of a stream.
       storeConnect: async (request, signal) => {

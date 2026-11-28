@@ -76,6 +76,13 @@ const api: CatalogApi = {
     artifacts.push({ type: "alta.artifact.item", ...made });
     return answer([{ type: "alta.artifact.created", ...made }]);
   }),
+  install: request => call("install", request, () => {
+    const name = request.zip.split("/").at(-1)!.replace(".alta-artifact.zip", "");
+    if (name === "broken") return answer([{ type: "alta.error", code: "artifact.invalidArchive", message: "The zip is not an artifact." }], 2);
+    const made = { id: `copy-${name}`, title: name, typeId: "page", state: "current", path: `/code/${request.projectId}/.alta/artifacts/${name}`, repositoryId: request.projectId, scope: "installed" };
+    artifacts.push({ type: "alta.artifact.item", ...made });
+    return answer([{ type: "alta.artifact.unpacked", ...made }]);
+  }),
   open: folder => call("open", { folder }, () => answer([{ type: "alta.artifact.opened", path: folder }])),
   stores: () => call("stores", null, () => answer([...stores, { type: "alta.artifact.stores.summary", count: stores.length }])),
   storeConnect: (request, signal) => {

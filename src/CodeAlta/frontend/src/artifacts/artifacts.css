@@ -97,8 +97,10 @@
 .artifact-catalog-card code { color: var(--muted); font-size: 12px; }
 .artifact-catalog-draft { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
 .artifact-catalog-draft label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
-.artifact-catalog-list > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.artifact-catalog-list > header h2 { margin-right: auto; }
+.artifact-catalog-list > header, .artifact-catalog-types > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.artifact-catalog-list > header h2, .artifact-catalog-types > header h2 { margin-right: auto; }
+.artifact-catalog-install > p { flex-basis: 100%; margin: 0; }
+.artifact-catalog-install .artifact-catalog-zip { width: min(520px, 60vw); }
 .artifact-catalog-search { width: 260px; max-width: 100%; }
 /* A choice keeps the width of what it reads: the row wraps instead. */
 .artifact-catalog .bp6-html-select { flex: none; }

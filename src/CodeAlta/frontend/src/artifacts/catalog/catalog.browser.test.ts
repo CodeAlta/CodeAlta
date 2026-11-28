@@ -85,6 +85,34 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`${rowTitles}.includes("Q4 — Résultats")`, rowTitles);
     });
 
+    await t.test("a copy somebody gave is installed from its zip, in a project, and shown", async () => {
+      await page.evaluate(`[...document.querySelectorAll(".artifact-catalog-types > header button")].find(button => button.textContent.includes("Install a copy")).click()`);
+      const form = ".artifact-catalog-install";
+      await page.until(`document.querySelector("${form}")`);
+      const install = `document.querySelector('${form} button[type="submit"]')`;
+      assert.equal(await page.value(`document.querySelector('${form} select').value`), "contoso");
+      assert.equal(await page.value(`${install}.disabled`), true, "Nothing is installed without a zip.");
+      // What is not the full path of the zip of an artifact is not sent.
+      for (const bad of ["vendor-deck.alta-artifact.zip", "/Users/me/Downloads/vendor-deck.zip", "/Users/me/Downloads/.alta-artifact.zip"]) {
+        await page.evaluate(type(`${form} input`, bad));
+        await page.until(`${install}.disabled && document.querySelector('${form} input').getAttribute("aria-invalid") === "true"`);
+      }
+
+      // A zip the command refuses: it says so, and the form stays.
+      await page.evaluate(type(`${form} input`, "/Users/me/Downloads/broken.alta-artifact.zip"));
+      await page.until(`!${install}.disabled`);
+      await page.evaluate(`${install}.click()`);
+      await page.until(`document.querySelector('${form} .artifact-catalog-problem')?.textContent.includes("not an artifact")`);
+
+      const opened = (await page.value<unknown[]>(calls("open"))).length;
+      await page.evaluate(type(`${form} input`, " /Users/me/Downloads/vendor-notes.alta-artifact.zip "));
+      await page.until(`!${install}.disabled`);
+      await page.evaluate(`${install}.click()`);
+      await page.until(`!document.querySelector("${form}") && ${calls("open")}.length === ${opened + 1}`);
+      assert.deepEqual((await page.value<unknown[]>(calls("install"))).at(-1), { zip: "/Users/me/Downloads/vendor-notes.alta-artifact.zip", projectId: "contoso" });
+      assert.deepEqual((await page.value<unknown[]>(calls("open"))).at(-1), { folder: "/code/contoso/.alta/artifacts/vendor-notes" });
+    });
+
     await t.test("the stores list their places, connect a folder or a drive, forget a place and sign out", async () => {
       const store = (id: string) => `document.querySelector('.artifact-catalog-store[data-store="${id}"]')`;
       const places = (id: string) => `[...${store(id)}.querySelectorAll(".artifact-catalog-place")].map(place => [place.querySelector("span").textContent, !!place.querySelector("button")])`;

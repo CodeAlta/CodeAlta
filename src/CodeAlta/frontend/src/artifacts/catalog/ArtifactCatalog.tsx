@@ -5,7 +5,7 @@ import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
 import { ArtifactStores, type CatalogStoresApi } from "./ArtifactStores";
-import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
 export type CatalogApi = Readonly<{
@@ -14,6 +14,8 @@ export type CatalogApi = Readonly<{
   types(projectId: string | null): Promise<CatalogAnswer>;
   list(request: { projectId: string | null; type: string | null; query: string | null }): Promise<CatalogAnswer>;
   create(request: { name: string; type: string; title: string; projectId: string }): Promise<CatalogAnswer>;
+  /** Installs the copy of an artifact somebody gave the person, from its zip, in a project. */
+  install(request: { zip: string; projectId: string }): Promise<CatalogAnswer>;
   open(folder: string): Promise<CatalogAnswer>;
 }> & CatalogStoresApi;
 
@@ -45,6 +47,10 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [draft, setDraft] = useState<Readonly<{ type: CatalogType; title: string; name: string | null; projectId: string }> | null>(null);
   const [creating, setCreating] = useState(false);
   const [createProblem, setCreateProblem] = useState<string | null>(null);
+  // The copy being installed from its zip: where the zip is, and the project it goes in.
+  const [copy, setCopy] = useState<Readonly<{ zip: string; projectId: string }> | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [installProblem, setInstallProblem] = useState<string | null>(null);
 
   // The projects, read again with the list; the one the window shows is the one listed first, once: the project of
   // its own, or the repository above a folder a map declares. When that is not known, all of them.
@@ -125,9 +131,37 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     }
   };
 
+  const startCopy = () => {
+    if (installing) return;
+    setInstallProblem(null);
+    setCopy({ zip: "", projectId: holders.some(project => project.id === projectId) ? projectId! : holders.length === 1 ? holders[0].id : "" });
+  };
+  const install = async () => {
+    const zip = copy?.zip.trim() ?? "";
+    if (!copy || !isArtifactZip(zip) || !copy.projectId || installing) return;
+    setInstalling(true); setInstallProblem(null);
+    try {
+      const answer = await api.install({ zip, projectId: copy.projectId });
+      const failed = problemOf(answer);
+      if (failed) { setInstallProblem(failed); return; }
+      setCopy(null);
+      setVersion(value => value + 1);
+      // The copy is shown at once, in its tab: what it carries waits there for the person to trust it.
+      const made = createdOf(answer);
+      if (made) await show(made.path); else setOpenProblem("unavailable");
+    } catch {
+      setInstallProblem("unavailable");
+    } finally {
+      setInstalling(false);
+    }
+  };
+
   return <div className="artifact-catalog">
     <section className="artifact-catalog-types" aria-label={t("New artifact")}>
-      <h2>{t("New artifact")}</h2>
+      <header>
+        <h2>{t("New artifact")}</h2>
+        <Button variant="minimal" size="small" icon={<AppIcon name="download" size={14} />} disabled={installing || holders.length === 0} onClick={startCopy}>{t("Install a copy…")}</Button>
+      </header>
       <div className="artifact-catalog-cards">
         {types.map(card => <button key={card.id} type="button" className="artifact-catalog-card" data-active={draft?.type.id === card.id || undefined}
           aria-pressed={draft?.type.id === card.id} disabled={creating} style={card.color ? { borderTopColor: card.color } : undefined} onClick={() => start(card)}>
@@ -149,6 +183,19 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         <Button type="submit" intent="primary" loading={creating} disabled={!isArtifactName(name) || !draft.projectId}>{t("Create")}</Button>
         <Button variant="minimal" disabled={creating} onClick={() => setDraft(null)}>{t("Cancel")}</Button>
         {createProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be created.")} <span>{createProblem}</span></p>}
+      </form>}
+      {copy && <form className="artifact-catalog-draft artifact-catalog-install" onSubmit={event => { event.preventDefault(); void install(); }}>
+        <p className="artifact-catalog-empty">{t("An artifact somebody gave you, as a .alta-artifact.zip file, is installed as a copy that came from outside: its page is shown, and what it carries waits for you to trust it.")}</p>
+        <label>{t("Full path of the zip")}<InputGroup autoFocus className="artifact-catalog-zip" value={copy.zip} maxLength={1024} disabled={installing}
+          intent={copy.zip.trim() && !isArtifactZip(copy.zip.trim()) ? "danger" : "none"} aria-invalid={!!copy.zip.trim() && !isArtifactZip(copy.zip.trim())}
+          onValueChange={zip => setCopy({ ...copy, zip })} /></label>
+        <label>{t("Project")}<HTMLSelect value={copy.projectId} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
+          {!copy.projectId && <option value="">{t("Choose a project")}</option>}
+          {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </HTMLSelect></label>
+        <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copy.projectId}>{t("Install")}</Button>
+        <Button variant="minimal" disabled={installing} onClick={() => setCopy(null)}>{t("Cancel")}</Button>
+        {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
       </form>}
     </section>
     <section className="artifact-catalog-list" aria-label={t("Artifacts")}>

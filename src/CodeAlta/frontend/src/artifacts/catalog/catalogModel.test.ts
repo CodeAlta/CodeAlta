@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -102,4 +102,12 @@ test("the stores are what the command lists, with the places a person connected 
 test("a folder to connect is named by its full path, on any system", () => {
   for (const path of ["/Users/me/Drive", "/", "C:\\Users\\me\\Drive", "d:/drive", "\\\\server\\share\\artifacts"]) assert.equal(isFullPath(path), true, path);
   for (const path of ["", "Drive/Artifacts", "~/Drive", "C:", "C:drive", "\\\\server", "./here", "--all", "/Users/me\nelsewhere"]) assert.equal(isFullPath(path), false, path);
+});
+
+test("the zip of an artifact to install is named by its full path, and what a command installed is the artifact to show", () => {
+  for (const zip of ["/Users/me/Downloads/vendor-deck.alta-artifact.zip", "C:\\Users\\me\\Downloads\\vendor-deck.alta-artifact.zip", "/tmp/a b/deck2.alta-artifact.zip", "/Users/me/Vendor Deck (2).ALTA-ARTIFACT.ZIP"]) assert.equal(isArtifactZip(zip), true, zip);
+  for (const zip of ["vendor-deck.alta-artifact.zip", "/Users/me/vendor-deck.zip", "/Users/me/.alta-artifact.zip", "", "/Users/me/deck.alta-artifact.zip/"])
+    assert.equal(isArtifactZip(zip), false, zip);
+  const installed = createdOf({ exitCode: 0, records: JSON.stringify({ type: "alta.artifact.unpacked", id: "a9", title: "Vendor deck", typeId: "page", path: "/code/contoso/.alta/artifacts/vendor-deck", repositoryId: "contoso", scope: "installed" }) });
+  assert.equal(installed?.path, "/code/contoso/.alta/artifacts/vendor-deck");
 });

@@ -61,7 +61,7 @@ An agent can keep an artifact apart, with its session, instead of adding it to t
 
 ## Copies from outside
 
-An artifact somebody gave you, as a `.alta-artifact.zip` file or from a [store](stores-and-export.md#stores), is installed as a copy: under `.alta/artifacts/<name>/` of a project, which git ignores, or for you alone. Ask a session to install it, or run `alta artifact unpack <zip>`.
+An artifact somebody gave you, as a `.alta-artifact.zip` file or from a [store](stores-and-export.md#stores), is installed as a copy: under `.alta/artifacts/<name>/` of a project, which git ignores, or for you alone. In CodeAlta Desktop, **Install a copy…** in the catalog takes the full path of the zip and the project. You can also ask a session to install it, or run `alta artifact unpack <zip>`.
 
 A copy is for reading: a session is not given it to change, and you can still comment it. Its page is shown at once, without the network; to work on it, ask for a copy of the project (`alta artifact remix`). A copy installed in a project is listed under it in the Explorer; the [Sub-projects window](../monorepos.md#the-sub-projects-window) of the project hides it.
 

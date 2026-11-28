@@ -135,10 +135,19 @@ export function repositoryOf(projects: readonly CatalogProject[], projectId: str
   return current && !current.parentId ? current : null;
 }
 
-/** The artifact a command of creation made, as its record says; null when the answer names none. */
+/** The artifact a command made, created or installed from a zip, as its record says; null when the answer names none. */
 export function createdOf(answer: CatalogAnswer | null | undefined): CatalogArtifact | null {
-  const record = recordsOf(answer).find(candidate => candidate.type === "alta.artifact.created" && text(candidate.path));
+  const record = recordsOf(answer).find(candidate => (candidate.type === "alta.artifact.created" || candidate.type === "alta.artifact.unpacked") && text(candidate.path));
   return record ? artifactsOf({ exitCode: 0, records: JSON.stringify({ ...record, type: "alta.artifact.item" }) })[0] ?? null : null;
+}
+
+/**
+ * Whether a text is the full path of the zip of an artifact, as the person writes it for the system they are on: a file
+ * `<anything>.alta-artifact.zip`. The copy gets a name made from that of its file.
+ */
+export function isArtifactZip(path: string): boolean {
+  const file = path.split(/[\\/]/u).at(-1) ?? "";
+  return isFullPath(path) && file.length > ".alta-artifact.zip".length && file.toLowerCase().endsWith(".alta-artifact.zip");
 }
 
 /** Whether an answer holds less than there is: it was cut, or the command says that it listed only the first ones. */
