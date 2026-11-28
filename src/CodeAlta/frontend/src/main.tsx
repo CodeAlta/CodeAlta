@@ -695,7 +695,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const liveRuns = useRef(new Set<string>());
   const sessionListBody = useRef(async () => {});
   sessionListBody.current = async () => {
-    if (!creationAlive.current || !currentSnapshot.current || document.visibilityState !== "visible") return;
+    if (!creationAlive.current || !currentSnapshot.current) return;
     const revision = browserRevision.current;
     const fresh = await workspace.snapshot({}, { timeoutMilliseconds: 30_000 });
     const shown = currentSnapshot.current;
@@ -707,8 +707,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     refreshBrowserCapture();
   };
   // A move publishes its own list, with the tabs of the moved sessions pointed at their new project: read during it,
-  // a list would drop those tabs. What is asked for then is read once the move ends.
-  const [sessionLists] = useState(() => createCoalescedRead(() => movingPending.current, () => sessionListBody.current()));
+  // a list would drop those tabs. What is asked for then is read once the move ends. A window that is hidden reads
+  // nothing; what was asked for meanwhile (a command added a project, a session ended) is read when it shows again.
+  const [sessionLists] = useState(() => createCoalescedRead(() => movingPending.current || document.visibilityState !== "visible", () => sessionListBody.current()));
+  useEffect(() => {
+    const shown = () => { if (document.visibilityState === "visible") sessionLists.resume(); };
+    document.addEventListener("visibilitychange", shown);
+    return () => document.removeEventListener("visibilitychange", shown);
+  }, [sessionLists]);
   const readSessionList = useRef(() => {});
   readSessionList.current = () => sessionLists.run();
   // A run that ends may have written a plan or proposed a task: the work items are read again too.
