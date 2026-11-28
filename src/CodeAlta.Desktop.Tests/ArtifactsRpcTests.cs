@@ -602,6 +602,12 @@ public sealed class ArtifactsRpcTests
         Assert.IsTrue(File.Exists(other));
         StringAssert.Contains(person.Asked.Last(), "elsewhere", "The person is asked for the place they chose.");
 
+        // The folder the artifact is kept in is disconnected: it is still said where it was kept, and that folder is
+        // no place to keep it in again. The other folder stays a place.
+        await artifacts.DisconnectStoreAsync("zip", elsewhere, null, CancellationToken.None);
+        var left = await service.FormatsAsync(asked, CancellationToken.None);
+        Assert.AreEqual(("zip", 1, false, "shared"), (left.Kept!.Store, left.Places!.Count, left.Places[0].Kept, Path.GetFileName(left.Places[0].Location!)));
+
         // A view that is gone, and a service without the engine, keep nothing.
         Assert.AreEqual("closed", (await service.PushAsync(new(Epoch, new string('0', 32), there, false), CancellationToken.None)).Status);
         Assert.AreEqual("closed", (await service.RevisionsAsync(new(Epoch, new string('0', 32)), CancellationToken.None)).Status);
@@ -725,23 +731,6 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("secrets", found.Status);
         var revoked = await service.RevokeAsync(new(Epoch, other.Token), CancellationToken.None).WithinAsync(TestTime.Seconds(20));
         Assert.AreEqual("none", revoked.Status, "The copy is one of the project: it had no trust to take back, and the artifact was asked for all the same.");
-        // A view reads what the copy is trusted with, and is there to be closed a moment later. The trust is taken
-        // back whole in that moment (here: when the view is about to be registered): the view was opened with what is
-        // no longer so. It is not the one that is given: all of it is read again.
-        Action? atRegistration = null;
-        var registrations = 0;
-        var views = new DesktopArtifactViews(() => { registrations++; var run = atRegistration; atRegistration = null; run?.Invoke(); return Secret; });
-        var racing = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), views, Epoch);
-        var before = (await racing.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
-        registrations = 0;
-        atRegistration = () => Assert.AreEqual("none", racing.RevokeAsync(new(Epoch, before.Token), CancellationToken.None).GetAwaiter().GetResult().Status);
-        var after = (await racing.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
-        Assert.AreEqual((2, "closed", "ok"), (registrations, racing.Stamp(new(Epoch, before.Token)).Status, racing.Stamp(new(Epoch, after.Token)).Status),
-            "The view that was registered across the change was closed, and another one read after it.");
-        Assert.AreEqual(1, views.Count);
-        Assert.AreNotEqual("ok", (await service.ExportDecideAsync(new(Epoch, first.Token, found.ExportId!, true), CancellationToken.None)).Status);
-        Assert.AreEqual(3, drive.Written.Count);
-
         // A store that fails takes no format of a file away: the artifact is still exported.
         drive.Broken = true;
         var again = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
@@ -1258,6 +1247,47 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("unavailable", (await new ArtifactsService().BrowseAsync(new(Epoch, "t"), CancellationToken.None)).Status);
 
         static (string Status, string? Url) Browsed(ArtifactBrowseResponse response) => (response.Status, response.Url);
+    }
+
+    [TestMethod]
+    public async Task ATrustTakenBack_ClosesEveryViewOfTheCopy_ByWhicheverPathItIsNamed_AndTheOneThatIsOpeningThen()
+    {
+        // A copy that came from outside and asks for the network, and another way to its folder: a link to the folder above it.
+        var installed = Artifact(Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report"), "Report", network: "https://cdn.example.com", code: true);
+        Directory.CreateSymbolicLink(Path.Combine(_root, "alias"), Path.GetDirectoryName(installed)!);
+        var linked = Path.Combine(_root, "alias", "report");
+        // (What the views call right before a view is registered: where a test stands between the read of the trust and the view.)
+        Action? atRegistration = null;
+        var registrations = 0;
+        var views = new DesktopArtifactViews(() => { registrations++; var run = atRegistration; atRegistration = null; run?.Invoke(); return Secret; });
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), views, Epoch);
+        _person.Answer = ArtifactConfirmationResult.Confirmed;
+        async Task<ArtifactViewOpened> TrustedAsync()
+        {
+            var shown = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+            Assert.AreEqual("trusted", (await service.TrustAsync(new(Epoch, shown.Token, shown.Asks!.Hash), CancellationToken.None)).Status);
+            return (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        }
+
+        // Trusted: both ways to the folder show the one copy, with its network.
+        var one = await TrustedAsync();
+        var other = (await service.OpenAsync(new(Epoch, linked), CancellationToken.None)).View!;
+        Assert.AreEqual(("trusted", 1, "trusted", 1), (one.Trust, one.Network.Count, other.Trust, other.Network.Count));
+        // Taken back through one way: the view that was opened through the other is closed too, and serves nothing more.
+        Assert.AreEqual("ok", (await service.RevokeAsync(new(Epoch, one.Token), CancellationToken.None)).Status);
+        Assert.AreEqual(("closed", 404), (service.Stamp(new(Epoch, other.Token)).Status, views.GetResponse(Request(other.Url))!.StatusCode));
+
+        // A view reads what the copy is trusted with, and is there to be closed a moment later. The trust is taken
+        // back whole in that moment, through the other way to the folder: the view was opened with what is no longer
+        // so. It is not the one that is given: all of it is read again, and the copy has no network.
+        var held = await TrustedAsync();
+        registrations = 0;
+        atRegistration = () => Assert.AreEqual("ok", service.RevokeAsync(new(Epoch, held.Token), CancellationToken.None).GetAwaiter().GetResult().Status);
+        var after = (await service.OpenAsync(new(Epoch, linked), CancellationToken.None)).View!;
+        Assert.AreEqual((2, "untrusted", 0, "ok", "closed"), (registrations, after.Trust, after.Network.Count, service.Stamp(new(Epoch, after.Token)).Status, service.Stamp(new(Epoch, held.Token)).Status));
+        Assert.AreEqual(1, views.Count);
     }
 
     [TestMethod]

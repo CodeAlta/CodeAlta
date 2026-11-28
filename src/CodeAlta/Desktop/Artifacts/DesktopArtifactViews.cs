@@ -142,14 +142,25 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     internal int CloseFolder(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        var full = Path.GetFullPath(folder);
+        // The copy, by whichever path a view was opened on it: one folder is named many ways (through a link, in
+        // another case of its letters where the volume does not tell them apart), and what it is trusted with is kept
+        // for the folder, not for a way of naming it.
+        var copy = CopyOf(folder);
         lock (_gate)
         {
-            var tokens = _views.Values.Where(view => string.Equals(view.Folder, full, StringComparison.Ordinal)).Select(static view => view.Token).ToArray();
+            var tokens = _views.Values.Where(view => CopyNames.Equals(CopyOf(view.Folder), copy)).Select(static view => view.Token).ToArray();
             foreach (var token in tokens) _views.Remove(token);
             return tokens.Length;
         }
     }
+
+    /// <summary>Gives what names a copy whatever path it is reached by: its folder through its links, as it is stored.</summary>
+    /// <param name="folder">A path of the copy.</param>
+    /// <returns>The name, compared with <see cref="CopyNames"/>.</returns>
+    internal static string CopyOf(string folder) => CodeAlta.Core.IO.PhysicalPath.Canonical(folder);
+
+    /// <summary>Gets how two names of copies are compared: without the case of letters where most volumes do not tell them apart.</summary>
+    internal static StringComparer CopyNames { get; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     /// <summary>Gets an open view by its token, or null.</summary>
     internal DesktopArtifactView? Find(string? token)

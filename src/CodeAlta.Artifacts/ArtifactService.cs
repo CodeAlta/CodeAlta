@@ -963,19 +963,30 @@ public sealed partial class ArtifactService
         // there stays until the new one is whole.
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         var arriving = output + ".arriving-" + Guid.NewGuid().ToString("N")[..8];
+        // (Only a file this call made is taken away again: a name that was taken is somebody else's.)
+        var made = false;
         try
         {
             stream.Position = 0;
             await using (var copy = new FileStream(arriving, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                made = true;
                 await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
             }
 
-            File.Move(arriving, output, overwrite: replace);
+            // A file that is replaced may be open elsewhere (a viewer, a folder that is synchronized): replaced as
+            // every file of CodeAlta that is written over is.
+            if (replace) await StagedFileReplacement.MoveOverAsync(arriving, output).ConfigureAwait(false);
+            else File.Move(arriving, output, overwrite: false);
+            made = false;
         }
         finally
         {
-            File.Delete(arriving);
+            if (made)
+            {
+                try { File.Delete(arriving); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The failure that brought here is the one that is told. */ }
+            }
         }
     }
 

@@ -400,15 +400,22 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (RefuseArtifactChange(context, caller, target.Folder, "write an artifact in a store") is { } refused) return refused;
         try
         {
-            // The store the artifact goes to, named or the one it is in, says how a place is read.
-            var storeId = NormalizeOptionalText(storeRef) ?? artifacts.GetStoreBinding(target.Folder)?.Store;
-            var location = storeId is null ? NormalizeOptionalText(locationRef) : ArtifactStoreLocationOf(context, artifacts.GetStore(storeId, target.Scope), locationRef);
+            // A store that is not named is the one the artifact is kept in, which the engine reads once it holds the
+            // artifact. Only a place that is named needs the store here, since the store says how a place is read:
+            // that store is then the one the push names, so that the place is never read for one store and written
+            // in another.
+            var storeId = NormalizeOptionalText(storeRef);
+            string? location = null;
+            if (NormalizeOptionalText(locationRef) is { } place)
+            {
+                storeId ??= artifacts.GetStoreBinding(target.Folder)?.Store;
+                location = storeId is null ? place : ArtifactStoreLocationOf(context, artifacts.GetStore(storeId, target.Scope), locationRef);
+            }
+
             // No person answers a command: a secret that is found keeps the artifact from leaving.
             var pushed = await artifacts.PushAsync(new ArtifactPushRequest
             {
-                // (A store that was not named stays unnamed: the engine takes the one the artifact is kept in once it
-                // holds the artifact, whatever it was a moment ago.)
-                Folder = target.Folder, Store = NormalizeOptionalText(storeRef), LocationId = location, BaseRevision = NormalizeOptionalText(baseRevision), IncludeReview = includeReview,
+                Folder = target.Folder, Store = storeId, LocationId = location, BaseRevision = NormalizeOptionalText(baseRevision), IncludeReview = includeReview,
                 ProjectPath = target.Scope,
             }, consent: null, context.CancellationToken).ConfigureAwait(false);
             if (pushed.Item is not { } item)

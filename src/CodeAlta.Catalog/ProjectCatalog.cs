@@ -458,15 +458,43 @@ public sealed partial class ProjectCatalog
                 }
             }
 
-            existing.Archived = false;
-            if (edited) Raise(new ProjectCatalogChange(existing.Copy(), ProjectCatalogChangeKind.Saved, origin));
-            // (A file whose field cannot be read that way is written whole, as a save of the catalog writes it.)
-            else if (!restored) await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
+            if (restored)
+            {
+                // The project as its file has it now: what somebody changed in it since it was listed is told too.
+                existing = await GetByPathAsync(existing.ProjectPath, cancellationToken).ConfigureAwait(false) ?? existing;
+                existing.Archived = false;
+                if (edited) Raise(new ProjectCatalogChange(existing.Copy(), ProjectCatalogChangeKind.Saved, origin));
+            }
+            else
+            {
+                // The field could not be read or edited in its place. The file is written whole, as a save of the
+                // catalog writes it, only while it is still this project's own file: one that is gone, that became
+                // a link, or that is another project's by now is not written over.
+                if (existing.SourcePath is { } source && !IsOwnFile(source, existing.Id))
+                    throw new IOException($"The project `{existing.DisplayName}` could not be shown again: its file is no longer its own. Read the projects again.");
+                existing.Archived = false;
+                await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         // A project added by hand that a map declares learns which entry it is, at its next session.
         if (existing.IsSubProject) await WriteBindingAsync(existing, cancellationToken).ConfigureAwait(false);
         return existing;
+    }
+
+    // Whether the file of a project is still that project's: a plain file, whose text is of that identifier.
+    private bool IsOwnFile(string path, string projectId)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || file.LinkTarget is not null) return false;
+            return string.Equals(_serializer.DeserializeProjectMarkdown(SharedTextFile.ReadAllText(path)).Id, projectId, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or FormatException)
+        {
+            return false;
+        }
     }
 
     // How often the first file of a project, and the edit that shows it again, are tried while another writer is at it.

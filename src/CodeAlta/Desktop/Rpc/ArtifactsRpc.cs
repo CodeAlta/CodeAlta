@@ -257,13 +257,17 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    // How often what a copy is trusted with changed here, by its folder: what tells a view that read the trust that
-    // it is no longer so by the time the view is there.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _trustChanges = new(StringComparer.Ordinal);
+    // How often a view is read again when what its copy is trusted with changes while it opens.
+    private const int RegistrationAttempts = 8;
 
-    private void TrustChanged(string folder) => _trustChanges.AddOrUpdate(Path.GetFullPath(folder), 1, static (_, count) => count + 1);
+    // How often what a copy is trusted with changed here: what tells a view that read the trust that it is no longer
+    // so by the time the view is there. (By the copy, whichever path names it: the trust is kept for the folder,
+    // through its links.)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _trustChanges = new(DesktopArtifactViews.CopyNames);
 
-    private int TrustChangesOf(string folder) => _trustChanges.GetValueOrDefault(Path.GetFullPath(folder));
+    private void TrustChanged(string folder) => _trustChanges.AddOrUpdate(DesktopArtifactViews.CopyOf(folder), 1, static (_, count) => count + 1);
+
+    private int TrustChangesOf(string folder) => _trustChanges.GetValueOrDefault(DesktopArtifactViews.CopyOf(folder));
 
     // The most libraries a view is told are missing: as many as a manifest names.
     private const int MaximumToldLibraries = 32;
@@ -293,12 +297,13 @@ internal sealed partial class ArtifactsService
             if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
                 return IsPlainDocument(folder) ? await ShowDocumentAsync(folder, cancellationToken).ConfigureAwait(false) : new("not_found", null);
             var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
-            var artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
-            if (artifact.Manifest.Manifest is not { } manifest || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
             // The stamp of the files first, then what the artifact is trusted with: a change of either after this is
             // one the view did not show, and the next stamp says so. The trust is read a moment before the view is
             // there to be closed: when it changed in between (given, or taken back, which closes the views of the
-            // copy), this view was opened with what is no longer so. It is closed, and all of it is read again.
+            // copy), this view was opened with what is no longer so. It is closed, and all of it is read again: the
+            // artifact too, so that what is told of it is of one moment.
+            ArtifactSnapshot artifact;
+            ArtifactManifest manifest;
             string files;
             ArtifactTrustReport trust;
             IReadOnlyList<string> network;
@@ -306,14 +311,23 @@ internal sealed partial class ArtifactsService
             for (var attempt = 0; ; attempt++)
             {
                 var changes = TrustChangesOf(place.Folder);
+                artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
+                if (artifact.Manifest.Manifest is not { } read || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
+                manifest = read;
                 files = ArtifactService.GetStamp(place.Folder);
                 trust = _artifacts.GetTrust(place.Folder, place.OfProject);
                 // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
                 network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
                 view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
-                if (TrustChangesOf(place.Folder) == changes) break;
+                // (The count moves before the views of the copy are closed: a view that was registered between the
+                // two is closed with them, and is no view to give.)
+                if (TrustChangesOf(place.Folder) == changes && _views.Find(view.Token) is not null) break;
                 _views.Close(view.Token);
-                if (attempt == 2) return new("failed", null);
+                if (attempt == RegistrationAttempts - 1)
+                {
+                    EndExportsOfClosedViews();
+                    return new("failed", null);
+                }
             }
 
             var stamp = StampOf(files, trust);

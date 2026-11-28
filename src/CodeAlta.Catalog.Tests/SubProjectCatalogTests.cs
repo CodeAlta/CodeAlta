@@ -513,8 +513,8 @@ public sealed class SubProjectCatalogTests
     {
         using var fixture = new Fixture();
         await fixture.RepositoryAsync(Map);
-        var changes = new List<(ProjectCatalogChangeKind Kind, string? Origin)>();
-        fixture.Projects.Changed += change => changes.Add((change.Kind, change.Origin));
+        var changes = new List<(ProjectCatalogChangeKind Kind, string? Origin, string? Description)>();
+        fixture.Projects.Changed += change => changes.Add((change.Kind, change.Origin, change.Project.Description));
         // This window listed the sub-project without a file; the other one hides it and describes it, which writes its file.
         var held = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
         var there = new ProjectCatalog(fixture.Options);
@@ -540,7 +540,8 @@ public sealed class SubProjectCatalogTests
         var text = await File.ReadAllTextAsync(path);
         StringAssert.Contains(text, "kept_by_somebody_else: yes");
         StringAssert.Contains(text, "Hidden by the other window.");
-        CollectionAssert.AreEqual(new[] { (ProjectCatalogChangeKind.Saved, (string?)ProjectOrigins.Window) }, changes);
+        // (Told as its file has it now, with what the other window wrote since this one listed it.)
+        CollectionAssert.AreEqual(new[] { (ProjectCatalogChangeKind.Saved, (string?)ProjectOrigins.Window, (string?)"Hidden by the other window.") }, changes);
         var read = (await new ProjectCatalog(fixture.Options).LoadAsync()).First(static project => project.DeclaredKey == "billing");
         Assert.AreEqual((false, "Hidden by the other window."), (read.Archived, read.Description));
 
@@ -554,6 +555,29 @@ public sealed class SubProjectCatalogTests
         // One that has no file gets it when it is used.
         var core = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "core");
         Assert.IsTrue(File.Exists((await fixture.Projects.UseExistingAsync(core, null, CancellationToken.None)).SourcePath));
+    }
+
+    [TestMethod]
+    public async Task AProjectWhoseFileIsNoLongerItsOwn_IsNotWrittenOverWhatTookItsPlace()
+    {
+        using var fixture = new Fixture();
+        await fixture.RepositoryAsync(Map);
+        // The sub-project has its file, and is hidden: this window lists it that way.
+        var billing = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        billing.Archived = true;
+        await fixture.Projects.SaveAsync(billing, ProjectOrigins.Window);
+        var held = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        Assert.AreEqual((true, true), (held.Archived, held.SourcePath is not null));
+        // Since then the file under that name is another project's (somebody removed the one and added the other).
+        var theirs = (await File.ReadAllTextAsync(held.SourcePath!)).Replace(held.Id, "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", StringComparison.OrdinalIgnoreCase);
+        Assert.IsFalse(theirs.Contains(held.Id, StringComparison.OrdinalIgnoreCase));
+        await File.WriteAllTextAsync(held.SourcePath!, theirs);
+        var changes = 0;
+        fixture.Projects.Changed += _ => changes++;
+
+        // Used from what this window holds: the project is not shown again by writing it over the other one.
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await fixture.Projects.UseExistingAsync(held, ProjectOrigins.Window, CancellationToken.None));
+        Assert.AreEqual((theirs, 0), (await File.ReadAllTextAsync(held.SourcePath!), changes));
     }
 
     [TestMethod]

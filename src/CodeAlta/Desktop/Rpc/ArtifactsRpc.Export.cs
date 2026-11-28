@@ -310,9 +310,13 @@ internal sealed partial class ArtifactsService
             // Where it is kept comes first, and names no place: a new revision goes where the artifact is, wherever
             // the store has it by now.
             var where = status.Locations.FirstOrDefault(location => string.Equals(location.Id, binding!.LocationId, StringComparison.Ordinal))?.DisplayName;
-            var keptThere = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, null, status.AccountKey, named, binding!.Reference);
+            kept = new(store.Id, name, binding!.LocationId, binding.Revision is { } revision ? Shown(revision, 512) : null);
+            // (A store of this computer writes only in the folders that are connected: one that was disconnected is
+            // where the artifact was kept, which is still said, and no place to keep it in. A drive writes an
+            // artifact by what names it, wherever it is.)
+            if (where is null && store.PluginId == ArtifactService.BuiltInStorePlugin) continue;
+            var keptThere = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, null, status.AccountKey, named, binding.Reference);
             places.Insert(0, (new(store.Id, name, null, Shown(where ?? string.Empty, 400), true, ChoiceOf(keptThere)) { Account = account }, keptThere));
-            kept = new(store.Id, name, binding.LocationId, binding.Revision is { } revision ? Shown(revision, 512) : null);
         }
 
         return ([.. places.Select(static place => place.Place)], kept, [.. places.Select(static place => place.Choice)]);
