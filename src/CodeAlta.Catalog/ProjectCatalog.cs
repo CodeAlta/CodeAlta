@@ -326,7 +326,8 @@ public sealed partial class ProjectCatalog
         bool created;
         try
         {
-            created = await Task.Run(() => SharedTextFile.TryCreate(markdownPath, markdown), CancellationToken.None).ConfigureAwait(false);
+            // Created in one step by the system: of two windows that give the project its file at once, one does.
+            created = await _projectNameFiles.TryCreateAsync(markdownPath, markdown, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -399,12 +400,27 @@ public sealed partial class ProjectCatalog
         if (existing is not null)
         {
             // A sub-project a map declares gets its file once it is used, with the identifier it had in memory.
-            if ((existing.Archived || existing.IsSubProject && existing.SourcePath is null) && !IsReadOnly)
+            var created = false;
+            if (existing is { IsSubProject: true, SourcePath: null } && !IsReadOnly)
+            {
+                // Its first file is made only when there is none: one another window made meanwhile is read instead,
+                // and what that window kept in it stays.
+                var archived = existing.Archived;
+                existing.Archived = false;
+                created = await TryCreateFileAsync(existing, origin, cancellationToken).ConfigureAwait(false);
+                if (!created)
+                {
+                    existing.Archived = archived;
+                    existing = await GetByIdAsync(existing.Id, cancellationToken).ConfigureAwait(false) ?? existing;
+                }
+            }
+
+            if (!created && existing.Archived && !IsReadOnly)
             {
                 existing.Archived = false;
                 await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
             }
-            else if (existing.IsSubProject)
+            else if (!created && existing.IsSubProject)
             {
                 // A project added by hand that a map declares learns which entry it is, at its next session.
                 await WriteBindingAsync(existing, cancellationToken).ConfigureAwait(false);

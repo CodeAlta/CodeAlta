@@ -132,6 +132,38 @@ public sealed class ArtifactLeavingTests
         Assert.AreEqual((null, ArtifactSecretScanner.NamePath), (packed.Path, packed.Findings.Single().Path));
         Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")) && Directory.EnumerateFileSystemEntries(Path.Combine(_root, "out")).Any());
 
+        // Nothing is asked of where the file goes before a person lets its name leave: a file that is there under
+        // that name is not looked for, so the answer is the finding, and not that the file exists.
+        Directory.CreateDirectory(Path.Combine(_root, "out"));
+        File.WriteAllText(zip, "what was there");
+        File.WriteAllText(Path.Combine(_root, "out", $"{Secret}.out"), "what was there");
+        packed = await _service.PackAsync(folder, zip, includeReview: false, consent: null, CancellationToken.None);
+        Assert.AreEqual((null, 1), (packed.Path, packed.Findings.Count));
+        Assert.AreEqual(1, (await ExportAsync(folder, $"{Secret}.out", "nothing to hide"u8.ToArray())).Findings.Count);
+        // Once the person let it leave, the file that is there is not written over.
+        await Assert.ThrowsAsync<IOException>(async () => await _service.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None));
+        Assert.AreEqual("what was there", File.ReadAllText(zip));
+        File.Delete(zip);
+        File.Delete(Path.Combine(_root, "out", $"{Secret}.out"));
+        // (A name that holds no secret is still told at once that a file is there.)
+        File.WriteAllText(Path.Combine(_root, "out", "report.out"), "what was there");
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await ExportAsync(folder, "report.out", "nothing to hide"u8.ToArray()));
+        File.Delete(Path.Combine(_root, "out", "report.out"));
+
+        // The folders of a zip an exporter writes have names too.
+        using (var zipped = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(zipped, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                archive.CreateEntry($"data/{Secret}/");
+                using var entry = archive.CreateEntry("data/clean.txt").Open();
+                entry.Write("nothing to hide"u8);
+            }
+
+            var foldered = await ExportAsync(folder, "folders.out", zipped.ToArray());
+            Assert.AreEqual((null, ArtifactSecretScanner.NamePath, "known-secret"), (foldered.Path, foldered.Findings.Single().Path, foldered.Findings.Single().Rule));
+        }
+
         // A person lets it leave: it is written under that name.
         var asked = 0;
         packed = await _service.PackAsync(folder, zip, includeReview: false, (findings, _, _, _) => { asked += findings.Count; return new(true); }, CancellationToken.None);

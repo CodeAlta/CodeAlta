@@ -208,6 +208,12 @@ public sealed class Microsoft365StoreTests
         graph.BeforeContent = () => { graph.BeforeContent = null; file.Versions.Add([.. Second]); };
         var between = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
         Assert.AreEqual((true, (string?)null, file.Tag), (between.Conflict, between.Item!.Revision, between.CurrentRevision));
+        // A look after the bytes that tells no revision does not say that the file is still the one that was read:
+        // the bytes are the same, and the write is not told as one whose revision is known.
+        graph.BeforeContent = () => { graph.BeforeContent = null; file.NoTag = true; };
+        var tagless = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        file.NoTag = false;
+        Assert.AreEqual((true, (string?)null), (tagless.Conflict, tagless.Item!.Revision));
         // And where Microsoft gives the sum of the file, by that sum: nothing is read back.
         file.Sums = true;
         downloads = graph.Downloads;
@@ -676,7 +682,7 @@ public sealed class Microsoft365StoreTests
         {
             writer.WriteString("id", id);
             writer.WriteString("name", file.Name);
-            writer.WriteString("eTag", file.Tag);
+            if (!file.NoTag) writer.WriteString("eTag", file.Tag);
             writer.WriteNumber("size", file.Versions[^1].Length);
             writer.WriteString("lastModifiedDateTime", "2026-11-27T12:00:00Z");
             writer.WriteString("webUrl", $"https://contoso-my.sharepoint.example/{id}");
@@ -738,6 +744,9 @@ public sealed class Microsoft365StoreTests
 
         /// <summary>The folder the file is in: the one of the application, unless the user moved it.</summary>
         public string Parent { get; set; } = "approot-1";
+
+        /// <summary>Whether Microsoft tells no tag of the file.</summary>
+        public bool NoTag { get; set; }
 
         /// <summary>What the item is: a file, or what is none (<c>package</c>, <c>folder</c>, <c>deleted</c>).</summary>
         public string Kind { get; set; } = "file";

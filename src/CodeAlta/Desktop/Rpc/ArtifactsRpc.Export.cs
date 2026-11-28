@@ -145,17 +145,21 @@ internal sealed partial class ArtifactsService
                     var pushed = await _artifacts!.PushAsync(new ArtifactPushRequest
                     {
                         Folder = view.Folder, Store = chosen.Store, LocationId = chosen.Location, ProjectPath = project, IncludeReview = request.IncludeReview,
-                        // The store writes only under the sign-in the list was made for: also when nobody is asked, and
-                        // after the last look at it here.
-                        AccountKey = choice.AccountKey,
+                        // What is written is what the list showed: the store of that plugin, under that account, and,
+                        // for where the artifact is kept, the artifact the store kept then. The engine holds to it with
+                        // the artifact held, also when nobody is asked, and the store under its sign-in.
+                        Expected = new()
+                        {
+                            PluginId = choice.PluginId, ProjectPath = choice.ProjectPath, AccountKey = choice.AccountKey, Account = choice.Account, Kept = chosen.Kept, Reference = choice.Reference,
+                        },
                     }, consent, token).ConfigureAwait(false);
                     // Refused by the store: somebody saved a revision this computer did not start from. Nothing was written.
                     if (pushed.Item is null) return new(null, pushed.Findings, [], pushed.Conflict ? "conflict" : null) { Store = true, CurrentRevision = pushed.CurrentRevision };
                     return new(where, pushed.Findings, [], null) { Store = true, Revision = pushed.Item.Revision, CurrentRevision = pushed.CurrentRevision, Conflict = pushed.Conflict };
                 }
-                catch (ArtifactStoreAccountChangedException exception)
+                catch (Exception exception) when (exception is ArtifactStoreAccountChangedException or ArtifactPushChangedException)
                 {
-                    if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A store is no longer under the sign-in an artifact was to be kept for.");
+                    if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A store is no longer what an artifact was to be kept in.");
                     return new(null, [], [], "changed") { Store = true };
                 }
                 catch (Exception exception) when (exception is UnauthorizedAccessException)
@@ -234,22 +238,20 @@ internal sealed partial class ArtifactsService
 
             return true;
         };
-        // A view that closed while this was prepared starts nothing.
-        if (_views!.Find(view.Token) is null) return new("closed", null, [], [], null);
-        // What of this view still waits is over: the person asked for something else. What starts is known to the view
-        // from its first moment: whatever closes the view finds it.
+        // What of this view still waits is over: the person asked for something else. A view that closed while this
+        // was prepared starts nothing. The look at the view, the place of what starts and its start are one step:
+        // whatever closes a view closes it first and then ends, in this same step, what waits on it. So either the
+        // view is found closed here, or what starts here is found by what closes it.
         PendingExport? before;
         lock (_exports)
         {
+            if (_views!.Find(view.Token) is null) return new("closed", null, [], [], null);
             _exports.Remove(view.Token, out before);
             _exports[view.Token] = pending;
             pending.Work = Task.Run(() => work(consent, pending.Ended.Token));
         }
 
         if (before is not null) End(before);
-        // A view closes first and ends what waits on it then: one that closed since the look above ended this, or did
-        // not see it yet, and it is ended here.
-        if (_views.Find(view.Token) is null) EndExport(view.Token, pending);
         await Task.WhenAny(pending.Work, pending.Found.Task).ConfigureAwait(false);
         // (What was ended meanwhile waits for nobody: its work is over in a moment, and nothing leaves.)
         if (!pending.Work.IsCompleted && !pending.Ended.IsCancellationRequested && pending.Findings.Count <= MaximumShownFindings)
@@ -292,7 +294,7 @@ internal sealed partial class ArtifactsService
             {
                 // (One place is left for where the artifact is kept.)
                 if (places.Count >= MaximumShownPlaces - 1 || location.Id is not { Length: > 0 and <= 4096 }) break;
-                var choice = new StoreChoice(store.Id, location.Id, status.AccountKey, status.Account, null);
+                var choice = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, location.Id, status.AccountKey, status.Account, null);
                 places.Add((new(store.Id, name, location.Id, Shown(location.DisplayName, 400), false, ChoiceOf(choice)) { Account = account }, choice));
             }
 
@@ -300,7 +302,7 @@ internal sealed partial class ArtifactsService
             // Where it is kept comes first, and names no place: a new revision goes where the artifact is, wherever
             // the store has it by now.
             var where = status.Locations.FirstOrDefault(location => string.Equals(location.Id, binding!.LocationId, StringComparison.Ordinal))?.DisplayName;
-            var keptThere = new StoreChoice(store.Id, null, status.AccountKey, status.Account, binding!.Reference);
+            var keptThere = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, null, status.AccountKey, status.Account, binding!.Reference);
             places.Insert(0, (new(store.Id, name, null, Shown(where ?? string.Empty, 400), true, ChoiceOf(keptThere)) { Account = account }, keptThere));
             kept = new(store.Id, name, binding.LocationId, binding.Revision is { } revision ? Shown(revision, 512) : null);
         }
@@ -308,16 +310,17 @@ internal sealed partial class ArtifactsService
         return ([.. places.Select(static place => place.Place)], kept, [.. places.Select(static place => place.Choice)]);
     }
 
-    // What a place is for the one who chooses it: its store and its id, the sign-in of the store (what names it, and
-    // the name the store shows for it: a store of a plugin may give the name alone), and, for where the artifact is
-    // kept, what the store names the artifact by.
-    private sealed record StoreChoice(string Store, string? Location, string? AccountKey, string? Account, string? Reference);
+    // What a place is for the one who chooses it: the plugin that brings its store (two may bring a store of one id) and
+    // the project that plugin is of, its store and its id, the sign-in of the store (what names it, and the name the
+    // store shows for it: a store of a plugin may give the name alone), and, for where the artifact is kept, what the
+    // store names the artifact by.
+    private sealed record StoreChoice(string PluginId, string? ProjectPath, string Store, string? Location, string? AccountKey, string? Account, string? Reference);
 
     // What names a choice for the tab that was given it: nothing of it can be read back, and no other window makes it.
     private string ChoiceOf(StoreChoice choice)
     {
         var text = new StringBuilder();
-        foreach (var part in (ReadOnlySpan<string?>)[choice.Store, choice.Location, choice.AccountKey, choice.Account, choice.Reference])
+        foreach (var part in (ReadOnlySpan<string?>)[choice.PluginId, choice.ProjectPath, choice.Store, choice.Location, choice.AccountKey, choice.Account, choice.Reference])
         {
             // (Each part with its length: no two choices are written the same.)
             text.Append(part is null ? "-" : $"{part.Length}:").Append(part).Append('\n');
@@ -396,18 +399,6 @@ internal sealed partial class ArtifactsService
         }
 
         pending.Work?.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), pending.Ended, TaskScheduler.Default);
-    }
-
-    // Ends what waits on the views of a folder, before something that needs the artifact for itself: an export that
-    // waits for a person holds the artifact meanwhile.
-    private void EndExportsOfFolder(string folder)
-    {
-        string[] tokens;
-        lock (_exports) tokens = [.. _exports.Keys];
-        foreach (var token in tokens)
-        {
-            if (_views!.Find(token) is not { } view || string.Equals(view.Folder, folder, StringComparison.Ordinal)) EndExport(token);
-        }
     }
 
     private static ArtifactExportResponse Answer(Written written, string declined)

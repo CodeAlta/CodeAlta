@@ -86,39 +86,6 @@ internal static class SharedTextFile
     /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     internal static void WriteAllText(string path, string text) => WriteAllText(path, text, Utf8WithoutBom);
 
-    /// <summary>
-    /// Creates a file with text in UTF-8 without a byte order mark, only when there is no file: what another writer put
-    /// there meanwhile is left as it is. A reader finds no file, or the whole text.
-    /// </summary>
-    /// <param name="path">The file.</param>
-    /// <param name="text">The whole text.</param>
-    /// <returns>Whether the file was created; <see langword="false"/> when one was there.</returns>
-    /// <exception cref="DirectoryNotFoundException">The folder of the file does not exist.</exception>
-    /// <exception cref="IOException">The file cannot be written.</exception>
-    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
-    internal static bool TryCreate(string path, string text)
-    {
-        var (target, staged) = Stage(path, Encode(text, Utf8WithoutBom));
-        try
-        {
-            if (File.Exists(target)) return false;
-            try
-            {
-                // (A move that does not replace: the system refuses it when a file took the name meanwhile.)
-                File.Move(staged, target, overwrite: false);
-                return true;
-            }
-            catch (IOException) when (File.Exists(target))
-            {
-                return false;
-            }
-        }
-        finally
-        {
-            Delete(staged);
-        }
-    }
-
     /// <summary>Replaces a file with text in an encoding, its preamble first, or creates it.</summary>
     /// <param name="path">The file; a link is followed, and its target replaced.</param>
     /// <param name="text">The whole text.</param>

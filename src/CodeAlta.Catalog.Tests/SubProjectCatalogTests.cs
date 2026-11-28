@@ -468,35 +468,68 @@ public sealed class SubProjectCatalogTests
     {
         using var fixture = new Fixture();
         var repository = await fixture.RepositoryAsync(Map);
-        // Two windows listed the sub-project while it had no file.
-        var here = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
         var there = new ProjectCatalog(fixture.Options);
-        var theirs = (await there.LoadAsync()).First(static project => project.DeclaredKey == "billing");
-        Assert.IsNull(here.SourcePath);
+        // Each case: this window listed the sub-project while it had no file, and holds it that way; the other window
+        // then hides it and describes it, which writes its file. What this window does next is done from what it holds.
+        async Task<(ProjectDescriptor Held, string Path, string Written)> OtherWindowWritesAsync(string key)
+        {
+            var held = (await fixture.Projects.LoadAsync()).First(project => project.DeclaredKey == key);
+            Assert.IsNull(held.SourcePath);
+            var theirs = (await there.LoadAsync()).First(project => project.DeclaredKey == key);
+            theirs.Archived = true;
+            theirs.FileDescription = "Hidden by the other window.";
+            await there.SaveAsync(theirs, ProjectOrigins.Window);
+            return (held, theirs.SourcePath!, await File.ReadAllTextAsync(theirs.SourcePath!));
+        }
 
-        // The other window hides it and describes it: its file is written.
-        theirs.Archived = true;
-        theirs.FileDescription = "Hidden by the other window.";
-        await there.SaveAsync(theirs, ProjectOrigins.Window);
-        var path = theirs.SourcePath!;
-        var written = await File.ReadAllTextAsync(path);
-
-        // This window still holds the project without a file: it does not write over the one that is there, and leaves nothing beside it.
-        Assert.IsFalse(await fixture.Projects.TryCreateFileAsync(here, null));
+        // Giving it its file: not written over the one that is there, and nothing is left beside it.
+        var (billing, path, written) = await OtherWindowWritesAsync("billing");
+        Assert.IsFalse(await fixture.Projects.TryCreateFileAsync(billing, null));
         Assert.AreEqual(written, await File.ReadAllTextAsync(path));
-        Assert.IsNull(here.SourcePath);
-        CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + "*"));
-
-        // What it then does is done to the file that is there: shown again, the sub-project keeps what the other window wrote of it.
+        Assert.IsNull(billing.SourcePath);
+        CollectionAssert.AreEqual(new[] { Path.GetFileName(path) }, Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName).Where(name => name!.Contains("billing", StringComparison.Ordinal)).ToArray());
+        // What the window then asks is done to the file that is there: shown again, it keeps what the other window wrote.
         Assert.AreEqual(SubProjectShowStatus.Updated, (await fixture.Projects.SetSubProjectShownAsync(repository.Id, "billing", shown: true)).Status);
         var after = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
         Assert.AreEqual((false, "Hidden by the other window."), (after.Archived, after.Description));
 
-        // A sub-project that has no file gets one.
-        var web = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "web");
-        Assert.IsNull(web.SourcePath);
-        Assert.IsTrue(await fixture.Projects.TryCreateFileAsync(web, null));
-        Assert.IsTrue(File.Exists(web.SourcePath));
+        // Hiding it from what this window holds: the file of the other window is not written over, and the window is
+        // told that the projects changed.
+        var (web, webPath, webWritten) = await OtherWindowWritesAsync("web");
+        var hidden = await fixture.Projects.SetShownAsync(web, shown: false, CancellationToken.None);
+        Assert.AreEqual((SubProjectShowStatus.Conflict, false, (string?)null), (hidden.Status, web.Archived, web.SourcePath));
+        Assert.AreEqual(webWritten, await File.ReadAllTextAsync(webPath));
+
+        // An edit of its file (its spaces, its name) from what this window holds: the project is read again from the
+        // file that is there, and that is what is edited.
+        var (core, corePath, coreWritten) = await OtherWindowWritesAsync("core");
+        var editable = await fixture.Projects.GetEditableAsync(core, CancellationToken.None);
+        Assert.AreEqual((corePath, true, "Hidden by the other window."), (editable!.SourcePath, editable.Archived, editable.Description));
+        Assert.AreEqual(coreWritten, await File.ReadAllTextAsync(corePath));
+    }
+
+    [TestMethod]
+    public async Task OfTwoWindowsThatGiveASubProjectItsFileAtOnce_OneDoes_AndItsFileStays()
+    {
+        for (var round = 0; round < 12; round++)
+        {
+            using var fixture = new Fixture();
+            await fixture.RepositoryAsync(Map);
+            var there = new ProjectCatalog(fixture.Options);
+            var here = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+            var theirs = (await there.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+            (here.FileDescription, theirs.FileDescription) = ("Written here.", "Written there.");
+            using var start = new ManualResetEventSlim();
+            var first = Task.Run(async () => { start.Wait(); return await fixture.Projects.TryCreateFileAsync(here, null); });
+            var second = Task.Run(async () => { start.Wait(); return await there.TryCreateFileAsync(theirs, null); });
+            start.Set();
+            var created = await Task.WhenAll(first, second);
+            Assert.AreEqual(1, created.Count(static made => made), $"Round {round}: one of the two creates the file.");
+            var winner = created[0] ? here : theirs;
+            var read = (await new ProjectCatalog(fixture.Options).LoadAsync()).First(static project => project.DeclaredKey == "billing");
+            Assert.AreEqual((winner.SourcePath, winner.FileDescription), (read.SourcePath, read.Description), $"Round {round}: the file is the one of the window that created it.");
+            Assert.AreEqual(0, Directory.GetFiles(Path.GetDirectoryName(read.SourcePath!)!, "*.tmp").Length, "Nothing is left of the one that did not.");
+        }
     }
 
     private sealed class Fixture : IDisposable

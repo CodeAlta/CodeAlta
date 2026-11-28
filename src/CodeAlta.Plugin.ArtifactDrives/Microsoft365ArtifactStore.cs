@@ -434,8 +434,9 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         }
 
         using var after = await GetAsync(address, cancellationToken).ConfigureAwait(false);
-        var current = DriveHttp.Text(after.RootElement, "eTag") ?? found.Revision;
-        return (compared.Same && current == found.Revision, current);
+        // (A look that tells no revision does not say that the file is the one that was read.)
+        var current = DriveHttp.Text(after.RootElement, "eTag");
+        return (compared.Same && current is not null && current == found.Revision, current ?? found.Revision);
     }
 
     // Takes bytes and compares them with those of a stream as they come: nothing of them is kept.

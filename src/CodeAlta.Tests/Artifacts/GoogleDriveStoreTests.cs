@@ -557,6 +557,14 @@ public sealed class GoogleDriveStoreTests
         var now = await drive.Store.GetStatusAsync(CancellationToken.None);
         Assert.AreEqual(("renamed@example.com", 32, false), (now.Account, seen.Length, seen == now.AccountKey));
         Assert.IsFalse(now.AccountKey!.Contains(drive.Account.SignIn[2..], StringComparison.Ordinal), "The key is made from what names the sign-in, and does not show it.");
+        // It is made with what this CodeAlta drew when it started: another one, on the same sign-in, names it another
+        // way, so that a key says nothing outside the process it was given in, and nothing can be tried against it.
+        using (var twin = new Drive(temp.Path, google))
+        {
+            var theirs = await twin.Store.GetStatusAsync(CancellationToken.None);
+            Assert.AreEqual((now.Account, false), (theirs.Account, theirs.AccountKey == now.AccountKey));
+        }
+
         var asked = google.ApiRequests;
         await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () =>
             await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "for-the-other", AccountKey = seen }, new MemoryStream(First), CancellationToken.None));
@@ -581,9 +589,9 @@ public sealed class GoogleDriveStoreTests
         CollectionAssert.AreEqual(new[] { GoogleDriveArtifactStore.Root }, (await drive.Store.GetStatusAsync(CancellationToken.None)).Locations.Select(static location => location.Id).ToArray());
         // A place that was looked at under one sign-in is not recorded once the file holds another, nor once it holds none.
         var chosen = new ArtifactStoreLocation(folder, "Shared artifacts");
-        await Assert.ThrowsAsync<IOException>(async () => await drive.Account.ConnectAsync(chosen, pickedUnder, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await drive.Account.ConnectAsync(chosen, pickedUnder, CancellationToken.None));
         await drive.Store.SignOutAsync(CancellationToken.None);
-        await Assert.ThrowsAsync<IOException>(async () => await drive.Account.ConnectAsync(chosen, pickedUnder, CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await drive.Account.ConnectAsync(chosen, pickedUnder, CancellationToken.None));
         Assert.IsFalse(File.Exists(Path.Combine(temp.Path, "state", "google-drive.bin")));
     }
 

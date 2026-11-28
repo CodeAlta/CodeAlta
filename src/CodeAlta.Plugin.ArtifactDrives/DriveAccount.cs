@@ -198,9 +198,13 @@ internal sealed class DriveAccount : IDisposable
         lock (_sync) return KeyOf("r:" + kept) == key || (_upgraded is (var older, var now) && now == signIn && KeyOf(older) == key);
     }
 
-    // What names a sign-in for whoever is outside this plugin: nothing of it can be read back from the key.
-    private static string KeyOf(string signIn)
-        => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("codealta.drive.sign-in\n" + signIn)))[..32];
+    // What names a sign-in for whoever is outside this plugin, while this CodeAlta runs: made with a key that is drawn
+    // when it starts and kept nowhere, so that nothing of the sign-in (for a state an older build wrote, what refreshes
+    // it) can be read back from it or tried against it, and so that it names nothing for another process.
+    private string KeyOf(string signIn)
+        => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(_keyOfKeys, System.Text.Encoding.UTF8.GetBytes(signIn)))[..32];
+
+    private readonly byte[] _keyOfKeys = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 
     /// <summary>
     /// Says whether a sign-in is the one a state an older build wrote was given when it was first used: the file holds
@@ -226,7 +230,7 @@ internal sealed class DriveAccount : IDisposable
     public IReadOnlyList<ArtifactStoreLocation> LocationsOf(string? signIn)
     {
         var state = Read().State;
-        if (signIn is not null && IdOf(state) != signIn) throw new DriveStateChangedException(_client.Provider);
+        if (signIn is not null && IdOf(state) != signIn) throw StateChanged(_client.Provider);
         return PlacesOf(state);
     }
 
@@ -283,7 +287,7 @@ internal sealed class DriveAccount : IDisposable
                             if (attempt < Attempts && !SameSignIn(Readable(), state)) continue;
                             if (!interactive) throw;
                         }
-                        catch (DriveStateChangedException) when (attempt < Attempts)
+                        catch (ArtifactStoreAccountChangedException) when (attempt < Attempts)
                         {
                             // Another CodeAlta changed the sign-in while the provider was asked: look again.
                             continue;
@@ -342,7 +346,7 @@ internal sealed class DriveAccount : IDisposable
         ArgumentException.ThrowIfNullOrEmpty(signIn);
         return ChangeAsync(state =>
         {
-            if (state.RefreshToken is not { Length: > 0 } || IdOf(state) != signIn) throw new DriveStateChangedException(_client.Provider);
+            if (state.RefreshToken is not { Length: > 0 } || IdOf(state) != signIn) throw StateChanged(_client.Provider);
             return state.Locations.Exists(existing => existing.Id == location.Id)
                 ? state
                 : state with { Locations = [.. state.Locations, new() { Id = location.Id, Name = location.DisplayName }] };
@@ -435,7 +439,7 @@ internal sealed class DriveAccount : IDisposable
             // The file is the one this was asked for, or nothing is kept: a user who signed out, here or in another
             // CodeAlta, is not signed in again by an answer that was on its way, and a refresh token another
             // CodeAlta replaced is not put back.
-            if (Volatile.Read(ref _signOuts) != signOuts || !SameSignIn(state, basis)) throw new DriveStateChangedException(_client.Provider);
+            if (Volatile.Read(ref _signOuts) != signOuts || !SameSignIn(state, basis)) throw StateChanged(_client.Provider);
             // A provider that gives no new refresh token keeps the one it has. What a refresh gives is for the account
             // that was signed in, whatever it is called now: its places stay. Who signs in anew keeps the places of the
             // sign-in before only as the same account, told by what the provider names an account by for good: never
@@ -461,7 +465,7 @@ internal sealed class DriveAccount : IDisposable
         }, CancellationToken.None).ConfigureAwait(false);
         lock (_sync)
         {
-            if (_signOuts != signOuts) throw new DriveStateChangedException(_client.Provider);
+            if (_signOuts != signOuts) throw StateChanged(_client.Provider);
             _tokens = (tokens, IdOf(written));
             // A state an older build wrote got its id here: what named it, and what names it now.
             _upgraded = !fresh && IdOf(basis) is { Length: > 0 } before && before != IdOf(written) ? (before, IdOf(written)) : fresh ? null : _upgraded;
@@ -634,5 +638,6 @@ internal sealed class DriveAccount : IDisposable
     }
 
     // The file of the state is not the one a refresh or a sign-in was made for.
-    private sealed class DriveStateChangedException(string provider) : IOException($"The sign-in to {provider} kept on this computer changed while it was used: try again.");
+    // The file holds another sign-in than the one that was used: what the store was doing is not done under it.
+    private static ArtifactStoreAccountChangedException StateChanged(string provider) => new($"The sign-in to {provider} kept on this computer changed while it was used: try again.");
 }

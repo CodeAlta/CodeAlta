@@ -76,7 +76,13 @@ public static partial class ArtifactSecretScanner
         long total = 0;
         foreach (var entry in zip.Entries)
         {
-            if (entry.FullName.EndsWith('/')) continue;
+            // (A folder of the zip holds nothing, and its name leaves with the zip as the name of a file does.)
+            if (entry.FullName.EndsWith('/'))
+            {
+                findings.AddRange(ScanName(entry.FullName, knownSecrets));
+                continue;
+            }
+
             content.SetLength(0);
             using (var source = entry.Open())
             {

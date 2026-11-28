@@ -221,13 +221,13 @@ internal sealed partial class ArtifactsService
         if (view.Document is not null) return new("none");
         try
         {
-            // What waits for a person on a view of the copy holds the artifact: taking a trust back does not wait for it.
-            EndExportsOfFolder(view.Folder);
-            var revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
             // No view of the copy keeps what it was opened with: the network of a trust that was taken back goes with
-            // the documents that had it, in this tab and in every other.
+            // the documents that had it, in this tab and in every other. They close first: what waits for a person on
+            // one of them holds the artifact, and is ended, and nothing starts on a view that is closed, so that
+            // taking a trust back waits for nobody.
             _views.CloseFolder(view.Folder);
             EndExportsOfClosedViews();
+            var revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
             return new(revoked ? "ok" : "none");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -240,6 +240,9 @@ internal sealed partial class ArtifactsService
             return new("failed");
         }
     }
+
+    // The most libraries a view is told are missing: as many as a manifest names.
+    private const int MaximumToldLibraries = 32;
 
     /// <summary>Closes a view: its files are no longer served.</summary>
     [NeoRpcMethod("close")]
@@ -290,7 +293,7 @@ internal sealed partial class ArtifactsService
                 WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest))
             {
                 Editor = editor, FromOutside = place.FromOutside ? true : null,
-                MissingLibraries = _artifacts!.GetMissingLibraries(place.Folder, manifest) is { Count: > 0 } missing ? [.. missing.Take(16)] : null,
+                MissingLibraries = _artifacts!.GetMissingLibraries(place.Folder, manifest) is { Count: > 0 } missing ? [.. missing.Take(MaximumToldLibraries)] : null,
             });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

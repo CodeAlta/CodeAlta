@@ -658,14 +658,23 @@ public sealed class ArtifactsRpcTests
         drive.Key = "sign-in-1";
         found = await service.PushAsync(new(Epoch, view.Token, listed[1].Choice, false), CancellationToken.None);
         Assert.AreEqual("secrets", found.Status);
-        // (The drive is looked at once more when the person answered: the sign-in changes right after that.)
-        drive.AfterStatus = () => { drive.AfterStatus = null; drive.Key = "sign-in-2"; };
+        // (The drive is looked at twice more once the person answered, by the tab and then by the engine right before
+        // the write: the sign-in changes after the last of them.)
+        void SwitchAfter(int looks) => drive.AfterStatus = () => { if (--looks == 0) { drive.AfterStatus = null; drive.Key = "sign-in-2"; } };
+        SwitchAfter(2);
         changed = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
         Assert.AreEqual(("changed", true, 1), (changed.Status, changed.Store, drive.Written.Count));
         Assert.AreEqual("sign-in-1", drive.Refused.Single());
         // The same without a tab: a push writes for the sign-in the drive was under when it looked at what leaves.
+        // One that changes while the person is asked is seen by the engine, before the drive is given anything; one
+        // that changes after its last look is refused by the drive.
         drive.Key = "sign-in-1";
-        drive.AfterStatus = () => { drive.AfterStatus = null; drive.Key = "sign-in-2"; };
+        SwitchAfter(1);
+        await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await artifacts.PushAsync(
+            new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root" }, static (_, _, _, _) => new(true), CancellationToken.None));
+        Assert.AreEqual((1, 1), (drive.Written.Count, drive.Refused.Count));
+        drive.Key = "sign-in-1";
+        SwitchAfter(2);
         await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await artifacts.PushAsync(
             new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root" }, static (_, _, _, _) => new(true), CancellationToken.None));
         Assert.AreEqual((1, 2), (drive.Written.Count, drive.Refused.Count));
@@ -715,6 +724,73 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual(("ok", 1, true), (formats.Status, formats.Formats.Count, formats.Places is null));
     }
 
+    [TestMethod]
+    public async Task AStoreThatIsNotWhatThePersonChose_IsNotWritten_AlsoWhenNobodyIsAsked()
+    {
+        // An artifact without a secret: nobody is asked, and nothing is looked at again on the way of an answer.
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 report");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        // A drive of a plugin that shows the account it is signed in as, and names its sign-in by no key.
+        var (drive, other) = (new Drive(), new Drive { Account = "ada@example.com" });
+        ArtifactStoreRegistration Registered(Drive handler, string plugin) => new(new ArtifactStoreContribution { Id = "acme.drive", DisplayName = "Acme Drive", Description = "A drive.", Handler = handler }, plugin);
+        var stores = new List<ArtifactStoreRegistration> { Registered(drive, "acme") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+            Stores = () => [.. stores], StagingRoot = Path.Combine(_root, "staging"),
+            Connections = new ArtifactStoreConnections(Path.Combine(_root, "home", "artifacts", "connections.json")),
+        });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch);
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        var place = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!.Single();
+        void SignInAsBobAfter(int looks) => drive.AfterStatus = () => { if (--looks == 0) { drive.AfterStatus = null; drive.Account = "bob@example.com"; } };
+
+        // Somebody signs in as another account right after the tab looked at the drive, then right after the engine
+        // first did: the account the drive shows is no longer the one of the list, and nothing is written.
+        foreach (var looks in new[] { 1, 2 })
+        {
+            drive.Account = "ada@example.com";
+            SignInAsBobAfter(looks);
+            var changed = await service.PushAsync(new(Epoch, view.Token, place.Choice, false), CancellationToken.None);
+            Assert.AreEqual(("changed", true, 0), (changed.Status, changed.Store, drive.Written.Count), $"After {looks} looks.");
+        }
+
+        // Nobody is signed in: the drive is not written by whoever signs in while the push is on its way.
+        drive.Account = "ada@example.com";
+        drive.Ready = false;
+        drive.AfterStatus = () => { drive.AfterStatus = null; drive.Ready = true; };
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(async () => await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root" }, null, CancellationToken.None));
+        Assert.AreEqual((0, true), (drive.Written.Count, drive.Ready));
+        // (And a drive somebody signed out of since the list is no place of the tab.)
+        drive.Ready = false;
+        Assert.AreEqual("changed", (await service.PushAsync(new(Epoch, view.Token, place.Choice, false), CancellationToken.None)).Status);
+        drive.Ready = true;
+
+        // Another plugin brings a store of the same id, with a place of the same id, in the place of the one that was
+        // listed: it is not the store the person chose, for the tab and for the engine.
+        stores[0] = Registered(other, "another-plugin");
+        Assert.AreEqual("changed", (await service.PushAsync(new(Epoch, view.Token, place.Choice, false), CancellationToken.None)).Status);
+        ArtifactPushExpectation chosen = new() { PluginId = "acme", Account = "ada@example.com" };
+        await Assert.ThrowsExactlyAsync<ArtifactPushChangedException>(async () => await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root", Expected = chosen }, null, CancellationToken.None));
+        Assert.AreEqual((0, 0), (drive.Written.Count, other.Written.Count));
+        stores[0] = Registered(drive, "acme");
+
+        // The store that was listed, under the account that was listed: written.
+        var kept = await service.PushAsync(new(Epoch, view.Token, place.Choice, false), CancellationToken.None);
+        Assert.AreEqual(("ok", 1), (kept.Status, drive.Written.Count));
+
+        // "Where it is kept" is the artifact the store kept when the person chose: once the store keeps it as another
+        // (another tab kept it elsewhere meanwhile), nothing is written to that other.
+        await Assert.ThrowsExactlyAsync<ArtifactPushChangedException>(async () => await artifacts.PushAsync(
+            new ArtifactPushRequest { Folder = report, Store = "acme.drive", Expected = chosen with { Kept = true, Reference = "file-9" } }, null, CancellationToken.None));
+        Assert.AreEqual(1, drive.Written.Count);
+        var again = await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", Expected = chosen with { Kept = true, Reference = "file-1" } }, null, CancellationToken.None);
+        Assert.AreEqual(("file-1", 2), (again.Item!.Reference, drive.Written.Count));
+        // The tab's own choice of where it is kept goes the same way.
+        var where = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!.First(static candidate => candidate.Kept);
+        Assert.AreEqual(("ok", 3), ((await service.PushAsync(new(Epoch, view.Token, where.Choice, false), CancellationToken.None)).Status, drive.Written.Count));
+    }
+
     // A drive with one place, whose id is the same whoever is signed in.
     private sealed class Drive : IArtifactStore
     {
@@ -725,6 +801,9 @@ public sealed class ArtifactsRpcTests
 
         public bool Broken { get; set; }
 
+        /// <summary>Gets or sets whether somebody is signed in to the drive.</summary>
+        public bool Ready { get; set; } = true;
+
         public int Statuses { get; private set; }
 
         /// <summary>Gets or sets what runs once the drive said what it is.</summary>
@@ -732,13 +811,17 @@ public sealed class ArtifactsRpcTests
 
         public List<(string? Reference, string? Location)> Written { get; } = [];
 
+        /// <summary>Gets or sets what the drive names the next new artifact by.</summary>
+        public string NewReference { get; set; } = "file-1";
+
         /// <summary>Gets the sign-ins zips were to be written for while the drive was under another.</summary>
         public List<string?> Refused { get; } = [];
 
         public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
         {
             if (Broken) throw new InvalidDataException("The state of the drive cannot be read.");
-            var status = new ArtifactStoreStatus(true) { Account = Account, AccountKey = Key, SignedIn = true, Locations = [new("root", "My Drive") { Permanent = true }] };
+            var status = Ready ? new ArtifactStoreStatus(true) { Account = Account, AccountKey = Key, SignedIn = true, Locations = [new("root", "My Drive") { Permanent = true }] }
+                : new ArtifactStoreStatus(false, "Nobody is signed in to the drive.");
             Statuses++;
             AfterStatus?.Invoke();
             return new(status);
@@ -757,7 +840,7 @@ public sealed class ArtifactsRpcTests
             }
 
             Written.Add((write.Reference, write.LocationId));
-            return new(new ArtifactStoreWriteResult(new ArtifactStoreItem(write.Reference ?? "file-1", write.Name ?? "report") { Revision = $"r{Written.Count}", LocationId = write.LocationId ?? "root" }));
+            return new(new ArtifactStoreWriteResult(new ArtifactStoreItem(write.Reference ?? NewReference, write.Name ?? "report") { Revision = $"r{Written.Count}", LocationId = write.LocationId ?? "root" }));
         }
     }
 

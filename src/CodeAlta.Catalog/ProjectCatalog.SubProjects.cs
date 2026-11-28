@@ -292,7 +292,7 @@ public sealed partial class ProjectCatalog
     }
 
     // Shows or hides a sub-project in the user's file of it, which is written when there is none.
-    private async Task<(SubProjectShowStatus Status, ProjectDescriptor? Project)> SetShownAsync(ProjectDescriptor project, bool shown, CancellationToken cancellationToken)
+    internal async Task<(SubProjectShowStatus Status, ProjectDescriptor? Project)> SetShownAsync(ProjectDescriptor project, bool shown, CancellationToken cancellationToken)
     {
         if (project.SourcePath is null)
         {

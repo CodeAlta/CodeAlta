@@ -155,6 +155,8 @@ public sealed record ArtifactStoreStatus(bool Ready, string? Message = null)
     /// sign-in, another for another, whatever the accounts are called (two may share a name, and one may have none).
     /// It holds nothing of the sign-in itself. A writer gives it back (<see cref="ArtifactStoreWrite.AccountKey"/>), so
     /// that what a person chose for one account is never written for another. Null for a store without an account.
+    /// A store that has accounts and gives no key is compared by the account it shows (<see cref="Account"/>), up to
+    /// the moment it is given the zip: only a store that gives a key can hold its own write to the sign-in it names.
     /// </summary>
     public string? AccountKey { get; init; }
 
