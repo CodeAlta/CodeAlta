@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { pressElement } from "../browserPointer";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "../browserTarget";
+import { browserBaseArgs, browserExecutable, browserStateOf, waitForBrowserPort } from "../browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimitRanOut } from "../testTime";
 
 // Runs the Statistics canvas in headless Edge, under the page's production content security policy, over the fixture API, and
@@ -67,7 +67,7 @@ export async function withCanvas(body: (page: Page) => Promise<void>, options: H
     const problems: string[] = [];
     const command = (method: string, params: object = {}) => new Promise<Record<string, any>>((resolve, reject) => {
       const id = ++sequence;
-      const timer = setTimeout(() => { waiting.delete(id); reject(new Error(testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`))); }, devToolsAnswerLimit);
+      const timer = setTimeout(() => { waiting.delete(id); reject(new Error(`${testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`)} ${browserStateOf(browser, socket)}.`)); }, devToolsAnswerLimit);
       waiting.set(id, reply => { clearTimeout(timer); reply.error ? reject(new Error(JSON.stringify(reply.error))) : resolve(reply.result ?? {}); });
       socket!.send(JSON.stringify({ id, method, params }));
     });
