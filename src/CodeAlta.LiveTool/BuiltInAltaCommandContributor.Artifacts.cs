@@ -335,13 +335,17 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         var options = new ArtifactCreateOptions();
         string? reference = null;
-        var command = Leaf("remix", "Copy an artifact as a new one that starts from what the other holds, without its review, and says where it comes from.");
+        var withReview = false;
+        var command = Leaf("remix", "Copy an artifact as a new one that starts from what the other holds, and says where it comes from; with its review when asked.");
         command.Add("<ref>", "The artifact to copy: id, key, project id or slug, or folder path.", value => reference = value);
         command.Add("name=", "Name of the new artifact, the name of its folder: 1 to 64 lower-case letters, digits and `-`.", value => options.Name = value);
         AddArtifactPlaceOptions(command, options);
         command.Add("title=", "Its title; the title of the other by default.", value => options.Title = value);
-        command.Add(async (_, _) => await HandleArtifactRemixAsync(context, reference, options).ConfigureAwait(false));
-        AddHelpText(command, "Example: `alta artifact remix q4-metrics --name q1-metrics --title \"Q1 metrics\"`.");
+        command.Add("with-review", "Copy its review too: its comments with the revisions they were written on, its brief, its decisions and its pictures.", value => withReview = value is not null);
+        command.Add(async (_, _) => await HandleArtifactRemixAsync(context, reference, options, withReview).ConfigureAwait(false));
+        AddHelpText(command,
+            "A copy that came from outside is for reading: its comments are answered in a copy of the project, made with --with-review.",
+            "Examples: `alta artifact remix q4-metrics --name q1-metrics --title \"Q1 metrics\"`; `alta artifact remix vendor-deck --name our-deck --with-review`.");
         return command;
     }
 
@@ -411,7 +415,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add(async (_, _) => await HandleArtifactUnpackAsync(context, zip, project, name, global).ConfigureAwait(false));
         AddHelpText(command,
             "It is unpacked under `.alta/artifacts/<name>/` of the project, which git ignores: it is no file of the repository. Its page is shown at once; its code, if it has any, runs only once the user trusted it in the CodeAlta window (`trust: untrusted`).",
-            "To make it an artifact of the project, copy it: `alta artifact remix <name> --name <new name>` (a copy carries no code that was not trusted).",
+            "To make it an artifact of the project, copy it: `alta artifact remix <name> --name <new name>` (a copy carries no code that was not trusted); add `--with-review` to answer there the comments it came with.",
             $"Example: `alta artifact unpack ~/Downloads/q4-metrics{ArtifactArchive.FileSuffix}`.");
         return command;
     }
@@ -1604,7 +1608,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }, "alta.artifact.kept", CommandPath).ConfigureAwait(false);
     }
 
-    private static async ValueTask<int> HandleArtifactRemixAsync(AltaCommandContext context, string? reference, ArtifactCreateOptions options)
+    private static async ValueTask<int> HandleArtifactRemixAsync(AltaCommandContext context, string? reference, ArtifactCreateOptions options, bool withReview)
     {
         const string CommandPath = "alta artifact remix";
         if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
@@ -1619,7 +1623,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             // The code of an artifact, and what it asks for, is trusted as its project is: it stays in the repository
             // whose map declares it. A copy from anywhere else, or one reached through a link, carries none.
             var sameRepository = source.MapRoot is { } declaredIn && SameArtifactFolder(declaredIn, place.Root) && IsOfProject(source);
-            artifact = await artifacts.RemixAsync(source.Folder, place.Folder, NormalizeOptionalText(options.Title), caller.InMain(place.Folder), refuseWhatNeedsTrust: !sameRepository,
+            artifact = await artifacts.RemixAsync(source.Folder, place.Folder, NormalizeOptionalText(options.Title), caller.InMain(place.Folder), refuseWhatNeedsTrust: !sameRepository, withReview,
                 context.CancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsArtifactFailure(exception))

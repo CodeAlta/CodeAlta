@@ -366,7 +366,30 @@ public sealed partial class ArtifactService
     /// <exception cref="ArtifactTrustRequiredException">The artifact needs trust, and <paramref name="refuseWhatNeedsTrust"/> is set: nothing is copied.</exception>
     /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be copied.</exception>
     /// <exception cref="InvalidDataException">The artifact to copy holds what an artifact does not: nothing is left of the copy.</exception>
-    public async ValueTask<ArtifactSnapshot> RemixAsync(string folder, string targetFolder, string? title, string? projectPath, bool refuseWhatNeedsTrust, CancellationToken cancellationToken)
+    public ValueTask<ArtifactSnapshot> RemixAsync(string folder, string targetFolder, string? title, string? projectPath, bool refuseWhatNeedsTrust, CancellationToken cancellationToken)
+        => RemixAsync(folder, targetFolder, title, projectPath, refuseWhatNeedsTrust, withReview: false, cancellationToken);
+
+    /// <summary>
+    /// Copies an artifact as a new one (<see cref="RemixAsync(string, string, string?, string?, bool, CancellationToken)"/>),
+    /// with its review record when asked: its comments as they are, with the revisions they were written on, its brief,
+    /// its decisions and the pictures its comments name. It is how the review that came with a copy from outside is
+    /// answered in a project: the copy itself is not changed.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact to copy.</param>
+    /// <param name="targetFolder">The folder of the new artifact, which does not exist or is empty.</param>
+    /// <param name="title">The title of the new artifact; null to keep the title of the other.</param>
+    /// <param name="projectPath">The folder of the project the new artifact is created in; null for none.</param>
+    /// <param name="refuseWhatNeedsTrust">Whether an artifact that carries code, or asks for what needs trust, is refused.</param>
+    /// <param name="withReview">Whether the review record of the artifact is copied with its files.</param>
+    /// <param name="cancellationToken">A token to cancel the copy.</param>
+    /// <returns>The new artifact.</returns>
+    /// <exception cref="ArgumentException">One folder is inside the other, or the title is not one.</exception>
+    /// <exception cref="InvalidOperationException">The artifact to copy cannot be read by this version.</exception>
+    /// <exception cref="ArtifactTrustRequiredException">The artifact needs trust, and <paramref name="refuseWhatNeedsTrust"/> is set: nothing is copied.</exception>
+    /// <exception cref="IOException">The target folder exists and is not empty, or a file cannot be copied.</exception>
+    /// <exception cref="InvalidDataException">The artifact to copy holds what an artifact does not: nothing is left of the copy.</exception>
+    public async ValueTask<ArtifactSnapshot> RemixAsync(string folder, string targetFolder, string? title, string? projectPath, bool refuseWhatNeedsTrust, bool withReview,
+        CancellationToken cancellationToken)
     {
         var source = FullPath(folder);
         var target = FullPath(targetFolder);
@@ -389,7 +412,7 @@ public sealed partial class ArtifactService
         Directory.CreateDirectory(target);
         try
         {
-            CopyContent(source, target, includeReview: false, cancellationToken);
+            CopyContent(source, target, includeReview: withReview, cancellationToken);
             WriteManifest(target, copy);
             var check = ArtifactCheck.Run(target);
             if (!check.IsValid) throw new InvalidDataException(Reasons("The copy is not an artifact", check.Problems));

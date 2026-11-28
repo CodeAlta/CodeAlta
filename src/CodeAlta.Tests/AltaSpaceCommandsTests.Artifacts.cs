@@ -213,6 +213,16 @@ public sealed partial class AltaSpaceCommandsTests
         Assert.IsTrue(File.Exists(Path.Combine(copy, "data", "q4.json")));
         Assert.IsFalse(Directory.Exists(Path.Combine(copy, "review")));
         Assert.AreEqual(2, fixture.Single(await fixture.OkAsync("artifact", "list", "--project", contoso.Slug), "alta.artifact.summary").GetProperty("count").GetInt32());
+        // With its review when asked: the threads as they are, which are answered in the copy and stay as they were in the other.
+        await File.WriteAllTextAsync(Path.Combine(folder, "review", "brief.md"), "What the page is for.");
+        var reviewed = fixture.Single(await fixture.OkAsync("artifact", "remix", "q4-metrics", "--name", "q1-reviewed", "--project", contoso.Slug, "--with-review"), "alta.artifact.remixed").GetProperty("path").GetString()!;
+        Assert.AreEqual("What the page is for.", await File.ReadAllTextAsync(Path.Combine(reviewed, "review", "brief.md")));
+        var carried = fixture.Single(await fixture.OkAsync("artifact", "comment", "list", "q1-reviewed"), "alta.artifact.thread");
+        Assert.AreEqual((threadId, "addressed", 2, thread.GetProperty("revision").GetString()),
+            (carried.GetProperty("id").GetString(), carried.GetProperty("status").GetString(), carried.GetProperty("comments").GetArrayLength(), carried.GetProperty("revision").GetString()));
+        Assert.AreEqual(3, fixture.Single(await fixture.OkAsync(["artifact", "comment", "reply", "q1-reviewed", threadId, "--stdin"], stdin: "Answered in the copy."), "alta.artifact.thread").GetProperty("comments").GetArrayLength());
+        Assert.AreEqual(2, fixture.Single(await fixture.OkAsync("artifact", "comment", "list", "q4-metrics"), "alta.artifact.thread").GetProperty("comments").GetArrayLength());
+        await fixture.OkAsync("artifact", "delete", "q1-reviewed", "--delete-files");
 
         // Out of the map with its folder, or out of the map only.
         var deleted = fixture.Single(await fixture.OkAsync("artifact", "delete", "q1-metrics", "--delete-files"), "alta.artifact.deleted");

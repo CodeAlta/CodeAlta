@@ -127,6 +127,35 @@ public sealed class ArtifactServiceTests
     }
 
     [TestMethod]
+    public async Task ARemix_CarriesTheReviewOfTheOtherWhenAsked_AndLeavesTheOtherAsItWas()
+    {
+        var artifact = await CreateDeckAsync();
+        var anchor = new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Document };
+        ReadOnlyMemory<byte> picture = new byte[] { 1, 2, 3 };
+        var written = await _service.ChangeReviewWithFilesAsync(artifact.Folder, (comments, now) =>
+            (ArtifactReview.Open(comments, anchor, artifact.Revision, "user", ArtifactReviewAuthorKinds.User, "A comment.", now),
+                new Dictionary<string, ReadOnlyMemory<byte>> { ["pictures/one.png"] = picture }), CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(artifact.Folder, "review", ArtifactReview.DecisionsFileName), "Blue stays.");
+        var before = _service.Open(artifact.Folder, null).Revision;
+
+        var plain = await _service.RemixAsync(artifact.Folder, Path.Combine(_root, "plain"), "Plain", projectPath: null, refuseWhatNeedsTrust: true, CancellationToken.None);
+        Assert.IsFalse(Directory.Exists(Path.Combine(plain.Folder, "review")), "A copy starts without the review of the other.");
+
+        var reviewed = await _service.RemixAsync(artifact.Folder, Path.Combine(_root, "reviewed"), "Reviewed", projectPath: null, refuseWhatNeedsTrust: true, withReview: true, CancellationToken.None);
+        var thread = _service.ReadReview(reviewed.Folder).Comments!.Threads.Single();
+        Assert.AreEqual((written.Threads[0].Id, artifact.Revision, ArtifactReviewStatuses.Open), (thread.Id, thread.Revision, thread.Status), "A thread is the one that was written, on the revision it was written on.");
+        Assert.AreEqual("A comment.", thread.Comments.Single().Body);
+        CollectionAssert.AreEqual(picture.ToArray(), File.ReadAllBytes(Path.Combine(reviewed.Folder, "review", "pictures", "one.png")));
+        Assert.AreEqual("Blue stays.", await File.ReadAllTextAsync(Path.Combine(reviewed.Folder, "review", ArtifactReview.DecisionsFileName)));
+        Assert.AreNotEqual(artifact.Manifest.Manifest!.Id, reviewed.Manifest.Manifest!.Id);
+
+        // The copy is answered; the other is as it was.
+        await _service.ChangeReviewWithFilesAsync(reviewed.Folder, (comments, now) => (ArtifactReview.Reply(comments, thread.Id!, "agent", ArtifactReviewAuthorKinds.Agent, "Done.", now), null), CancellationToken.None);
+        Assert.AreEqual(1, _service.ReadReview(artifact.Folder).Comments!.Threads.Single().Comments.Count);
+        Assert.AreEqual(before, _service.Open(artifact.Folder, null).Revision);
+    }
+
+    [TestMethod]
     public async Task WhatAPluginBrings_IsOfferedInTheSpacesThePluginIsAssignedTo_AndAnArtifactOfItsTypeIsStillRead()
     {
         // A plugin of the user that is assigned to the space `business` alone brings a type, a store and a format; a
