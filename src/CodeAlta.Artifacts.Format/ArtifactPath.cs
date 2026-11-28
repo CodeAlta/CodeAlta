@@ -29,8 +29,10 @@ public static class ArtifactPath
     private static readonly string[] InstructionFiles = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"];
     private static readonly string[] BuildFiles = ["Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props", "MSBuild.rsp", "global.json", "nuget.config", "dotnet-tools.json"];
     private static readonly string[] BuildExtensions = [".csproj", ".fsproj", ".vbproj", ".proj", ".sln", ".slnx", ".props", ".targets", ".rsp"];
-    private static readonly string[] SecretFiles = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "known_hosts"];
-    private static readonly string[] SecretExtensions = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystore", ".jks"];
+    // (The files a page of the browser never gets are the same, in a list of its own: `BrowserFiles`, which references
+    // nothing of the host. A test keeps the two alike.)
+    internal static readonly string[] SecretFiles = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "known_hosts"];
+    internal static readonly string[] SecretExtensions = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystore", ".jks"];
     private static readonly string[] ProgramExtensions =
     [
         ".dll", ".exe", ".com", ".msi", ".scr", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".sh", ".bash", ".zsh", ".vbs", ".vbe", ".hta", ".lnk",

@@ -8,6 +8,22 @@ namespace CodeAlta.Browser.Tests;
 public sealed class BrowserFilesAndTraceTests
 {
     [TestMethod]
+    public void TheFilesOfSecretsAPageNeverGets_AreThoseAnArtifactMayNotCarry()
+    {
+        // Two lists, kept apart on purpose: this library references nothing of the host. They say the same of a file
+        // of secrets, so that a name added to one is added to the other.
+        foreach (var name in BrowserFiles.SecretNames) Assert.IsNotNull(CodeAlta.Artifacts.ArtifactPath.ForbiddenReason(name), name);
+        foreach (var extension in BrowserFiles.SecretExtensions) Assert.IsNotNull(CodeAlta.Artifacts.ArtifactPath.ForbiddenReason("server" + extension), extension);
+        foreach (var folder in BrowserFiles.SecretFolders) Assert.IsNotNull(CodeAlta.Artifacts.ArtifactPath.ForbiddenReason(folder + "/config"), folder);
+        Assert.IsNotNull(CodeAlta.Artifacts.ArtifactPath.ForbiddenReason(".env.local"));
+        foreach (var name in CodeAlta.Artifacts.ArtifactPath.SecretFiles) Assert.IsTrue(BrowserFiles.IsSecret(name), name);
+        foreach (var extension in CodeAlta.Artifacts.ArtifactPath.SecretExtensions) Assert.IsTrue(BrowserFiles.IsSecret("server" + extension), extension);
+        // An artifact refuses every name that starts with a dot by one rule; what is left of the names is the same list.
+        CollectionAssert.AreEquivalent(BrowserFiles.SecretNames.Where(static name => !name.StartsWith('.')).ToArray(), CodeAlta.Artifacts.ArtifactPath.SecretFiles);
+        CollectionAssert.AreEquivalent(BrowserFiles.SecretExtensions.ToArray(), CodeAlta.Artifacts.ArtifactPath.SecretExtensions);
+    }
+
+    [TestMethod]
     public void PathsStayInTheirFoldersAndSecretsNeverGoToAPage()
     {
         var root = Path.Combine(Path.GetTempPath(), "codealta-files", "work");
