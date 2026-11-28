@@ -463,6 +463,42 @@ public sealed class SubProjectCatalogTests
         Assert.IsFalse((await fixture.Projects.LoadAsync()).Any(static project => project.Archived));
     }
 
+    [TestMethod]
+    public async Task ASubProjectGetsItsFile_OnlyWhenNoOtherWindowGaveItOneMeanwhile()
+    {
+        using var fixture = new Fixture();
+        var repository = await fixture.RepositoryAsync(Map);
+        // Two windows listed the sub-project while it had no file.
+        var here = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        var there = new ProjectCatalog(fixture.Options);
+        var theirs = (await there.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        Assert.IsNull(here.SourcePath);
+
+        // The other window hides it and describes it: its file is written.
+        theirs.Archived = true;
+        theirs.FileDescription = "Hidden by the other window.";
+        await there.SaveAsync(theirs, ProjectOrigins.Window);
+        var path = theirs.SourcePath!;
+        var written = await File.ReadAllTextAsync(path);
+
+        // This window still holds the project without a file: it does not write over the one that is there, and leaves nothing beside it.
+        Assert.IsFalse(await fixture.Projects.TryCreateFileAsync(here, null));
+        Assert.AreEqual(written, await File.ReadAllTextAsync(path));
+        Assert.IsNull(here.SourcePath);
+        CollectionAssert.AreEqual(new[] { path }, Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + "*"));
+
+        // What it then does is done to the file that is there: shown again, the sub-project keeps what the other window wrote of it.
+        Assert.AreEqual(SubProjectShowStatus.Updated, (await fixture.Projects.SetSubProjectShownAsync(repository.Id, "billing", shown: true)).Status);
+        var after = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        Assert.AreEqual((false, "Hidden by the other window."), (after.Archived, after.Description));
+
+        // A sub-project that has no file gets one.
+        var web = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "web");
+        Assert.IsNull(web.SourcePath);
+        Assert.IsTrue(await fixture.Projects.TryCreateFileAsync(web, null));
+        Assert.IsTrue(File.Exists(web.SourcePath));
+    }
+
     private sealed class Fixture : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "codealta-subprojects-" + Guid.NewGuid().ToString("N"));

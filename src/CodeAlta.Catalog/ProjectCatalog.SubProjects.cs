@@ -297,9 +297,13 @@ public sealed partial class ProjectCatalog
         if (project.SourcePath is null)
         {
             if (!shown && project.Archived) return (SubProjectShowStatus.Updated, project);
+            var before = project.Archived;
             project.Archived = !shown;
-            await SaveAsync(project, ProjectOrigins.Window, cancellationToken).ConfigureAwait(false);
-            return (SubProjectShowStatus.Updated, project);
+            // (Written only when it still has no file: one that another window gave it meanwhile is not written over,
+            // and the window that asked reads the projects again.)
+            if (await TryCreateFileAsync(project, ProjectOrigins.Window, cancellationToken).ConfigureAwait(false)) return (SubProjectShowStatus.Updated, project);
+            project.Archived = before;
+            return (SubProjectShowStatus.Conflict, project);
         }
 
         if (project.Archived != shown) return (SubProjectShowStatus.Updated, project);

@@ -305,7 +305,10 @@ public sealed partial class ProjectCatalog
     private async Task<ProjectDescriptor?> GetEditableAsync(string projectId, CancellationToken cancellationToken)
     {
         var project = await GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false);
-        if (project is { IsSubProject: true, SourcePath: null } && !IsReadOnly) await SaveAsync(project, null, cancellationToken).ConfigureAwait(false);
+        // Its file is made only when there is none: one another window made since this project was listed is read, and
+        // edited from there, not written over.
+        if (project is { IsSubProject: true, SourcePath: null } && !IsReadOnly && !await TryCreateFileAsync(project, null, cancellationToken).ConfigureAwait(false))
+            project = await GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false);
         else if (project is { MovedFrom: not null, SourcePath: not null } && !IsReadOnly) await WriteMovedPathAsync(project, cancellationToken).ConfigureAwait(false);
         if (project is { IsSubProject: true, SourcePath: not null }) await WriteBindingAsync(project, cancellationToken).ConfigureAwait(false);
         return project;

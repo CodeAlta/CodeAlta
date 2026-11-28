@@ -304,6 +304,42 @@ public sealed partial class ProjectCatalog
     }
 
     /// <summary>
+    /// Gives a project that has no file its file, only when no file is there: a project another window (or another
+    /// CodeAlta) gave its file meanwhile keeps what was written to it, which a save would write over.
+    /// </summary>
+    /// <param name="project">The project, as it was loaded without a file.</param>
+    /// <param name="origin">What adds the project (<see cref="ProjectOrigins"/>); null when not known.</param>
+    /// <param name="cancellationToken">Cancels before the file is written.</param>
+    /// <returns>Whether the file was created; <see langword="false"/> when one was there, which the next load reads.</returns>
+    /// <exception cref="InvalidOperationException">The catalog is read-only (<see cref="IsReadOnly"/>).</exception>
+    /// <exception cref="IOException">The file could not be written.</exception>
+    internal async Task<bool> TryCreateFileAsync(ProjectDescriptor project, string? origin, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ThrowIfReadOnly();
+        project.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Directory.CreateDirectory(_options.ProjectsRoot);
+        var markdownPath = GetProjectMarkdownPath(project.Slug);
+        var markdown = _serializer.SerializeProjectMarkdown(project.ForFile());
+        bool created;
+        try
+        {
+            created = await Task.Run(() => SharedTextFile.TryCreate(markdownPath, markdown), CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sources.Invalidate();
+        }
+
+        if (!created) return false;
+        project.SourcePath = markdownPath;
+        Raise(new ProjectCatalogChange(project.Copy(), ProjectCatalogChangeKind.Added, origin));
+        return true;
+    }
+
+    /// <summary>
     /// Raised, on the thread that changed it, once a project file of this catalog was written or deleted. What another
     /// process writes in the folder raises nothing: a reader that must see it lists the catalog again.
     /// </summary>
