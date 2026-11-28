@@ -21,14 +21,22 @@ export function exportProblem(status: string, pushing = false): MessageKey | nul
     : "The artifact could not be exported.";
 }
 
-/** What names a place among those of a list, whatever their order: its store and its id, or that it is where the artifact is kept. */
+/**
+ * What names a place among those of a list, whatever their order: its store and its id, or that it is where the
+ * artifact is kept. A list read again keeps what was chosen by it; what a push gives the host is the `choice` of the
+ * place as the list that is shown has it.
+ */
 export function placeKey(place: ArtifactExportPlace): string {
   return `place:${JSON.stringify([place.store, place.location ?? null])}`;
 }
 
-/** What a place of a store is called in the list: the store and the place, and that a new revision goes there when the artifact is kept there. */
-export function placeLabel(place: ArtifactExportPlace, newRevision: (store: string) => string): string {
-  const where = place.name ? `${place.storeName} — ${place.name}` : place.storeName;
+/**
+ * What a place of a store is called in the list: the store, who it is signed in as when the store says, and the place;
+ * and that a new revision goes there when the artifact is kept there.
+ */
+export function placeLabel(place: Omit<ArtifactExportPlace, "choice">, newRevision: (store: string) => string): string {
+  const store = place.account ? `${place.storeName} (${place.account})` : place.storeName;
+  const where = place.name ? `${store} — ${place.name}` : store;
   return place.kept ? newRevision(where) : where;
 }
 
@@ -50,7 +58,7 @@ export function findingLine(finding: ArtifactExportFinding): string {
  * that were scanned. Letting them leave is confirmed by the system, which the page of the artifact and the tools that
  * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand.
  */
-export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevisions, onClose }: {
+export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
   /** Where the artifact can go; null while it is read. */
   leaving: ArtifactLeaving | null;
   onExport: (format: string, includeReview: boolean) => Promise<ArtifactExportResult>;
@@ -60,6 +68,8 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
   onDecide: (exportId: string, allow: boolean) => Promise<ArtifactExportResult>;
   /** The revisions the store of the artifact keeps. */
   onRevisions: () => Promise<ArtifactRevisionsResult>;
+  /** What was chosen is no longer what the list showed (another account, another place of the artifact): the list is read again. */
+  onChanged?: () => void;
   onClose: () => void;
 }) {
   const { t, locale } = useShellLanguage();
@@ -84,11 +94,22 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
   const place = chosen.startsWith("place:") ? places.find(candidate => placeKey(candidate) === chosen) ?? null : null;
   // Whether what last ran was a push: its failures are those of a store.
   const pushed = useRef(false);
-  // An export that waits is answered when the strip goes: nothing leaves without the person.
+  // An export that waits is answered when the strip goes: nothing leaves without the person. One that says it waits
+  // after the strip went (it was still being prepared) is answered then.
   const unanswered = useRef<string | null>(null);
+  const gone = useRef(false);
   const decides = useRef(onDecide); decides.current = onDecide;
-  useEffect(() => () => { if (unanswered.current) void decides.current(unanswered.current, false); }, []);
+  useEffect(() => {
+    gone.current = false;
+    return () => { gone.current = true; if (unanswered.current) void decides.current(unanswered.current, false); unanswered.current = null; };
+  }, []);
   const took = (result: ArtifactExportResult) => {
+    if (gone.current) {
+      if (result.status === "secrets" && result.exportId) void decides.current(result.exportId, false);
+      return;
+    }
+
+    if (result.status === "changed") onChanged?.();
     setBusy(false);
     setLosses(result.losses);
     const waits = result.status === "secrets" && result.exportId ? { exportId: result.exportId, findings: result.findings } : null;

@@ -201,6 +201,13 @@ public sealed class Microsoft365StoreTests
         graph.OnTheLastPart = () => file.Versions.Add(same);
         var compared = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
         Assert.AreEqual((true, (string?)null, file.Tag, downloads + 1), (compared.Conflict, compared.Item!.Revision, compared.CurrentRevision, graph.Downloads));
+        // The bytes that are read back are those of the file as it is then. Somebody who writes between the look at
+        // the file and its bytes, even the very same bytes, made another revision: the one that was looked at is not
+        // said to be this write, and the revision the file has at the end is the one that is told.
+        graph.OnTheLastPart = null;
+        graph.BeforeContent = () => { graph.BeforeContent = null; file.Versions.Add([.. Second]); };
+        var between = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, (string?)null, file.Tag), (between.Conflict, between.Item!.Revision, between.CurrentRevision));
         // And where Microsoft gives the sum of the file, by that sum: nothing is read back.
         file.Sums = true;
         downloads = graph.Downloads;

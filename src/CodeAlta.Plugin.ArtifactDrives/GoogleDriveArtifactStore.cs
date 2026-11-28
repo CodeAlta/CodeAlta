@@ -74,7 +74,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
             return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Google: Google Drive cannot be used with it.") { SignedIn = look.SignedIn, CanConnect = false });
         if (!look.SignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Google on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
         // (A folder is given in the Picker of Google: a build without its key has the top of the drive only.)
-        return new(new ArtifactStoreStatus(true) { Account = look.Account, Locations = [TopOfTheDrive, .. look.Locations], SignedIn = true, CanConnect = _picker is not null });
+        return new(new ArtifactStoreStatus(true) { Account = look.Account, AccountKey = look.Key, Locations = [TopOfTheDrive, .. look.Locations], SignedIn = true, CanConnect = _picker is not null });
     }
 
     private static ArtifactStoreLocation TopOfTheDrive { get; } = new(Root, "My Drive (what CodeAlta put there)") { Permanent = true };
@@ -199,6 +199,7 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(zip);
         using var operation = _http.Operation();
+        _http.Expect(write.AccountKey);
         if (write.Reference is not { } reference) return await CreateAsync(write, zip, cancellationToken).ConfigureAwait(false);
         var id = Id(reference, nameof(write));
         var before = await ItemAsync(id, cancellationToken).ConfigureAwait(false);

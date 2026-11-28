@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -110,4 +110,13 @@ test("the zip of an artifact to install is named by its full path, and what a co
     assert.equal(isArtifactZip(zip), false, zip);
   const installed = createdOf({ exitCode: 0, records: JSON.stringify({ type: "alta.artifact.unpacked", id: "a9", title: "Vendor deck", typeId: "page", path: "/code/contoso/.alta/artifacts/vendor-deck", repositoryId: "contoso", scope: "installed" }) });
   assert.equal(installed?.path, "/code/contoso/.alta/artifacts/vendor-deck");
+});
+
+test("the project of a form is one of those that are listed, or none", () => {
+  const holders = [{ id: "contoso" }, { id: "fabrikam" }];
+  assert.equal(chosenProject("fabrikam", holders), "fabrikam");
+  // A project that left the list since it was chosen is not written in.
+  assert.equal(chosenProject("northwind", holders), "");
+  assert.equal(chosenProject("", holders), "");
+  assert.equal(chosenProject("contoso", []), "");
 });

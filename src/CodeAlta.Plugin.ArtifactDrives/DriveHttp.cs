@@ -61,6 +61,20 @@ internal sealed class DriveHttp
         return new Scope(this);
     }
 
+    /// <summary>
+    /// Holds the operation that runs to the sign-in its caller saw (<see cref="DriveLook.Key"/>), before its first
+    /// request: every request of the operation is then made under that sign-in, or fails.
+    /// </summary>
+    /// <param name="key">What named the sign-in; null from a caller that looked at none, which holds the operation to nothing.</param>
+    /// <exception cref="ArtifactStoreAccountChangedException">The file holds another sign-in, or none.</exception>
+    /// <exception cref="InvalidOperationException">No operation runs.</exception>
+    public void Expect(string? key)
+    {
+        if (key is null) return;
+        var pinned = _operation.Value ?? throw new InvalidOperationException("A sign-in is expected of an operation that runs.");
+        if ((Settled(pinned) ?? pinned.Older) is not { } held || !_account.Names(key, held)) throw Changed();
+    }
+
     /// <summary>Sends a request, and gives its answer whatever its status.</summary>
     /// <param name="make">Makes the request: it is made again when it is sent again.</param>
     /// <param name="cancellationToken">A token to give up.</param>
@@ -145,7 +159,7 @@ internal sealed class DriveHttp
         return null;
     }
 
-    private IOException Changed() => new($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
+    private ArtifactStoreAccountChangedException Changed() => new($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
 
     /// <summary>
     /// Sends a request to an address the drive gave for the bytes of one file, which is good for a short time and

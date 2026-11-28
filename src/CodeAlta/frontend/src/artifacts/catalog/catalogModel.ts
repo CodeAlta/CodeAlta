@@ -142,6 +142,14 @@ export function createdOf(answer: CatalogAnswer | null | undefined): CatalogArti
 }
 
 /**
+ * The project a form writes in: the one that was chosen while it is still one of those that hold artifacts, else none
+ * (empty). A list read again may no longer have what was chosen before it.
+ */
+export function chosenProject(projectId: string, holders: readonly Readonly<{ id: string }>[]): string {
+  return holders.some(project => project.id === projectId) ? projectId : "";
+}
+
+/**
  * Whether a text is the full path of the zip of an artifact, as the person writes it for the system they are on: a file
  * `<anything>.alta-artifact.zip`. The copy gets a name made from that of its file.
  */

@@ -549,6 +549,21 @@ public sealed class GoogleDriveStoreTests
         await SignInAnewAsync("""{ "email": "renamed@example.com", "sub": "subject-2" }""");
         CollectionAssert.AreEqual(new[] { GoogleDriveArtifactStore.Root }, (await drive.Store.GetStatusAsync(CancellationToken.None)).Locations.Select(static location => location.Id).ToArray());
 
+        // What names a sign-in for whoever chose a place under it holds nothing of it, and is another for another
+        // account, whatever the two are called. A zip is written for the sign-in its writer saw, and for no other:
+        // nothing is asked of Google under another.
+        var seen = (await drive.Store.GetStatusAsync(CancellationToken.None)).AccountKey!;
+        await SignInAnewAsync("""{ "email": "renamed@example.com", "sub": "subject-3" }""");
+        var now = await drive.Store.GetStatusAsync(CancellationToken.None);
+        Assert.AreEqual(("renamed@example.com", 32, false), (now.Account, seen.Length, seen == now.AccountKey));
+        Assert.IsFalse(now.AccountKey!.Contains(drive.Account.SignIn[2..], StringComparison.Ordinal), "The key is made from what names the sign-in, and does not show it.");
+        var asked = google.ApiRequests;
+        await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () =>
+            await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "for-the-other", AccountKey = seen }, new MemoryStream(First), CancellationToken.None));
+        Assert.AreEqual(asked, google.ApiRequests, "Nothing is asked of Google under another sign-in than the one the zip is written for.");
+        Assert.IsNotNull((await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "for-this-one", AccountKey = now.AccountKey }, new MemoryStream(First), CancellationToken.None)).Item);
+        Assert.IsFalse(google.Files.Values.Any(static file => file.Name.StartsWith("for-the-other", StringComparison.Ordinal)));
+
         // While the Picker is open, another CodeAlta signs the user out, and in again. What is chosen is then neither
         // looked at nor kept: the Picker was shown for another sign-in.
         using var elsewhere = new Drive(temp.Path, google);

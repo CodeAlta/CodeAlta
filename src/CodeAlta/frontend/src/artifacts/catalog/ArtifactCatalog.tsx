@@ -5,7 +5,7 @@ import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
 import { ArtifactStores, type CatalogStoresApi } from "./ArtifactStores";
-import { artifactNameOf, artifactsOf, byProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
 export type CatalogApi = Readonly<{
@@ -112,11 +112,13 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     setDraft({ type: chosen, title: "", name: null, projectId: holders.some(project => project.id === projectId) ? projectId! : holders.length === 1 ? holders[0].id : "" });
   };
   const name = draft ? draft.name ?? (draft.title.trim() ? artifactNameOf(draft.title) : "") : "";
+  // The project of each form, while the list still has it: a project that left the list is chosen again.
+  const draftProject = draft ? chosenProject(draft.projectId, holders) : "", copyProject = copy ? chosenProject(copy.projectId, holders) : "";
   const create = async () => {
-    if (!draft || !isArtifactName(name) || !draft.projectId || creating) return;
+    if (!draft || !isArtifactName(name) || !draftProject || creating) return;
     setCreating(true); setCreateProblem(null);
     try {
-      const answer = await api.create({ name, type: draft.type.id, title: draft.title.trim() || name, projectId: draft.projectId });
+      const answer = await api.create({ name, type: draft.type.id, title: draft.title.trim() || name, projectId: draftProject });
       const failed = problemOf(answer);
       if (failed) { setCreateProblem(failed); return; }
       setDraft(null);
@@ -138,10 +140,10 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   };
   const install = async () => {
     const zip = copy?.zip.trim() ?? "";
-    if (!copy || !isArtifactZip(zip) || !copy.projectId || installing) return;
+    if (!copy || !isArtifactZip(zip) || !copyProject || installing) return;
     setInstalling(true); setInstallProblem(null);
     try {
-      const answer = await api.install({ zip, projectId: copy.projectId });
+      const answer = await api.install({ zip, projectId: copyProject });
       const failed = problemOf(answer);
       if (failed) { setInstallProblem(failed); return; }
       setCopy(null);
@@ -176,11 +178,11 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         <label>{t("Title")}<InputGroup autoFocus value={draft.title} maxLength={120} disabled={creating} onValueChange={title => setDraft({ ...draft, title })} /></label>
         <label>{t("Name")}<InputGroup value={name} maxLength={64} disabled={creating} intent={name && !isArtifactName(name) ? "danger" : "none"} aria-invalid={!!name && !isArtifactName(name)}
           onValueChange={value => setDraft({ ...draft, name: value })} /></label>
-        <label>{t("Project")}<HTMLSelect value={draft.projectId} disabled={creating} onChange={event => setDraft({ ...draft, projectId: event.currentTarget.value })}>
-          {!draft.projectId && <option value="">{t("Choose a project")}</option>}
+        <label>{t("Project")}<HTMLSelect value={draftProject} disabled={creating} onChange={event => setDraft({ ...draft, projectId: event.currentTarget.value })}>
+          {!draftProject && <option value="">{t("Choose a project")}</option>}
           {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </HTMLSelect></label>
-        <Button type="submit" intent="primary" loading={creating} disabled={!isArtifactName(name) || !draft.projectId}>{t("Create")}</Button>
+        <Button type="submit" intent="primary" loading={creating} disabled={!isArtifactName(name) || !draftProject}>{t("Create")}</Button>
         <Button variant="minimal" disabled={creating} onClick={() => setDraft(null)}>{t("Cancel")}</Button>
         {createProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be created.")} <span>{createProblem}</span></p>}
       </form>}
@@ -189,11 +191,11 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         <label>{t("Full path of the zip")}<InputGroup autoFocus className="artifact-catalog-zip" value={copy.zip} maxLength={1024} disabled={installing}
           intent={copy.zip.trim() && !isArtifactZip(copy.zip.trim()) ? "danger" : "none"} aria-invalid={!!copy.zip.trim() && !isArtifactZip(copy.zip.trim())}
           onValueChange={zip => setCopy({ ...copy, zip })} /></label>
-        <label>{t("Project")}<HTMLSelect value={copy.projectId} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
-          {!copy.projectId && <option value="">{t("Choose a project")}</option>}
+        <label>{t("Project")}<HTMLSelect value={copyProject} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
+          {!copyProject && <option value="">{t("Choose a project")}</option>}
           {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </HTMLSelect></label>
-        <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copy.projectId}>{t("Install")}</Button>
+        <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copyProject}>{t("Install")}</Button>
         <Button variant="minimal" disabled={installing} onClick={() => setCopy(null)}>{t("Cancel")}</Button>
         {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
       </form>}

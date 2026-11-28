@@ -65,7 +65,8 @@ internal sealed record DriveStateFile
 /// <param name="SignedIn">Whether a user is signed in.</param>
 /// <param name="Account">The account that is signed in, as the provider shows it; null for none.</param>
 /// <param name="Locations">The places of the drive that user connected.</param>
-internal sealed record DriveLook(string? Unreadable, bool SignedIn, string? Account, IReadOnlyList<ArtifactStoreLocation> Locations);
+/// <param name="Key">What names the sign-in for whoever is outside this plugin, and shows nothing of it; null when nobody is signed in.</param>
+internal sealed record DriveLook(string? Unreadable, bool SignedIn, string? Account, IReadOnlyList<ArtifactStoreLocation> Locations, string? Key);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(DriveState))]
@@ -177,8 +178,29 @@ internal sealed class DriveAccount : IDisposable
     public DriveLook Look()
     {
         var (state, unreadable) = Read();
-        return new(unreadable, state.RefreshToken is { Length: > 0 }, state.Account, PlacesOf(state));
+        return new(unreadable, state.RefreshToken is { Length: > 0 }, state.Account, PlacesOf(state), state.RefreshToken is { Length: > 0 } ? KeyOf(IdOf(state)) : null);
     }
+
+    /// <summary>
+    /// Says whether a sign-in is the one a key names (<see cref="DriveLook.Key"/>): that very sign-in, or the one a state
+    /// an older build wrote, which the key named, was given when it was first used.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="signIn">The sign-in (<see cref="SignIn"/>).</param>
+    /// <returns>Whether the key names it.</returns>
+    public bool Names(string key, string signIn)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (signIn is not { Length: > 0 }) return false;
+        if (KeyOf(signIn) == key) return true;
+        var state = Read().State;
+        if (IdOf(state) != signIn || state.RefreshToken is not { Length: > 0 } kept) return false;
+        lock (_sync) return KeyOf("r:" + kept) == key || (_upgraded is (var older, var now) && now == signIn && KeyOf(older) == key);
+    }
+
+    // What names a sign-in for whoever is outside this plugin: nothing of it can be read back from the key.
+    private static string KeyOf(string signIn)
+        => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("codealta.drive.sign-in\n" + signIn)))[..32];
 
     /// <summary>
     /// Says whether a sign-in is the one a state an older build wrote was given when it was first used: the file holds

@@ -151,6 +151,14 @@ public sealed record ArtifactStoreStatus(bool Ready, string? Message = null)
     public string? Account { get; init; }
 
     /// <summary>
+    /// Gets what names the sign-in the store is under, for whoever compares two answers: the same text for the same
+    /// sign-in, another for another, whatever the accounts are called (two may share a name, and one may have none).
+    /// It holds nothing of the sign-in itself. A writer gives it back (<see cref="ArtifactStoreWrite.AccountKey"/>), so
+    /// that what a person chose for one account is never written for another. Null for a store without an account.
+    /// </summary>
+    public string? AccountKey { get; init; }
+
+    /// <summary>
     /// Gets a value indicating whether the store keeps a sign-in on this computer, which the user can end
     /// (<see cref="IArtifactStore.SignOutAsync"/>): somebody is signed in, with a name the store shows or without, or a
     /// sign-in is kept that cannot be read now.
@@ -245,6 +253,28 @@ public sealed record ArtifactStoreWrite
 
     /// <summary>Gets the title of the artifact, for a store that keeps it beside the zip.</summary>
     public string? Title { get; init; }
+
+    /// <summary>
+    /// Gets the sign-in the zip is written for, as the store named it (<see cref="ArtifactStoreStatus.AccountKey"/>) when
+    /// its writer looked: a store that has accounts writes only while it is under that very sign-in, from its first
+    /// request to its last, and fails with <see cref="ArtifactStoreAccountChangedException"/> otherwise. Null from a
+    /// writer that looked at none.
+    /// </summary>
+    public string? AccountKey { get; init; }
+}
+
+/// <summary>
+/// A store is no longer under the sign-in its caller saw, or the sign-in changed while the store was used: nothing more
+/// is read or written for the caller, who looks at the store again.
+/// </summary>
+public sealed class ArtifactStoreAccountChangedException : IOException
+{
+    /// <summary>Creates the failure.</summary>
+    /// <param name="message">What happened, in a sentence a person can act on.</param>
+    public ArtifactStoreAccountChangedException(string message)
+        : base(message)
+    {
+    }
 }
 
 /// <summary>

@@ -37,6 +37,13 @@ public sealed record ArtifactPushRequest
 
     /// <summary>Gets whether the review record travels with the artifact.</summary>
     public bool IncludeReview { get; init; }
+
+    /// <summary>
+    /// Gets the sign-in of the store the artifact is written for, as the store named it to whoever chose
+    /// (<see cref="ArtifactStoreStatus.AccountKey"/>); null for the one the store is under when the push looks at it.
+    /// Either way, nothing is written once the store is under another.
+    /// </summary>
+    public string? AccountKey { get; init; }
 }
 
 /// <summary>What writing an artifact in a store gave.</summary>
@@ -191,6 +198,7 @@ public sealed partial class ArtifactService
     /// <exception cref="ArgumentException">No store is named for an artifact that is in none, there is no such store, a revision is given for an artifact the store has not, or the place is the artifact itself.</exception>
     /// <exception cref="InvalidOperationException">This computer cannot record where the store keeps the artifact: nothing is written.</exception>
     /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
+    /// <exception cref="ArtifactStoreAccountChangedException">The store is under another sign-in than the one the artifact is written for: nothing is written.</exception>
     /// <exception cref="IOException">The store could not be written.</exception>
     public async ValueTask<ArtifactPushResult> PushAsync(ArtifactPushRequest request, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
     {
@@ -217,6 +225,12 @@ public sealed partial class ArtifactService
             throw new ArgumentException("An artifact is not written onto itself, nor inside itself: name another folder.", nameof(request));
         // What cannot be recorded afterwards is found out before anything leaves.
         _options.Connections?.EnsureWritable();
+        // The sign-in the store is under when what leaves is looked at is the one it is written for: a person who is
+        // asked may take minutes to answer, and somebody may sign in as another account meanwhile.
+        var status = await store.Contribution.Handler.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        var account = request.AccountKey ?? status.AccountKey;
+        if (account != status.AccountKey)
+            throw new ArtifactStoreAccountChangedException($"{store.Contribution.DisplayName} is no longer signed in as it was when the place was chosen: nothing was written. Choose again.");
         var staged = NewStage(ArtifactName.ToZipFileName(name));
         try
         {
@@ -242,7 +256,9 @@ public sealed partial class ArtifactService
                 .. kept is null ? ArtifactSecretScanner.ScanName(name, secrets) : [],
                 .. told.Where(finding => finding.Rule == "known-secret" || !inManifest.Any(found => found.Rule == finding.Rule && found.Preview == finding.Preview)),
             ];
-            var destinationName = $"{store.Contribution.DisplayName} ({kept?.Reference ?? location ?? "a new artifact"})";
+            // (The account is named as the store shows it now, when it is the one the artifact is written for.)
+            var signedInAs = status.Account is { Length: > 0 } shown && status.AccountKey == account ? $", {shown}" : string.Empty;
+            var destinationName = $"{store.Contribution.DisplayName}{signedInAs} ({kept?.Reference ?? location ?? "a new artifact"})";
             // Only a person lets a secret leave, and for these bytes and this place alone.
             if (findings.Count > 0 && (consent is null || !await consent(findings, digest, destinationName, cancellationToken).ConfigureAwait(false)))
             {
@@ -266,6 +282,7 @@ public sealed partial class ArtifactService
                     ArtifactId = manifest?.Id,
                     Type = manifest?.Type,
                     Title = manifest?.Card?.Title,
+                    AccountKey = account,
                 }, zip, cancellationToken).ConfigureAwait(false);
             }
 

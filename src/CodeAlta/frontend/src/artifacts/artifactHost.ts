@@ -54,8 +54,13 @@ export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; t
 /** A format an artifact is exported to. */
 export type ArtifactExportFormat = Readonly<{ id: string; name: string; extension: string }>;
 
-/** A place of a store an artifact can be kept in; `location` is null for where the store keeps the artifact already, which then gets a new revision. */
-export type ArtifactExportPlace = Readonly<{ store: string; storeName: string; location?: string | null; name: string; kept: boolean }>;
+/**
+ * A place of a store an artifact can be kept in; `location` is null for where the store keeps the artifact already,
+ * which then gets a new revision. `choice` names the place as the list showed it, with the sign-in of its store: a push
+ * gives it back, and a place that is no longer that one is not written. `account` is who the store is signed in as,
+ * when the store shows it.
+ */
+export type ArtifactExportPlace = Readonly<{ store: string; storeName: string; location?: string | null; name: string; kept: boolean; choice: string; account?: string | null }>;
 
 /** Where an artifact can go: the formats of a file, the places of the stores the person connected, and the store it is kept in already. */
 export type ArtifactLeaving = Readonly<{
@@ -118,7 +123,7 @@ export type ArtifactsApi = Readonly<{
   formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null;
     places?: readonly ArtifactExportPlace[] | null; kept?: ArtifactLeaving["kept"] }>>;
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean }): Promise<ExportReply>;
-  push(request: { expectedEpoch: string; token: string; store: string; location: string | null; includeReview: boolean }): Promise<ExportReply>;
+  push(request: { expectedEpoch: string; token: string; choice: string; includeReview: boolean }): Promise<ExportReply>;
   revisions(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; storeName?: string | null; revisions?: readonly ArtifactRevision[] | null }>>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
@@ -227,7 +232,7 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     },
     async push(view, place, includeReview) {
       try {
-        return exported(await api.push({ expectedEpoch: epoch, token: view.token, store: place.store, location: place.location ?? null, includeReview }));
+        return exported(await api.push({ expectedEpoch: epoch, token: view.token, choice: place.choice, includeReview }));
       } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     async revisions(view) {

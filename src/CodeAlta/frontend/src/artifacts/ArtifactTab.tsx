@@ -480,13 +480,19 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The strip is for the view it was opened on: an export that waits ends with that view.
   const exportToken = view?.token;
   useEffect(() => { setExporting(false); }, [exportToken]);
-  const startExport = () => {
+  // Reads where the artifact can go: when the person asks to export, and again when what they chose was no longer
+  // what the list showed.
+  const readLeaving = () => {
     const current = open.current;
     if (!host || !current) return;
-    setExporting(true); setLeaving(null);
+    setLeaving(null);
     // (The answer of the latest request only: one that comes late does not change what the person chooses in.)
     const asked = ++leavingAsked.current;
     void host.leaving(current).then(read => { if (leavingAsked.current === asked && open.current?.folder === current.folder) setLeaving(read); });
+  };
+  const startExport = () => {
+    if (!host || !open.current) return;
+    setExporting(true); readLeaving();
   };
   // The same page in the web browser of the computer, where it has no window around it and keeps nothing.
   const browse = () => {
@@ -565,7 +571,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
     {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} onClose={() => setExporting(false)}
       onExport={(format, includeReview) => host.export(view, format, includeReview)} onPush={(place, includeReview) => host.push(view, place, includeReview)}
-      onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} />}
+      onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">
       <AppIcon name="warning" size={16} />
       <span>{t("The page has a problem since its files changed: the page before is shown.")}</span>

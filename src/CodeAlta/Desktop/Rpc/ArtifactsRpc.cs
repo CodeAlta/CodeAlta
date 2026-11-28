@@ -149,10 +149,11 @@ internal sealed partial class ArtifactsService
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
         if (_views.Find(request.Token) is not { } view) return new("closed", null);
         // The view before is gone, with what waited on it and what it showed beside a session: the tab says it again for the new one.
+        // (The view closes first: what starts on it after that finds it closed, and what started before is ended.)
         _contexts?.ForgetView(view.Token);
-        EndExport(view.Token);
         _editors.TryRemove(view.Token, out _);
         _views.Close(view.Token);
+        EndExport(view.Token);
         return await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, cancellationToken).ConfigureAwait(false);
     }
 
@@ -220,6 +221,8 @@ internal sealed partial class ArtifactsService
         if (view.Document is not null) return new("none");
         try
         {
+            // What waits for a person on a view of the copy holds the artifact: taking a trust back does not wait for it.
+            EndExportsOfFolder(view.Folder);
             var revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
             // No view of the copy keeps what it was opened with: the network of a trust that was taken back goes with
             // the documents that had it, in this tab and in every other.
@@ -246,9 +249,11 @@ internal sealed partial class ArtifactsService
         if (_views is null) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         _contexts?.ForgetView(request.Token);
-        EndExport(request.Token);
         _editors.TryRemove(request.Token, out _);
-        return new(_views.Close(request.Token) ? "ok" : "closed");
+        // The view closes first: what starts on it after that finds it closed, and what started before is ended.
+        var closed = _views.Close(request.Token);
+        EndExport(request.Token);
+        return new(closed ? "ok" : "closed");
     }
 
     // What a view shows: the stamp of its files, and how far its artifact is trusted with what it asks for.
@@ -271,6 +276,8 @@ internal sealed partial class ArtifactsService
             // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
             IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
             var view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
+            // (A view that opens may close the oldest of too many: what waited on it is over.)
+            EndExportsOfClosedViews();
             // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.
             var editor = EditorOf(artifact, place);
             var asks = trust.Subject is { NeedsTrust: true } covered
@@ -325,6 +332,7 @@ internal sealed partial class ArtifactsService
         if (ArtifactContent.Resolve(place.Folder, name, plain: true) is not { IsDocument: true }) return new("not_found", null);
         var stamp = DocumentStamp(place.Folder, name);
         var view = _views!.OpenDocument(place.Folder, name);
+        EndExportsOfClosedViews();
         return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(name), view.Prefix, place.Folder, null, name, null, null, string.Empty, ArtifactTrustNames.Of(ArtifactTrustState.Project),
             false, place.Scope, place.Repository?.Id, [], stamp, null, [], name));
     }

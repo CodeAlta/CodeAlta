@@ -1219,7 +1219,9 @@ public sealed partial class ArtifactService
         {
             // A manifest that does not read is refused by the pack, as it was.
             var manifest = ReadManifest(full) is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;
-            var (packed, findings, digest) = await PackStagedAsync(full, manifest, staged, includeReview, cancellationToken).ConfigureAwait(false);
+            var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, includeReview, cancellationToken).ConfigureAwait(false);
+            // (The name of the zip leaves with it.)
+            IReadOnlyList<ArtifactSecretFinding> findings = [.. scanned, .. ArtifactSecretScanner.ScanName(Path.GetFileName(output), SecretsOfWhatLeaves())];
             // Only a person lets a secret leave, and for these bytes and this place alone.
             if (findings.Count > 0 && (consent is null || !await consent(findings, digest, output, cancellationToken).ConfigureAwait(false)))
             {
@@ -1377,6 +1379,8 @@ public sealed partial class ArtifactService
                 // A format that keeps the files of the artifact (a zip) holds each secret once: it is told once.
                 var told = new HashSet<(string, int, string)>();
                 findings.RemoveAll(finding => !told.Add((finding.Path, finding.Line, finding.Rule)));
+                // The name of the file that is written leaves with it, whatever the file holds: it is said apart.
+                findings.AddRange(ArtifactSecretScanner.ScanName(Path.GetFileName(output), known));
                 stream.Position = 0;
                 digest = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
             }

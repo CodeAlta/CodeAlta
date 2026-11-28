@@ -104,6 +104,14 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.evaluate(`${install}.click()`);
       await page.until(`document.querySelector('${form} .artifact-catalog-problem')?.textContent.includes("not an artifact")`);
 
+      // The project that was chosen leaves the list while the form is open (somebody archived it): the form has no
+      // project then, and nothing is installed in one that is not listed. It is chosen again once it is back.
+      const refresh = `document.querySelector('.artifact-catalog [aria-label="Refresh"]').click()`;
+      await page.evaluate(`${fixture}.gone = ["contoso"]; ${refresh}`);
+      await page.until(`document.querySelector('${form} select').value === "" && ${install}.disabled`);
+      await page.evaluate(`${fixture}.gone = []; ${refresh}`);
+      await page.until(`document.querySelector('${form} select').value === "contoso" && !${install}.disabled`);
+
       const opened = (await page.value<unknown[]>(calls("open"))).length;
       await page.evaluate(type(`${form} input`, " /Users/me/Downloads/vendor-notes.alta-artifact.zip "));
       await page.until(`!${install}.disabled`);

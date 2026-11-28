@@ -56,13 +56,15 @@ const fixture = {
   browser: null as ((chosen: boolean) => void) | null,
   /** Whether the wait of a drive was ended from the catalog. */
   abandoned: false,
+  /** The projects that are no longer listed: somebody archived them. */
+  gone: [] as string[],
 };
 (window as unknown as { catalogFixture: typeof fixture }).catalogFixture = fixture;
 
 const call = <T,>(name: string, input: unknown, reply: () => T): Promise<T> => { fixture.calls.push({ name, input }); return Promise.resolve().then(reply); };
 const api: CatalogApi = {
   context: () => call("context", null, () => ({ ...answer([]), projectId: fixture.shown })),
-  projects: () => call("projects", null, () => answer(projects)),
+  projects: () => call("projects", null, () => answer(projects.filter(project => !fixture.gone.includes(String(project.projectId))))),
   types: projectId => call("types", { projectId }, () => answer(projectId === "fabrikam" ? types : types.slice(0, 1))),
   list: request => call("list", request, () => {
     const listed = artifacts.filter(artifact => (!request.projectId || artifact.repositoryId === request.projectId) && (!request.type || artifact.typeId === request.type)

@@ -7,7 +7,7 @@ import { testLimit } from "../testTime";
 const fixture = "window.editorFixture";
 const editor = `document.querySelector(".board-editor")`;
 
-test("the editor of a type, beside the page of an artifact: it follows the artifact and its selection, and changes it through the operations of the type", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+test("the panel of the editor of a type: its script follows the artifact and its selection, and changes it through the operations of the type", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
   const page = await openReviewPage(new URL("./artifactEditor.mount.tsx", import.meta.url), `${editor}?.dataset.revision === "r1"`);
   try {
     // The panel is the script of the plugin of the type, drawn once, and told which artifact it is beside.
@@ -48,10 +48,22 @@ test("the editor of a type, beside the page of an artifact: it follows the artif
     await page.until(`${editor}.dataset.told === "failed command_not_found"`);
     assert.equal(await page.value(`${fixture}.operations.length`), ran);
 
-    // The panel is closed: what its script listened to hears nothing more.
+    // The tab draws the panel again, with another function for when it goes: the panel is not gone, and its script
+    // still hears the artifact.
+    const closed = await page.value<number>(`${fixture}.closed`);
+    await page.evaluate(`${fixture}.render(true)`);
+    await page.evaluate(`${fixture}.select(["card-4"])`);
+    await page.until(`${editor}.dataset.selection === "card-4"`);
+    assert.equal(await page.value(`${fixture}.closed`), closed, "A panel that is drawn again is not gone.");
+    assert.ok(await page.value<number>(`${fixture}.left`) > 0, "The listener the script never ends hears the artifact while the panel is there.");
+
+    // The panel is closed, once: what its script listened with hears nothing more, also what the script never ended.
     await page.evaluate(`${fixture}.render(false)`);
-    await page.until(`!document.querySelector(".artifact-editor") && ${fixture}.closed > 0`);
+    await page.until(`!document.querySelector(".artifact-editor") && ${fixture}.closed === ${closed + 1}`);
+    const [heard, left] = await page.value<number[]>(`[${fixture}.heard, ${fixture}.left]`);
     await page.evaluate(`${fixture}.select(["card-9"])`);
+    await page.evaluate(`${fixture}.reread("r9")`);
+    assert.deepEqual(await page.value(`[${fixture}.heard, ${fixture}.left, ${fixture}.closed]`), [heard, left, closed + 1]);
     assert.deepEqual(page.errors, [], "The page threw nothing and wrote no error.");
   } finally {
     await page.close();

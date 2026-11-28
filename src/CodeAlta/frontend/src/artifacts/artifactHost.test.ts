@@ -233,8 +233,8 @@ test("the host is told what a tab shows beside a session, and that it shows besi
 test("an artifact is exported to a format, and an export in which secrets were found waits for the decision of the person", async () => {
   const requests: unknown[] = [];
   const finding = { path: "notes.md", line: 3, rule: "known-secret", preview: "corr… (28 characters)" };
-  const kept = { store: "zip", storeName: "Zip files", location: null, name: "Shared", kept: true };
-  const shared = { store: "zip", storeName: "Zip files", location: "/drive/other", name: "Other", kept: false };
+  const kept = { store: "zip", storeName: "Zip files", location: null, name: "Shared", kept: true, choice: "c-kept" };
+  const shared = { store: "zip", storeName: "Zip files", location: "/drive/other", name: "Other", kept: false, choice: "c-other" };
   const api: ArtifactsApi = {
     ...others,
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
@@ -243,9 +243,9 @@ test("an artifact is exported to a format, and an export in which secrets were f
       : request.token === "k" ? { status: "ok", formats: [], places: [kept, shared], kept: { store: "zip", storeName: "Zip files", location: "/drive", revision: "r1" } } : { status: "closed" },
     push: async request => {
       requests.push(request);
-      if (request.store === "gone") throw new Error("the host is gone");
-      return request.location === null ? { status: "ok", file: "Zip files", findings: [], losses: [], store: true, revision: "r2", conflict: true, currentRevision: "r9" }
-        : request.location === "/drive/plain" ? { status: "ok", file: "Zip files (Plain)", store: true }
+      if (request.choice === "c-gone") throw new Error("the host is gone");
+      return request.choice === "c-kept" ? { status: "ok", file: "Zip files", findings: [], losses: [], store: true, revision: "r2", conflict: true, currentRevision: "r9" }
+        : request.choice === "c-plain" ? { status: "ok", file: "Zip files (Plain)", store: true }
         : { status: "conflict", store: true, currentRevision: "r9" };
     },
     revisions: async request => request.token === "k"
@@ -267,16 +267,17 @@ test("an artifact is exported to a format, and an export in which secrets were f
   assert.deepEqual(await host.leaving(opened("b")), { formats: [], places: [], kept: null });
   // The places of the stores the person connected, and where the artifact is kept already.
   assert.deepEqual(await host.leaving(opened("k")), { formats: [], places: [kept, shared], kept: { store: "zip", storeName: "Zip files", location: "/drive", revision: "r1" } });
-  // A new revision where it is kept names no place; the store says when somebody else saved at the same time.
+  // A place is named to the host by what the list gave for it, and by nothing the tab makes itself; the store says
+  // when somebody else saved at the same time.
   assert.deepEqual(await host.push(opened("k"), kept, false),
     { status: "ok", file: "Zip files", findings: [], losses: [], exportId: null, stored: { revision: "r2", currentRevision: "r9", conflict: true } });
-  assert.deepEqual(requests.at(-1), { expectedEpoch: "e1", token: "k", store: "zip", location: null, includeReview: false });
+  assert.deepEqual(requests.at(-1), { expectedEpoch: "e1", token: "k", choice: "c-kept", includeReview: false });
   assert.deepEqual(await host.push(opened("k"), shared, true),
     { status: "conflict", file: null, findings: [], losses: [], exportId: null, stored: { revision: null, currentRevision: "r9", conflict: false } });
   // A store that tells no revision of what it wrote is a store all the same.
-  assert.deepEqual(await host.push(opened("k"), { ...shared, location: "/drive/plain" }, true),
+  assert.deepEqual(await host.push(opened("k"), { ...shared, choice: "c-plain" }, true),
     { status: "ok", file: "Zip files (Plain)", findings: [], losses: [], exportId: null, stored: { revision: null, currentRevision: null, conflict: false } });
-  assert.deepEqual(await host.push(opened("k"), { ...shared, store: "gone" }, true), { status: "failed", findings: [], losses: [] });
+  assert.deepEqual(await host.push(opened("k"), { ...shared, choice: "c-gone" }, true), { status: "failed", findings: [], losses: [] });
   assert.deepEqual(await host.revisions(opened("k")),
     { status: "ok", storeName: "Zip files", revisions: [{ id: "r2", modifiedAt: "2026-11-27T10:00:00+00:00", author: null, pinned: false, current: true }] });
   assert.deepEqual(await host.revisions(opened("a")), { status: "not_kept", storeName: null, revisions: [] });

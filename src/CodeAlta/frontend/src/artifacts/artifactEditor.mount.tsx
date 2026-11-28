@@ -16,6 +16,9 @@ const fixture = {
   answer: "ok",
   selected: [] as string[][],
   closed: 0,
+  /** How often what the script listens with was told, the listener a careless script never ends included. */
+  heard: 0,
+  left: 0,
   said: [] as string[],
   /** The person selects elements in the page. */
   select(ids: string[]) { fixture.state = { ...fixture.state, selection: ids }; calls.changed(); },
@@ -46,7 +49,9 @@ const modules: Record<string, () => unknown> = {
     useEffect(() => {
       let stop: (() => void) | undefined, gone = false;
       void alta.rpc.invoke("artifact.state").then(value => { if (!gone) setState(value as ArtifactEditorState); });
-      void alta.rpc.subscribe("artifact.state", value => setState(value as ArtifactEditorState)).then(end => { if (gone) end(); else stop = end; });
+      void alta.rpc.subscribe("artifact.state", value => { fixture.heard++; setState(value as ArtifactEditorState); }).then(end => { if (gone) end(); else stop = end; });
+      // (A script that never ends what it listens with: the tab ends it when the panel goes.)
+      void alta.rpc.subscribe("artifact.state", () => { fixture.left++; });
       return () => { gone = true; stop?.(); };
     }, [alta]);
     const run = (name: string, input?: unknown) => void alta.rpc.invoke(name, input).then(

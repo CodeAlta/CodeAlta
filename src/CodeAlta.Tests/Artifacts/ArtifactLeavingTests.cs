@@ -112,6 +112,33 @@ public sealed class ArtifactLeavingTests
     }
 
     [TestMethod]
+    public async Task TheNameOfTheFileThatIsWritten_LeavesToo_WhateverTheFileHolds()
+    {
+        var folder = await CreateAsync("report");
+
+        // A file that holds nothing, and one that holds no secret, under a name that is one: nobody to ask, nothing is written.
+        foreach (var content in new[] { Array.Empty<byte>(), "nothing to hide"u8.ToArray() })
+        {
+            var named = await ExportAsync(folder, $"{Secret}.out", content);
+            Assert.IsNull(named.Path);
+            var finding = named.Findings.Single();
+            Assert.AreEqual((ArtifactSecretScanner.NamePath, "known-secret"), (finding.Path, finding.Rule));
+            Assert.IsFalse(finding.Preview?.Contains(Secret, StringComparison.Ordinal) ?? false, "A finding shows nothing of the secret.");
+        }
+
+        // The zip of an artifact too: its name is one an artifact may have.
+        var zip = Path.Combine(_root, "out", $"{Secret}{ArtifactArchive.FileSuffix}");
+        var packed = await _service.PackAsync(folder, zip, includeReview: false, consent: null, CancellationToken.None);
+        Assert.AreEqual((null, ArtifactSecretScanner.NamePath), (packed.Path, packed.Findings.Single().Path));
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "out")) && Directory.EnumerateFileSystemEntries(Path.Combine(_root, "out")).Any());
+
+        // A person lets it leave: it is written under that name.
+        var asked = 0;
+        packed = await _service.PackAsync(folder, zip, includeReview: false, (findings, _, _, _) => { asked += findings.Count; return new(true); }, CancellationToken.None);
+        Assert.AreEqual((zip, 1), (packed.Path, asked));
+    }
+
+    [TestMethod]
     public async Task AnInstallation_ThatIsRefused_LeavesNothing_AndOneThatSucceedsLeavesTheArtifactAlone()
     {
         var folder = await CreateAsync("report");

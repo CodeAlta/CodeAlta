@@ -88,7 +88,7 @@ A [plugin](../plugins/developers.md) extends artifacts by overriding methods of 
 | --- | --- |
 | `GetArtifactTypes()` | A type of artifact: what a new one starts from, its operations and checks, its upgrade from an older version, its skill, and optionally an editor shown beside the page. |
 | `GetArtifactExporters()` | A format of export for the types it names. |
-| `GetArtifactStores()` | A store: a place where artifacts are kept, with revisions and links. |
+| `GetArtifactStores()` | A store: a place where artifacts are kept, with revisions and links. A store with accounts names its sign-in in its status (`AccountKey`) and writes only for the sign-in a write names. |
 
 The page and the export formats come with CodeAlta, in the built-in plugin `artifacts`; the two stores of this computer are part of CodeAlta itself; Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
 

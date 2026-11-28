@@ -507,7 +507,8 @@ public sealed class ArtifactsRpcTests
         // No place is connected: the tab is given none, a place it was not given is none, and the artifact is kept nowhere.
         var none = await service.FormatsAsync(asked, CancellationToken.None);
         Assert.AreEqual(("ok", true, true), (none.Status, none.Places is null, none.Kept is null));
-        Assert.AreEqual("invalid", (await service.PushAsync(new(Epoch, view.Token, "zip", shared, false), CancellationToken.None)).Status);
+        Assert.AreEqual("changed", (await service.PushAsync(new(Epoch, view.Token, "a-place-nobody-gave", false), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.PushAsync(new(Epoch, view.Token, string.Empty, false), CancellationToken.None)).Status);
         Assert.AreEqual("not_kept", (await service.RevisionsAsync(asked, CancellationToken.None)).Status);
 
         // The person connected two folders of zips: each is a place the artifact can be kept in.
@@ -519,7 +520,8 @@ public sealed class ArtifactsRpcTests
         var zip = Path.Combine(shared, "report.alta-artifact.zip");
 
         // Kept in the first: the zip is there, and the tab says where the artifact is kept and at which revision.
-        var pushed = await service.PushAsync(new(Epoch, view.Token, "zip", places[0].Location, false), CancellationToken.None);
+        Assert.AreEqual((32, false), (places[0].Choice.Length, places[0].Choice == places[1].Choice));
+        var pushed = await service.PushAsync(new(Epoch, view.Token, places[0].Choice, false), CancellationToken.None);
         Assert.AreEqual(("ok", true, true), (pushed.Status, pushed.Revision is { Length: > 0 }, pushed.Conflict is null));
         StringAssert.Contains(pushed.File, "shared");
         Assert.IsTrue(File.Exists(zip));
@@ -533,7 +535,7 @@ public sealed class ArtifactsRpcTests
 
         // A new revision there.
         File.WriteAllText(Path.Combine(report, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, second</h1>");
-        var again = await service.PushAsync(new(Epoch, view.Token, "zip", null, false), CancellationToken.None);
+        var again = await service.PushAsync(new(Epoch, view.Token, kept.Places[0].Choice, false), CancellationToken.None);
         Assert.AreEqual("ok", again.Status);
         Assert.AreNotEqual(pushed.Revision, again.Revision);
 
@@ -541,7 +543,7 @@ public sealed class ArtifactsRpcTests
         File.WriteAllText(Path.Combine(report, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, third</h1>");
         File.WriteAllBytes(zip, [.. File.ReadAllBytes(zip), 0]);
         var theirs = File.ReadAllBytes(zip);
-        var stale = await service.PushAsync(new(Epoch, view.Token, "zip", null, false), CancellationToken.None);
+        var stale = await service.PushAsync(new(Epoch, view.Token, kept.Places[0].Choice, false), CancellationToken.None);
         Assert.AreEqual(("conflict", true, (string?)null), (stale.Status, stale.CurrentRevision is { Length: > 0 }, stale.File));
         CollectionAssert.AreEqual(theirs, File.ReadAllBytes(zip));
 
@@ -549,25 +551,25 @@ public sealed class ArtifactsRpcTests
         // and the system asked them, for that place.
         File.WriteAllText(Path.Combine(report, "notes.md"), "The password is correct-horse-battery-staple.\n");
         var other = Path.Combine(elsewhere, "report.alta-artifact.zip");
-        var there = kept.Places.Single(static place => place.Location is { } location && Path.GetFileName(location) == "elsewhere").Location;
-        var found = await service.PushAsync(new(Epoch, view.Token, "zip", there, false), CancellationToken.None);
+        var there = kept.Places.Single(static place => place.Location is { } location && Path.GetFileName(location) == "elsewhere").Choice;
+        var found = await service.PushAsync(new(Epoch, view.Token, there, false), CancellationToken.None);
         Assert.AreEqual(("secrets", "notes.md", true), (found.Status, found.Findings.Single().Path, found.ExportId is { Length: > 0 }));
         Assert.IsFalse(File.Exists(other));
         Assert.AreEqual("cancelled", (await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, false), CancellationToken.None)).Status);
-        found = await service.PushAsync(new(Epoch, view.Token, "zip", there, false), CancellationToken.None);
+        found = await service.PushAsync(new(Epoch, view.Token, there, false), CancellationToken.None);
         Assert.AreEqual("declined", (await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None)).Status);
         Assert.IsFalse(File.Exists(other));
         person.Answer = ArtifactConfirmationResult.Confirmed;
-        found = await service.PushAsync(new(Epoch, view.Token, "zip", there, false), CancellationToken.None);
+        found = await service.PushAsync(new(Epoch, view.Token, there, false), CancellationToken.None);
         var written = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
         Assert.AreEqual(("ok", 1, true), (written.Status, written.Findings.Count, written.Revision is { Length: > 0 }));
         Assert.IsTrue(File.Exists(other));
         StringAssert.Contains(person.Asked.Last(), "elsewhere", "The person is asked for the place they chose.");
 
         // A view that is gone, and a service without the engine, keep nothing.
-        Assert.AreEqual("closed", (await service.PushAsync(new(Epoch, new string('0', 32), "zip", null, false), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await service.PushAsync(new(Epoch, new string('0', 32), there, false), CancellationToken.None)).Status);
         Assert.AreEqual("closed", (await service.RevisionsAsync(new(Epoch, new string('0', 32)), CancellationToken.None)).Status);
-        Assert.AreEqual("unavailable", (await new ArtifactsService().PushAsync(new(Epoch, view.Token, "zip", null, false), CancellationToken.None)).Status);
+        Assert.AreEqual("unavailable", (await new ArtifactsService().PushAsync(new(Epoch, view.Token, there, false), CancellationToken.None)).Status);
     }
 
     [TestMethod]
@@ -583,30 +585,78 @@ public sealed class ArtifactsRpcTests
             Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
             Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts")],
             Stores = () => [new(new ArtifactStoreContribution { Id = "acme.drive", DisplayName = "Acme Drive", Description = "A drive.", Handler = drive }, "acme")],
-            KnownSecrets = static () => ["correct-horse-battery-staple"], Confirmer = person, StagingRoot = Path.Combine(_root, "staging"),
+            KnownSecrets = static () => ["correct-horse-battery-staple"], Confirmer = person, StagingRoot = Path.Combine(_root, "staging"), Trust = _trust,
             Connections = new ArtifactStoreConnections(Path.Combine(_root, "home", "artifacts", "connections.json")),
         });
         var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch);
         var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
         var places = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!;
         Assert.AreEqual(("acme.drive", "root", "My Drive"), (places.Single().Store, places.Single().Location, places.Single().Name));
+        var chosen = places.Single().Choice;
+        Assert.AreEqual("ada@example.com", places.Single().Account);
 
         // While the person is asked, somebody else is signed in to the drive: the place has the same id in every
         // account, and what was chosen was the drive of the first. Nothing leaves, and it is said.
-        var found = await service.PushAsync(new(Epoch, view.Token, "acme.drive", "root", false), CancellationToken.None);
+        var found = await service.PushAsync(new(Epoch, view.Token, chosen, false), CancellationToken.None);
         Assert.AreEqual("secrets", found.Status);
         drive.Account = "bob@example.com";
         var changed = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
         Assert.AreEqual(("changed", true, 0), (changed.Status, changed.Store, drive.Written.Count));
+        // What the list showed for the first account is no place of the second: the person chooses again.
+        var asked = person.Asked.Count;
+        changed = await service.PushAsync(new(Epoch, view.Token, chosen, false), CancellationToken.None);
+        Assert.AreEqual(("changed", true, 0, asked), (changed.Status, changed.Store, drive.Written.Count, person.Asked.Count));
 
-        // With the account it was chosen for, it leaves: the system asked the person for the store and what the engine resolved in it.
-        found = await service.PushAsync(new(Epoch, view.Token, "acme.drive", "root", false), CancellationToken.None);
+        // With the account it was chosen for, it leaves: the system asked the person for the store, its account and what the engine resolved in it.
+        drive.Account = "ada@example.com";
+        found = await service.PushAsync(new(Epoch, view.Token, chosen, false), CancellationToken.None);
         var kept = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
         Assert.AreEqual(("ok", true, "r1", 1), (kept.Status, kept.Store, kept.Revision, drive.Written.Count));
         StringAssert.Contains(person.Asked.Last(), "Acme Drive (My Drive)");
+        StringAssert.Contains(person.Asked.Last(), "Acme Drive, ada@example.com (root)");
+
+        // Two accounts the drive has no name for are two accounts: the drive says which sign-in it is under by a key,
+        // and what was listed under one is no place of the other.
+        (drive.Account, drive.Key) = (null, "sign-in-1");
+        var listed = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!;
+        Assert.AreEqual((2, true, (string?)null), (listed.Count, listed[0].Kept, listed[0].Account));
+        drive.Key = "sign-in-2";
+        changed = await service.PushAsync(new(Epoch, view.Token, listed[1].Choice, false), CancellationToken.None);
+        Assert.AreEqual(("changed", 1), (changed.Status, drive.Written.Count));
+
+        // The sign-in changes after the last look at the drive here, once the person confirmed: the drive is told
+        // which sign-in the artifact is written for, and writes nothing under another.
+        drive.Key = "sign-in-1";
+        found = await service.PushAsync(new(Epoch, view.Token, listed[1].Choice, false), CancellationToken.None);
+        Assert.AreEqual("secrets", found.Status);
+        // (The drive is looked at once more when the person answered: the sign-in changes right after that.)
+        drive.AfterStatus = () => { drive.AfterStatus = null; drive.Key = "sign-in-2"; };
+        changed = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
+        Assert.AreEqual(("changed", true, 1), (changed.Status, changed.Store, drive.Written.Count));
+        Assert.AreEqual("sign-in-1", drive.Refused.Single());
+        // The same without a tab: a push writes for the sign-in the drive was under when it looked at what leaves.
+        drive.Key = "sign-in-1";
+        drive.AfterStatus = () => { drive.AfterStatus = null; drive.Key = "sign-in-2"; };
+        await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await artifacts.PushAsync(
+            new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root" }, static (_, _, _, _) => new(true), CancellationToken.None));
+        Assert.AreEqual((1, 2), (drive.Written.Count, drive.Refused.Count));
+        // Under the sign-in it was chosen for, it is written.
+        drive.Key = "sign-in-1";
+        found = await service.PushAsync(new(Epoch, view.Token, listed[1].Choice, false), CancellationToken.None);
+        kept = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
+        Assert.AreEqual(("ok", 2), (kept.Status, drive.Written.Count));
+
+        // A view that closes while what leaves is prepared starts nothing: the engine is not even asked.
+        var second = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        var offered = (await service.FormatsAsync(new(Epoch, second.Token), CancellationToken.None)).Places!;
+        var statuses = drive.Statuses;
+        drive.AfterStatus = () => { drive.AfterStatus = null; Assert.AreEqual("ok", service.Close(new(Epoch, second.Token)).Status); };
+        var late = await service.PushAsync(new(Epoch, second.Token, offered[0].Choice, false), CancellationToken.None);
+        Assert.AreEqual(("closed", statuses + 1, 2), (late.Status, drive.Statuses, drive.Written.Count));
 
         // The view is closed while the system asks the person: an answer that comes after lets nothing leave.
-        found = await service.PushAsync(new(Epoch, view.Token, "acme.drive", null, false), CancellationToken.None);
+        listed = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!;
+        found = await service.PushAsync(new(Epoch, view.Token, listed[0].Choice, false), CancellationToken.None);
         var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         (person.Asking, person.Until) = (new(TaskCreationOptions.RunContinuationsAsynchronously), answer.Task);
         var deciding = service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
@@ -614,8 +664,20 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("ok", service.Close(new(Epoch, view.Token)).Status);
         answer.SetResult();
         Assert.AreNotEqual("ok", (await deciding.WithinAsync(TestTime.Seconds(20))).Status);
-        Assert.AreEqual(1, drive.Written.Count);
+        Assert.AreEqual(2, drive.Written.Count);
         (person.Asking, person.Until) = (null, null);
+
+        // An export that waits for a person holds the artifact. Taking back the trust of the copy from another tab
+        // does not wait for it: what waits is over, and nothing leaves.
+        var first = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        var other = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        listed = (await service.FormatsAsync(new(Epoch, first.Token), CancellationToken.None)).Places!;
+        found = await service.PushAsync(new(Epoch, first.Token, listed[0].Choice, false), CancellationToken.None);
+        Assert.AreEqual("secrets", found.Status);
+        var revoked = await service.RevokeAsync(new(Epoch, other.Token), CancellationToken.None).WithinAsync(TestTime.Seconds(20));
+        Assert.AreEqual("none", revoked.Status, "The copy is one of the project: it had no trust to take back, and the artifact was asked for all the same.");
+        Assert.AreNotEqual("ok", (await service.ExportDecideAsync(new(Epoch, first.Token, found.ExportId!, true), CancellationToken.None)).Status);
+        Assert.AreEqual(2, drive.Written.Count);
 
         // A store that fails takes no format of a file away: the artifact is still exported.
         drive.Broken = true;
@@ -627,15 +689,31 @@ public sealed class ArtifactsRpcTests
     // A drive with one place, whose id is the same whoever is signed in.
     private sealed class Drive : IArtifactStore
     {
-        public string Account { get; set; } = "ada@example.com";
+        public string? Account { get; set; } = "ada@example.com";
+
+        /// <summary>Gets or sets what names the sign-in the drive is under; null for a drive that says none.</summary>
+        public string? Key { get; set; }
 
         public bool Broken { get; set; }
 
+        public int Statuses { get; private set; }
+
+        /// <summary>Gets or sets what runs once the drive said what it is.</summary>
+        public Action? AfterStatus { get; set; }
+
         public List<(string? Reference, string? Location)> Written { get; } = [];
 
+        /// <summary>Gets the sign-ins zips were to be written for while the drive was under another.</summary>
+        public List<string?> Refused { get; } = [];
+
         public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
-            => Broken ? throw new InvalidDataException("The state of the drive cannot be read.")
-                : new(new ArtifactStoreStatus(true) { Account = Account, SignedIn = true, Locations = [new("root", "My Drive") { Permanent = true }] });
+        {
+            if (Broken) throw new InvalidDataException("The state of the drive cannot be read.");
+            var status = new ArtifactStoreStatus(true) { Account = Account, AccountKey = Key, SignedIn = true, Locations = [new("root", "My Drive") { Permanent = true }] };
+            Statuses++;
+            AfterStatus?.Invoke();
+            return new(status);
+        }
 
         public ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken) => new([]);
 
@@ -643,6 +721,12 @@ public sealed class ArtifactsRpcTests
 
         public ValueTask<ArtifactStoreWriteResult> WriteAsync(ArtifactStoreWrite write, Stream zip, CancellationToken cancellationToken)
         {
+            if (write.AccountKey != Key)
+            {
+                Refused.Add(write.AccountKey);
+                throw new ArtifactStoreAccountChangedException("The drive is under another sign-in.");
+            }
+
             Written.Add((write.Reference, write.LocationId));
             return new(new ArtifactStoreWriteResult(new ArtifactStoreItem(write.Reference ?? "file-1", write.Name ?? "report") { Revision = $"r{Written.Count}", LocationId = write.LocationId ?? "root" }));
         }

@@ -81,7 +81,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Microsoft: Microsoft 365 cannot be used with it.") { SignedIn = look.SignedIn, CanConnect = false });
         if (!look.SignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Microsoft on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
         // (Its one place is connected with the sign-in: there is no other to add.)
-        return new(new ArtifactStoreStatus(true) { Account = look.Account, Locations = Places, SignedIn = true, CanConnect = false });
+        return new(new ArtifactStoreStatus(true) { Account = look.Account, AccountKey = look.Key, Locations = Places, SignedIn = true, CanConnect = false });
     }
 
     /// <inheritdoc />
@@ -148,6 +148,7 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         var length = zip.Length - start;
         if (length <= 0) throw new ArgumentException("The zip of an artifact is not empty.", nameof(zip));
         using var operation = _http.Operation();
+        _http.Expect(write.AccountKey);
         // The address the upload starts at, the address of the file it makes, and the tag its writer read.
         string address, file;
         string? tag, place = AppFolder;
@@ -392,11 +393,16 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
                 // It is this write when it holds what was written: its size, and the sum of its bytes where Microsoft
                 // gives one, else its bytes themselves, read back. A tag alone says nothing: somebody may have written
                 // a file of the same size right after.
-                if (found.Revision is { Length: > 0 } && found.Size == length && await HoldsAsync(now.RootElement, found.Reference, zip, start, length, time.Token).ConfigureAwait(false))
-                    return new(found);
+                var current = found.Revision;
+                if (found.Revision is { Length: > 0 } && found.Size == length)
+                {
+                    (var holds, current) = await HoldsAsync(now.RootElement, found, address, zip, start, length, time.Token).ConfigureAwait(false);
+                    if (holds) return new(found);
+                }
+
                 // The file that was written holds something else: somebody wrote after this write. A file known by
                 // its name alone that holds something else is not known to be this write at all: nothing is bound to it.
-                if (identified) return new(found with { Revision = null }, Conflict: true, CurrentRevision: found.Revision);
+                if (identified) return new(found with { Revision = null }, Conflict: true, CurrentRevision: current);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException)
@@ -407,16 +413,29 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         throw new IOException($"Microsoft 365 wrote the artifact, and did not say what it wrote: `alta artifact store list {StoreId}` gives it.");
     }
 
-    // Whether a file holds the bytes that were written: by the SHA-256 Microsoft gives of it, else (a work account
-    // gives another sum) by its bytes, which are read back and compared as they come.
-    private async Task<bool> HoldsAsync(JsonElement file, string reference, Stream zip, long start, long length, CancellationToken cancellationToken)
+    // Whether a file holds the bytes that were written, under the revision it was found at: by the SHA-256 Microsoft
+    // gives of it with that revision, else (a work account gives another sum) by its bytes, which are read back and
+    // compared as they come, up to the first that differs. The bytes that are read back are those of the file as it is
+    // then: the file is looked at again after them, and what somebody wrote meanwhile is not taken for this write.
+    // Says also the revision the file has at the end, for whoever is told that somebody else wrote.
+    private async Task<(bool Holds, string? Current)> HoldsAsync(JsonElement file, ArtifactStoreItem found, string address, Stream zip, long start, long length, CancellationToken cancellationToken)
     {
         zip.Position = start;
         if (file.TryGetProperty("file", out var facet) && facet.TryGetProperty("hashes", out var hashes) && DriveHttp.Text(hashes, "sha256Hash") is { Length: > 0 } sum)
-            return string.Equals(sum, Convert.ToHexString(await SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase);
+            return (string.Equals(sum, Convert.ToHexString(await SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase), found.Revision);
         await using var compared = new ComparedStream(zip, length);
-        await DownloadAsync($"{Address(reference, nameof(reference))}/content", compared, "reading back what was written", cancellationToken).ConfigureAwait(false);
-        return compared.Same;
+        try
+        {
+            await DownloadAsync($"{Address(found.Reference, nameof(found))}/content", compared, "reading back what was written", cancellationToken).ConfigureAwait(false);
+        }
+        catch (ComparedStream.DifferentException)
+        {
+            // (Nothing more of another file is read.)
+        }
+
+        using var after = await GetAsync(address, cancellationToken).ConfigureAwait(false);
+        var current = DriveHttp.Text(after.RootElement, "eTag") ?? found.Revision;
+        return (compared.Same && current == found.Revision, current);
     }
 
     // Takes bytes and compares them with those of a stream as they come: nothing of them is kept.
@@ -428,6 +447,9 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
 
         /// <summary>Gets whether every byte that was expected came, and no other.</summary>
         public bool Same => !_differs && _taken == length;
+
+        /// <summary>A byte came that was not expected: what writes them stops.</summary>
+        public sealed class DifferentException : Exception;
 
         public override bool CanRead => false;
 
@@ -456,16 +478,20 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             while (!buffer.IsEmpty)
             {
                 var size = (int)Math.Min(Math.Min(buffer.Length, _buffer.Length), Math.Max(0, length - _taken));
-                // More than was written, or less left of what was written than came: it is another file.
+                // More than was written, or another byte than was written: it is another file, and no more of it is taken.
                 if (size == 0 || _differs)
                 {
                     _differs = true;
-                    _taken += buffer.Length;
-                    return;
+                    throw new DifferentException();
                 }
 
                 expected.ReadExactly(_buffer, 0, size);
-                if (!buffer[..size].SequenceEqual(_buffer.AsSpan(0, size))) _differs = true;
+                if (!buffer[..size].SequenceEqual(_buffer.AsSpan(0, size)))
+                {
+                    _differs = true;
+                    throw new DifferentException();
+                }
+
                 _taken += size;
                 buffer = buffer[size..];
             }

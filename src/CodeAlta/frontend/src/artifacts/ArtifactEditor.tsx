@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { AltaRpc } from "../pluginScript/alta";
 import type { ScriptLoader } from "../pluginScript/scriptModule";
 import { PluginHtml } from "../PluginHtml";
@@ -19,10 +19,11 @@ export function ArtifactEditor({ path, pluginKey, rpc, visible, artifactId, type
   label: string;
   /** What loads the module: the window's own (a dynamic import from its origin), unless a test gives another. */
   load?: ScriptLoader;
-  /** The panel is gone, with whatever its script still listened to. */
+  /** The panel is gone, with whatever its script still listened to. Called when it goes, and not when it is drawn again. */
   onClosed?: () => void;
 }) {
-  useEffect(() => onClosed, [onClosed]);
+  const closed = useRef(onClosed); closed.current = onClosed;
+  useEffect(() => () => closed.current?.(), []);
   const script = useMemo(() => ({ path, rpc, visible, load, context: { input: { artifact: { id: artifactId, type: typeId } } } }), [path, rpc, visible, load, artifactId, typeId]);
   return <aside className="artifact-comments artifact-editor" aria-label={label}>
     <PluginHtml className="artifact-editor-content" html="" pluginKey={pluginKey} script={script} />

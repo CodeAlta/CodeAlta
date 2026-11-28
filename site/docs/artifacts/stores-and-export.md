@@ -64,7 +64,7 @@ A build of CodeAlta that is not registered at Google or at Microsoft says so in 
 
 ### Push, pull and revisions
 
-In CodeAlta Desktop, **Export the artifact** in the bar of the tab also lists the places you connected: choose one, then **Keep in the store**. For an artifact a store keeps already, the first choice writes a new revision where it is, and **Revisions in…** lists the revisions the store keeps.
+In CodeAlta Desktop, **Export the artifact** in the bar of the tab also lists the places you connected, each with the account its store is signed in as: choose one, then **Keep in the store**. The place is the one of that account: when somebody signs in to the store as another account before the artifact is written, nothing is written and you choose again. For an artifact a store keeps already, the first choice writes a new revision where it is, and **Revisions in…** lists the revisions the store keeps.
 
 You can also ask a session to keep an artifact in a store, or run the commands yourself:
 
