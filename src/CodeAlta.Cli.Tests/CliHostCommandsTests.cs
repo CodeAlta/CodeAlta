@@ -130,6 +130,12 @@ public sealed class CliHostCommandsTests
         // The command stays, and serves: the page of the artifact is read while it does.
         using var client = new HttpClient();
         Assert.AreEqual("<h1>Report</h1>", await client.GetStringAsync(new Uri(address, "page/index.html")).WithinAsync(TestTime.Seconds(30)));
+        // The libraries CodeAlta gives a page ship with this application too, and are served to the page from it.
+        var set = CodeAlta.Artifacts.ArtifactLibrarySet.Load(CodeAlta.Artifacts.ArtifactLibraries.ShippedFolder());
+        Assert.IsNotNull(set, "altacli ships the set of libraries.");
+        var library = set.Libraries.Values.First(static candidate => candidate.Id.StartsWith("dompurify@", StringComparison.Ordinal));
+        var served = await client.GetByteArrayAsync(new Uri(address, $"page/_codealta/host/{library.Id}/purify.min.js")).WithinAsync(TestTime.Seconds(30));
+        Assert.AreEqual(library.Files["purify.min.js"], Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(served)));
         Assert.IsFalse(running.IsCompleted);
         signal.Cancel();
         var run = await running;

@@ -3,6 +3,11 @@
 // the versions `package-lock.json` pins, and `artifact-vendor.lock.json` holds the SHA-256 of each: a set that differs
 // from it stops the build. After a change of one of these packages, look at what changed and run
 // `npm run artifact-vendor -- --update`.
+//
+// The set is kept in the repository: CodeAlta TUI and `altacli` ship it too, and build without npm. It is built
+// beside its folder and put there file by file, only where a file differs: a build that changes nothing writes
+// nothing, so that a build of another application that copies the set at the same time reads whole files, and git
+// sees no change.
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -11,7 +16,8 @@ import { build } from "vite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const modules = join(root, "node_modules");
-const output = join(root, "artifact-vendor");
+const kept = join(root, "artifact-vendor");
+const output = join(root, "artifact-vendor.building");
 const lockPath = join(root, "artifact-vendor.lock.json");
 const update = process.argv.includes("--update");
 
@@ -87,7 +93,29 @@ for (const library of libraries) {
 const text = JSON.stringify(manifest, null, 2) + "\n";
 // The set says what it is: the host reads it to copy a library into an artifact that leaves.
 await writeFile(join(output, "manifest.json"), text);
+
+// Puts what was built where the applications take what they ship: the files that differ, and no file that is no
+// longer of the set.
+async function keep() {
+  const built = await filesOf(output);
+  await mkdir(kept, { recursive: true });
+  for (const file of built) {
+    const [from, to] = [join(output, file), join(kept, file)];
+    if (await sha256(to).catch(() => null) === await sha256(from)) continue;
+    await mkdir(dirname(to), { recursive: true });
+    await cp(from, to);
+  }
+
+  for (const file of await filesOf(kept)) if (!built.includes(file)) await rm(join(kept, file));
+  for (const entry of (await readdir(kept, { withFileTypes: true, recursive: true })).filter(entry => entry.isDirectory()).map(entry => join(entry.parentPath, entry.name)).sort().reverse()) {
+    if ((await readdir(entry)).length === 0) await rm(entry, { recursive: true });
+  }
+
+  await rm(output, { recursive: true, force: true });
+}
+
 if (update) {
+  await keep();
   await writeFile(lockPath, text);
   console.log(`artifact-vendor.lock.json: ${Object.keys(manifest.libraries).join(", ")}`);
 } else {
@@ -101,10 +129,12 @@ if (update) {
       if (before[id]?.version !== manifest.libraries[id]?.version) changed.push(`${id}: ${before[id]?.version ?? "none"} -> ${manifest.libraries[id]?.version ?? "none"}`);
     }
 
-    // A set that is not the pinned one is not left where the application takes what it ships.
+    // A set that is not the pinned one is not put where the applications take what they ship.
     await rm(output, { recursive: true, force: true });
     console.error(`The libraries given to the pages of artifacts are not the ones artifact-vendor.lock.json pins:\n  ${changed.join("\n  ")}\n`
       + "Look at what changed, then run: npm run artifact-vendor -- --update");
     process.exit(1);
   }
+
+  await keep();
 }

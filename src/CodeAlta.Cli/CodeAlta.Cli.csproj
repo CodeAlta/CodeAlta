@@ -39,6 +39,9 @@
          pictures show the windows of the other applications. They are read beside the application: Pack="false" keeps
          the copies NuGet adds for content files out of the package. -->
     <Content Include="../../site/docs/**/*.md" Link="content/user-guide/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <!-- The libraries CodeAlta gives the pages of artifacts (ECharts, Vega, KaTeX...), as CodeAlta Desktop ships them:
+         the set its build makes is kept in the repository, so that this application builds without npm. -->
+    <Content Include="../CodeAlta/frontend/artifact-vendor/**/*" Link="content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
 
   <ItemGroup>
