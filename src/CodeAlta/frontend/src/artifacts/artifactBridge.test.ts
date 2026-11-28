@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, compactSteps, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -381,6 +381,34 @@ test("a page declares controls of its own and says the values the person set in 
   assert.ok(heard.length <= 10, heard.join(" | "));
   assert.deepEqual(heard.slice(-2), ["declared t19:text", "said t19"]);
   advance(200);
+  // What is told in fewer steps still says that a control was not there all along: a page that took its controls
+  // back among too many steps is heard to have done so, before what it declares last, so that what the person set
+  // for the control before is not given to the one after.
+  const both = (id: string) => [{ id: "gap", label: "Gap" }, { id, label: id }];
+  heard.length = 0;
+  declare(page, [{ id: "gap", label: "Gap" }]);
+  for (let turn = 0; turn < 7; turn++) declare(page, both(`a${turn}`));
+  declare(page, []);
+  declare(page, [{ id: "gap", label: "Gap" }]);
+  await wait();
+  assert.deepEqual(heard, ["declared gap:text", "declared ", "declared gap:text"]);
+  advance(200);
+  heard.length = 0;
+  say(page, { gap: "1" });
+  declare(page, []);
+  for (let turn = 0; turn < 7; turn++) declare(page, both(`a${turn}`));
+  say(page, { a6: "1" });
+  await wait();
+  assert.deepEqual(heard, ["said gap", "declared ", "declared gap:text,a6:text", "said a6"]);
+  // A control that stayed all along keeps what was set for it: it is declared first, alone; one that changed its
+  // kind on the way is not it. Steps that fit are told as they are.
+  const step = (...ids: string[]) => ({ declared: ids.map(id => ({ id: id.split(":")[0], label: id, kind: id.split(":")[1] ?? "text", options: [] })), values: {} });
+  const told = (steps: ReturnType<typeof compactSteps>) => steps.map(entry => entry.declared ? entry.declared.map(tweak => `${tweak.id}:${tweak.kind}`).join(",") : `said ${Object.keys(entry.values).join(",")}`);
+  assert.deepEqual(told(compactSteps([step("gap", "a"), { declared: null, values: { a: "1" } }, step("gap", "b"), step("gap", "b", "c"), { declared: null, values: { c: "2" } }])),
+    ["gap:text", "gap:text,b:text,c:text", "said c"]);
+  assert.deepEqual(told(compactSteps([step("gap:number"), step("gap")])), ["", "gap:text"]);
+  assert.deepEqual(told(compactSteps([step("gap"), step("gap")])), ["gap:text"]);
+  advance(200);
 
   // The values the person set in the page: texts, by ids that can be ones.
   heard.length = 0;
@@ -430,7 +458,8 @@ test("the controls and the values a page gives are taken for what they can be, a
     { id: "list", label: "A list without a choice", kind: "select", options: [] },
   ]);
   assert.deepEqual(gap, { id: "gap", label: "Gap of the grid", kind: "number", options: [], fromPage: true, value: "8", min: 0, max: null, step: null });
-  assert.deepEqual([mode.options.length, mode.options[0], mode.options[1], mode.options[2].length, mode.value], [3, "dense", "airy", 100, "dense"]);
+  // (The empty text is a choice like another; what is no text is none.)
+  assert.deepEqual([mode.options.length, mode.options[0], mode.options[1], mode.options[2], mode.options[3].length, mode.value], [4, "dense", "airy", "", 100, "dense"]);
   assert.deepEqual([note.label.length, note.value], [80, null], "A value longer than a tweak holds is none.");
   assert.deepEqual([unknown.kind, unknown.value], ["text", "true"], "A kind the window does not know is a text.");
   assert.equal(pageTweaksOf(Array.from({ length: 100 }, (_, index) => ({ id: `t${index}`, label: "T" }))).length, maximumPageTweaks);

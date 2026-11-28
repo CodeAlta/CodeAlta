@@ -289,12 +289,12 @@ export class ArtifactBridge {
 
   // What waits is the steps a page took, as it took them and in their order: each declaration is a step, and values
   // said one after the other are one (the latest of each id, and no more ids than a page says at once). A page has no
-  // reason for more steps in one interval than wait: one that takes more is heard for what it declares last, or, when
-  // it only says values, loses the oldest of what it said.
-  private tweaksSaid(said: { declared: ArtifactViewTweak[] | null; values: Record<string, string> }): void {
+  // reason for more steps in one interval than wait: one that takes more is heard for its last declaration and what
+  // it said after it, and before that for the controls it declared all along (`compactSteps`).
+  private tweaksSaid(said: ArtifactTweakStep): void {
     // (Values that name nothing are no step.)
     if (!said.declared && Object.keys(said.values).length === 0) return;
-    this.pace<{ declared: ArtifactViewTweak[] | null; values: Record<string, string> }[]>("tweaks", tweaksInterval, [said], steps => {
+    this.pace<ArtifactTweakStep[]>("tweaks", tweaksInterval, [said], steps => {
       let given: Readonly<Record<string, string>> | null = null;
       for (const step of steps) {
         if (step.declared) given = this.host.onTweaksRegistered?.(step.declared) ?? given;
@@ -312,17 +312,30 @@ export class ArtifactBridge {
         return waiting;
       }
 
-      // (Controls taken back twice are taken back once.)
-      if (next.declared?.length === 0 && last.declared?.length === 0) return waiting;
-      if (waiting.length < maximumTweakSteps) { waiting.push(next); return waiting; }
-      if (next.declared) return [next];
-      // Values after a declaration, and no room: the oldest step goes, with the values said of what it changed.
-      waiting.shift();
-      while (waiting.length > 0 && !waiting[0].declared) waiting.shift();
-      waiting.push(next);
-      return waiting;
+      // (A declaration said twice in a row is said once: controls taken back twice are taken back once.)
+      if (next.declared && last.declared && JSON.stringify(next.declared) === JSON.stringify(last.declared)) return waiting;
+      const kept = waiting.length < maximumTweakSteps ? waiting : compactSteps(waiting);
+      kept.push(next);
+      return kept;
     });
   }
+}
+
+/** A step a page took with its controls: it declared them all (`declared`), or said values the person set in it. */
+export type ArtifactTweakStep = { declared: ArtifactViewTweak[] | null; values: Record<string, string> };
+
+/**
+ * The steps of a page that are too many to wait, told in fewer: its last declaration and what it said after it. A
+ * control that was not declared all along, or was of another kind for a time, lost what the person set for it: the
+ * controls that were declared all along are told first, so that it still does.
+ */
+export function compactSteps(waiting: ArtifactTweakStep[]): ArtifactTweakStep[] {
+  let at = waiting.length - 1;
+  while (at >= 0 && !waiting[at].declared) at--;
+  if (at < 0) return waiting.slice(-1);
+  const last = waiting[at].declared!;
+  const along = last.filter(tweak => waiting.slice(0, at).every(step => !step.declared || step.declared.some(known => known.id === tweak.id && known.kind === tweak.kind)));
+  return [...along.length < last.length ? [{ declared: along, values: {} }] : [], ...waiting.slice(at)];
 }
 
 /** The ids of the elements a page says are selected: those that can be the id of one, once each, and no more than a selection holds. */
@@ -356,7 +369,8 @@ export function pageTweaksOf(tweaks: unknown): ArtifactViewTweak[] {
     if (!label) continue;
     const kind = typeof tweak.kind === "string" && ["number", "boolean", "select", "color"].includes(tweak.kind) ? tweak.kind : "text";
     const options = kind === "select" && Array.isArray(tweak.options)
-      ? [...new Set(tweak.options.slice(0, tweakOptionsLimit).map(option => line(option, tweakOptionLimit)).filter(option => option))] : [];
+      // (The empty text is a choice like another, when the page gave it as a text.)
+      ? [...new Set(tweak.options.slice(0, tweakOptionsLimit).filter(option => typeof option === "string").map(option => line(option, tweakOptionLimit)))] : [];
     // A list without a choice is no control.
     if (kind === "select" && options.length === 0) continue;
     const start = tweakText(tweak.default);

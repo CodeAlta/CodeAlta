@@ -177,12 +177,16 @@
   // Another pointer, a press that started before the window asked, a click the keyboard makes, and what the page
   // makes up, choose nothing.
   let from = null, area = null, drawn = null, pressed = null;
-  // What follows a press the helper took is not the page's: what ends it (the release, mouseup, touchend, the click)
-  // is eaten until the browser is done with it (`eating`), and a press that was given up while the button was down
-  // still owes its release (`owed`), which is eaten with what follows it.
-  let owed = null, eating = false;
+  // A press is the page's or the helper's from its start to its end. One whose start the helper kept from the page
+  // (`kept`: it started while the person pointed) is not the page's when it ends either, also after the mode ended:
+  // what ends it (the release, mouseup, touchend, the click) is eaten until the browser is done with it (`eating`).
+  // One the page heard start (`pages`: it started before the person pointed) ends for the page, also while the
+  // person points (`passing`): a page that follows a drag is told that it ended.
+  const kept = new Set(), pages = new Set();
+  let eating = false, passing = false;
   const ending = new Set(["pointerup", "mouseup", "touchend", "click"]);
   const eat = () => { eating = true; setTimeout(() => { eating = false; }, 0); };
+  const pass = () => { passing = true; setTimeout(() => { passing = false; }, 0); };
   const rectTo = (x, y) => ({ x: Math.min(from.x, x), y: Math.min(from.y, y), width: Math.abs(x - from.x), height: Math.abs(y - from.y) });
   const showArea = rect => { marked = null; showBox({ left: rect.x - window.scrollX, top: rect.y - window.scrollY, width: rect.width, height: rect.height }); };
   const endPress = () => {
@@ -191,20 +195,24 @@
   };
   // While the person points, the pointer says so, and a finger draws an area: it does not scroll the page. What the
   // page had for both comes back as soon as they chose, or the window ended the mode.
-  let touchBefore = null;
+  // (An end of the mode while nobody points changes nothing of the page.)
+  const lent = ["cursor", "touch-action"];
+  let before = null;
   const startPointing = () => {
     picking = true;
-    document.documentElement.style.cursor = "crosshair";
-    if (touchBefore === null) { touchBefore = document.documentElement.style.touchAction; document.documentElement.style.touchAction = "none"; }
+    const style = document.documentElement.style;
+    before ??= lent.map(name => [name, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+    style.setProperty("cursor", "crosshair");
+    style.setProperty("touch-action", "none");
   };
   const endPointing = () => {
     picking = false;
-    document.documentElement.style.cursor = "";
-    if (touchBefore !== null) { document.documentElement.style.touchAction = touchBefore; touchBefore = null; }
+    if (before === null) return;
+    for (const [name, value, priority] of before) document.documentElement.style.setProperty(name, value, priority);
+    before = null;
   };
   const pickMode = on => {
-    // A press that is still down when the mode ends or starts again owes its release.
-    if (from) owed = from.pointer;
+    // (A press that is still down when the mode ends or starts again chooses nothing: its release is still not the page's.)
     endPress();
     drawn = null;
     show(null);
@@ -219,24 +227,31 @@
     return element && element !== document.documentElement && (!overlay || element !== overlay.element) ? element : null;
   };
   const taken = event => { event.preventDefault(); event.stopImmediatePropagation(); };
-  const swallow = event => { if (picking || (eating && ending.has(event.type))) taken(event); };
+  // (What the page makes up after the mode ended is the page's: only what the browser tells of a press is eaten.)
+  const swallow = event => {
+    if (passing && ending.has(event.type)) return;
+    if (picking || (eating && event.isTrusted && ending.has(event.type))) taken(event);
+  };
   // (These two before what keeps the press from the page, which ends the hearing of it.)
   addEventListener("pointerdown", event => {
     if (!event.isTrusted) return;
-    // (That pointer presses again: the release it owed was not heard, and is owed no more.)
-    if (owed !== null && event.pointerId === owed) owed = null;
+    // (A pointer that presses again: the end of its press before was not heard, and is awaited no more. Nor are
+    // presses without end remembered.)
+    kept.delete(event.pointerId); pages.delete(event.pointerId);
+    if (kept.size + pages.size > 32) { kept.clear(); pages.clear(); }
+    (picking ? kept : pages).add(event.pointerId);
     if (!picking || event.button !== 0 || !event.isPrimary || from) return;
     from = { x: event.clientX + window.scrollX, y: event.clientY + window.scrollY, pointer: event.pointerId };
   }, true);
   addEventListener("pointerup", event => {
     if (!event.isTrusted) return;
-    if (owed !== null && event.pointerId === owed) {
-      owed = null;
-      taken(event);
-      eat();
+    if (pages.delete(event.pointerId)) { if (picking) pass(); return; }
+    const mine = kept.delete(event.pointerId);
+    if (!picking || !from || event.pointerId !== from.pointer) {
+      // (While the person points, every other release is eaten as all the page would hear is.)
+      if (mine && !picking) { taken(event); eat(); }
       return;
     }
-    if (!picking || !from || event.pointerId !== from.pointer) return;
     // Where the pointer is let go ends the area, whatever its last move was (the page may have scrolled since).
     const chosen = area ? rectTo(event.clientX + window.scrollX, event.clientY + window.scrollY) : null;
     endPress();
@@ -265,17 +280,23 @@
     });
   }, true);
   const giveUp = () => { if (!from) return; const drawing = !!area; endPress(); if (drawing && picking) show(null); };
-  addEventListener("pointercancel", event => { if (event.isTrusted && from && event.pointerId === from.pointer) giveUp(); }, true);
+  addEventListener("pointercancel", event => {
+    if (!event.isTrusted) return;
+    kept.delete(event.pointerId); pages.delete(event.pointerId);
+    if (from && event.pointerId === from.pointer) giveUp();
+  }, true);
   addEventListener("blur", giveUp);
   // (A click while the person points is theirs or the keyboard's: it chooses nothing, and is not the page's.)
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "contextmenu", "touchstart", "touchend", "submit"]) addEventListener(type, swallow, { capture: true, passive: false });
+  // (The moves of the press that points are not the page's, in whichever words the browser tells them: a page that
+  // draws under the pointer or the finger draws nothing.)
+  for (const type of ["mousemove", "touchmove"]) addEventListener(type, event => { if (picking && from && event.isTrusted) event.stopImmediatePropagation(); }, true);
   addEventListener("pointermove", event => {
     if (!picking || !event.isTrusted) return;
     if (from) {
       // (Another pointer changes nothing of the one that is followed.)
       if (event.pointerId !== from.pointer) return;
       if (event.buttons & 1) {
-        // (The moves of the press that points are not the page's: a page that draws under the pointer draws nothing.)
         event.stopImmediatePropagation();
         const next = rectTo(event.clientX + window.scrollX, event.clientY + window.scrollY);
         if (!area && next.width <= 6 && next.height <= 6) return;

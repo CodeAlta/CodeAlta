@@ -81,6 +81,21 @@ test("a page changes the values of its own controls, and none of the manifest", 
   assert.deepEqual([pagePanelValues(set.state).gap, set.answer], ["8", false]);
 });
 
+test("a control declared again as another kind is another control: what was set for the one before is not its value", () => {
+  // A text the person set, which a switch would read as off; a number, which a text would show as it is.
+  const text: ArtifactViewTweak = { id: "dark", label: "Dark", kind: "text", value: "no", options: [], fromPage: true };
+  const toggle: ArtifactViewTweak = { ...text, kind: "boolean", value: "true" };
+  const typed = pageEdited(pageDeclared(started, manifest, [text, gap], false), "dark", "false");
+  assert.deepEqual(pageTweakValues(pageDeclared(typed, manifest, [toggle, gap], false)), { dark: "true", gap: "8" });
+  assert.deepEqual(pageTweakValues(pageDeclared(typed, manifest, [{ ...text, label: "Dark mode" }, gap], false)), { dark: "false", gap: "8" }, "The same kind keeps it.");
+  // Also when the document is read again, when it waits behind the page before, and for a value the page said.
+  const loose: ArtifactViewTweak = { ...gap, kind: "text", value: "1rem", min: undefined, max: undefined, step: undefined };
+  const set = pageSaid(pageDeclared(started, manifest, [gap], false), { gap: "16" }).state;
+  assert.deepEqual(pageTweakValues(pageDeclared(pageDocumentStarted(set, "index.html"), manifest, [loose], false)), { gap: "1rem" });
+  assert.deepEqual(pageTweakValues(pageShown(pageDeclared(pageDocumentStarted(set, "index.html", true), manifest, [loose], true), manifest)), { gap: "1rem" });
+  assert.deepEqual(pageTweakValues(pageDeclared(pageDocumentStarted(set, "index.html"), manifest, [gap], false)), { gap: "16" });
+});
+
 test("a document the person does not see yet changes nothing that shows, and is taken when it is shown", () => {
   const shown = pageEdited(pageDeclared(started, manifest, [gap], false), "gap", "16");
   // The page that follows a change of the files starts behind the one before, and declares other controls.
@@ -106,6 +121,12 @@ test("a document the person does not see yet changes nothing that shows, and is 
   let again = pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [], true);
   again = pageDeclared(again, manifest, [gap], true);
   assert.deepEqual([pageTweakValues(again), pageTweakValues(pageShown(again, manifest))], [{ gap: "16" }, { gap: "8" }]);
+  // Each thing it declared while it waited is heard as it would be were it shown: a control it did not declare for
+  // a time is another control when it comes back, as it is for a page the person sees.
+  let partly = pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [note], true);
+  partly = pageDeclared(partly, manifest, [note, gap], true);
+  const seen = pageDeclared(pageDeclared(pageDocumentStarted(shown, "index.html"), manifest, [note], false), manifest, [note, gap], false);
+  assert.deepEqual([pageTweakValues(pageShown(partly, manifest)), pageTweakValues(seen)], [{ gap: "8" }, { gap: "8" }]);
   // A document of another path that waited does not get what was set in the one before.
   assert.deepEqual(pageTweakValues(pageShown(pageDeclared(pageDocumentStarted(shown, "pages/two.html", true), manifest, [gap], true), manifest)), { gap: "8" });
 });

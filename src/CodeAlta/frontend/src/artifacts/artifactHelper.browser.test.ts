@@ -167,8 +167,8 @@ test("the person points at an element with a click, and at an area with a press 
     const body = `<h1 id="title">Report</h1><p>One</p><div style="height:2000px"></div>
       <script>window.heard = { pointerdown: 0, pointerup: 0, mousedown: 0, mouseup: 0, click: 0, drag: 0 };
         for (const type of Object.keys(heard)) document.addEventListener(type, () => { heard[type]++; });
-        document.addEventListener("pointermove", event => { if (event.buttons & 1) heard.drag++; });
-        document.documentElement.style.touchAction = "pan-y";</script>`;
+        for (const type of ["pointermove", "mousemove"]) document.addEventListener(type, event => { if (event.buttons & 1) heard.drag++; });
+        document.documentElement.style.touchAction = "pan-y"; document.documentElement.style.setProperty("cursor", "grab", "important");</script>`;
     await shown.evaluate(`${fixture}.show(${JSON.stringify(helper)}, ${JSON.stringify(body)})`);
     await shown.until(`${fixture}.documents === 1 && !!${inPage}.document.querySelector("#title")`);
     const at = await shown.value<{ x: number; y: number }>(`(() => { const box = ${fixture}.frame.getBoundingClientRect(); return { x: box.left + ${fixture}.frame.clientLeft, y: box.top + ${fixture}.frame.clientTop }; })()`);
@@ -177,14 +177,21 @@ test("the person points at an element with a click, and at an area with a press 
     const heard = () => shown.value<Record<string, number>>(`${inPage}.heard`);
     const nothing = { pointerdown: 0, pointerup: 0, mousedown: 0, mouseup: 0, click: 0, drag: 0 };
     const touch = () => shown.value<string>(`${inPage}.document.documentElement.style.touchAction`);
+    // (What the page set for its pointer, with how much it insists.)
+    const cursor = () => shown.value<string>(`(style => style.getPropertyValue("cursor") + " " + style.getPropertyPriority("cursor"))(${inPage}.document.documentElement.style)`);
     const title = await shown.value<{ x: number; y: number }>(`(() => { const box = ${inPage}.document.querySelector("#title").getBoundingClientRect(); return { x: box.left + 5, y: box.top + 5 }; })()`);
     const click = async (x: number, y: number) => { await mouse("mouseMoved", x, y, 0); await mouse("mousePressed", x, y, 1); await mouse("mouseReleased", x, y, 0); };
 
     // A press, a drag and a release: what was drawn is the area, in the pixels of the page; the page hears nothing
     // of it, not the press, not its moves, not the release, not a click. While the person points, a finger draws
     // and does not scroll; what the page had for that comes back as soon as they chose.
+    // (The end of a mode nobody started changes nothing of the page.)
+    await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
+    await pause();
+    assert.deepEqual([await touch(), await cursor()], ["pan-y", "grab important"]);
     await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
     await shown.until(`${inPage}.document.documentElement.style.touchAction === "none"`);
+    assert.equal(await cursor(), "crosshair ");
     await mouse("mouseMoved", 30, 20, 0);
     await mouse("mousePressed", 30, 20, 1);
     await mouse("mouseMoved", 80, 45, 1);
@@ -194,7 +201,7 @@ test("the person points at an element with a click, and at an area with a press 
     await mouse("mouseReleased", 150, 70, 0);
     await shown.until(`${fixture}.picks.length === 1`);
     assert.deepEqual(await shown.value(`${fixture}.picks[0]`), { page: "srcdoc", selector: "", tag: "", text: "", rect: { x: 30, y: 20, width: 120, height: 50 } });
-    assert.deepEqual([await heard(), await touch()], [nothing, "pan-y"]);
+    assert.deepEqual([await heard(), await touch(), await cursor()], [nothing, "pan-y", "grab important"]);
     // What was drawn stays shown until the window ends the mode, and follows the page when it scrolls.
     assert.deepEqual(await shown.value(frameBox), [30, 20, 120, 50]);
     await shown.evaluate(`${inPage}.scrollTo(0, 10)`);
@@ -236,15 +243,15 @@ test("the person points at an element with a click, and at an area with a press 
     await shown.until(`${inPage}.heard.click === 1`);
     await shown.evaluate(`Object.assign(${inPage}.heard, ${JSON.stringify(nothing)})`);
 
-    // A press that started before the window asked is the page's own: its release chooses nothing, and neither does
-    // the click that follows it (which is not given to the page either: the person is pointing by then).
+    // A press that started before the window asked is the page's own, to its end: its release and the click that
+    // follows it choose nothing, and the page hears them (a page that follows a drag is told that it ended).
     await mouse("mouseMoved", title.x, title.y, 0);
     await mouse("mousePressed", title.x, title.y, 1);
     await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
     await shown.until(`${inPage}.document.documentElement.style.touchAction === "none"`);
     await mouse("mouseReleased", title.x, title.y, 0);
-    await pause();
-    assert.deepEqual([await shown.value(`${fixture}.picks.length`), (await heard()).click], [2, 0]);
+    await shown.until(`${inPage}.heard.click === 1`);
+    assert.deepEqual([await shown.value(`${fixture}.picks.length`), await heard()], [2, { pointerdown: 1, pointerup: 1, mousedown: 1, mouseup: 1, click: 1, drag: 0 }]);
     await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
     await shown.until(`${inPage}.document.documentElement.style.touchAction === "pan-y"`);
     await shown.evaluate(`Object.assign(${inPage}.heard, ${JSON.stringify(nothing)})`);
