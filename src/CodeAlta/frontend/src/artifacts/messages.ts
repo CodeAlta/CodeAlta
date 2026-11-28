@@ -107,6 +107,8 @@ export const artifactMessages = {
   "Revisions in {store}": ["Revisiones en {store}", "Révisions dans {store}", "Revisionen in {store}", "{store} のリビジョン", "{store} 中的修订"],
   "Revisions": ["Revisiones", "Révisions", "Revisionen", "リビジョン", "修订"],
   "The revisions could not be listed.": ["No se pudieron listar las revisiones.", "Les révisions n’ont pas pu être listées.", "Die Revisionen konnten nicht aufgelistet werden.", "リビジョンを一覧表示できませんでした。", "无法列出修订。"],
+  "History in git": ["Historial en git", "Historique dans git", "Verlauf in git", "git の履歴", "git 中的历史"],
+  "Git has no commit that changed this folder.": ["Git no tiene ningún commit que haya cambiado esta carpeta.", "Git n’a aucun commit qui ait modifié ce dossier.", "Git hat keinen Commit, der diesen Ordner geändert hat.", "このフォルダーを変更したコミットは git にありません。", "git 中没有更改此文件夹的提交。"],
   "The store lists no revision.": ["El almacén no lista ninguna revisión.", "Le magasin ne liste aucune révision.", "Der Speicher listet keine Revision auf.", "ストアにリビジョンはありません。", "存储未列出任何修订。"],
   "the one on this computer": ["la de este equipo", "celle de cet ordinateur", "die auf diesem Computer", "このコンピューターのもの", "此计算机上的修订"],
   "Export…": ["Exportar…", "Exporter…", "Exportieren…", "エクスポート…", "导出…"],

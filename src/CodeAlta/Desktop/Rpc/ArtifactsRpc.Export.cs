@@ -191,9 +191,14 @@ internal sealed partial class ArtifactsService
         {
             var project = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).Repository?.ProjectPath;
             var (store, binding, revisions) = await _artifacts!.ListRevisionsAsync(view.Folder, MaximumShownRevisions, project, cancellationToken).ConfigureAwait(false);
-            if (store is null || binding is null) return new("not_kept", null, []);
-            return new("ok", Shown(store.Contribution.DisplayName, 200), [.. revisions.Take(MaximumShownRevisions).Select(revision => new ArtifactRevisionView(
-                Shown(revision.Id, 512), revision.ModifiedAt, revision.Author is { } author ? Shown(author, 200) : null, revision.Pinned, string.Equals(revision.Id, binding.Revision, StringComparison.Ordinal)))]);
+            // (An artifact of a project that is in no store has the commits of git that changed its folder, when there are some.)
+            if ((store is null || binding is null) && revisions.Count == 0) return new("not_kept", null, []);
+            return new("ok", store is null ? null : Shown(store.Contribution.DisplayName, 200), [.. revisions.Take(MaximumShownRevisions).Select(revision => new ArtifactRevisionView(
+                Shown(revision.Id, 512), revision.ModifiedAt, revision.Author is { } author ? Shown(author, 200) : null, revision.Pinned,
+                binding is not null && string.Equals(revision.Id, binding.Revision, StringComparison.Ordinal))
+            {
+                Summary = revision.Summary is { } summary ? Shown(summary, 200) : null,
+            })]);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or FileNotFoundException)
         {
@@ -539,12 +544,16 @@ internal sealed record ArtifactPushToStoreRequest(string ExpectedEpoch, string T
 
 /// <summary>The revisions a store keeps of an artifact.</summary>
 /// <param name="Status"><c>ok</c>; <c>not_kept</c> (the artifact is in no store); else as for a view.</param>
-/// <param name="StoreName">The name of the store.</param>
+/// <param name="StoreName">The name of the store; null for an artifact that is in no store, whose revisions are the commits of git that changed its folder.</param>
 /// <param name="Revisions">The revisions, the latest first.</param>
 internal sealed record ArtifactRevisionsResponse(string Status, string? StoreName, IReadOnlyList<ArtifactRevisionView> Revisions);
 
 /// <summary>A revision of an artifact in its store: its id, when and by whom it was written when the store says, whether the store keeps it for good, and whether it is the one this computer has.</summary>
-internal sealed record ArtifactRevisionView(string Id, DateTimeOffset? ModifiedAt, string? Author, bool Pinned, bool Current);
+internal sealed record ArtifactRevisionView(string Id, DateTimeOffset? ModifiedAt, string? Author, bool Pinned, bool Current)
+{
+    /// <summary>Gets what its writer said of it, in a line (the subject of a commit); null when the store tells none.</summary>
+    public string? Summary { get; init; }
+}
 
 /// <summary>A format an artifact is exported to.</summary>
 /// <param name="Id">Its id.</param>

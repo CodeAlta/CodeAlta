@@ -64,7 +64,7 @@ A build of CodeAlta that is not registered at Google or at Microsoft says so in 
 
 ### Push, pull and revisions
 
-In CodeAlta Desktop, **Export the artifact** in the bar of the tab also lists the places you connected, each with the account its store is signed in as: choose one, then **Keep in the store**. The place is the one of that account: when somebody signs in to the store as another account before the artifact is written, nothing is written and you choose again. For an artifact a store keeps already, the first choice writes a new revision where it is, and **Revisions in…** lists the revisions the store keeps.
+In CodeAlta Desktop, **Export the artifact** in the bar of the tab also lists the places you connected, each with the account its store is signed in as: choose one, then **Keep in the store**. The place is the one of that account: when somebody signs in to the store as another account before the artifact is written, nothing is written and you choose again. For an artifact a store keeps already, the first choice writes a new revision where it is, and **Revisions in…** lists the revisions the store keeps. For an artifact of a project that is in no store, **History in git** lists the commits that changed its folder.
 
 You can also ask a session to keep an artifact in a store, or run the commands yourself:
 
@@ -74,7 +74,7 @@ You can also ask a session to keep an artifact in a store, or run the commands y
 | `alta artifact store list <store>` | Lists the artifacts of the connected places. `ref` of each is what `pull` takes. |
 | `alta artifact store pick <store>` | Lets you give the store one artifact somebody shared with you, in the store's own way. Only you do. |
 | `alta artifact pull <store>:<reference>` | Installs the artifact as a copy from outside, in the project or with `--global` for you alone. |
-| `alta artifact revisions <ref>` | Lists the revisions the store keeps: a drive keeps the older ones, a folder of this computer only the current one. |
+| `alta artifact revisions <ref>` | Lists the revisions the store keeps: a drive keeps the older ones, a folder of zips only the current one. The older revisions of a folder are the commits of git that changed it, also for an artifact of a project that is in no store. |
 | `alta artifact link <ref>` | Gives the address where a person who has access opens the artifact in the store. It changes no access. |
 
 Each write names the revision it started from, so that what somebody else saved meanwhile is not lost:

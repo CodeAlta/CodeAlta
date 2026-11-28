@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Artifacts;
+using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 
@@ -23,7 +24,17 @@ public sealed class ArtifactDiskStoreTests
     }
 
     [TestCleanup]
-    public void DeleteRoot() => Directory.Delete(_root, recursive: true);
+    public void DeleteRoot()
+    {
+        // (The objects of a git repository are read-only, which keeps Windows from deleting them.)
+        var git = Path.Combine(_root, ".git");
+        if (Directory.Exists(git))
+        {
+            foreach (var file in Directory.EnumerateFiles(git, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        }
+
+        Directory.Delete(_root, recursive: true);
+    }
 
     [TestMethod]
     public async Task AFolder_KeepsAnArtifact_AndRefusesToLoseARevisionItsWriterHasNotSeen()
@@ -185,6 +196,72 @@ public sealed class ArtifactDiskStoreTests
         Assert.AreEqual(path, listed.Single().Reference);
         await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.ReadAsync(Path.Combine(_place, "notes.zip"), null, new MemoryStream(), CancellationToken.None));
         await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.WriteAsync(new ArtifactStoreWrite { Reference = Path.Combine(_place, "gone.alta-artifact.zip"), ExpectedRevision = "x" }, second, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task AFolderInAGitRepository_HasTheCommitsThatChangedIt_AsItsOlderRevisions()
+    {
+        var store = new FolderArtifactStore(() => _locations, new FilePathLocks());
+        using var first = Zip(("index.html", "<p>One</p>"));
+        var folder = (await store.WriteAsync(new ArtifactStoreWrite { LocationId = _place, Name = "deck" }, first, CancellationToken.None)).Item!.Reference;
+        // No repository: the folder has no history, and nothing fails.
+        Assert.IsEmpty(await store.ListRevisionsAsync(folder, 10, CancellationToken.None));
+
+        // The place is in a repository, where the folder was committed twice; a commit of something else is none of it.
+        if ((await GitAsync("init", "-q")).ExitCode == GitRun.NotStarted) Assert.Inconclusive("git is not installed.");
+        await CommitAsync("Add the deck");
+        File.WriteAllText(Path.Combine(folder, "index.html"), "<p>Two</p>");
+        File.WriteAllText(Path.Combine(folder, "notes.md"), "Notes");
+        await CommitAsync("Say two");
+        File.WriteAllText(Path.Combine(_root, "readme.md"), "Beside the place");
+        await CommitAsync("Something else");
+
+        var revisions = await store.ListRevisionsAsync(folder, 10, CancellationToken.None);
+        CollectionAssert.AreEqual(new[] { ("Say two", "Ada"), ("Add the deck", "Ada") }, revisions.Select(static revision => (revision.Summary!, revision.Author!)).ToArray());
+        Assert.IsTrue(revisions.All(static revision => revision.Id.Length == 40 && revision.ModifiedAt is not null));
+        Assert.AreEqual("Say two", (await store.ListRevisionsAsync(folder, 1, CancellationToken.None)).Single().Summary);
+
+        // The folder as a commit has it is read as an artifact: its files of then, and none of later.
+        using var read = new MemoryStream();
+        var item = await store.ReadAsync(folder, revisions[1].Id, read, CancellationToken.None);
+        Assert.AreEqual(revisions[1].Id, item.Revision);
+        using (var zip = new System.IO.Compression.ZipArchive(read, System.IO.Compression.ZipArchiveMode.Read, leaveOpen: true))
+        {
+            CollectionAssert.AreEqual(new[] { "artifact.json", "index.html" }, zip.Entries.Select(static entry => entry.FullName).Order(StringComparer.Ordinal).ToArray());
+            using var page = new StreamReader(zip.GetEntry("index.html")!.Open());
+            Assert.AreEqual("<p>One</p>", page.ReadToEnd());
+        }
+
+        // The folder itself is as it was: reading an older revision changes nothing of it.
+        Assert.AreEqual("<p>Two</p>", File.ReadAllText(Path.Combine(folder, "index.html")));
+        // A commit git does not have, and one that has nothing of the folder, are no revisions of it; what is no commit
+        // is refused as before.
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(folder, new string('0', 40), new MemoryStream(), CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(async () => await store.ReadAsync(folder, "r1", new MemoryStream(), CancellationToken.None));
+        // What a commit has of the folder is read as every zip from outside: a file an artifact does not hold is refused.
+        File.WriteAllText(Path.Combine(folder, ".env"), "TOKEN=1");
+        await CommitAsync("A file no artifact holds");
+        var hostile = (await store.ListRevisionsAsync(folder, 1, CancellationToken.None)).Single();
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () => await ArtifactGitHistory.ReadAsync(folder, hostile.Id, new MemoryStream(), CancellationToken.None));
+
+        // A computer without git, or a git that fails: no history, and nothing fails.
+        Assert.IsEmpty(await ArtifactGitHistory.ListAsync(folder, 10, CancellationToken.None, static (_, _, _, _) => Task.FromResult(new GitRun(GitRun.NotStarted, string.Empty, string.Empty))));
+        Assert.IsEmpty(await ArtifactGitHistory.ListAsync(folder, 10, CancellationToken.None, static (_, _, _, _) => Task.FromResult(new GitRun(128, string.Empty, "fatal: not a git repository"))));
+        // What git answers is not believed past its form: a line that is no commit is none.
+        var odd = await ArtifactGitHistory.ListAsync(folder, 10, CancellationToken.None,
+            static (_, _, _, _) => Task.FromResult(new GitRun(0, $"not a commit\u001f2026-11-27T10:00:00+00:00\u001fAda\u001fOne\0{new string('a', 40)}\u001fnot a date\u001f\u001f\0", string.Empty)));
+        Assert.AreEqual((1, new string('a', 40), null, null, null), (odd.Count, odd[0].Id, odd[0].ModifiedAt, odd[0].Author, odd[0].Summary));
+        Assert.IsFalse(ArtifactGitHistory.IsCommit("HEAD") || ArtifactGitHistory.IsCommit(new string('A', 40)) || ArtifactGitHistory.IsCommit("--output=x"));
+    }
+
+    private Task<GitRun> GitAsync(params string[] arguments) => GitWorktreeService.RunGitAsync(_root, arguments, TimeSpan.FromSeconds(30), CancellationToken.None);
+
+    private async Task CommitAsync(string subject)
+    {
+        // (Also what the ignore file of whoever runs the test names.)
+        Assert.IsTrue((await GitAsync("add", "-A", "-f")).Succeeded);
+        var committed = await GitAsync("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject);
+        Assert.IsTrue(committed.Succeeded, committed.Error);
     }
 
     [TestMethod]

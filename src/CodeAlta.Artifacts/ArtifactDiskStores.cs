@@ -5,8 +5,9 @@ using CodeAlta.Plugins.Abstractions;
 namespace CodeAlta.Artifacts;
 
 /// <summary>
-/// The store of the artifacts kept as folders on this computer: a folder of a project, where git is its history. It
-/// keeps one revision, the folder as it is; the revision it tells is a hash of the content of the folder.
+/// The store of the artifacts kept as folders on this computer: a folder of a project, where git is its history. The
+/// folder is the artifact as it is, and the revision it tells is a hash of the content of the folder; where the folder
+/// is in a git repository, the commits that changed it are its older revisions (<see cref="ArtifactGitHistory"/>).
 /// </summary>
 /// <remarks>
 /// A reference is the full path of the folder of an artifact, which its caller chose: the store does not decide which
@@ -60,7 +61,14 @@ public sealed class FolderArtifactStore : IArtifactStore
         var folder = ArtifactDiskStore.Connected(_locations, reference);
         using var held = await _locks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
         var current = Current(folder) ?? throw new FileNotFoundException($"'{reference}' is not the folder of an artifact.", reference);
-        if (revision is not null && revision != current) throw new FileNotFoundException($"The folder '{reference}' keeps the artifact as it is now, not its revision '{revision}'.", reference);
+        if (revision is not null && revision != current)
+        {
+            // An older revision is a commit of git, as `ListRevisionsAsync` names them.
+            if (!ArtifactGitHistory.IsCommit(revision)) throw new FileNotFoundException($"The folder '{reference}' keeps the artifact as it is now, not its revision '{revision}'.", reference);
+            await ArtifactGitHistory.ReadAsync(folder, revision, output, cancellationToken).ConfigureAwait(false);
+            return Item(folder, revision);
+        }
+
         var packed = ArtifactArchive.Pack(folder, output, includeReview: true);
         if (!packed.Succeeded) throw new InvalidDataException(ArtifactDiskStore.Reasons($"The folder '{reference}' is not an artifact that can be read", packed.Problems));
         return Item(folder, current);
@@ -103,6 +111,11 @@ public sealed class FolderArtifactStore : IArtifactStore
 
     /// <inheritdoc />
     public ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken) => new(ArtifactDiskStore.Connect(location));
+
+    /// <inheritdoc />
+    /// <remarks>The commits of git that changed the folder; none for a folder that is in no repository.</remarks>
+    public ValueTask<IReadOnlyList<ArtifactStoreRevision>> ListRevisionsAsync(string reference, int limit, CancellationToken cancellationToken)
+        => ArtifactGitHistory.ListAsync(ArtifactDiskStore.Connected(_locations, reference), limit, cancellationToken);
 
     // The revision of the folder as it is; null when it is not the folder of an artifact.
     private static string? Current(string folder)

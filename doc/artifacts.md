@@ -117,7 +117,10 @@ landed between the two it keeps both revisions and reports the conflict with the
 (`ArtifactStoreWriteResult.Conflict`). A write whose answer was lost is looked for: the file that holds what was
 written is that write; one that holds something else is a conflict with no revision; one that cannot be told (a new
 file known by its name alone, without a sum of its bytes) fails, and nothing is bound to it. The stores of this
-computer keep the current content only.
+computer keep the current content only; the older revisions of a folder are the commits of git that changed it
+(`ArtifactGitHistory`: `git log` of the folder, and `git archive` read as a zip from outside), which
+`ArtifactService.ListRevisionsAsync` also gives for an artifact of a project that is in no store. Git is run only in
+a folder of a project or of a place the person connected.
 
 - A store reaches only what the user gave it. The stores of this computer read and write directly inside a connected
   folder, never through a link. The drive plugin asks for the narrowest permission of each service (the files the

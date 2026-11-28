@@ -162,6 +162,51 @@ public sealed partial class AltaSpaceCommandsTests
     }
 
     [TestMethod]
+    public async Task Artifact_OfAProjectInNoStore_HasTheCommitsOfGitThatChangedItsFolder()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var created = fixture.Single(await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 metrics", "--stdin"], stdin: PageInput),
+            "alta.artifact.created");
+        var folder = created.GetProperty("path").GetString()!;
+        // The project is no repository yet: the artifact is in no store, and has no history.
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.noStore", "artifact", "revisions", "q4-metrics");
+
+        Task<CodeAlta.Catalog.Worktrees.GitRun> GitAsync(params string[] arguments)
+            => CodeAlta.Catalog.Worktrees.GitWorktreeService.RunGitAsync(contoso.ProjectPath, arguments, TimeSpan.FromSeconds(30), CancellationToken.None);
+        async Task CommitAsync(string subject)
+        {
+            Assert.IsTrue((await GitAsync("add", "-A", "-f")).Succeeded);
+            var committed = await GitAsync("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject);
+            Assert.IsTrue(committed.Succeeded, committed.Error);
+        }
+
+        if ((await GitAsync("init", "-q")).ExitCode == CodeAlta.Catalog.Worktrees.GitRun.NotStarted) Assert.Inconclusive("git is not installed.");
+        try
+        {
+            await CommitAsync("Add the metrics");
+            File.AppendAllText(Path.Combine(folder, "index.html"), "<p>More</p>");
+            await CommitAsync("Say more");
+
+            // Its history is the one of its project: the commits that changed its folder, the latest first. No store
+            // is named, none of them is said to be the one a store has, and the answer says how a commit is read.
+            var answer = Records(await fixture.OkAsync("artifact", "revisions", "q4-metrics"));
+            var revisions = answer.Where(static line => Type(line) == "alta.artifact.revision").ToArray();
+            CollectionAssert.AreEqual(new[] { ("Say more", "Ada", false), ("Add the metrics", "Ada", false) },
+                revisions.Select(static revision => (revision.GetProperty("summary").GetString()!, revision.GetProperty("author").GetString()!, revision.GetProperty("current").GetBoolean())).ToArray());
+            var summary = answer.Single(static line => Type(line) == "alta.artifact.revisions.summary");
+            Assert.AreEqual((false, 2), (summary.TryGetProperty("store", out var named) && named.ValueKind == JsonValueKind.String, summary.GetProperty("count").GetInt32()));
+            StringAssert.Contains(summary.GetProperty("next").GetString(), "git show");
+            Assert.AreEqual(1, Records(await fixture.OkAsync("artifact", "revisions", "q4-metrics", "--limit", "1")).Count(static line => Type(line) == "alta.artifact.revision"));
+        }
+        finally
+        {
+            // (The objects of a git repository are read-only, which keeps Windows from deleting them.)
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(contoso.ProjectPath, ".git"), "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        }
+    }
+
+    [TestMethod]
     public async Task Artifact_InADrive_HasItsRevisionsAndItsAddress_AndTwoWritersAtOnceLoseNothing()
     {
         using var fixture = await Fixture.CreateAsync(artifacts: true);

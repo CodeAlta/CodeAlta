@@ -115,7 +115,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         string? reference = null;
         int? limit = null;
-        var command = Leaf("revisions", "List the revisions the store of an artifact keeps of it, the latest first.");
+        var command = Leaf("revisions", "List the revisions the store of an artifact keeps of it, the latest first; for an artifact of a project that is in no store, the commits of git that changed its folder.");
         command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         command.Add("limit=", $"The most revisions to list; {DefaultArtifactRevisions} by default.", (int value) => limit = value);
         command.Add(async (_, _) => await HandleArtifactRevisionsAsync(context, reference, limit).ConfigureAwait(false));
@@ -530,7 +530,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         try
         {
             var (store, binding, revisions) = await artifacts.ListRevisionsAsync(target.Folder, limitRef ?? DefaultArtifactRevisions, target.Scope, context.CancellationToken).ConfigureAwait(false);
-            if (store is null || binding is null) return ArtifactInNoStore(context);
+            // An artifact of a project that is in no store has the history of its project: the commits of git.
+            if ((store is null || binding is null) && revisions.Count == 0) return ArtifactInNoStore(context);
             foreach (var revision in revisions)
             {
                 AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -543,21 +544,23 @@ internal sealed partial class BuiltInAltaCommandContributor
                     ["author"] = revision.Author,
                     ["summary"] = revision.Summary,
                     ["pinned"] = revision.Pinned,
-                    ["current"] = string.Equals(revision.Id, binding.Revision, StringComparison.Ordinal),
+                    ["current"] = binding is not null && string.Equals(revision.Id, binding.Revision, StringComparison.Ordinal),
                 });
             }
 
-            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            var summary = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["type"] = "alta.artifact.revisions.summary",
                 ["version"] = 1,
                 ["correlationId"] = context.CorrelationId,
                 ["path"] = target.Folder,
-                ["store"] = store.Id,
-                ["reference"] = binding.Reference,
-                ["revision"] = binding.Revision,
+                ["store"] = store?.Id,
+                ["reference"] = binding?.Reference,
+                ["revision"] = binding?.Revision,
                 ["count"] = revisions.Count,
-            });
+            };
+            if (store is null) summary["next"] = "The artifact is in no store: these are the commits of git that changed its folder. `git show <revision>:<path of a file>` reads a file as a commit has it.";
+            AltaJsonlWriter.WriteRecord(context.Stdout, summary);
             return AltaExitCodes.Success;
         }
         catch (Exception exception) when (IsArtifactFailure(exception))

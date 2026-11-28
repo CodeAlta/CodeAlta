@@ -429,12 +429,17 @@ public sealed partial class ArtifactService
     /// <param name="limit">The most revisions to give.</param>
     /// <param name="projectPath">The folder of the project the artifact is of; null for none.</param>
     /// <param name="cancellationToken">A token to cancel the listing.</param>
-    /// <returns>The store, where it keeps the artifact, and the revisions; no store for an artifact that is in none.</returns>
+    /// <returns>
+    /// The store, where it keeps the artifact, and the revisions. An artifact that is in no store has no store here;
+    /// when it is of a project, its revisions are the commits of git that changed its folder, if any.
+    /// </returns>
     public async ValueTask<(ArtifactStoreRegistration? Store, ArtifactStoreBinding? Binding, IReadOnlyList<ArtifactStoreRevision> Revisions)> ListRevisionsAsync(string folder, int limit, string? projectPath,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        if (GetStoreBinding(folder) is not { } binding) return (null, null, []);
+        // (Git is run only in a folder of a project: not in a folder somebody merely named.)
+        if (GetStoreBinding(folder) is not { } binding)
+            return (null, null, projectPath is null ? [] : await ArtifactGitHistory.ListAsync(Path.GetFullPath(folder), limit, cancellationToken).ConfigureAwait(false));
         var store = GetStore(binding.Store, projectPath);
         return (store, binding, await store.Contribution.Handler.ListRevisionsAsync(binding.Reference, limit, cancellationToken).ConfigureAwait(false));
     }

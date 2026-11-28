@@ -640,7 +640,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       <AppIcon name="warning" size={16} /> {t("This page names libraries that are not here: {libraries}. What it draws with them is missing.", { libraries: view.missingLibraries.join(", ") })}
     </p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
-    {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} onClose={() => setExporting(false)}
+    {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId} onClose={() => setExporting(false)}
       onExport={(format, includeReview) => host.export(view, format, includeReview)} onPush={(place, includeReview) => host.push(view, place, includeReview)}
       onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">

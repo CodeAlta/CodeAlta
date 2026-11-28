@@ -29,6 +29,9 @@ test("a place of a store is named by its store and its name, and a revision by w
   assert.equal(revisionLine({ id: "r7", modifiedAt: "2026-11-27T10:00:00+00:00", author: "ada@example.com", pinned: false, current: true }, day), "2026-11-27 — ada@example.com — r7");
   assert.equal(revisionLine({ id: "r1", modifiedAt: null, author: null, pinned: true, current: false }, day), "r1");
   assert.equal(revisionLine({ id: "r2", modifiedAt: "not a date", pinned: false, current: false }, day), "r2");
+  // A commit of git: what its writer said of it, and its id as git shortens it.
+  assert.equal(revisionLine({ id: "0123456789abcdef0123456789abcdef01234567", modifiedAt: "2026-11-27T10:00:00+00:00", author: "Ada", summary: "Add the chart", pinned: false, current: false }, day),
+    "2026-11-27 — Ada — Add the chart — 0123456789");
 });
 
 test("a store that refuses a write, or a conflict, is said in words of its own", () => {

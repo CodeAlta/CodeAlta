@@ -77,7 +77,7 @@ export type ArtifactLeaving = Readonly<{
 }>;
 
 /** A revision of an artifact in its store. */
-export type ArtifactRevision = Readonly<{ id: string; modifiedAt?: string | null; author?: string | null; pinned: boolean; current: boolean }>;
+export type ArtifactRevision = Readonly<{ id: string; modifiedAt?: string | null; author?: string | null; summary?: string | null; pinned: boolean; current: boolean }>;
 
 /** The revisions a store keeps of an artifact, the latest first, or why they are not there (`not_kept`, `failed`…). */
 export type ArtifactRevisionsResult = Readonly<{ status: string; storeName?: string | null; revisions: readonly ArtifactRevision[] }>;

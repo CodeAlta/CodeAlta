@@ -43,7 +43,9 @@ export function placeLabel(place: Omit<ArtifactExportPlace, "choice">, newRevisi
 /** A revision in a line: when it was written and by whom, when the store says, and its id. */
 export function revisionLine(revision: ArtifactRevision, format: (date: Date) => string): string {
   const when = revision.modifiedAt ? new Date(revision.modifiedAt) : null;
-  return [when && !Number.isNaN(when.getTime()) ? format(when) : null, revision.author || null, revision.id].filter(part => part).join(" — ");
+  // (The id of a commit is shown as git shortens it.)
+  const id = /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(revision.id) ? revision.id.slice(0, 10) : revision.id;
+  return [when && !Number.isNaN(when.getTime()) ? format(when) : null, revision.author || null, revision.summary || null, id].filter(part => part).join(" — ");
 }
 
 /** Where a secret was found, in a line: the file and its line, and what was recognized. */
@@ -56,17 +58,20 @@ export function findingLine(finding: ArtifactExportFinding): string {
  * a store the person connected) and whether its comments leave with it; then, when secrets were found in what would
  * leave, where they are, all of them, and the choice of the person. What leaves waits for that choice with the bytes
  * that were scanned. Letting them leave is confirmed by the system, which the page of the artifact and the tools that
- * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand.
+ * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand;
+ * for an artifact of a project that is in none, the commits of git that changed its folder.
  */
-export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
+export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
   /** Where the artifact can go; null while it is read. */
   leaving: ArtifactLeaving | null;
+  /** Whether the artifact is of a project: its history is then the one git keeps of its folder, while no store keeps it. */
+  inProject?: boolean;
   onExport: (format: string, includeReview: boolean) => Promise<ArtifactExportResult>;
   /** Keeps the artifact in a place of a store. */
   onPush: (place: ArtifactExportPlace, includeReview: boolean) => Promise<ArtifactExportResult>;
   /** The decision of the person for what waits to leave. */
   onDecide: (exportId: string, allow: boolean) => Promise<ArtifactExportResult>;
-  /** The revisions the store of the artifact keeps. */
+  /** The revisions the store of the artifact keeps, or the commits of git that changed its folder. */
   onRevisions: () => Promise<ArtifactRevisionsResult>;
   /** What was chosen is no longer what the list showed (another account, another place of the artifact): the list is read again. */
   onChanged?: () => void;
@@ -160,10 +165,12 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
             </>}
           </HTMLSelect>
           <Checkbox inline checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
-          {leaving?.kept && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>}
+          {leaving?.kept ? <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>
+            : leaving && inProject && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("History in git")}</Button>}
         </div>}
       {revisions === "loading" ? <p role="status">{t("Loading…")}</p>
-        : revisions && (revisions.status !== "ok" ? <p className="artifact-comments-problem" role="alert">{t("The revisions could not be listed.")}</p>
+        : revisions && (revisions.status === "not_kept" ? <p role="status">{t("Git has no commit that changed this folder.")}</p>
+          : revisions.status !== "ok" ? <p className="artifact-comments-problem" role="alert">{t("The revisions could not be listed.")}</p>
           : revisions.revisions.length === 0 ? <p role="status">{t("The store lists no revision.")}</p>
           : <ul className="artifact-export-findings" aria-label={t("Revisions")}>{revisions.revisions.map(revision => <li key={revision.id} data-current={revision.current || undefined}>
             {revisionLine(revision, date => dated.format(date))}{revision.current && <> · <strong>{t("the one on this computer")}</strong></>}
