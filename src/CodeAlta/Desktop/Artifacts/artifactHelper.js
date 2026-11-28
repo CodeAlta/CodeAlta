@@ -223,6 +223,18 @@
     request("artifact/open-link", { url: url.href }).catch(() => undefined);
   });
 
+  // A page proposes a message for the session beside it (`codealta:send-message`, with `detail.text`) while the person
+  // acts on the page: the window shows it to the person, who puts it in their prompt or not. The page is told whether
+  // it was shown (`codealta:message`, with `proposed`), never whether it was sent.
+  const messageProposed = proposed => window.dispatchEvent(new CustomEvent("codealta:message", { detail: { proposed } }));
+  addEventListener("codealta:send-message", event => {
+    const text = event && event.detail && typeof event.detail.text === "string" ? event.detail.text : "";
+    // (Where the engine tells it, only while the person clicks or types in the page: a page proposes nothing by itself.)
+    const acting = !navigator.userActivation || navigator.userActivation.isActive;
+    if (!text.trim() || text.length > 16384 || !acting) { messageProposed(false); return; }
+    request("artifact/send-message", { text }).then(result => messageProposed(!!(result && result.proposed)), () => messageProposed(false));
+  });
+
   // Whether the keys go to a field of the page: the window then keeps its shortcuts to itself.
   const editable = element => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
   let typing = false;

@@ -50,14 +50,36 @@ export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; t
 /** A format an artifact is exported to. */
 export type ArtifactExportFormat = Readonly<{ id: string; name: string; extension: string }>;
 
+/** A place of a store an artifact can be kept in; `location` is null for where the store keeps the artifact already, which then gets a new revision. */
+export type ArtifactExportPlace = Readonly<{ store: string; storeName: string; location?: string | null; name: string; kept: boolean }>;
+
+/** Where an artifact can go: the formats of a file, the places of the stores the person connected, and the store it is kept in already. */
+export type ArtifactLeaving = Readonly<{
+  formats: readonly ArtifactExportFormat[];
+  places: readonly ArtifactExportPlace[];
+  kept: Readonly<{ store: string; storeName: string; revision?: string | null }> | null;
+}>;
+
+/** A revision of an artifact in its store. */
+export type ArtifactRevision = Readonly<{ id: string; modifiedAt?: string | null; author?: string | null; pinned: boolean; current: boolean }>;
+
+/** The revisions a store keeps of an artifact, the latest first, or why they are not there (`not_kept`, `failed`…). */
+export type ArtifactRevisionsResult = Readonly<{ status: string; storeName?: string | null; revisions: readonly ArtifactRevision[] }>;
+
 /** A secret found in what would leave: where it is, never the secret. */
 export type ArtifactExportFinding = Readonly<{ path: string; line: number; rule: string; preview?: string | null }>;
 
 /**
  * What became of an export: `ok` with the file, `cancelled`, `secrets` (it waits for the decision of the person: where
- * the secrets are, and the id that names it), `too_many`, `declined`, `invalid_name`, `failed`…
+ * the secrets are, and the id that names it), `too_many`, `declined`, `invalid_name`, `failed`… For an artifact kept
+ * in a store, `file` names the place, `stored` tells the revision that was written and whether somebody else saved at
+ * the same time (the store then keeps both), and the status is also `conflict` (somebody saved a newer revision:
+ * nothing was written) or `refused`.
  */
-export type ArtifactExportResult = Readonly<{ status: string; file?: string | null; findings: readonly ArtifactExportFinding[]; losses: readonly string[]; exportId?: string | null }>;
+export type ArtifactExportResult = Readonly<{
+  status: string; file?: string | null; findings: readonly ArtifactExportFinding[]; losses: readonly string[]; exportId?: string | null;
+  stored?: Readonly<{ revision: string | null; currentRevision: string | null; conflict: boolean }>;
+}>;
 
 /**
  * What a tab shows of an artifact: the document, whether the person comments, what they point at, what went wrong in
@@ -72,7 +94,10 @@ const shownProblems = 3, shownProblemLength = 2000;
 export type ArtifactThreadsResult = { threads: readonly ArtifactThread[]; error?: undefined } | { threads?: undefined; error: string };
 
 type ThreadsReply = Readonly<{ status: string; threads?: readonly ArtifactThread[] | null }>;
-type ExportReply = Readonly<{ status: string; file?: string | null; findings?: readonly ArtifactExportFinding[] | null; losses?: readonly string[] | null; exportId?: string | null }>;
+type ExportReply = Readonly<{
+  status: string; file?: string | null; findings?: readonly ArtifactExportFinding[] | null; losses?: readonly string[] | null; exportId?: string | null;
+  revision?: string | null; currentRevision?: string | null; conflict?: boolean | null;
+}>;
 
 /** The requests of the views of artifacts of the host (the `artifacts` service), injected for tests. */
 export type ArtifactsApi = Readonly<{
@@ -85,8 +110,11 @@ export type ArtifactsApi = Readonly<{
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
   context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
     problemCount: number; problems: string[] | null; dirty: boolean; selection: string[] | null }): Promise<unknown>;
-  formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null }>>;
+  formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null;
+    places?: readonly ArtifactExportPlace[] | null; kept?: ArtifactLeaving["kept"] }>>;
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean }): Promise<ExportReply>;
+  push(request: { expectedEpoch: string; token: string; store: string; location: string | null; includeReview: boolean }): Promise<ExportReply>;
+  revisions(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; storeName?: string | null; revisions?: readonly ArtifactRevision[] | null }>>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
   operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string }): Promise<ArtifactOperated>;
@@ -123,15 +151,22 @@ export type ArtifactsHost = Readonly<{
    * shows beside none (the tab is hidden, or the user is in no session). Nothing is waited for: the host is told.
    */
   shows(view: ArtifactViewOpened, sessionId: string | null, shown?: ArtifactShown): void;
-  /** The formats the artifact of a view can leave in; none when the host cannot say. */
-  formats(view: ArtifactViewOpened): Promise<readonly ArtifactExportFormat[]>;
+  /** Where the artifact of a view can go: the formats of a file and the places of the stores the person connected; nothing when the host cannot say. */
+  leaving(view: ArtifactViewOpened): Promise<ArtifactLeaving>;
   /**
    * Writes the artifact of a view to a file the person chooses. When secrets are found in what would leave, the export
    * waits: the answer says where they are, and names the export (`exportDecide`).
    */
   export(view: ArtifactViewOpened, format: string, includeReview: boolean): Promise<ArtifactExportResult>;
-  /** The decision of the person for an export that waits: let what was found leave, which the system then asks them to confirm, or not. */
+  /**
+   * Keeps the artifact of a view in a place of a store: a new artifact there, or a new revision of the one the store
+   * keeps. It waits for the person as an export does when secrets are found (`exportDecide`).
+   */
+  push(view: ArtifactViewOpened, place: ArtifactExportPlace, includeReview: boolean): Promise<ArtifactExportResult>;
+  /** The decision of the person for what waits to leave: let what was found leave, which the system then asks them to confirm, or not. */
   exportDecide(view: ArtifactViewOpened, exportId: string, allow: boolean): Promise<ArtifactExportResult>;
+  /** The revisions the store of the artifact of a view keeps of it. */
+  revisions(view: ArtifactViewOpened): Promise<ArtifactRevisionsResult>;
   /** Saves values of the tweaks of the artifact of a view: `ok`, or why not (`invalid`, `read_only`, `failed`…). */
   saveTweaks(view: ArtifactViewOpened, values: readonly { id: string; value: string }[]): Promise<string>;
   /** Runs an operation of the type of the artifact of a view, for the editor of that type, when the artifact still has the revision given. */
@@ -158,8 +193,11 @@ export function targetOfView(view: Pick<ArtifactViewOpened, "folder" | "document
 /** The host of the artifact views of a window of an owned host. */
 export function createArtifactsHost(api: ArtifactsApi, epoch: string): ArtifactsHost {
   const result = (reply: ViewReply): ArtifactViewResult => reply.status === "ok" && reply.view ? { view: reply.view } : { error: reply.status };
-  const exported = (reply: ExportReply): ArtifactExportResult =>
-    ({ status: reply.status, file: reply.file ?? null, findings: reply.findings ?? [], losses: reply.losses ?? [], exportId: reply.exportId ?? null });
+  const exported = (reply: ExportReply): ArtifactExportResult => ({
+    status: reply.status, file: reply.file ?? null, findings: reply.findings ?? [], losses: reply.losses ?? [], exportId: reply.exportId ?? null,
+    ...(reply.revision != null || reply.currentRevision != null || reply.conflict
+      ? { stored: { revision: reply.revision ?? null, currentRevision: reply.currentRevision ?? null, conflict: reply.conflict === true } } : {}),
+  });
   const threads = async (ask: () => Promise<ThreadsReply>): Promise<ArtifactThreadsResult> => {
     try {
       const reply = await ask();
@@ -175,8 +213,23 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
         dirty: shown?.dirty === true, selection: shown?.selection && shown.selection.length > 0 ? [...shown.selection] : null,
       }).catch(() => undefined);
     },
-    async formats(view) {
-      try { const reply = await api.formats({ expectedEpoch: epoch, token: view.token }); return reply.status === "ok" ? reply.formats ?? [] : []; } catch { return []; }
+    async leaving(view) {
+      const nothing: ArtifactLeaving = { formats: [], places: [], kept: null };
+      try {
+        const reply = await api.formats({ expectedEpoch: epoch, token: view.token });
+        return reply.status === "ok" ? { formats: reply.formats ?? [], places: reply.places ?? [], kept: reply.kept ?? null } : nothing;
+      } catch { return nothing; }
+    },
+    async push(view, place, includeReview) {
+      try {
+        return exported(await api.push({ expectedEpoch: epoch, token: view.token, store: place.store, location: place.location ?? null, includeReview }));
+      } catch { return { status: "failed", findings: [], losses: [] }; }
+    },
+    async revisions(view) {
+      try {
+        const reply = await api.revisions({ expectedEpoch: epoch, token: view.token });
+        return { status: reply.status, storeName: reply.storeName ?? null, revisions: reply.status === "ok" ? reply.revisions ?? [] : [] };
+      } catch { return { status: "failed", revisions: [] }; }
     },
     async export(view, format, includeReview) {
       try { return exported(await api.export({ expectedEpoch: epoch, token: view.token, format, includeReview })); } catch { return { status: "failed", findings: [], losses: [] }; }

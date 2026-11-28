@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, isElementSelector, originOfView, pageOfPath, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, isElementSelector, maximumDraftLength, originOfView, pageOfPath, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -80,6 +80,42 @@ test("what goes wrong in the page reaches the window, checked for its kind and i
     { kind: "policy", message: "connect-src https://example.com/" },
   ]);
   assert.deepEqual([errors.length, errors[2].message.length, Object.keys(errors[2]).sort()], [3, 2000, ["kind", "message"]]);
+});
+
+test("a message for the session is proposed to the person, one at a time, and a page writes in no prompt", () => {
+  const proposed: string[] = [];
+  let shown = true;
+  const { bridge, port, initialize, advance } = harness({ proposeMessage: text => { if (shown) proposed.push(text); return shown; } });
+  const page = port();
+  bridge.connect(initialize(), page);
+  const ask = (id: number, text: unknown) => { page.say({ jsonrpc: "2.0", id, method: "artifact/send-message", params: { text } }); return page.posted.at(-1); };
+
+  // The page is told that it was shown, never that anything was sent.
+  assert.deepEqual(ask(1, "Explain the third chart."), { jsonrpc: "2.0", id: 1, result: { sent: false, proposed: true } });
+  // A second one at once is a page that fills the prompt of the person.
+  assert.deepEqual(ask(2, "And the fourth.").result, { sent: false, proposed: false });
+  advance(1999);
+  assert.deepEqual(ask(3, "And the fourth.").result, { sent: false, proposed: false });
+  advance(1);
+  // What is no text, an empty one, and one longer than a person reads in a strip are none; they do not count as one either.
+  for (const [id, text] of [[4, ""], [5, "  \n "], [6, "x".repeat(maximumDraftLength + 1)], [7, 12], [8, undefined], [9, { text: "x" }]] as const)
+    assert.deepEqual(ask(id, text).result, { sent: false, proposed: false }, String(id));
+  assert.deepEqual(ask(10, "x".repeat(maximumDraftLength)).result, { sent: false, proposed: true });
+  assert.deepEqual(proposed.map(text => text.length), [24, maximumDraftLength]);
+  // A window that does not show it (a copy from outside, no session beside the tab) says so; a notification asks for nothing.
+  advance(2000);
+  shown = false;
+  assert.deepEqual(ask(11, "Hello").result, { sent: false, proposed: false });
+  const posted = page.posted.length;
+  page.say({ jsonrpc: "2.0", method: "artifact/send-message", params: { text: "Hello" } });
+  assert.equal(page.posted.length, posted);
+
+  // A window that takes no message at all answers the same.
+  const plain = harness();
+  const other = plain.port();
+  plain.bridge.connect(plain.initialize(), other);
+  other.say({ jsonrpc: "2.0", id: 1, method: "artifact/send-message", params: { text: "Hello" } });
+  assert.deepEqual(other.posted.at(-1).result, { sent: false, proposed: false });
 });
 
 test("a link to the web is proposed to the user, one at a time, and a page opens nothing", () => {

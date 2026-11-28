@@ -3,6 +3,7 @@ import { Button, HTMLSelect, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
+import { askPluginComposer } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
 import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactEditor } from "./ArtifactEditor";
@@ -12,7 +13,7 @@ import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type Ar
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, targetOfView, type ArtifactExportFormat, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, targetOfView, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -75,6 +76,12 @@ export function openProblem(status: string): MessageKey {
     : status === "invalid_artifact" ? "The manifest of this artifact cannot be read. Run `alta artifact check` on it."
     : status === "unavailable" ? "Artifacts are shown once CodeAlta has started."
     : "The artifact could not be opened.";
+}
+
+/** The start of a message a page proposed, on one line: enough for the person to decide whether to look at it in their prompt. */
+export function messagePreview(text: string): string {
+  const line = text.replace(/\s+/gu, " ").trim();
+  return line.length <= 160 ? line : `${line.slice(0, 160)}…`;
 }
 
 /**
@@ -211,6 +218,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
   // A link the page proposed: the bar shows where it goes, and the user opens it or not.
   const [proposed, setProposed] = useState<string | null>(null);
+  // A message the page proposed for the session beside the tab: the person puts it in their prompt or not.
+  const [message, setMessage] = useState<string | null>(null);
+  const beside = useRef(sessionId); beside.current = sessionId;
   // The tweaks of the artifact: the values the person set in this tab, which its page is given. What they changed and
   // did not save is kept when the view is opened again (its files changed), and written only when they save.
   const [tweaking, setTweaking] = useState(false);
@@ -283,8 +293,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       // A document starts with the values the person set, those it could not have by itself.
       tweaks: () => givenTweaks(view.tweaks ?? [], tweakState.current.values),
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
+      // Only a page of the project, that the person sees, beside a session: a copy from outside says nothing to a session.
+      proposeMessage: text => { if (unseen.current || view.trust !== "project" || !beside.current) return false; setMessage(text); return true; },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
-      onDocument: path => { documents.current++; setErrors([]); setProposed(null); setPage(pageOfPath(path)); setStarted(view.token); setLoaded(null); },
+      onDocument: path => { documents.current++; setErrors([]); setProposed(null); setMessage(null); setPage(pageOfPath(path)); setStarted(view.token); setLoaded(null); },
       onLoaded: () => setLoaded(`${view.token}:${documents.current}`),
       onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
       onFocus: () => undefined,
@@ -454,15 +466,15 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const [browseNote, setBrowseNote] = useState<MessageKey | null>(null);
   // The export of the artifact: its formats are read when the person asks to export.
   const [exporting, setExporting] = useState(false);
-  const [formats, setFormats] = useState<readonly ArtifactExportFormat[] | null>(null);
+  const [leaving, setLeaving] = useState<ArtifactLeaving | null>(null);
   // The strip is for the view it was opened on: an export that waits ends with that view.
   const exportToken = view?.token;
   useEffect(() => { setExporting(false); }, [exportToken]);
   const startExport = () => {
     const current = open.current;
     if (!host || !current) return;
-    setExporting(true); setFormats(null);
-    void host.formats(current).then(read => { if (open.current?.folder === current.folder) setFormats(read); });
+    setExporting(true); setLeaving(null);
+    void host.leaving(current).then(read => { if (open.current?.folder === current.folder) setLeaving(read); });
   };
   // The same page in the web browser of the computer, where it has no window around it and keeps nothing.
   const browse = () => {
@@ -536,8 +548,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     </section>}
     {trustNote && <p className="artifact-strip" role="alert">{t(trustNote)}</p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
-    {exporting && view && host && <ArtifactExport key={view.token} formats={formats} onClose={() => setExporting(false)}
-      onExport={(format, includeReview) => host.export(view, format, includeReview)} onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} />}
+    {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} onClose={() => setExporting(false)}
+      onExport={(format, includeReview) => host.export(view, format, includeReview)} onPush={(place, includeReview) => host.push(view, place, includeReview)}
+      onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">
       <AppIcon name="warning" size={16} />
       <span>{t("The page has a problem since its files changed: the page before is shown.")}</span>
@@ -548,6 +561,17 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       <span title={proposed}>{t("This page asks to open {url}", { url: proposed })}</span>
       <Button size="small" onClick={() => { const url = proposed; setProposed(null); openLink.current?.(url); }}>{t("Open the link")}</Button>
       <Button size="small" variant="minimal" onClick={() => setProposed(null)}>{t("Not now")}</Button>
+    </div>}
+    {message && <div className="artifact-strip artifact-link">
+      <AppIcon name="chat" size={16} />
+      <span title={message.slice(0, 2000)}>{t("This page proposes a message for the session: {text}", { text: messagePreview(message) })}</span>
+      <Button size="small" onClick={() => {
+        const text = message, session = beside.current;
+        setMessage(null);
+        // Written at the caret of the prompt of that session, which the person reads and sends, or not.
+        setBrowseNote(session && askPluginComposer("insert", session, text).result ? null : "The prompt of the session could not take the message.");
+      }}>{t("Put it in the prompt")}</Button>
+      <Button size="small" variant="minimal" onClick={() => setMessage(null)}>{t("Not now")}</Button>
     </div>}
     {epoch === null ? <p className="artifact-notice">{t("Artifacts are shown once CodeAlta has started.")}</p>
       : problem && !kept ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>

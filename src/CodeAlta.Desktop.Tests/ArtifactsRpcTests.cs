@@ -486,6 +486,90 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task AnArtifactIsKeptInAPlaceThePersonConnected_FromItsTab_AndASecretInItWaitsForThePerson()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 report");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var person = new Person();
+        var shared = Directory.CreateDirectory(Path.Combine(_root, "shared")).FullName;
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        var artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+            KnownSecrets = static () => ["correct-horse-battery-staple"], Confirmer = person, StagingRoot = Path.Combine(_root, "staging"),
+            Connections = new ArtifactStoreConnections(Path.Combine(_root, "home", "artifacts", "connections.json")),
+        });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch);
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        ArtifactViewRequest asked = new(Epoch, view.Token);
+
+        // No place is connected: the tab is given none, a place it was not given is none, and the artifact is kept nowhere.
+        var none = await service.FormatsAsync(asked, CancellationToken.None);
+        Assert.AreEqual(("ok", true, true), (none.Status, none.Places is null, none.Kept is null));
+        Assert.AreEqual("invalid", (await service.PushAsync(new(Epoch, view.Token, "zip", shared, false), CancellationToken.None)).Status);
+        Assert.AreEqual("not_kept", (await service.RevisionsAsync(asked, CancellationToken.None)).Status);
+
+        // The person connected two folders of zips: each is a place the artifact can be kept in.
+        await artifacts.ConnectStoreAsync("zip", shared, null, CancellationToken.None);
+        await artifacts.ConnectStoreAsync("zip", elsewhere, null, CancellationToken.None);
+        var places = (await service.FormatsAsync(asked, CancellationToken.None)).Places!;
+        CollectionAssert.AreEqual(new[] { ("zip", "shared", false), ("zip", "elsewhere", false) },
+            places.Select(static place => (place.Store, Path.GetFileName(place.Location!), place.Kept)).ToArray());
+        var zip = Path.Combine(shared, "report.alta-artifact.zip");
+
+        // Kept in the first: the zip is there, and the tab says where the artifact is kept and at which revision.
+        var pushed = await service.PushAsync(new(Epoch, view.Token, "zip", places[0].Location, false), CancellationToken.None);
+        Assert.AreEqual(("ok", true, true), (pushed.Status, pushed.Revision is { Length: > 0 }, pushed.Conflict is null));
+        StringAssert.Contains(pushed.File, "shared");
+        Assert.IsTrue(File.Exists(zip));
+        var kept = await service.FormatsAsync(asked, CancellationToken.None);
+        Assert.AreEqual(("zip", pushed.Revision), (kept.Kept!.Store, kept.Kept.Revision));
+        // Where it is kept comes first and names no place: a new revision goes where the artifact is.
+        Assert.AreEqual((3, true, (string?)null), (kept.Places!.Count, kept.Places[0].Kept, kept.Places[0].Location));
+        var revisions = await service.RevisionsAsync(asked, CancellationToken.None);
+        Assert.AreEqual("ok", revisions.Status);
+        Assert.IsTrue(revisions.Revisions.Count == 0 || revisions.Revisions[0].Current, "The revision the store has is the one this computer wrote.");
+
+        // A new revision there.
+        File.WriteAllText(Path.Combine(report, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, second</h1>");
+        var again = await service.PushAsync(new(Epoch, view.Token, "zip", null, false), CancellationToken.None);
+        Assert.AreEqual("ok", again.Status);
+        Assert.AreNotEqual(pushed.Revision, again.Revision);
+
+        // Somebody else saved the zip meanwhile: the store refuses, says the revision it has, and nothing is written.
+        File.WriteAllText(Path.Combine(report, "index.html"), "<!doctype html><title>Q4</title><h1>Q4, third</h1>");
+        File.WriteAllBytes(zip, [.. File.ReadAllBytes(zip), 0]);
+        var theirs = File.ReadAllBytes(zip);
+        var stale = await service.PushAsync(new(Epoch, view.Token, "zip", null, false), CancellationToken.None);
+        Assert.AreEqual(("conflict", true, (string?)null), (stale.Status, stale.CurrentRevision is { Length: > 0 }, stale.File));
+        CollectionAssert.AreEqual(theirs, File.ReadAllBytes(zip));
+
+        // A secret in what would leave waits for the person as for an export: nothing is in the place until they say so
+        // and the system asked them, for that place.
+        File.WriteAllText(Path.Combine(report, "notes.md"), "The password is correct-horse-battery-staple.\n");
+        var other = Path.Combine(elsewhere, "report.alta-artifact.zip");
+        var there = kept.Places.Single(static place => place.Location is { } location && Path.GetFileName(location) == "elsewhere").Location;
+        var found = await service.PushAsync(new(Epoch, view.Token, "zip", there, false), CancellationToken.None);
+        Assert.AreEqual(("secrets", "notes.md", true), (found.Status, found.Findings.Single().Path, found.ExportId is { Length: > 0 }));
+        Assert.IsFalse(File.Exists(other));
+        Assert.AreEqual("cancelled", (await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, false), CancellationToken.None)).Status);
+        found = await service.PushAsync(new(Epoch, view.Token, "zip", there, false), CancellationToken.None);
+        Assert.AreEqual("declined", (await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None)).Status);
+        Assert.IsFalse(File.Exists(other));
+        person.Answer = ArtifactConfirmationResult.Confirmed;
+        found = await service.PushAsync(new(Epoch, view.Token, "zip", there, false), CancellationToken.None);
+        var written = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
+        Assert.AreEqual(("ok", 1, true), (written.Status, written.Findings.Count, written.Revision is { Length: > 0 }));
+        Assert.IsTrue(File.Exists(other));
+        StringAssert.Contains(person.Asked.Last(), "elsewhere", "The person is asked for the place they chose.");
+
+        // A view that is gone, and a service without the engine, keep nothing.
+        Assert.AreEqual("closed", (await service.PushAsync(new(Epoch, new string('0', 32), "zip", null, false), CancellationToken.None)).Status);
+        Assert.AreEqual("closed", (await service.RevisionsAsync(new(Epoch, new string('0', 32)), CancellationToken.None)).Status);
+        Assert.AreEqual("unavailable", (await new ArtifactsService().PushAsync(new(Epoch, view.Token, "zip", null, false), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
     public async Task TheEditorOfAType_IsGivenWithTheView_AndRunsTheOperationsOfTheType_AtTheRevisionItShows()
     {
         var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };

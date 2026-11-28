@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, targetOfView, type ArtifactsApi, type Ar
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "exportDecide" | "saveTweaks" | "operate" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  saveTweaks: async () => silent, operate: async () => silent, formats: async () => silent, export: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  saveTweaks: async () => silent, operate: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
@@ -233,11 +233,22 @@ test("the host is told what a tab shows beside a session, and that it shows besi
 test("an artifact is exported to a format, and an export in which secrets were found waits for the decision of the person", async () => {
   const requests: unknown[] = [];
   const finding = { path: "notes.md", line: 3, rule: "known-secret", preview: "corr… (28 characters)" };
+  const kept = { store: "zip", storeName: "Zip files", location: null, name: "Shared", kept: true };
+  const shared = { store: "zip", storeName: "Zip files", location: "/drive/other", name: "Other", kept: false };
   const api: ArtifactsApi = {
     ...others,
     open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
     trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
-    formats: async request => request.token === "a" ? { status: "ok", formats: [{ id: "zip", name: "CodeAlta artifact", extension: ".alta-artifact.zip" }] } : { status: "closed" },
+    formats: async request => request.token === "a" ? { status: "ok", formats: [{ id: "zip", name: "CodeAlta artifact", extension: ".alta-artifact.zip" }] }
+      : request.token === "k" ? { status: "ok", formats: [], places: [kept, shared], kept: { store: "zip", storeName: "Zip files", location: "/drive", revision: "r1" } } : { status: "closed" },
+    push: async request => {
+      requests.push(request);
+      if (request.store === "gone") throw new Error("the host is gone");
+      return request.location === null ? { status: "ok", file: "Zip files", findings: [], losses: [], revision: "r2", conflict: true, currentRevision: "r9" }
+        : { status: "conflict", currentRevision: "r9" };
+    },
+    revisions: async request => request.token === "k"
+      ? { status: "ok", storeName: "Zip files", revisions: [{ id: "r2", modifiedAt: "2026-11-27T10:00:00+00:00", author: null, pinned: false, current: true }] } : { status: "not_kept" },
     export: async request => {
       requests.push(request);
       if (request.format === "gone") throw new Error("the host is gone");
@@ -251,8 +262,21 @@ test("an artifact is exported to a format, and an export in which secrets were f
   };
   const host = createArtifactsHost(api, "e1");
 
-  assert.deepEqual(await host.formats(opened("a")), [{ id: "zip", name: "CodeAlta artifact", extension: ".alta-artifact.zip" }]);
-  assert.deepEqual(await host.formats(opened("b")), []);
+  assert.deepEqual(await host.leaving(opened("a")), { formats: [{ id: "zip", name: "CodeAlta artifact", extension: ".alta-artifact.zip" }], places: [], kept: null });
+  assert.deepEqual(await host.leaving(opened("b")), { formats: [], places: [], kept: null });
+  // The places of the stores the person connected, and where the artifact is kept already.
+  assert.deepEqual(await host.leaving(opened("k")), { formats: [], places: [kept, shared], kept: { store: "zip", storeName: "Zip files", location: "/drive", revision: "r1" } });
+  // A new revision where it is kept names no place; the store says when somebody else saved at the same time.
+  assert.deepEqual(await host.push(opened("k"), kept, false),
+    { status: "ok", file: "Zip files", findings: [], losses: [], exportId: null, stored: { revision: "r2", currentRevision: "r9", conflict: true } });
+  assert.deepEqual(requests.at(-1), { expectedEpoch: "e1", token: "k", store: "zip", location: null, includeReview: false });
+  assert.deepEqual(await host.push(opened("k"), shared, true),
+    { status: "conflict", file: null, findings: [], losses: [], exportId: null, stored: { revision: null, currentRevision: "r9", conflict: false } });
+  assert.deepEqual(await host.push(opened("k"), { ...shared, store: "gone" }, true), { status: "failed", findings: [], losses: [] });
+  assert.deepEqual(await host.revisions(opened("k")),
+    { status: "ok", storeName: "Zip files", revisions: [{ id: "r2", modifiedAt: "2026-11-27T10:00:00+00:00", author: null, pinned: false, current: true }] });
+  assert.deepEqual(await host.revisions(opened("a")), { status: "not_kept", storeName: null, revisions: [] });
+  requests.length = 0;
   assert.deepEqual(await host.export(opened("a"), "zip", true), { status: "secrets", file: null, findings: [finding], losses: [], exportId: "x1" });
   // The decision names the export that waits: nothing of what was found goes back.
   assert.deepEqual(await host.exportDecide(opened("a"), "x1", true), { status: "ok", file: "/out/report.alta-artifact.zip", findings: [finding], losses: [], exportId: null });

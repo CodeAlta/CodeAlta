@@ -6,7 +6,7 @@ import { artifactFolderLimit, artifactTab, editorTab, emptyFileTabs, fileTabKey,
 import { fileTabLook } from "../fileTabLook";
 import { messages } from "../localization";
 import { fileTabRef, readTransfer, spaceBound, tabRefKind, transferOf } from "../windows/tabRefs";
-import { asksLines, openProblem, trustLook, trustProblem } from "./ArtifactTab";
+import { asksLines, messagePreview, openProblem, trustLook, trustProblem } from "./ArtifactTab";
 
 const project = { id: "p", path: "/p" };
 const report = artifactTab({ folder: "/p/artifacts/report", title: "Report", project });
@@ -99,4 +99,10 @@ test("what a trust would cover is told thing by thing, and a trust that was not 
   assert.equal(trustProblem("declined"), null, "A person who says no is told nothing more.");
   for (const answer of ["unavailable", "changed", "failed"] as const) assert.ok(trustProblem(answer)! in messages, answer);
   assert.ok("The trust could not be taken back." in messages, "A trust that stays is not said to be one that was not recorded.");
+});
+
+test("a message a page proposes is shown by its start, on one line", () => {
+  assert.equal(messagePreview("  Explain\n\tthe third   chart. "), "Explain the third chart.");
+  assert.equal(messagePreview("x".repeat(160)), "x".repeat(160));
+  assert.equal(messagePreview("x".repeat(161)), `${"x".repeat(160)}…`);
 });

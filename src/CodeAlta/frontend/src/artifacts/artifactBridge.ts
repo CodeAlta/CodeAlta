@@ -10,6 +10,9 @@ export const maximumPageErrors = 50;
 const messageLimit = 2000;
 /** A page proposes a link once in this time at most, in milliseconds. */
 const linkInterval = 1000;
+/** A page proposes a message for a session once in this time at most, in milliseconds; and the longest such message. */
+const draftInterval = 2000;
+export const maximumDraftLength = 16 * 1024;
 /** The longest selector and the longest text of an element a page gives for a comment. */
 const pickSelectorLimit = 512, pickTextLimit = 300;
 /** The longest id of a request a page gives, which the answer carries back. */
@@ -36,6 +39,11 @@ export type ArtifactBridgeHost = Readonly<{
    * the user clicked; the window cannot know it, so nothing opens on the word of a page. False when it is not shown.
    */
   proposeLink(url: string): boolean;
+  /**
+   * A page proposes a message for the session beside it: the window shows it to the person, who puts it in their
+   * prompt or not, and sends it or not. A page never writes in a prompt and never sends one. False when it is not shown.
+   */
+  proposeMessage?(text: string): boolean;
   /** A document of the artifact is there: the first of a view, or the one a link of the page led to. */
   onDocument(path: string): void;
   /** The document that is there was read and ran the scripts it starts with: one whose script never ends does not say so. */
@@ -76,6 +84,7 @@ export class ArtifactBridge {
   private port: ArtifactPort | null = null;
   private path = "";
   private linkedAt = Number.NEGATIVE_INFINITY;
+  private draftedAt = Number.NEGATIVE_INFINITY;
   private picking = false;
   private selectedAt = Number.NEGATIVE_INFINITY;
   private selectionLater: { ids: string[]; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -208,6 +217,15 @@ export class ArtifactBridge {
         const allowed = typeof url === "string" && safeMarkdownHref(url) && this.now() - this.linkedAt >= linkInterval;
         if (allowed) this.linkedAt = this.now();
         this.answer(message.id, { opened: false, proposed: allowed && this.host.proposeLink(url as string) });
+        return;
+      }
+      case "artifact/send-message": {
+        if (!asked) return;
+        const text = params.text;
+        // A text of a bounded size, and one at a time. It is proposed to the person, who alone writes in their prompt.
+        const allowed = typeof text === "string" && text.trim().length > 0 && text.length <= maximumDraftLength && this.now() - this.draftedAt >= draftInterval;
+        if (allowed) this.draftedAt = this.now();
+        this.answer(message.id, { sent: false, proposed: allowed && this.host.proposeMessage?.(text as string) === true });
         return;
       }
       default:

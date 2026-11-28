@@ -3,7 +3,7 @@ import { Button, Checkbox, HTMLSelect } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import type { ArtifactExportFinding, ArtifactExportFormat, ArtifactExportResult } from "./artifactHost";
+import type { ArtifactExportFinding, ArtifactExportPlace, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
 
 /** What an export that wrote no file says to the person; null when nothing is to be said (they chose no file). */
 export function exportProblem(status: string): MessageKey | null {
@@ -11,7 +11,21 @@ export function exportProblem(status: string): MessageKey | null {
     : status === "declined" ? "Nothing left: the secrets stay where they are until you confirm."
     : status === "too_many" ? "More secrets were found than a person reads: remove them from the artifact, then export it."
     : status === "invalid_name" ? "The name of the file is not one of this format: keep the name and the extension that are proposed."
+    : status === "conflict" ? "Somebody saved a newer revision in the store: nothing was written. Pull it, bring the changes together, then push again."
+    : status === "refused" ? "The store refuses it: check that you are signed in to it and that the place is still connected."
     : "The artifact could not be exported.";
+}
+
+/** What a place of a store is called in the list: the store and the place, and that a new revision goes there when the artifact is kept there. */
+export function placeLabel(place: ArtifactExportPlace, newRevision: (store: string) => string): string {
+  const where = place.name ? `${place.storeName} — ${place.name}` : place.storeName;
+  return place.kept ? newRevision(where) : where;
+}
+
+/** A revision in a line: when it was written and by whom, when the store says, and its id. */
+export function revisionLine(revision: ArtifactRevision, format: (date: Date) => string): string {
+  const when = revision.modifiedAt ? new Date(revision.modifiedAt) : null;
+  return [when && !Number.isNaN(when.getTime()) ? format(when) : null, revision.author || null, revision.id].filter(part => part).join(" — ");
 }
 
 /** Where a secret was found, in a line: the file and its line, and what was recognized. */
@@ -20,21 +34,28 @@ export function findingLine(finding: ArtifactExportFinding): string {
 }
 
 /**
- * The export of an artifact, between the bar of its tab and its page: the format and whether its comments leave with
- * it; then, when secrets were found in what would leave, where they are, all of them, and the choice of the person.
- * The export waits for that choice with the bytes that were scanned. Letting them leave is confirmed by the system,
- * which the page of the artifact and the tools that drive the window do not answer.
+ * The export of an artifact, between the bar of its tab and its page: where it goes (a file in a format, or a place of
+ * a store the person connected) and whether its comments leave with it; then, when secrets were found in what would
+ * leave, where they are, all of them, and the choice of the person. What leaves waits for that choice with the bytes
+ * that were scanned. Letting them leave is confirmed by the system, which the page of the artifact and the tools that
+ * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand.
  */
-export function ArtifactExport({ formats, onExport, onDecide, onClose }: {
-  /** The formats; null while they are read. */
-  formats: readonly ArtifactExportFormat[] | null;
+export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevisions, onClose }: {
+  /** Where the artifact can go; null while it is read. */
+  leaving: ArtifactLeaving | null;
   onExport: (format: string, includeReview: boolean) => Promise<ArtifactExportResult>;
-  /** The decision of the person for the export that waits. */
+  /** Keeps the artifact in a place of a store. */
+  onPush: (place: ArtifactExportPlace, includeReview: boolean) => Promise<ArtifactExportResult>;
+  /** The decision of the person for what waits to leave. */
   onDecide: (exportId: string, allow: boolean) => Promise<ArtifactExportResult>;
+  /** The revisions the store of the artifact keeps. */
+  onRevisions: () => Promise<ArtifactRevisionsResult>;
   onClose: () => void;
 }) {
-  const { t } = useShellLanguage();
-  const [format, setFormat] = useState("");
+  const { t, locale } = useShellLanguage();
+  const formats = leaving?.formats ?? null, places = leaving?.places ?? [];
+  // What is chosen: `format:<id>` or `place:<position>`.
+  const [choice, setChoice] = useState("");
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   // The export that waits for a decision, and what was found in it.
@@ -43,8 +64,14 @@ export function ArtifactExport({ formats, onExport, onDecide, onClose }: {
   const [refused, setRefused] = useState<readonly ArtifactExportFinding[] | null>(null);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [written, setWritten] = useState<string | null>(null);
+  // What a store said of what it wrote: that somebody else saved at the same time, and that it keeps both revisions.
+  const [stored, setStored] = useState<ArtifactExportResult["stored"] | null>(null);
   const [losses, setLosses] = useState<readonly string[]>([]);
-  const chosen = formats?.some(candidate => candidate.id === format) ? format : formats?.[0]?.id ?? "";
+  // The revisions of the store that keeps the artifact: read when the person asks; "loading" meanwhile.
+  const [revisions, setRevisions] = useState<ArtifactRevisionsResult | "loading" | null>(null);
+  const choices = [...(formats ?? []).map(candidate => `format:${candidate.id}`), ...places.map((_, position) => `place:${position}`)];
+  const chosen = choices.includes(choice) ? choice : choices[0] ?? "";
+  const place = chosen.startsWith("place:") ? places[Number(chosen.slice(6))] ?? null : null;
   // An export that waits is answered when the strip goes: nothing leaves without the person.
   const unanswered = useRef<string | null>(null);
   const decides = useRef(onDecide); decides.current = onDecide;
@@ -55,13 +82,20 @@ export function ArtifactExport({ formats, onExport, onDecide, onClose }: {
     const waits = result.status === "secrets" && result.exportId ? { exportId: result.exportId, findings: result.findings } : null;
     setWaiting(waits); unanswered.current = waits?.exportId ?? null;
     setRefused(result.status === "too_many" || result.status === "declined" ? result.findings : null);
-    if (result.status === "ok") setWritten(result.file ?? ""); else setProblem(exportProblem(result.status));
+    if (result.status === "ok") { setWritten(result.file ?? ""); setStored(result.stored ?? null); } else setProblem(exportProblem(result.status));
   };
   const run = () => {
     if (!chosen || busy) return;
-    setBusy(true); setProblem(null); setWritten(null); setRefused(null);
-    void onExport(chosen, review).then(took);
+    setBusy(true); setProblem(null); setWritten(null); setStored(null); setRefused(null);
+    void (place ? onPush(place, review) : onExport(chosen.slice(7), review)).then(took);
   };
+  const listRevisions = () => {
+    if (revisions === "loading") return;
+    if (revisions) { setRevisions(null); return; }
+    setRevisions("loading");
+    void onRevisions().then(setRevisions);
+  };
+  const dated = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const decide = (allow: boolean) => {
     if (!waiting || busy) return;
     setBusy(true); setProblem(null); unanswered.current = null;
@@ -72,18 +106,34 @@ export function ArtifactExport({ formats, onExport, onDecide, onClose }: {
   return <section className="artifact-export" aria-label={t("Export the artifact")}>
     <AppIcon name="download" size={18} />
     <div className="artifact-export-body">
-      {written !== null ? <p role="status">{t("Exported to {file}", { file: written })}</p>
+      {written !== null ? <p role="status">{stored
+          ? t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps both revisions." : "Kept in {place}", { place: written })
+          : t("Exported to {file}", { file: written })}</p>
         : found && found.length > 0 ? <>
           <p role="alert">{t(found.length === 1 ? "{count} secret was found in what would leave. Nothing was written." : "{count} secrets were found in what would leave. Nothing was written.", { count: found.length })}</p>
           <ul className="artifact-export-findings">{found.map((finding, index) => <li key={`${index}:${findingLine(finding)}`}>{findingLine(finding)}</li>)}</ul>
           {waiting && <p className="artifact-trust-note">{t(busy ? "Your computer asks you to confirm: nothing leaves until you do." : "Remove them from the artifact, or let them leave: your computer then asks you to confirm.")}</p>}
         </>
         : <div className="artifact-export-choice">
-          <HTMLSelect aria-label={t("Format")} value={chosen} disabled={!formats || busy} onChange={event => setFormat(event.currentTarget.value)}>
-            {(formats ?? []).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name} ({candidate.extension})</option>)}
+          <HTMLSelect aria-label={t(places.length > 0 ? "Format or place" : "Format")} value={chosen} disabled={!formats || busy} onChange={event => setChoice(event.currentTarget.value)}>
+            {places.length === 0 ? (formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>) : <>
+              <optgroup label={t("A file")}>
+                {(formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>)}
+              </optgroup>
+              <optgroup label={t("A store")}>
+                {places.map((candidate, position) => <option key={position} value={`place:${position}`}>{placeLabel(candidate, store => t("New revision in {store}", { store }))}</option>)}
+              </optgroup>
+            </>}
           </HTMLSelect>
           <Checkbox inline checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
+          {leaving?.kept && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>}
         </div>}
+      {revisions === "loading" ? <p role="status">{t("Loading…")}</p>
+        : revisions && (revisions.status !== "ok" ? <p className="artifact-comments-problem" role="alert">{t("The revisions could not be listed.")}</p>
+          : revisions.revisions.length === 0 ? <p role="status">{t("The store lists no revision.")}</p>
+          : <ul className="artifact-export-findings" aria-label={t("Revisions")}>{revisions.revisions.map(revision => <li key={revision.id} data-current={revision.current || undefined}>
+            {revisionLine(revision, date => dated.format(date))}{revision.current && <> · <strong>{t("the one on this computer")}</strong></>}
+          </li>)}</ul>)}
       {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
       {losses.length > 0 && <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>{losses.map(loss => <li key={loss}>{loss}</li>)}</ul>}
     </div>
@@ -91,7 +141,7 @@ export function ArtifactExport({ formats, onExport, onDecide, onClose }: {
       {written !== null || refused ? <Button onClick={onClose}>{t("Close")}</Button> : <>
         <Button variant="minimal" disabled={busy} onClick={() => waiting ? decide(false) : onClose()}>{t("Cancel")}</Button>
         {waiting ? <Button intent="warning" variant="outlined" disabled={busy} onClick={() => decide(true)}>{t("Let them leave…")}</Button>
-          : <Button intent="primary" disabled={busy || !chosen} onClick={run}>{t("Export…")}</Button>}
+          : <Button intent="primary" disabled={busy || !chosen} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
       </>}
     </div>
   </section>;
