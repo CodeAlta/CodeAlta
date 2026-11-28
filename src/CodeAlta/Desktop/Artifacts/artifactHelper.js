@@ -463,6 +463,24 @@
       () => invoked({ ok: false, error: "failed" }));
   });
 
+  // A page asks to save a file it made (`codealta:download`, with `detail.name`, then `detail.text` or the bytes as
+  // `detail.base64`, and an `id` of the page's own), while the person acts on the page: the person says where in the
+  // dialog of the system, or closes it. Only an artifact whose manifest asks for it (`capabilities.downloads`) and that
+  // is trusted saves a file. The page is answered with `codealta:downloaded`: `detail.id`, `detail.saved`, and
+  // `detail.error` when it was not (`untrusted`, `cancelled`, `busy`, `invalid`, `unavailable`, `failed`).
+  addEventListener("codealta:download", event => {
+    const detail = event && event.detail;
+    if (!detail || typeof detail.name !== "string") return;
+    const id = detail.id;
+    const downloaded = error => window.dispatchEvent(new CustomEvent("codealta:downloaded", { detail: error ? { id, saved: false, error } : { id, saved: true } }));
+    const content = typeof detail.base64 === "string" ? { base64: detail.base64 } : typeof detail.text === "string" ? { text: detail.text } : null;
+    // (Where the engine tells it, only while the person clicks or types in the page: a page opens no dialog by itself.)
+    const acting = !navigator.userActivation || navigator.userActivation.isActive;
+    if (!content || !acting) { downloaded("invalid"); return; }
+    request("artifact/download", Object.assign({ name: detail.name }, content)).then(
+      result => downloaded(result && result.saved ? null : String((result && result.error) || "failed")), () => downloaded("failed"));
+  });
+
   // Whether the keys go to a field of the page: the window then keeps its shortcuts to itself.
   const editable = element => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
   let typing = false;

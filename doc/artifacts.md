@@ -95,6 +95,11 @@ The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`
   and answers the document that asked; `artifacts.invoke` calls `ArtifactService.InvokePageHandlerAsync`, which
   judges the copy again at each call, so a view opened before a trust was taken back calls nothing. The page is told
   that a handler failed, never what it threw.
+- A **file a page saves** (`artifact/download`, for the event `codealta:download`) goes through the dialog of the
+  system an export uses (`ArtifactsService.DownloadAsync`): only for a copy whose manifest declares
+  `capabilities.downloads` and that is a folder of a project or trusted, judged at the call; a name of a document or
+  of data, bounded bytes, one dialog of a copy at a time, and only while the person acts on the page. It is not
+  scanned for secrets: it is written where the user of this computer says, and leaves nothing.
 - The **analysis** (`alta artifact analyze`) is one request that belongs to no session, with no tool and nothing of
   the project, on bounded text between marks drawn for the prompt. Its answer is kept beside the trust and grants
   none.

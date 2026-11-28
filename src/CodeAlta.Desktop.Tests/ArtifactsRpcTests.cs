@@ -1343,6 +1343,103 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task ThePageOfAnArtifact_SavesAFileWhereThePersonSays_OnlyWhereItsManifestAsksForItAndItIsTrusted()
+    {
+        var asked = new List<(string Name, string Kind, string Extension)>();
+        string? chosen = null;
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            ChooseSavePath = (_, name, kind, extension, _) =>
+            {
+                asked.Add((name, kind, extension));
+                return Task.FromResult(chosen);
+            },
+        };
+        static string Saving(string folder)
+        {
+            var manifest = Path.Combine(folder, "artifact.json");
+            File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("\"card\"", "\"capabilities\": { \"downloads\": true }, \"card\"", StringComparison.Ordinal));
+            return folder;
+        }
+
+        var content = Convert.ToBase64String("a,b\n1,2\n"u8);
+        var saved = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "out")).FullName, "rows.csv");
+
+        // An artifact of the project whose manifest asks to save files: the view says so, and the person says where.
+        var own = Saving(Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "board"), "Board"));
+        var view = (await service.OpenAsync(new(Epoch, own), CancellationToken.None)).View!;
+        Assert.AreEqual(true, view.Downloads);
+        Assert.AreEqual("cancelled", (await service.DownloadAsync(new(Epoch, view.Token, "rows.csv", content), CancellationToken.None)).Status);
+        chosen = saved;
+        Assert.AreEqual("ok", (await service.DownloadAsync(new(Epoch, view.Token, "rows.csv", content), CancellationToken.None)).Status);
+        Assert.AreEqual(("a,b\n1,2\n", ("rows.csv", "CSV", "csv")), (File.ReadAllText(saved), asked[^1]));
+        // A file that is there is replaced whole (the dialog asked), and nothing is left beside it.
+        Assert.AreEqual("ok", (await service.DownloadAsync(new(Epoch, view.Token, "rows.csv", Convert.ToBase64String("c"u8)), CancellationToken.None)).Status);
+        Assert.AreEqual(("c", 1), (File.ReadAllText(saved), Directory.GetFiles(Path.GetDirectoryName(saved)!).Length));
+        // The person gives the file another kind: a page does not choose what a file is renamed into.
+        chosen = Path.Combine(_root, "out", "rows.command");
+        Assert.AreEqual("invalid_name", (await service.DownloadAsync(new(Epoch, view.Token, "rows.csv", content), CancellationToken.None)).Status);
+        Assert.IsFalse(File.Exists(chosen));
+        chosen = saved;
+
+        // What is no name of a file of a kind that is saved, and what is no content, opens no dialog.
+        var dialogs = asked.Count;
+        foreach (var name in new[] { "", "../rows.csv", "a/rows.csv", "rows", ".csv", "rows.csv ", "run.command", "setup.exe", "rows.csv.sh", new string('a', 97) + ".csv", "ro\u0000ws.csv" })
+        {
+            Assert.AreEqual("invalid", (await service.DownloadAsync(new(Epoch, view.Token, name, content), CancellationToken.None)).Status, name);
+        }
+
+        Assert.AreEqual("invalid", (await service.DownloadAsync(new(Epoch, view.Token, "rows.csv", "not base64!"), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.DownloadAsync(new(Epoch, view.Token, "rows.csv", Convert.ToBase64String(new byte[ArtifactsService.MaximumDownloadBytes + 1])), CancellationToken.None)).Status);
+        // The largest file a page saves, under a name with spaces and capitals.
+        chosen = Path.Combine(_root, "out", "report.pdf");
+        Assert.AreEqual("ok", (await service.DownloadAsync(new(Epoch, view.Token, "Q4 report (final).PDF", Convert.ToBase64String(new byte[ArtifactsService.MaximumDownloadBytes])), CancellationToken.None)).Status);
+        Assert.AreEqual((dialogs + 1, ("Q4 report (final).PDF", "PDF", "PDF"), (long)ArtifactsService.MaximumDownloadBytes), (asked.Count, asked[^1], new FileInfo(chosen).Length));
+        chosen = saved;
+
+        // A page whose manifest does not ask for it saves nothing, and neither does a copy from outside nobody
+        // trusted, nor one whose trust was taken back since its view opened.
+        dialogs = asked.Count;
+        var plain = (await service.OpenAsync(new(Epoch, Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "plain"), "Plain")), CancellationToken.None)).View!;
+        Assert.AreEqual(((bool?)null, "untrusted"), (plain.Downloads, (await service.DownloadAsync(new(Epoch, plain.Token, "rows.csv", content), CancellationToken.None)).Status));
+        var installed = Saving(Artifact(Path.Combine(_contoso.ProjectPath, ".alta", "artifacts", "report"), "Report"));
+        var shown = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        Assert.AreEqual(((bool?)null, true, "untrusted"), (shown.Downloads, shown.Asks!.Downloads, (await service.DownloadAsync(new(Epoch, shown.Token, "rows.csv", content), CancellationToken.None)).Status));
+        _person.Answer = ArtifactConfirmationResult.Confirmed;
+        Assert.AreEqual("trusted", (await service.TrustAsync(new(Epoch, shown.Token, shown.Asks.Hash), CancellationToken.None)).Status);
+        var trusted = (await service.OpenAsync(new(Epoch, installed), CancellationToken.None)).View!;
+        Assert.AreEqual(((bool?)true, dialogs), (trusted.Downloads, asked.Count));
+        Assert.AreEqual("ok", (await service.DownloadAsync(new(Epoch, trusted.Token, "rows.csv", content), CancellationToken.None)).Status);
+        Assert.IsTrue(await _trust.RevokeAsync(installed));
+        dialogs = asked.Count;
+        Assert.AreEqual(("untrusted", dialogs), ((await service.DownloadAsync(new(Epoch, trusted.Token, "rows.csv", content), CancellationToken.None)).Status, asked.Count));
+        // A service without a dialog of the system saves nothing.
+        var headless = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust }), new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch);
+        Assert.AreEqual("unavailable", (await headless.DownloadAsync(new(Epoch, view.Token, "rows.csv", content), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
+    public async Task OneDialogOfACopy_IsOpenAtATime()
+    {
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch) { ChooseSavePath = (_, _, _, _, _) => gate.Task };
+        var own = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "board"), "Board");
+        var manifest = Path.Combine(own, "artifact.json");
+        File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("\"card\"", "\"capabilities\": { \"downloads\": true }, \"card\"", StringComparison.Ordinal));
+        var view = (await service.OpenAsync(new(Epoch, own), CancellationToken.None)).View!;
+        var other = (await service.OpenAsync(new(Epoch, own), CancellationToken.None)).View!;
+
+        var first = service.DownloadAsync(new(Epoch, view.Token, "rows.csv", "YQ=="), CancellationToken.None);
+        Assert.AreEqual("busy", (await service.DownloadAsync(new(Epoch, other.Token, "rows.csv", "YQ=="), CancellationToken.None)).Status);
+        gate.SetResult(null);
+        Assert.AreEqual("cancelled", (await first).Status);
+    }
+
+    [TestMethod]
     public async Task TheCallsOfThePagesOfOneCopy_AreAFewAtATime()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

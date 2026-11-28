@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, targetOfView, type ArtifactsApi, type Ar
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
@@ -331,4 +331,19 @@ test("a call of the page to the plugin of its artifact names the view, and a hos
   assert.deepEqual(await host.invoke(opened("a"), "rows", '{"from":1}'), { status: "ok", output: "[1]" });
   assert.deepEqual(requests, [{ expectedEpoch: "e1", token: "a", handler: "rows", input: '{"from":1}' }]);
   assert.equal((await host.invoke(opened("a"), "gone", null)).status, "failed");
+});
+
+test("a file the page asks to save names the view, and a host that does not answer is a failure", async () => {
+  const requests: unknown[] = [];
+  const api: ArtifactsApi = {
+    ...others,
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
+    download: async request => { requests.push(request); if (request.name === "gone.csv") throw new Error("the host is gone"); return { status: "cancelled" }; },
+  };
+  const host = createArtifactsHost(api, "e1");
+
+  assert.equal(await host.download(opened("a"), "rows.csv", "YSxi"), "cancelled");
+  assert.deepEqual(requests, [{ expectedEpoch: "e1", token: "a", name: "rows.csv", content: "YSxi" }]);
+  assert.equal(await host.download(opened("a"), "gone.csv", "YSxi"), "failed");
 });

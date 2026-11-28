@@ -18,6 +18,8 @@ export const maximumDraftLength = 16 * 1024;
 export const maximumInvokeLength = 256 * 1024;
 /** The most calls of a page to the plugin of its artifact that run at a time. */
 export const maximumInvokes = 4;
+/** The largest file a page saves, in bytes: what the window carries in one message. */
+export const maximumDownloadBytes = 768 * 1024;
 /** The longest selector and the longest text of an element a page gives for a comment. */
 const pickSelectorLimit = 512, pickTextLimit = 300;
 /** The longest id of a request a page gives, which the answer carries back. */
@@ -94,6 +96,12 @@ export type ArtifactBridgeHost = Readonly<{
    * the handler answered as JSON, or why not.
    */
   invokePlugin?(handler: string, input: string | null): Promise<Readonly<{ status: string; output?: string | null }>>;
+  /**
+   * The page asks to save a file it made, under a name it proposes, with its bytes in base64: the person says where
+   * in the dialog of the system, or closes it. Given only for an artifact that may save files; the host of the window
+   * decides again at each call. The answer: `ok`, or why not.
+   */
+  download?(name: string, content: string): Promise<string>;
 }>;
 
 /** The end of the port a page hands over, as much of it as the bridge uses: a `MessagePort` is one. */
@@ -123,6 +131,8 @@ export class ArtifactBridge {
   // The calls to the plugin of the artifact that run. They stay with the bridge, as the pacing does: a page that hands
   // over a new port is not given more of them for it.
   private invoking = 0;
+  // Whether a file of the page waits for the person to say where it goes: one dialog at a time, whatever the ports.
+  private downloading = false;
   // What a page says often (what is selected; its controls and their values): each is heard once per interval, and
   // what was said in between is heard at its end, the last only. When each was last heard stays with the bridge: a
   // page hands over a new port whenever it wants, and is not heard more often for it.
@@ -315,6 +325,22 @@ export class ArtifactBridge {
         });
         return;
       }
+      case "artifact/download": {
+        if (!asked) return;
+        const port = this.port, id = message.id;
+        const answer = (error: string | null) => { if (this.port === port) this.answer(id, error ? { saved: false, error } : { saved: true }); };
+        const name = params.name;
+        const content = downloadContentOf(params);
+        if (!this.host.download) { answer("untrusted"); return; }
+        if (typeof name !== "string" || !/^[^\u0000-\u001f/\\:]{1,100}$/u.test(name) || content === null) { answer("invalid"); return; }
+        if (this.downloading) { answer("busy"); return; }
+        this.downloading = true;
+        void this.host.download(name, content).then(status => status, () => "failed").then(status => {
+          this.downloading = false;
+          answer(status === "ok" ? null : status === "invalid_name" ? "invalid" : downloadErrors.has(status) ? status : "failed");
+        });
+        return;
+      }
       default:
         if (asked) this.port?.postMessage({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "The window has no such method." } });
     }
@@ -373,6 +399,24 @@ export function compactSteps(waiting: ArtifactTweakStep[]): ArtifactTweakStep[] 
   const last = waiting[at].declared!;
   const along = last.filter(tweak => waiting.slice(0, at).every(step => !step.declared || step.declared.some(known => known.id === tweak.id && known.kind === tweak.kind)));
   return [...along.length < last.length ? [{ declared: along, values: {} }] : [], ...waiting.slice(at)];
+}
+
+// Why a file of a page was not saved, as the page is told.
+const downloadErrors = new Set(["untrusted", "cancelled", "busy", "invalid", "unavailable", "failed"]);
+
+/**
+ * The bytes of a file a page asks to save, in base64: those it gave so (`base64`), or its text (`text`) as UTF-8.
+ * Null for what is neither, or is larger than a file a page saves.
+ */
+export function downloadContentOf(params: Readonly<Record<string, unknown>>): string | null {
+  const { base64, text } = params;
+  if (typeof base64 === "string") return base64.length <= Math.ceil(maximumDownloadBytes / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(base64) ? base64 : null;
+  if (typeof text !== "string" || text.length > maximumDownloadBytes) return null;
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > maximumDownloadBytes) return null;
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
 }
 
 // Why a call to the plugin of an artifact gave nothing, as a page is told.

@@ -134,6 +134,42 @@ test("a page asks the plugin its artifact carries, and is answered with what the
   }
 });
 
+test("a page saves a file it made only while the person acts on it, and is told what became of it", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const shown = await openReviewPage(new URL("./artifactHelper.mount.tsx", import.meta.url), ready);
+  try {
+    // A page with a button that saves, and that also tries by itself when it loads.
+    const body = `<button id="save" style="position:absolute;left:20px;top:20px;width:120px;height:40px">Save</button><script>
+      window.answers = [];
+      addEventListener("codealta:downloaded", event => answers.push(event.detail));
+      window.save = (id, name, text) => dispatchEvent(new CustomEvent("codealta:download", { detail: { id, name, text } }));
+      save("alone", "rows.csv", "a,b");
+      document.querySelector("#save").addEventListener("click", () => save("clicked", "rows.csv", "a,b"));
+    </script>`;
+    await shown.evaluate(`${fixture}.show(${JSON.stringify(helper)}, ${JSON.stringify(body)})`);
+    // By itself the page opens no dialog: nothing is asked of the window.
+    await shown.until(`${fixture}.documents === 1 && ${inPage}.answers?.length === 1`);
+    assert.deepEqual(await shown.value(`[${inPage}.answers[0], ${fixture}.saves.length]`), [{ id: "alone", saved: false, error: "invalid" }, 0]);
+
+    // The person presses the button: the file is asked for, with the bytes of its text, and the page is told it was saved.
+    const at = await shown.value<{ x: number; y: number }>(`(() => { const box = ${fixture}.frame.getBoundingClientRect(); return { x: box.left + ${fixture}.frame.clientLeft, y: box.top + ${fixture}.frame.clientTop }; })()`);
+    const press = async () => {
+      for (const [type, buttons] of [["mouseMoved", 0], ["mousePressed", 1], ["mouseReleased", 0]] as const)
+        await shown.command("Input.dispatchMouseEvent", { type, x: at.x + 60, y: at.y + 40, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+    };
+    await press();
+    await shown.until(`${inPage}.answers.length === 2`);
+    assert.deepEqual(await shown.value(`[${inPage}.answers[1], ${fixture}.saves]`), [{ id: "clicked", saved: true }, [{ name: "rows.csv", content: "YSxi" }]]);
+    // The person closes the dialog: the page is told that too.
+    await shown.evaluate(`${fixture}.saved = "cancelled"`);
+    await press();
+    await shown.until(`${inPage}.answers.length === 3`);
+    assert.deepEqual(await shown.value(`${inPage}.answers[2]`), { id: "clicked", saved: false, error: "cancelled" });
+    assert.deepEqual(shown.errors, [], "The page threw nothing and wrote no error.");
+  } finally {
+    await shown.close();
+  }
+});
+
 test("the elements and the areas the open comments are about are marked on the page, and nothing of the page finds or hides the marks", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
   const shown = await openReviewPage(new URL("./artifactHelper.mount.tsx", import.meta.url), ready);
   const marks = `${drawn}.filter(box => box.className === "mark" && box.style.display !== "none")`;

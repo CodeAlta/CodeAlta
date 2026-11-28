@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, compactSteps, invokeInputOf, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, compactSteps, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -519,6 +519,67 @@ test("a page calls the plugin of its artifact only where its code may run: bound
   assert.deepEqual([page.posted.length, next.posted.length], posted);
   invoke(next, 2, "slow");
   assert.equal(calls.at(-1)!.handler, "slow");
+  assert.equal(waiting.length, 1);
+});
+
+test("a page asks to save a file it made only where its artifact may: a name, bounded bytes, one dialog at a time", async () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const save = (page: ReturnType<ReturnType<typeof harness>["port"]>, id: unknown, params: unknown) => page.say({ jsonrpc: "2.0", id, method: "artifact/download", params });
+  // An artifact that may not save files: the page is told so, whatever it asks.
+  const plain = harness();
+  const alone = plain.port();
+  plain.bridge.connect(plain.initialize(), alone);
+  save(alone, 1, { name: "rows.csv", text: "a,b" });
+  assert.deepEqual(alone.posted.at(-1), { jsonrpc: "2.0", id: 1, result: { saved: false, error: "untrusted" } });
+
+  const asked: { name: string; content: string }[] = [];
+  const waiting: ((status: string) => void)[] = [];
+  const { bridge, port, initialize } = harness({ download: (name, content) => { asked.push({ name, content }); return new Promise(resolve => { waiting.push(resolve); }); } });
+  const page = port();
+  bridge.connect(initialize(), page);
+  const last = () => page.posted.at(-1).result;
+
+  // A text is saved as UTF-8, and bytes as the page gave them; the name is one of a file, and no path.
+  save(page, 1, { name: "rows.csv", text: "a,é" });
+  assert.deepEqual(asked, [{ name: "rows.csv", content: btoa(String.fromCharCode(...new TextEncoder().encode("a,é"))) }]);
+  // One dialog at a time: what the page asks meanwhile is told to wait.
+  save(page, 2, { name: "chart.png", base64: "iVBORw==" });
+  assert.deepEqual(last(), { saved: false, error: "busy" });
+  waiting.shift()!("ok");
+  await settle();
+  assert.deepEqual(last(), { saved: true });
+  save(page, 3, { name: "chart.png", base64: "iVBORw==" });
+  assert.deepEqual(asked.at(-1), { name: "chart.png", content: "iVBORw==" });
+  waiting.shift()!("cancelled");
+  await settle();
+  assert.deepEqual(last(), { saved: false, error: "cancelled" });
+  // What is no name of a file, no bytes, or too large, is no call; what the host says, the page is told in words it knows.
+  for (const bad of [{ name: "../rows.csv", text: "x" }, { name: "a/b.csv", text: "x" }, { name: "", text: "x" }, { name: "rows.csv" }, { name: "rows.csv", base64: "not base64!" },
+    { name: "rows.csv", base64: "QQ" }, { name: "rows.csv", text: "x".repeat(maximumDownloadBytes + 1) }, { name: "rows.csv", text: "é".repeat(maximumDownloadBytes / 2 + 1) }, { name: 7, text: "x" }]) {
+    save(page, 4, bad);
+    assert.deepEqual(last(), { saved: false, error: "invalid" }, JSON.stringify(bad).slice(0, 60));
+  }
+
+  assert.equal(asked.length, 2);
+  for (const [status, told] of [["invalid_name", "invalid"], ["untrusted", "untrusted"], ["closed", "failed"]] as const) {
+    save(page, 5, { name: "rows.csv", text: "x" });
+    waiting.shift()!(status);
+    await settle();
+    assert.deepEqual(last(), { saved: false, error: told });
+  }
+
+  assert.equal(downloadContentOf({ base64: "" }), "");
+  // A document that is gone is told nothing, and the one that follows waits for the dialog that is open.
+  save(page, 6, { name: "rows.csv", text: "x" });
+  const next = port();
+  bridge.connect(initialize("two.html"), next);
+  save(next, 1, { name: "rows.csv", text: "x" });
+  assert.deepEqual(next.posted.at(-1).result, { saved: false, error: "busy" });
+  const posted = next.posted.length;
+  waiting.shift()!("ok");
+  await settle();
+  assert.equal(next.posted.length, posted);
+  save(next, 2, { name: "rows.csv", text: "x" });
   assert.equal(waiting.length, 1);
 });
 

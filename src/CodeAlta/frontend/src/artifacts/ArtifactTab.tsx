@@ -345,6 +345,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
       // The plugin the artifact carries answers its page only where its code may run; the host decides again at each call.
       ...host && view.hasCode && (view.trust === "project" || view.trust === "trusted") ? { invokePlugin: (handler: string, input: string | null) => host.invoke(view, handler, input) } : {},
+      // A page saves a file only where its manifest asks for it and what it asks for may run; only a page the person sees.
+      ...host && view.downloads ? { download: (name: string, content: string) => unseen.current ? Promise.resolve("failed") : host.download(view, name, content) } : {},
       // Only a page the person sees, in a tab that shows, beside a session; a copy that came from outside says nothing to a session.
       proposeMessage: text => {
         const session = beside.current;

@@ -3,6 +3,8 @@ import type { ArtifactOperated } from "./artifactEditorCalls";
 export type ArtifactViewOpened = Readonly<{
   token: string; url: string; prefix: string; folder: string; id?: string | null; title?: string | null; description?: string | null;
   typeId?: string | null; revision: string; trust: string; hasCode: boolean; scope?: string | null; projectId?: string | null; network: readonly string[];
+  /** Whether its page may save files where the person says. */
+  downloads?: boolean | null;
   /** Whether the copy came from outside the projects: its page says nothing to a session. */
   fromOutside?: boolean | null;
   /** The libraries its manifest names that are nowhere (`name@major`): its page is served nothing for them. */
@@ -136,6 +138,7 @@ export type ArtifactsApi = Readonly<{
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
   operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string }): Promise<ArtifactOperated>;
   invoke(request: { expectedEpoch: string; token: string; handler: string; input: string | null }): Promise<Readonly<{ status: string; output?: string | null }>>;
+  download(request: { expectedEpoch: string; token: string; name: string; content: string }): Promise<Readonly<{ status: string }>>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
@@ -191,6 +194,8 @@ export type ArtifactsHost = Readonly<{
   operate(view: ArtifactViewOpened, operation: string, input: unknown, revision: string): Promise<ArtifactOperated>;
   /** Calls a handler of the plugin the artifact of a view carries, for its page, with an input as JSON: `ok` and what it answered as JSON, or why not (`untrusted`, `unknown`, `busy`, `failed`…). */
   invoke(view: ArtifactViewOpened, handler: string, input: string | null): Promise<Readonly<{ status: string; output?: string | null }>>;
+  /** Saves a file the page of a view made (its bytes in base64) where the person says: `ok`, or why not (`cancelled`, `untrusted`, `busy`, `failed`…). */
+  download(view: ArtifactViewOpened, name: string, content: string): Promise<string>;
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
@@ -266,6 +271,9 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
     },
     async invoke(view, handler, input) {
       try { return await api.invoke({ expectedEpoch: epoch, token: view.token, handler, input }); } catch { return { status: "failed" }; }
+    },
+    async download(view, name, content) {
+      try { return (await api.download({ expectedEpoch: epoch, token: view.token, name, content })).status; } catch { return "failed"; }
     },
     async saveTweaks(view, values) {
       try { return (await api.saveTweaks({ expectedEpoch: epoch, token: view.token, values: values.map(value => ({ id: value.id, value: value.value })) })).status; } catch { return "failed"; }

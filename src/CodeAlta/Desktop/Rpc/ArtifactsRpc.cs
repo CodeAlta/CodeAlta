@@ -345,6 +345,7 @@ internal sealed partial class ArtifactsService
                 WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest))
             {
                 Editor = editor, FromOutside = place.FromOutside ? true : null,
+                Downloads = trust is { State: ArtifactTrustState.Project or ArtifactTrustState.Trusted, Subject.Downloads: true } ? true : null,
                 MissingLibraries = _artifacts!.GetMissingLibraries(place.Folder, manifest) is { Count: > 0 } missing ? [.. missing.Take(MaximumToldLibraries)] : null,
             });
         }
@@ -497,6 +498,9 @@ internal sealed record ArtifactViewOpened(string Token, string Url, string Prefi
 {
     /// <summary>Gets the editor of its type, which the window shows beside the page; null when the type has none or the copy is not changed here.</summary>
     public ArtifactViewEditor? Editor { get; init; }
+
+    /// <summary>Gets a value that is true when its page may save files where the person says: its manifest asks for it, and what it asks for may run.</summary>
+    public bool? Downloads { get; init; }
 
     /// <summary>
     /// Gets whether the copy came from outside the projects (somebody gave it to the user): its page says nothing to a
