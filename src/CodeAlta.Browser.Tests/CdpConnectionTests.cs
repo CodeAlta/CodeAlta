@@ -58,6 +58,13 @@ public sealed class CdpConnectionTests
                         break;
                     }
 
+                    if (document.RootElement.GetProperty("method").GetString() == "Test.abort")
+                    {
+                        // The socket goes without a word, as it does when the browser is killed.
+                        context.Abort();
+                        break;
+                    }
+
                     await onMessage(document.RootElement.Clone(), Send);
                 }
             });
@@ -126,5 +133,30 @@ public sealed class CdpConnectionTests
         StringAssert.Contains(failure.Message, "closed");
         await connection.Closed.WithinAsync(TestTime.Seconds(5));
         Assert.IsTrue(connection.IsClosed);
+        // What ended the connection is said, to what waited and to what is asked later.
+        StringAssert.Contains(failure.Message, "the browser ended it");
+        StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => connection.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None))).Message, "the browser ended it");
+    }
+
+    [TestMethod]
+    public async Task AClosedConnectionSaysWhatEndedIt()
+    {
+        await using var endpoint = await FakeEndpoint.StartAsync((message, send) => Task.CompletedTask);
+        // The socket breaks under a command that waits (the browser was killed).
+        await using (var broken = await CdpConnection.ConnectAsync(endpoint.Address, CancellationToken.None))
+        {
+            var pending = broken.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None);
+            _ = broken.SendAsync(null, "Test.abort", new PageEnableParams(), CdpJsonContext.Default.PageEnableParams, CancellationToken.None);
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => pending.WithinAsync(TestTime.Seconds(10)))).Message, "it broke (");
+            await broken.Closed.WithinAsync(TestTime.Seconds(5));
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => broken.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None))).Message, "it broke (");
+        }
+
+        // The connection is closed on this side, with a command that waits and one that is asked after.
+        var connection = await CdpConnection.ConnectAsync(endpoint.Address, CancellationToken.None);
+        var waiting = connection.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None);
+        await connection.DisposeAsync();
+        StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => waiting.WithinAsync(TestTime.Seconds(10)))).Message, "it was closed here");
+        StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => connection.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None))).Message, "it was closed here");
     }
 }
