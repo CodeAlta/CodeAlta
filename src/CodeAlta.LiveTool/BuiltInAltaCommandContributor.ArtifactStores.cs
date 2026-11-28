@@ -410,7 +410,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             }, consent: null, context.CancellationToken).ConfigureAwait(false);
             if (pushed.Item is not { } item)
             {
-                if (pushed.Findings.Count > 0) return SecretsDetected(context, target, pushed.Findings);
+                if (pushed.Findings.Count > 0) return SecretsDetected(context, target, pushed.Findings, artifacts.GetKnownSecrets());
                 var message = !pushed.Conflict ? $"The store `{pushed.Store.Id}` wrote nothing, and did not say why."
                     : pushed.CurrentRevision is { } current
                         ? $"The store `{pushed.Store.Id}` has another revision of the artifact than the one this copy came from: nothing was written. Its revision is `{current}`. "

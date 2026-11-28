@@ -276,6 +276,18 @@ public sealed partial class ProjectCatalog
             return (SubProjectShowStatus.NotFound, null);
         // As asked already: no file is written for an artifact that is shown as it came.
         if (installed.Archived != shown) return (SubProjectShowStatus.Updated, installed);
+        // The file of the user for it is made when there is none, then edited where it says whether the project is
+        // archived, from the revision that was read: what another window wrote to it meanwhile is not written over.
+        if (await ReadArchiveAsync(installed.Id, installed.ProjectPath, cancellationToken).ConfigureAwait(false) is { } snapshot)
+        {
+            if (snapshot.Archived == shown
+                && await SetArchivedAsync(installed.Id, installed.ProjectPath, snapshot.SourcePath, snapshot.Revision, snapshot.Archived, !shown, cancellationToken).ConfigureAwait(false)
+                    != ProjectDisplayNameRenameStatus.Updated)
+                return (SubProjectShowStatus.Conflict, installed);
+            installed.Archived = !shown;
+            return (SubProjectShowStatus.Updated, installed);
+        }
+
         return await SetShownAsync(installed, shown, cancellationToken).ConfigureAwait(false);
     }
 

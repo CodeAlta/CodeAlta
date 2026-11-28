@@ -97,14 +97,17 @@ export function insertSkillCall(text: string, start: number, end: number, name: 
 }
 
 /**
- * What a prompt becomes when a skill chosen in the search of the window (`/name` and what goes with it, `call`) is written
- * at its caret: the text and where the caret goes, or null for a call that is not one. Without the editor (`input`), or
- * when it holds another text, the call goes at the end.
+ * What a prompt becomes when a skill chosen outside it (in the search of the window, or as a type of artifact: `/name`
+ * and what goes with it, `call`) is written at its caret, in place of what is selected: the text and where the caret
+ * goes, or null for a call that is not one. Without the editor (`input`), or when it holds another text, the call goes
+ * at the end.
  */
 export function skillCallAtCaret(input: PromptInput | null, current: string, call: string) {
   const parts = /^\/(\S+)\s*([\s\S]*)$/u.exec(call);
-  const caret = input?.isConnected && input.value === current ? Math.min(input.selectionEnd, current.length) : current.length;
-  return parts && insertSkillCall(current, caret, caret, parts[1], parts[2]);
+  const known = !!input?.isConnected && input.value === current;
+  const end = known ? Math.min(input.selectionEnd, current.length) : current.length;
+  const start = known ? Math.min(input.selectionStart, end) : end;
+  return parts && insertSkillCall(current, start, end, parts[1], parts[2]);
 }
 
 /**

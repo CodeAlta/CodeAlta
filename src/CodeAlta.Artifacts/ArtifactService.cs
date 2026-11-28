@@ -1342,7 +1342,7 @@ public sealed partial class ArtifactService
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                findings.AddRange(ArtifactSecretScanner.Scan(file, await File.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
+                findings.AddRange(ArtifactSecretScanner.ScanFile(file, await File.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
             }
 
             // Nobody to ask: what holds a secret is not even handed to the exporter.

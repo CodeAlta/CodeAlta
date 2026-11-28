@@ -30,6 +30,11 @@ test("what was typed after a `/` goes back in the prompt when no skill is chosen
 test("a skill chosen in the search goes at the caret, or at the end without the editor", () => {
   assert.deepEqual(skillCallAtCaret(null, "data", "/grilling my question"), { text: "data /grilling my question ", caret: 27 });
   assert.equal(skillCallAtCaret(null, "data", "grilling"), null);
+  // In the editor, it takes the place of what is selected, as a text written there does.
+  const input = { isConnected: true, value: "make a page of this", selectionStart: 7, selectionEnd: 11 } as unknown as PromptInput;
+  assert.deepEqual(skillCallAtCaret(input, "make a page of this", "/artifact-page"), { text: "make a /artifact-page of this", caret: 22 });
+  // An editor that holds another text says nothing of where the caret is.
+  assert.deepEqual(skillCallAtCaret(input, "another", "/x"), { text: "another /x ", caret: 11 });
 });
 
 test("a chosen skill is written as /name, apart from the word before it, with a space where typing goes on", () => {

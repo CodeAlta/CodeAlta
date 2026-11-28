@@ -42,11 +42,11 @@ internal sealed class DriveHttp
     /// sign-in is kept under it, and is never taken for the drive of another. Outside an operation, and in one that made
     /// no request yet while nobody is signed in, it is the sign-in the file holds now.
     /// </summary>
-    public string SignIn => _operation.Value is { } pinned && Settled(pinned) is { } held ? held : _account.SignIn;
+    public string SignIn => _operation.Value is { } pinned ? Settled(pinned) ?? pinned.Older ?? _account.SignIn : _account.SignIn;
 
     /// <summary>Gets the places of the drive the user connected, for the sign-in of the operation that runs.</summary>
     /// <exception cref="IOException">The sign-in changed since the operation started.</exception>
-    public IReadOnlyList<ArtifactStoreLocation> Locations => _account.LocationsOf(_operation.Value is { } pinned ? Settled(pinned) : null);
+    public IReadOnlyList<ArtifactStoreLocation> Locations => _account.LocationsOf(_operation.Value is { } pinned ? Settled(pinned) ?? pinned.Older : null);
 
     /// <summary>
     /// Starts an operation of a store, which may make several requests: all of them are made under the sign-in of the
@@ -114,15 +114,38 @@ internal sealed class DriveHttp
         {
             // The first that looks at the account makes the sign-in of the operation, which nothing replaces: not a
             // request that signs the user in either.
-            if (Settled(pinned) is null) pinned.SignIn = signIn;
-            else if (pinned.SignIn != signIn) throw new IOException($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
+            var held = Settled(pinned);
+            if (held is null)
+            {
+                if (pinned.Older is { } older && signIn != older && !_account.Continues(older, signIn)) throw Changed();
+                pinned.SignIn = signIn;
+            }
+            else if (held != signIn)
+            {
+                throw Changed();
+            }
         }
 
         return token;
     }
 
-    // The sign-in of an operation, taken from the file when the operation first looks at the account and somebody is signed in.
-    private string? Settled(Pinned pinned) => pinned.SignIn ??= _account.SettledSignIn;
+    // The sign-in of an operation, taken from the file when the operation first looks at the account and somebody is
+    // signed in. A state an older build wrote has no id of its own until its first request: the operation holds what
+    // names it meanwhile (its places are those of that state), and goes on only under the id that very state is given.
+    private string? Settled(Pinned pinned)
+    {
+        if (pinned.SignIn is not null) return pinned.SignIn;
+        if (_account.SettledSignIn is { } settled)
+        {
+            if (pinned.Older is { } older && !_account.Continues(older, settled)) throw Changed();
+            return pinned.SignIn = settled;
+        }
+
+        pinned.Older ??= _account.SignIn is { Length: > 0 } kept ? kept : null;
+        return null;
+    }
+
+    private IOException Changed() => new($"The sign-in to {_account.Client.Provider} changed while it was used: run it again.");
 
     /// <summary>
     /// Sends a request to an address the drive gave for the bytes of one file, which is good for a short time and
@@ -250,8 +273,20 @@ internal sealed class DriveHttp
     /// <returns>The failure, to throw.</returns>
     public async Task<Exception> FailureAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken, bool plain = false)
     {
-        var provider = _account.Client.Provider;
         var (said, code) = await ReasonAsync(response, cancellationToken).ConfigureAwait(false);
+        return FailureOf(response, what, said, code, plain);
+    }
+
+    /// <summary>Makes the failure of an answer that did not succeed, from what the answer says (<see cref="ReasonAsync"/>).</summary>
+    /// <param name="response">The answer.</param>
+    /// <param name="what">What the request was for, in a few words.</param>
+    /// <param name="said">The message of the answer; null for none.</param>
+    /// <param name="code">The word the provider has for its reason; null for none.</param>
+    /// <param name="plain">Whether the request was one without the token of the user.</param>
+    /// <returns>The failure, to throw.</returns>
+    public Exception FailureOf(HttpResponseMessage response, string what, string? said, string? code, bool plain = false)
+    {
+        var provider = _account.Client.Provider;
 
         said = string.Join(' ', (said ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         var reason = said.Length == 0 ? $"status {(int)response.StatusCode}" : said.Length > 200 ? said[..200] + "…" : said;
@@ -287,6 +322,9 @@ internal sealed class DriveHttp
     private sealed class Pinned
     {
         public string? SignIn { get; set; }
+
+        // What named the state an older build wrote, which the operation started on before that state had an id.
+        public string? Older { get; set; }
     }
 
     private sealed class Scope(DriveHttp owner) : IDisposable

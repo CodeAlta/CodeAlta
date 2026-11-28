@@ -64,7 +64,9 @@ A build of CodeAlta that is not registered at Google or at Microsoft says so in 
 
 ### Push, pull and revisions
 
-Ask a session to keep an artifact in a store, or run the commands yourself:
+In CodeAlta Desktop, **Export the artifact** in the bar of the tab also lists the places you connected: choose one, then **Keep in the store**. For an artifact a store keeps already, the first choice writes a new revision where it is, and **Revisions in…** lists the revisions the store keeps.
+
+You can also ask a session to keep an artifact in a store, or run the commands yourself:
 
 | Command | What it does |
 | --- | --- |
@@ -77,13 +79,13 @@ Ask a session to keep an artifact in a store, or run the commands yourself:
 
 Each write names the revision it started from, so that what somebody else saved meanwhile is not lost:
 
-- **Microsoft 365** and the stores of this computer compare the revision before they write. A write that started from an older one is refused (`artifact.conflict`) and nothing is written: pull that revision, bring the changes together, then push with `--base-revision`.
-- **Google Drive** has no write that is refused. CodeAlta compares, writes, then reads the history of the file. When somebody saved in between, the push succeeds and says so (`conflict`, with the revision of the other writer): the drive keeps both revisions, and you bring them together.
+- Every store compares the revision before it writes. A write that started from an older one is refused (`artifact.conflict`) and nothing is written: pull that revision, bring the changes together, then push with `--base-revision`.
+- **Google Drive** cannot compare and write in one step. CodeAlta compares, writes, then reads the history of the file. When somebody saved between the two, the push succeeds and says so (`conflict`, with the revision of the other writer): the drive keeps both revisions, and you bring them together.
 
 > [!WARNING]
 > Two writes at the same moment can both pass the comparison: in Microsoft 365 while the last part of an upload travels, and in a folder of this computer that two computers write through a synced folder, which get what the drive makes of it.
 
-When a drive took a write and its answer was lost, CodeAlta says so and records no revision for the artifact. The next push then stops with the revision the store has now: look at it, and push with `--base-revision`.
+When a drive took a write and its answer was lost, CodeAlta asks the drive for the file. A file that holds what was written is that write, and the push ends as usual. A file that holds something else was written by somebody right after: the push says so and records no revision, and the next push stops with the revision the store has now, to look at before you push with `--base-revision`. When the drive does not tell which file was written, the push fails and nothing is recorded: `alta artifact store list` shows what the store has.
 
 Where an artifact is kept is recorded for you on this computer, not in the artifact: a copy you give away says nothing of your drive.
 

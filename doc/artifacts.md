@@ -111,9 +111,12 @@ secrets of the computer cannot be read, nothing leaves.
 A store (`IArtifactStore`) keeps an artifact as one zip with a revision: the two stores of this computer (a folder of
 folders, a folder of zips) and those plugins bring. The engine packs, scans and calls the store; the store compares
 the revision its caller read with the one it holds, and a stale write is refused before anything is written. A store
-that cannot refuse and write in one step (Google Drive) compares, writes, then reads its history: it keeps both
-revisions and reports the conflict with the write (`ArtifactStoreWriteResult.Conflict`). A write whose answer was
-lost is told as a conflict with no revision. The stores of this computer keep the current content only.
+that cannot compare and write in one step (Google Drive) compares, writes, then reads its history: for a write that
+landed between the two it keeps both revisions and reports the conflict with the write
+(`ArtifactStoreWriteResult.Conflict`). A write whose answer was lost is looked for: the file that holds what was
+written is that write; one that holds something else is a conflict with no revision; one that cannot be told (a new
+file known by its name alone, without a sum of its bytes) fails, and nothing is bound to it. The stores of this
+computer keep the current content only.
 
 - A store reaches only what the user gave it. The stores of this computer read and write directly inside a connected
   folder, never through a link. The drive plugin asks for the narrowest permission of each service (the files the

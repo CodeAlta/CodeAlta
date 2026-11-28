@@ -122,6 +122,8 @@ export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onS
   const body = status === "loading" ? <NonIdealState className="subprojects-empty" icon={<ActivitySpinner size={28} />} title={t("Loading…")} />
     : !map ? <NonIdealState className="subprojects-empty" icon={<AppIcon name="folder" size={36} />} title={t("The project map cannot be read")}
       action={<Button icon={<AppIcon name="refresh" size={15} />} text={t("Refresh")} onClick={() => void read()} />} />
+    // (The artifacts that came from outside belong to no map: they are listed also when the map of the project is not read.)
+    : tab === "artifacts" ? <InstalledPane installed={installed} busy={busy} error={error} onToggle={toggleInstalled} onOpen={onOpenProject} />
     : map.claimedBy ? <NonIdealState className="subprojects-empty" icon={<AppIcon name="folder" size={36} />} title={t("Its project map is not read")}
       description={t("The problem above says why. Declare its sub-projects in the map of the repository above it.")}
       action={<Button text={t("Open that repository")} onClick={() => onOpenProject(map.claimedBy!)} />} />
@@ -145,7 +147,6 @@ export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onS
         onRemove={key => void change(() => api.label({ expectedEpoch: epoch, projectId: project.id, key, name: null, parent: null, icon: null, color: null,
           description: null, remove: true }, { timeoutMilliseconds: 30_000 }), "The label could not be removed.").then(done => { if (done) setSelection(null); })} />}
     </LabelsPane>
-    : tab === "artifacts" ? <InstalledPane installed={installed} busy={busy} error={error} onToggle={toggleInstalled} onOpen={onOpenProject} />
     : <AddPane api={api} epoch={epoch} projectId={project.id} map={map} busy={busy} error={error}
       onAdd={async folders => {
         let added = 0;

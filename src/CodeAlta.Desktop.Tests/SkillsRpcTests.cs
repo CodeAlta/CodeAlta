@@ -59,11 +59,13 @@ public sealed class SkillsRpcTests
         var named = new SkillsService(fixture.Projects, catalog, null, Epoch)
         {
             PromptSkills = service.PromptSkills,
-            PromptSkillAliases = static (_, _, _) => Task.FromResult<IReadOnlyList<CodeAlta.Orchestration.Runtime.PromptSkillAlias>>([new("page", "alpha", "Page", "A page of the project.")]),
+            // (Given the skills that were just listed. One that is spelled as a skill of that list, or twice, is offered once: the skill.)
+            PromptSkillAliases = static (_, listed) => [new("page", "alpha", "Page", "A page of the project."), new("PAGE", "alpha", "Again", "Twice."), new(listed[0].Name.ToUpperInvariant(), "alpha", "As a skill", "Its name.")],
         };
         var withName = (await named.OfferedAsync(new(Epoch, null), default)).Skills;
         CollectionAssert.AreEqual(new[] { "alpha", "page" }, withName.Select(static skill => skill.Name).ToArray());
         Assert.AreEqual(("Page", "A page of the project.", SkillsService.AliasSource), (withName[1].Title, withName[1].Description, withName[1].Source));
+        Assert.HasCount(3, asked, "The skills are listed once for both.");
     }
 
     [TestMethod]

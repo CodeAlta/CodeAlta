@@ -348,6 +348,33 @@ public sealed class GoogleDriveStoreTests
         var refreshes = google.Refreshes;
         await drive.Store.ListAsync(null, CancellationToken.None);
         Assert.AreEqual((refreshes + 1, 0), (google.Refreshes, drive.Opened.Count));
+
+        // Such a state has places. An operation that starts on it reads them before the state has an id: it goes on
+        // under the id that very state is given, and its places are used.
+        var folder = google.Add("Shared artifacts", "elsewhere", [], "application/vnd.google-apps.folder");
+        WriteAnOlderState(path, "refresh-1", "person@example.com", folder);
+        using var older = new Drive(temp.Path, google);
+        Assert.AreEqual(0, (await older.Store.ListAsync(folder, CancellationToken.None)).Count);
+        // Another CodeAlta signs somebody else in between the places it read and its first request: nothing is asked
+        // of Google under the other sign-in for a place of the first, and nothing is written there.
+        WriteAnOlderState(path, "refresh-1", "person@example.com", folder);
+        using var crossed = new Drive(temp.Path, google);
+        google.BeforeARefreshIsAnswered = () => WriteAnOlderState(path, "refresh-2", "somebody@example.com");
+        var switched = await Assert.ThrowsAsync<IOException>(async () =>
+            await crossed.Store.WriteAsync(new ArtifactStoreWrite { Name = "deck", LocationId = folder }, new MemoryStream(First), CancellationToken.None));
+        StringAssert.Contains(switched.Message, "changed while it was used");
+        Assert.IsFalse(google.Files.Values.Any(static kept => kept.Name == "deck.alta-artifact.zip"));
+
+        // Who signs in anew on a state that tells no account for good (an older build kept the name it showed, which
+        // two accounts may share) has none of its places.
+        WriteAnOlderState(path, "refresh-1", "person@example.com", folder);
+        using var anew = new Drive(temp.Path, google);
+        google.RefuseRefresh = true;
+        await anew.Store.ConnectAsync(GoogleDriveArtifactStore.Root, CancellationToken.None);
+        google.RefuseRefresh = false;
+        var status = await anew.Store.GetStatusAsync(CancellationToken.None);
+        Assert.AreEqual((true, "person@example.com", 1), (status.Ready, status.Account, anew.Opened.Count));
+        CollectionAssert.AreEqual(new[] { GoogleDriveArtifactStore.Root }, status.Locations.Select(static location => location.Id).ToArray());
     }
 
     [TestMethod]
@@ -435,8 +462,12 @@ public sealed class GoogleDriveStoreTests
         StringAssert.Contains(busy.Message, "asks to wait");
         Assert.IsFalse(google.Files.Values.Any(static kept => kept.Name == "waits.alta-artifact.zip"));
         google.Busy = false;
+        // Nor is a refusal that Google did not word, as the page of something on the way.
+        google.RefusedOnTheWay = true;
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await fresh.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None));
+        google.RefusedOnTheWay = false;
         Assert.AreEqual(GoogleDriveArtifactStore.Root, (await fresh.Store.ReadAsync(reference, null, new MemoryStream(), CancellationToken.None)).LocationId);
-        Assert.AreEqual(roots + 2, google.RootRequests);
+        Assert.AreEqual(roots + 3, google.RootRequests);
     }
 
     [TestMethod]
@@ -632,9 +663,10 @@ public sealed class GoogleDriveStoreTests
     }
 
     // Writes the file of a sign-in as a build before sign-ins had an id wrote it.
-    private static void WriteAnOlderState(string path, string refreshToken, string account)
+    private static void WriteAnOlderState(string path, string refreshToken, string account, string? folder = null)
     {
-        var state = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new Dictionary<string, object> { ["refreshToken"] = refreshToken, ["account"] = account, ["locations"] = Array.Empty<object>() }));
+        object[] places = folder is null ? [] : [new Dictionary<string, object> { ["id"] = folder, ["name"] = "A folder" }];
+        var state = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new Dictionary<string, object> { ["refreshToken"] = refreshToken, ["account"] = account, ["locations"] = places }));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, JsonSerializer.Serialize(new Dictionary<string, object> { ["schemaVersion"] = 1, ["protection"] = "test", ["state"] = Convert.ToBase64String(new XorProtector().Protect(state)) }));
     }
@@ -695,6 +727,9 @@ public sealed class GoogleDriveStoreTests
 
         /// <summary>Gets or sets whether Google asks to wait when it is asked the top of the drive, or an id for a file to make.</summary>
         public bool Busy { get; set; }
+
+        /// <summary>Gets or sets whether a request for the top of the drive is refused by something on the way, in words that are not Google's.</summary>
+        public bool RefusedOnTheWay { get; set; }
 
         /// <summary>Gets or sets whether the answer to the next upload names the file and no more.</summary>
         public bool BareAnswer { get; set; }
@@ -786,6 +821,7 @@ public sealed class GoogleDriveStoreTests
             if (parts is ["root"])
             {
                 RootRequests++;
+                if (RefusedOnTheWay) return new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent("<html><body>Access denied by the proxy.</body></html>", Encoding.UTF8, "text/html") };
                 if (Busy) return Error(HttpStatusCode.Forbidden, "userRateLimitExceeded", "User Rate Limit Exceeded.");
                 return RefuseRoot ? Error(HttpStatusCode.NotFound, "notFound", "File not found: root.") : Json(static writer => writer.WriteString("id", RootId));
             }

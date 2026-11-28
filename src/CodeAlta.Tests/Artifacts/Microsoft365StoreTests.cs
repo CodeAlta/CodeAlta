@@ -210,12 +210,18 @@ public sealed class Microsoft365StoreTests
         var mine = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(First), CancellationToken.None);
         Assert.AreEqual((item.Reference, file.Tag, false), (mine.Item!.Reference, mine.Item.Revision, mine.Conflict));
         // The same for a new artifact: nothing is bound to the file such an answer names. The file that was made is
-        // found where it was written.
+        // then known by its name alone, and a name is no identity (somebody may have moved the new file and put
+        // another there): where Microsoft gives the sum of its bytes and it is the one of what was written, it is
+        // this write; else nothing is bound, and the user is told where to look.
+        graph.SumsOfNewFiles = true;
         var roadmap = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "roadmap" }, new MemoryStream(First), CancellationToken.None);
-        graph.ReceiptOf = null;
         var made = graph.Files.Single(static kept => kept.Value.Name == "roadmap.alta-artifact.zip");
         Assert.AreEqual(("roadmap", false, made.Value.Tag), (roadmap.Item!.Name, roadmap.Conflict, roadmap.Item.Revision));
         StringAssert.EndsWith(roadmap.Item.Reference, "/" + made.Key);
+        graph.SumsOfNewFiles = false;
+        var untold = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "untold" }, new MemoryStream(First), CancellationToken.None));
+        StringAssert.Contains(untold.Message, "did not say what it wrote");
+        graph.ReceiptOf = null;
 
         // A writer who names no revision read none, as after a write whose revision could not be told: nothing is
         // written over the file, and the revision it has is said.
@@ -379,6 +385,9 @@ public sealed class Microsoft365StoreTests
 
         /// <summary>Whether the answer to the last part of an upload names the file and nothing more.</summary>
         public bool BareReceipt { get; set; }
+
+        /// <summary>Gets or sets whether Microsoft gives the SHA-256 of the files that are made from now on.</summary>
+        public bool SumsOfNewFiles { get; set; }
 
         /// <summary>What a part of an upload is answered, in place of taking it.</summary>
         public HttpStatusCode? FailPart { get; set; }
@@ -575,6 +584,7 @@ public sealed class Microsoft365StoreTests
                 return Error(HttpStatusCode.Conflict, "nameAlreadyExists", "Another file exists with the same name as the uploaded session.");
             _sessions.Remove(session);
             var item = begun.ItemId ?? Add(begun.Name!, []);
+            if (begun.ItemId is null && SumsOfNewFiles) Files[item].Sums = true;
             if (begun.ItemId is null) Files[item].Versions.Clear();
             Files[item].Versions.Add(begun.Bytes.ToArray());
             OnTheLastPart?.Invoke();

@@ -73,13 +73,15 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     /// <inheritdoc />
     public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
+        // What is said is of one moment of the file.
+        var look = Account.Look();
         // (A sign-in that cannot be read is still one the user can end, and so is one a build that is not registered finds.)
-        if (Account.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true, CanConnect = false });
+        if (look.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true, CanConnect = false });
         if (!Account.IsRegistered)
-            return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Microsoft: Microsoft 365 cannot be used with it.") { SignedIn = Account.IsSignedIn, CanConnect = false });
-        if (!Account.IsSignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Microsoft on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
+            return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Microsoft: Microsoft 365 cannot be used with it.") { SignedIn = look.SignedIn, CanConnect = false });
+        if (!look.SignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Microsoft on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
         // (Its one place is connected with the sign-in: there is no other to add.)
-        return new(new ArtifactStoreStatus(true) { Account = Account.Account, Locations = Places, SignedIn = true, CanConnect = false });
+        return new(new ArtifactStoreStatus(true) { Account = look.Account, Locations = Places, SignedIn = true, CanConnect = false });
     }
 
     /// <inheritdoc />
@@ -368,11 +370,17 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
     {
         bool Written(JsonElement item, ArtifactStoreItem read) => reference is not null ? read.Reference == reference : read.Name == name && InFolder(item, folder);
         if (receipt is not null && Item(receipt.RootElement, place) is { Revision.Length: > 0 } told && Written(receipt.RootElement, told)) return new(told);
-        // The id of an answer that names the new file and no more; an answer that names a file of another name gives none.
+        // The id of an answer that names the new file and no more; an answer that names a file of another name, or
+        // one in another folder, gives none.
         var bare = reference is null && receipt is not null && DriveHttp.Text(receipt.RootElement, "id") is { } id && IsId(id)
             && (DriveHttp.Text(receipt.RootElement, "name") is not { } named || (ArtifactName.TryFromZipFileName(named, out var said) && said == name))
+            && (!receipt.RootElement.TryGetProperty("parentReference", out _) || InFolder(receipt.RootElement, folder))
             ? id
             : null;
+        // What says which file was written: the file that was asked for, or the id Microsoft gave the new one. A new
+        // file whose answer is lost is only where it was written, and a name is no identity: somebody may have moved
+        // it and put another there.
+        var identified = reference is not null || bare is not null;
         var address = bare is not null && folder?.Drive is { } drive ? $"{Graph}/drives/{Uri.EscapeDataString(drive)}/items/{Uri.EscapeDataString(bare)}" : file;
         using var time = new CancellationTokenSource(AfterWrite);
         try
@@ -380,9 +388,11 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             using var now = await GetAsync(address, time.Token).ConfigureAwait(false);
             if (Item(now.RootElement, place) is { } found && Written(now.RootElement, found) && (bare is null || DriveHttp.Text(now.RootElement, "id") == bare))
             {
-                return found.Revision is { Length: > 0 } && found.Size == length && await HoldsAsync(now.RootElement, zip, start, time.Token).ConfigureAwait(false)
-                    ? new(found)
-                    : new(found with { Revision = null }, Conflict: true, CurrentRevision: found.Revision);
+                var holds = found.Revision is { Length: > 0 } && found.Size == length ? await HoldsAsync(now.RootElement, zip, start, time.Token).ConfigureAwait(false) : false;
+                if (identified) return holds is not false ? new(found) : new(found with { Revision = null }, Conflict: true, CurrentRevision: found.Revision);
+                // Found by its name alone: it is this write when Microsoft gives the sum of its bytes and it is the
+                // one of what was written. Else nothing says so, and nothing is bound to that file.
+                if (holds is true) return new(found);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException)
@@ -393,11 +403,12 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         throw new IOException($"Microsoft 365 wrote the artifact, and did not say what it wrote: `alta artifact store list {StoreId}` gives it.");
     }
 
-    // Whether a file holds the bytes that were written, by the SHA-256 Microsoft gives of it; a drive that gives none
-    // (a work account gives another sum) is believed on the size of the file.
-    private static async Task<bool> HoldsAsync(JsonElement file, Stream zip, long start, CancellationToken cancellationToken)
+    // Whether a file holds the bytes that were written, by the SHA-256 Microsoft gives of it; null for a drive that
+    // gives none (a work account gives another sum): a file that is known to be the one that was written is then
+    // believed on its size.
+    private static async Task<bool?> HoldsAsync(JsonElement file, Stream zip, long start, CancellationToken cancellationToken)
     {
-        if (!file.TryGetProperty("file", out var facet) || !facet.TryGetProperty("hashes", out var hashes) || DriveHttp.Text(hashes, "sha256Hash") is not { Length: > 0 } sum) return true;
+        if (!file.TryGetProperty("file", out var facet) || !facet.TryGetProperty("hashes", out var hashes) || DriveHttp.Text(hashes, "sha256Hash") is not { Length: > 0 } sum) return null;
         zip.Position = start;
         return string.Equals(sum, Convert.ToHexString(await SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase);
     }
@@ -460,13 +471,10 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
 
     private sealed record AppFolderOf(string SignIn, string? Drive, string Id);
 
-    // Whether a file says it is in the folder of the application. What it does not say is not held against it: an
-    // answer to a write may name the file and little else.
+    // Whether a file says it is in the folder of the application: its folder is named, and is that one.
     private static bool InFolder(JsonElement file, AppFolderOf? folder)
-    {
-        if (folder is null || !file.TryGetProperty("parentReference", out var parent)) return true;
-        return (DriveHttp.Text(parent, "id") is not { } id || id == folder.Id) && (folder.Drive is null || DriveHttp.Text(parent, "driveId") is not { } drive || drive == folder.Drive);
-    }
+        => folder is not null && file.TryGetProperty("parentReference", out var parent) && DriveHttp.Text(parent, "id") == folder.Id
+            && (folder.Drive is null || DriveHttp.Text(parent, "driveId") is not { } drive || drive == folder.Drive);
 
     private static DateTimeOffset? Time(JsonElement element)
         => DateTimeOffset.TryParse(DriveHttp.Text(element, "lastModifiedDateTime"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time) ? time : null;

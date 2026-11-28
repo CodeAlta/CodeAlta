@@ -1583,7 +1583,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             // No person answers a command: a secret that is found keeps the zip from being written.
             var packed = await artifacts.PackAsync(target.Folder, output, includeReview, consent: null, context.CancellationToken).ConfigureAwait(false);
-            if (packed.Path is null) return SecretsDetected(context, target, packed.Findings);
+            if (packed.Path is null) return SecretsDetected(context, target, packed.Findings, artifacts.GetKnownSecrets());
 
             AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -1607,11 +1607,12 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     // The answer of a command that found secrets in what was about to leave: where each is, and what kind, never the
     // secret itself. Nothing was written.
-    private static int SecretsDetected(AltaCommandContext context, ArtifactTarget target, IReadOnlyList<ArtifactSecretFinding> findings)
+    private static int SecretsDetected(AltaCommandContext context, ArtifactTarget target, IReadOnlyList<ArtifactSecretFinding> findings, IReadOnlyCollection<string> knownSecrets)
     {
-        // What was found in a name may be in the name of the folder of the artifact: the folder is then given without
-        // its last name, which its caller knows.
-        var inAName = findings.Any(static finding => finding.Path == ArtifactSecretScanner.NamePath);
+        // The folder of an artifact whose name holds a secret is given without that name, which its caller knows:
+        // whatever was found, and also when the name itself did not leave (an artifact a store keeps already).
+        var inAName = findings.Any(static finding => finding.Path == ArtifactSecretScanner.NamePath)
+            || ArtifactSecretScanner.ScanName(Path.GetFileName(Path.TrimEndingDirectorySeparator(target.Folder)), knownSecrets).Count > 0;
         AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["type"] = "alta.artifact.secrets",
@@ -1665,7 +1666,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             // No person answers a command: a secret that is found keeps the file from being written.
             var exported = await artifacts.ExportAsync(target.Folder, format, output, includeReview, exportOptions, consent: null, target.Scope, context.CancellationToken).ConfigureAwait(false);
-            if (exported.Path is null) return SecretsDetected(context, target, exported.Findings);
+            if (exported.Path is null) return SecretsDetected(context, target, exported.Findings, artifacts.GetKnownSecrets());
             AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["type"] = "alta.artifact.exported",

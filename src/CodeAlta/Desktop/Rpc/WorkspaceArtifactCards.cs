@@ -13,6 +13,9 @@ internal sealed partial class WorkspaceArtifactCards
     // More folders than a window lists: past it, what is kept is dropped and read again.
     private const int MaximumKept = 4096;
 
+    // How long after it was written a manifest is read each time it is asked for.
+    private static readonly TimeSpan Settling = TimeSpan.FromSeconds(2);
+
     private readonly Func<string, IReadOnlyList<ArtifactTypeRegistration>> _types;
     private readonly ConcurrentDictionary<string, Known> _known = new(StringComparer.Ordinal);
 
@@ -43,7 +46,8 @@ internal sealed partial class WorkspaceArtifactCards
                 return default;
             }
 
-            if (!_known.TryGetValue(folder, out card) || card.Length != file.Length || card.Written != file.LastWriteTimeUtc)
+            // (A file written a moment ago is read again: two writes of one length may share the date a file system keeps.)
+            if (!_known.TryGetValue(folder, out card) || card.Length != file.Length || card.Written != file.LastWriteTimeUtc || DateTime.UtcNow - file.LastWriteTimeUtc < Settling)
             {
                 var manifest = ArtifactService.ReadManifest(folder).Manifest;
                 card = new(file.Length, file.LastWriteTimeUtc, manifest?.Type, NameOf(manifest?.Card?.Icon), ColorOf(manifest?.Card?.Color));

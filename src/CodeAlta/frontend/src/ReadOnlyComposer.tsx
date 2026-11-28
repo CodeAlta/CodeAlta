@@ -113,7 +113,8 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
   useLayoutEffect(() => { draftIndicators.clear(sessionId); }, [draftIndicators, sessionId]);
   // Writes what a choice gives at the caret of the prompt of a session to start; false when there is nothing to write.
   const write = (next: { text: string; caret: number } | null) => {
-    if (!next || !localDraft || localDraft.busy) return false;
+    // (Nothing is written under the large editor, which holds the prompt while it is open.)
+    if (!next || !localDraft || localDraft.busy || expanded) return false;
     localDraft.edit(next.text);
     caretAfterEdit(promptInput, next.caret);
     return true;

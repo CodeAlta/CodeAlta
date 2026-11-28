@@ -1953,7 +1953,7 @@ public sealed class OwnedSessionCommandServiceTests
             new("nowhere", "no-such-skill", "Nowhere", "Leads to no skill."), new("two words", "fixture-builtin", "No name", "Not a name of a prompt."),
         ];
         var project = await f.Observe(f.Host.ProjectCatalog.GetByPathAsync(f.ProjectRoot, CancellationToken.None));
-        CollectionAssert.AreEqual(new[] { "page" }, (await f.Observe(f.Host.RuntimeService.ListPromptSkillAliasesAsync(project, null))).Select(static alias => alias.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "page" }, f.Host.RuntimeService.PromptSkillAliasesOf(project, await f.Observe(f.Host.RuntimeService.ListPromptSkillsAsync(project, null))).Select(static alias => alias.Name).ToArray());
 
         // Named by its other name, once: the skill is given as when it is named by its own, and the text stays what was typed.
         const string Typed = "/page for the quarter, /PAGE again, and /nowhere";
@@ -1964,6 +1964,8 @@ public sealed class OwnedSessionCommandServiceTests
         var notes = items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind).ToArray();
         Assert.HasCount(1, notes);
         StringAssert.Contains(notes[0].Value, "<skill_content name=\"fixture-builtin\"");
+        // The note says the name the message uses, which a history then shows as the skill it gave.
+        StringAssert.Contains(notes[0].Value, PromptSkillHistory.CalledAs("page"));
         Assert.AreEqual(Typed, items.OfType<AgentInputItem.Text>().Single().Value);
         f.Provider.ReleaseAll();
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);

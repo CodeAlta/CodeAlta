@@ -21,19 +21,16 @@ public sealed partial class SessionRuntimeService
     public Func<string?, IReadOnlyList<PromptSkillAlias>>? PromptSkillAliases { get; set; }
 
     /// <summary>
-    /// Lists the other names a prompt of a session can call a skill by, beside the names of the skills themselves
-    /// (<see cref="ListPromptSkillsAsync"/>): a send reads them the same way.
+    /// Gives the other names a prompt of a session can call a skill by, beside the names of the skills that were listed
+    /// for it (<see cref="ListPromptSkillsAsync"/>): a send reads them the same way, from the same list.
     /// </summary>
     /// <param name="project">The project of the session; <see langword="null"/> for a chat.</param>
-    /// <param name="spaceId">The space the session records, or <see langword="null"/>.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The names, each once.</returns>
-    /// <exception cref="InvalidDataException">A configuration file cannot be parsed.</exception>
-    /// <exception cref="IOException">A configuration file cannot be read.</exception>
-    public async Task<IReadOnlyList<PromptSkillAlias>> ListPromptSkillAliasesAsync(ProjectDescriptor? project, string? spaceId, CancellationToken cancellationToken = default)
+    /// <param name="offered">The skills a prompt of that session can name, as they were listed.</param>
+    /// <returns>The names, each once: none is the name of one of those skills, and each leads to one of them.</returns>
+    public IReadOnlyList<PromptSkillAlias> PromptSkillAliasesOf(ProjectDescriptor? project, IReadOnlyList<SkillDescriptor> offered)
     {
-        var space = await GetSpaceFilterAsync(spaceId, project, cancellationToken).ConfigureAwait(false);
-        return AliasesOf(project, (await OfferedPromptSkillsAsync(project, space, cancellationToken).ConfigureAwait(false)).Offered);
+        ArgumentNullException.ThrowIfNull(offered);
+        return AliasesOf(project, offered);
     }
 
     // The other names that lead to a skill a prompt can name: the one place that says which they are, for the send and

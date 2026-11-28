@@ -227,9 +227,9 @@ public sealed partial class ArtifactService
             // type and an identity are looked at for the secrets this computer knows: an ordinary name has the shape
             // of a key (`sk-telecom-q4-revenue-report`). A title is free text, and is looked at as a text is.
             var secrets = SecretsOfWhatLeaves();
-            // What is in the manifest was found there by the scan of the zip unless an escape hid it: it is not said
-            // twice. (A finding shows the kind and the length of a secret, never the secret: two findings that look
-            // the same may be of two secrets, so what is in no file of the zip, the name, is always said.)
+            // What has the shape of a credential in the manifest was found there by the scan of the zip unless an
+            // escape hid it: it is not said twice. (A finding of a secret this computer knows shows its length and no
+            // more: two that look the same may be two secrets, so each is said, as is what is in no file of the zip.)
             var inManifest = scanned.Where(static found => found.Path == ArtifactManifest.FileName).ToArray();
             IReadOnlyList<ArtifactSecretFinding> told =
             [
@@ -240,7 +240,7 @@ public sealed partial class ArtifactService
             [
                 .. scanned,
                 .. kept is null ? ArtifactSecretScanner.ScanName(name, secrets) : [],
-                .. told.Where(finding => !inManifest.Any(found => found.Rule == finding.Rule && found.Preview == finding.Preview)),
+                .. told.Where(finding => finding.Rule == "known-secret" || !inManifest.Any(found => found.Rule == finding.Rule && found.Preview == finding.Preview)),
             ];
             var destinationName = $"{store.Contribution.DisplayName} ({kept?.Reference ?? location ?? "a new artifact"})";
             // Only a person lets a secret leave, and for these bytes and this place alone.

@@ -91,11 +91,7 @@ public static partial class ArtifactSecretScanner
                 }
             }
 
-            // The name of a file leaves with it. A file whose name holds a secret is not named by what is found in it
-            // either: a finding never shows what it is about.
-            var inName = ScanName(entry.FullName, knownSecrets);
-            findings.AddRange(inName);
-            findings.AddRange(Scan(inName.Count > 0 ? NamePath : entry.FullName, content.GetBuffer().AsSpan(0, (int)content.Length), knownSecrets));
+            findings.AddRange(ScanFile(entry.FullName, content.GetBuffer().AsSpan(0, (int)content.Length), knownSecrets));
         }
 
         return findings;
@@ -103,6 +99,21 @@ public static partial class ArtifactSecretScanner
 
     /// <summary>The path of a finding in a name: the name itself holds the secret, and is not shown.</summary>
     public const string NamePath = "(a name)";
+
+    /// <summary>
+    /// Scans one file that leaves with its name: the name, then the content. A file whose name holds a secret is not
+    /// named by what is found in it either (<see cref="NamePath"/>): a finding never shows what it is about.
+    /// </summary>
+    /// <param name="path">The file, as a path relative to the artifact.</param>
+    /// <param name="content">Its content.</param>
+    /// <param name="knownSecrets">The secrets this computer knows, as their plain values.</param>
+    /// <returns>What was found in the name, then in the content.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> or <paramref name="knownSecrets"/> is null.</exception>
+    public static IReadOnlyList<ArtifactSecretFinding> ScanFile(string path, ReadOnlySpan<byte> content, IReadOnlyCollection<string> knownSecrets)
+    {
+        var inName = ScanName(path, knownSecrets);
+        return [.. inName, .. Scan(inName.Count > 0 ? NamePath : path, content, knownSecrets)];
+    }
 
     /// <summary>
     /// Scans a name that leaves with an artifact, the path of one of its files or the name a store is given for it, for

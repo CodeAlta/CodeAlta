@@ -159,10 +159,15 @@ public sealed class AltaScriptBindingTests
         StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(installed, "index.html")), "<h1>Q4</h1>");
         // One HTML file that holds the page, and a Word document.
         StringAssert.Contains(await File.ReadAllTextAsync(answer.GetProperty("html").GetString()!), "Revenue and churn.");
-        CollectionAssert.AreEqual("PK"u8.ToArray(), (await File.ReadAllBytesAsync(answer.GetProperty("docx").GetString()!)).Take(2).ToArray());
+        using (var docx = System.IO.Compression.ZipFile.OpenRead(answer.GetProperty("docx").GetString()!))
+        {
+            using var body = new StreamReader(docx.GetEntry("word/document.xml")!.Open());
+            StringAssert.Contains(await body.ReadToEndAsync(), "Revenue and churn.");
+        }
+
         // A PDF where a Chromium browser is installed: the refusal says so where there is none.
         var pdf = answer.GetProperty("pdf").GetString()!;
-        if (pdf.StartsWith("refused: ", StringComparison.Ordinal)) StringAssert.Contains(pdf, "Chromium");
+        if (pdf.StartsWith("refused: ", StringComparison.Ordinal)) StringAssert.Contains(pdf, "No Chromium browser");
         else CollectionAssert.AreEqual("%PDF-"u8.ToArray(), (await File.ReadAllBytesAsync(pdf)).Take(5).ToArray());
     }
 

@@ -66,18 +66,22 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     /// <inheritdoc />
     public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
+        // What is said is of one moment of the file: the account and its places are those of one sign-in.
+        var look = Account.Look();
         // (A sign-in that cannot be read is still one the user can end, and so is one a build that is not registered finds.)
-        if (Account.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true, CanConnect = false });
+        if (look.Unreadable is { } unreadable) return new(new ArtifactStoreStatus(false, unreadable) { SignedIn = true, CanConnect = false });
         if (!Account.IsRegistered)
-            return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Google: Google Drive cannot be used with it.") { SignedIn = Account.IsSignedIn, CanConnect = false });
-        if (!Account.IsSignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Google on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
+            return new(new ArtifactStoreStatus(false, "This build of CodeAlta is not registered at Google: Google Drive cannot be used with it.") { SignedIn = look.SignedIn, CanConnect = false });
+        if (!look.SignedIn) return new(new ArtifactStoreStatus(false, $"Nobody is signed in to Google on this computer: the user connects it (`alta artifact store connect {StoreId}`)."));
         // (A folder is given in the Picker of Google: a build without its key has the top of the drive only.)
-        return new(new ArtifactStoreStatus(true) { Account = Account.Account, Locations = Places(), SignedIn = true, CanConnect = _picker is not null });
+        return new(new ArtifactStoreStatus(true) { Account = look.Account, Locations = [TopOfTheDrive, .. look.Locations], SignedIn = true, CanConnect = _picker is not null });
     }
+
+    private static ArtifactStoreLocation TopOfTheDrive { get; } = new(Root, "My Drive (what CodeAlta put there)") { Permanent = true };
 
     // The places an artifact goes to: the top of the drive, where CodeAlta sees the files it created, then the folders
     // the user gave it, under the sign-in of the operation that runs.
-    private IReadOnlyList<ArtifactStoreLocation> Places() => [new(Root, "My Drive (what CodeAlta put there)") { Permanent = true }, .. _http.Locations];
+    private IReadOnlyList<ArtifactStoreLocation> Places() => [TopOfTheDrive, .. _http.Locations];
 
     /// <inheritdoc />
     public async ValueTask<ArtifactStoreLocation?> ConnectAsync(string? location, CancellationToken cancellationToken)
@@ -409,7 +413,10 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     private async Task<Exception?> RefusesAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
     {
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        var failure = await _http.FailureAsync(response, what, cancellationToken).ConfigureAwait(false);
+        var (said, code) = await _http.ReasonAsync(response, cancellationToken).ConfigureAwait(false);
+        // (A refusal Google did not word, as the page of something on the way, says nothing of what Google gives.)
+        if (response.StatusCode == HttpStatusCode.Forbidden && said is null && code is null) return new IOException($"Google Drive refused a request without saying why ({what}): run it again.");
+        var failure = _http.FailureOf(response, what, said, code);
         return response.StatusCode == HttpStatusCode.Forbidden && failure is UnauthorizedAccessException ? null : failure;
     }
 

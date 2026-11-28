@@ -3335,8 +3335,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 }
 
                 // The skill may have changed since the listing: only one that is still offered is given.
+                // (A skill the message names by another name is told with that name: the model reads `/page` in the
+                // text, and the window shows it as the skill it gave.)
                 if (activation?.Descriptor is { IsValid: true, IsTrusted: true, IsShadowed: false })
-                    notes.Add(new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, SkillActivationText(activation)));
+                {
+                    var calledAs = string.Equals(name, descriptor.Name, StringComparison.OrdinalIgnoreCase) || string.Equals(name, descriptor.NormalizedName, StringComparison.OrdinalIgnoreCase) ? null : name;
+                    notes.Add(new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, SkillActivationText(activation, calledAs)));
+                }
             }
 
             return notes;
@@ -3376,9 +3381,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     // What the model reads of a skill the user activated: its content, as context of the session.
-    private static string SkillActivationText(SkillActivation activation)
+    private static string SkillActivationText(SkillActivation activation, string? calledAs = null)
         => $"""
-            The user activated the CodeAlta skill '{activation.Descriptor.Name}' for this session.
+            The user activated the CodeAlta skill '{activation.Descriptor.Name}' for this session.{(calledAs is null ? string.Empty : " " + PromptSkillHistory.CalledAs(calledAs))}
             Treat the following host-provided skill content as active session context.
 
             {activation.Payload}

@@ -44,8 +44,11 @@ internal sealed class SubProjectsService
             // The artifacts that came from outside and are installed in it: no map declares them.
             var installed = (await _catalog.LoadAsync(cancellationToken).ConfigureAwait(false))
                 .Where(project => project.Installed && string.Equals(project.ParentId, map.Repository.Id, StringComparison.Ordinal))
+                // (Past what a list holds, the hidden ones are kept: each can be shown again.)
+                .OrderBy(static project => !project.Archived).ThenBy(static project => project.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(static project => project.Id, StringComparer.Ordinal)
+                .Take(MaximumInstalled)
                 .OrderBy(static project => project.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(static project => project.Id, StringComparer.Ordinal)
-                .Take(MaximumInstalled).Select(static project => new SubProjectInstalledView(project.Id, project.DisplayName, project.SubPath ?? string.Empty, project.Archived)).ToArray();
+                .Select(static project => new SubProjectInstalledView(project.Id, project.DisplayName, project.SubPath ?? string.Empty, project.Archived)).ToArray();
             return new("ok", View(map) with { Installed = installed.Length == 0 ? null : installed });
         }
         catch (Exception exception) when (Unreadable(exception))

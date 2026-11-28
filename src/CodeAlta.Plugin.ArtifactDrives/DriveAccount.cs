@@ -60,6 +60,13 @@ internal sealed record DriveStateFile
     public string? State { get; set; }
 }
 
+/// <summary>What the file of an account holds at one moment.</summary>
+/// <param name="Unreadable">Why the sign-in kept on this computer cannot be read now; null when it can, or when there is none.</param>
+/// <param name="SignedIn">Whether a user is signed in.</param>
+/// <param name="Account">The account that is signed in, as the provider shows it; null for none.</param>
+/// <param name="Locations">The places of the drive that user connected.</param>
+internal sealed record DriveLook(string? Unreadable, bool SignedIn, string? Account, IReadOnlyList<ArtifactStoreLocation> Locations);
+
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(DriveState))]
 [JsonSerializable(typeof(DriveStateFile))]
@@ -160,6 +167,31 @@ internal sealed class DriveAccount : IDisposable
     /// <summary>Gets the places of the drive the user connected.</summary>
     public IReadOnlyList<ArtifactStoreLocation> Locations => LocationsOf(null);
 
+    /// <summary>
+    /// Says what the file holds now, read once: whether it can be read, whether somebody is signed in, as whom, and the
+    /// places they connected. What a store tells of itself is of one sign-in, never the name of one and the places of another.
+    /// </summary>
+    /// <returns>What the file holds.</returns>
+    public DriveLook Look()
+    {
+        var (state, unreadable) = Read();
+        return new(unreadable, state.RefreshToken is { Length: > 0 }, state.Account, PlacesOf(state));
+    }
+
+    /// <summary>
+    /// Says whether a sign-in is the one a state an older build wrote was given when it was first used: the file holds
+    /// that sign-in, with what the older state kept. An operation that started on such a state goes on under its id,
+    /// and under no other.
+    /// </summary>
+    /// <param name="older">What named the older state (<see cref="SignIn"/>).</param>
+    /// <param name="signIn">The sign-in.</param>
+    /// <returns>Whether the one became the other.</returns>
+    public bool Continues(string older, string signIn)
+    {
+        var state = Read().State;
+        return IdOf(state) == signIn && state.RefreshToken is { Length: > 0 } kept && "r:" + kept == older;
+    }
+
     /// <summary>Gives the places of the drive the user connected, for the sign-in an operation is made under.</summary>
     /// <param name="signIn">The sign-in the places are asked for (<see cref="SignIn"/>); null for whichever the file holds.</param>
     /// <returns>The places.</returns>
@@ -168,8 +200,11 @@ internal sealed class DriveAccount : IDisposable
     {
         var state = Read().State;
         if (signIn is not null && IdOf(state) != signIn) throw new DriveStateChangedException(_client.Provider);
-        return [.. state.Locations.Where(static location => location is { Id.Length: > 0 }).Select(static location => new ArtifactStoreLocation(location.Id!, location.Name ?? location.Id!))];
+        return PlacesOf(state);
     }
+
+    private static IReadOnlyList<ArtifactStoreLocation> PlacesOf(DriveState state)
+        => [.. state.Locations.Where(static location => location is { Id.Length: > 0 }).Select(static location => new ArtifactStoreLocation(location.Id!, location.Name ?? location.Id!))];
 
     /// <summary>Gives a token for a request to the drive, signing the user in when nobody is and a person can answer.</summary>
     /// <param name="interactive">Whether the browser of the user may be opened to sign in.</param>
@@ -375,12 +410,11 @@ internal sealed class DriveAccount : IDisposable
             if (Volatile.Read(ref _signOuts) != signOuts || !SameSignIn(state, basis)) throw new DriveStateChangedException(_client.Provider);
             // A provider that gives no new refresh token keeps the one it has. What a refresh gives is for the account
             // that was signed in, whatever it is called now: its places stay. Who signs in anew keeps the places of the
-            // sign-in before only as the same account: by what the provider names it by for good when the file has
-            // that, else by the name it shows. Another account, one the provider tells nothing of, and a file that
-            // held no sign-in have none of them.
-            var known = state.RefreshToken is { Length: > 0 } && (state.Subject is { Length: > 0 } before
-                ? string.Equals(before, subject, StringComparison.Ordinal)
-                : account is not null && string.Equals(state.Account, account, StringComparison.OrdinalIgnoreCase));
+            // sign-in before only as the same account, told by what the provider names an account by for good: never
+            // by the name it shows, which two accounts may share and one may change. Another account, one the provider
+            // tells nothing of, a file an older build wrote without that name, and a file that held no sign-in have
+            // none of them.
+            var known = state.RefreshToken is { Length: > 0 } && state.Subject is { Length: > 0 } before && string.Equals(before, subject, StringComparison.Ordinal);
             var same = !fresh || known;
             var refresh = tokens.RefreshToken is { Length: > 0 } ? tokens.RefreshToken : state.RefreshToken;
             var name = fresh ? account : account ?? state.Account;
