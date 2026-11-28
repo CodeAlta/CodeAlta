@@ -194,12 +194,19 @@ public sealed class Microsoft365StoreTests
         graph.OnTheLastPart = () => file.Versions.Add(other);
         var after = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
         Assert.AreEqual((true, (string?)null, file.Tag), (after.Conflict, after.Item!.Revision, after.CurrentRevision));
-        // The same for bytes of the same length, where Microsoft gives the sum of the file.
-        file.Sums = true;
+        // The same for bytes of the same length. A drive that gives no sum of the bytes of a file (a work account) has
+        // them read back and compared: the size of a file says nothing of who wrote it.
         var same = Second.Reverse().ToArray();
+        var downloads = graph.Downloads;
+        graph.OnTheLastPart = () => file.Versions.Add(same);
+        var compared = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
+        Assert.AreEqual((true, (string?)null, file.Tag, downloads + 1), (compared.Conflict, compared.Item!.Revision, compared.CurrentRevision, graph.Downloads));
+        // And where Microsoft gives the sum of the file, by that sum: nothing is read back.
+        file.Sums = true;
+        downloads = graph.Downloads;
         graph.OnTheLastPart = () => file.Versions.Add(same);
         var summed = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
-        Assert.AreEqual((true, (string?)null, file.Tag), (summed.Conflict, summed.Item!.Revision, summed.CurrentRevision));
+        Assert.AreEqual((true, (string?)null, file.Tag, downloads), (summed.Conflict, summed.Item!.Revision, summed.CurrentRevision, graph.Downloads));
         graph.OnTheLastPart = null;
         // With nobody after it, the file holds what was written: it is this write.
         var alone = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
@@ -211,16 +218,22 @@ public sealed class Microsoft365StoreTests
         Assert.AreEqual((item.Reference, file.Tag, false), (mine.Item!.Reference, mine.Item.Revision, mine.Conflict));
         // The same for a new artifact: nothing is bound to the file such an answer names. The file that was made is
         // then known by its name alone, and a name is no identity (somebody may have moved the new file and put
-        // another there): where Microsoft gives the sum of its bytes and it is the one of what was written, it is
-        // this write; else nothing is bound, and the user is told where to look.
+        // another there): it is this write when it holds what was written, by the sum of its bytes where Microsoft
+        // gives one, else by its bytes, read back.
         graph.SumsOfNewFiles = true;
         var roadmap = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "roadmap" }, new MemoryStream(First), CancellationToken.None);
         var made = graph.Files.Single(static kept => kept.Value.Name == "roadmap.alta-artifact.zip");
         Assert.AreEqual(("roadmap", false, made.Value.Tag), (roadmap.Item!.Name, roadmap.Conflict, roadmap.Item.Revision));
         StringAssert.EndsWith(roadmap.Item.Reference, "/" + made.Key);
         graph.SumsOfNewFiles = false;
+        var plan = await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "plan" }, new MemoryStream(First), CancellationToken.None);
+        Assert.AreEqual(("plan", false, graph.Files.Single(static kept => kept.Value.Name == "plan.alta-artifact.zip").Value.Tag), (plan.Item!.Name, plan.Conflict, plan.Item.Revision));
+        // A file of that name that holds something else is not known to be this write: nothing is bound to it, and the
+        // user is told where to look.
+        graph.OnTheLastPart = () => graph.Files.Single(static kept => kept.Value.Name == "untold.alta-artifact.zip").Value.Versions.Add(First.Reverse().ToArray());
         var untold = await Assert.ThrowsExactlyAsync<IOException>(async () => await drive.Store.WriteAsync(new ArtifactStoreWrite { Name = "untold" }, new MemoryStream(First), CancellationToken.None));
         StringAssert.Contains(untold.Message, "did not say what it wrote");
+        graph.OnTheLastPart = null;
         graph.ReceiptOf = null;
 
         // A writer who names no revision read none, as after a write whose revision could not be told: nothing is

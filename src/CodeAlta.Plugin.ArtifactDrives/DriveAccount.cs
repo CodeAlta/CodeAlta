@@ -117,6 +117,8 @@ internal sealed class DriveAccount : IDisposable
     private (byte[] Content, DriveState State, string? Unreadable, DateTimeOffset At)? _read;
     // The token of the moment, with the sign-in it was given for.
     private (DriveTokens Tokens, string SignIn)? _tokens;
+    // The id this CodeAlta gave a state an older build wrote, with what named that state before (see Continues).
+    private (string Older, string SignIn)? _upgraded;
     // The sign-outs of this process: a sign-in in the browser that one of them crossed gives nothing.
     private int _signOuts;
 
@@ -189,7 +191,10 @@ internal sealed class DriveAccount : IDisposable
     public bool Continues(string older, string signIn)
     {
         var state = Read().State;
-        return IdOf(state) == signIn && state.RefreshToken is { Length: > 0 } kept && "r:" + kept == older;
+        if (IdOf(state) != signIn || state.RefreshToken is not { Length: > 0 } kept) return false;
+        // (A provider that gives a new refresh token with each one it is asked replaced what the older state kept when
+        // this CodeAlta gave that state its id: the step is the one this CodeAlta made.)
+        lock (_sync) return "r:" + kept == older || _upgraded == (older, signIn);
     }
 
     /// <summary>Gives the places of the drive the user connected, for the sign-in an operation is made under.</summary>
@@ -362,6 +367,7 @@ internal sealed class DriveAccount : IDisposable
             {
                 _signOuts++;
                 _tokens = null;
+                _upgraded = null;
                 _read = null;
                 // What protects the next sign-in is chosen again: the key store of the system may be there now.
                 _protector = null;
@@ -435,6 +441,8 @@ internal sealed class DriveAccount : IDisposable
         {
             if (_signOuts != signOuts) throw new DriveStateChangedException(_client.Provider);
             _tokens = (tokens, IdOf(written));
+            // A state an older build wrote got its id here: what named it, and what names it now.
+            _upgraded = !fresh && IdOf(basis) is { Length: > 0 } before && before != IdOf(written) ? (before, IdOf(written)) : fresh ? null : _upgraded;
         }
 
         return (tokens.AccessToken, IdOf(written));

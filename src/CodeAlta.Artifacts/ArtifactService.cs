@@ -975,6 +975,8 @@ public sealed partial class ArtifactService
         const int Piece = 16 * 1024 * 1024;
         const int Overlap = 64 * 1024;
         if (stream.Length == 0) return [];
+        // (A finding never shows a name that holds a secret, the name of the file that is written included.)
+        if (ArtifactSecretScanner.ScanName(name, known).Count > 0) name = ArtifactSecretScanner.NamePath;
         stream.Position = 0;
         var start = new byte[2];
         if (await stream.ReadAtLeastAsync(start, 2, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 2 && start is [(byte)'P', (byte)'K'])

@@ -88,7 +88,7 @@ export function messagePreview(text: string): string {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink, sessionsOf, sessionId = null }: {
+export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null }: {
   api: ArtifactsApi;
   /** The epoch of the host of the window; null in a window without a host of its own, undefined while it is not known. */
   epoch: string | null | undefined;
@@ -106,6 +106,8 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   sessionsOf?: (projectId: string | null) => readonly ArtifactReviewSession[];
   /** The session the user is in while the tab shows: its runs are told what the tab shows. Null for none. */
   sessionId?: string | null;
+  /** Shows a session of the window, with its prompt: where a message the page proposed was put. */
+  onShowSession?: (sessionId: string) => void;
 }) {
   const { t } = useShellLanguage();
   const host = useMemo(() => epoch ? createArtifactsHost(api, epoch) : null, [api, epoch]);
@@ -218,9 +220,11 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const openLink = useRef(onOpenLink); openLink.current = onOpenLink;
   // A link the page proposed: the bar shows where it goes, and the user opens it or not.
   const [proposed, setProposed] = useState<string | null>(null);
-  // A message the page proposed for the session beside the tab: the person puts it in their prompt or not.
-  const [message, setMessage] = useState<string | null>(null);
-  const beside = useRef(sessionId); beside.current = sessionId;
+  // A message the page proposed for the session beside the tab: the person puts it in the prompt of that session, or
+  // not. It is kept with the session it was proposed beside, and goes when another session is beside the tab.
+  const [message, setMessage] = useState<Readonly<{ text: string; sessionId: string }> | null>(null);
+  const beside = useRef<string | null>(null); beside.current = visible ? sessionId : null;
+  useEffect(() => { setMessage(known => known && known.sessionId !== (visible ? sessionId : null) ? null : known); }, [sessionId, visible]);
   // The tweaks of the artifact: the values the person set in this tab, which its page is given. What they changed and
   // did not save is kept when the view is opened again (its files changed), and written only when they save.
   const [tweaking, setTweaking] = useState(false);
@@ -293,8 +297,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       // A document starts with the values the person set, those it could not have by itself.
       tweaks: () => givenTweaks(view.tweaks ?? [], tweakState.current.values),
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
-      // Only a page of the project, that the person sees, beside a session: a copy from outside says nothing to a session.
-      proposeMessage: text => { if (unseen.current || view.trust !== "project" || !beside.current) return false; setMessage(text); return true; },
+      // Only a page the person sees, in a tab that shows, beside a session; a copy that came from outside says nothing to a session.
+      proposeMessage: text => {
+        const session = beside.current;
+        if (unseen.current || view.fromOutside || !session) return false;
+        setMessage({ text, sessionId: session });
+        return true;
+      },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
       onDocument: path => { documents.current++; setErrors([]); setProposed(null); setMessage(null); setPage(pageOfPath(path)); setStarted(view.token); setLoaded(null); },
       onLoaded: () => setLoaded(`${view.token}:${documents.current}`),
@@ -319,7 +328,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
-      setErrors([]); setProposed(null); setPointing(false); setPage(null); setSelection([]);
+      setErrors([]); setProposed(null); setMessage(null); setPointing(false); setPage(null); setSelection([]);
     };
   }, [view]);
 
@@ -467,6 +476,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The export of the artifact: its formats are read when the person asks to export.
   const [exporting, setExporting] = useState(false);
   const [leaving, setLeaving] = useState<ArtifactLeaving | null>(null);
+  const leavingAsked = useRef(0);
   // The strip is for the view it was opened on: an export that waits ends with that view.
   const exportToken = view?.token;
   useEffect(() => { setExporting(false); }, [exportToken]);
@@ -474,7 +484,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const current = open.current;
     if (!host || !current) return;
     setExporting(true); setLeaving(null);
-    void host.leaving(current).then(read => { if (open.current?.folder === current.folder) setLeaving(read); });
+    // (The answer of the latest request only: one that comes late does not change what the person chooses in.)
+    const asked = ++leavingAsked.current;
+    void host.leaving(current).then(read => { if (leavingAsked.current === asked && open.current?.folder === current.folder) setLeaving(read); });
   };
   // The same page in the web browser of the computer, where it has no window around it and keeps nothing.
   const browse = () => {
@@ -564,12 +576,15 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     </div>}
     {message && <div className="artifact-strip artifact-link">
       <AppIcon name="chat" size={16} />
-      <span title={message.slice(0, 2000)}>{t("This page proposes a message for the session: {text}", { text: messagePreview(message) })}</span>
+      <span title={message.text.slice(0, 2000)}>{t("This page proposes a message for the session: {text}", { text: messagePreview(message.text) })}</span>
       <Button size="small" onClick={() => {
-        const text = message, session = beside.current;
+        const proposal = message;
         setMessage(null);
-        // Written at the caret of the prompt of that session, which the person reads and sends, or not.
-        setBrowseNote(session && askPluginComposer("insert", session, text).result ? null : "The prompt of the session could not take the message.");
+        // Written at the caret of the prompt of the session it was proposed beside; that session is then shown, where
+        // the person reads what they send, or not.
+        const taken = proposal.sessionId === beside.current && askPluginComposer("text", proposal.sessionId, proposal.text).result;
+        setBrowseNote(taken ? null : "The prompt of the session could not take the message.");
+        if (taken) onShowSession?.(proposal.sessionId);
       }}>{t("Put it in the prompt")}</Button>
       <Button size="small" variant="minimal" onClick={() => setMessage(null)}>{t("Not now")}</Button>
     </div>}

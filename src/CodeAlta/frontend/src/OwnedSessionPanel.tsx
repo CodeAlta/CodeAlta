@@ -991,18 +991,21 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   });
   // Writes `/name` and what goes with it at the caret of the prompt, as a skill chosen in the search of the window: the
   // caret goes after it, where the user goes on typing.
-  // Writes plain text at the caret of the prompt, where the user goes on typing.
-  function insertTextAtCaret(value: string) {
+  // Writes plain text at the caret of the prompt, where the user goes on typing; false when the prompt did not take it.
+  function insertTextAtCaret(value: string): boolean {
     // Not in a command for a shell, and not while the prompt takes nothing.
-    if (shell.mode || pending || invalidEpoch || expanded) return;
+    if (shell.mode || pending || invalidEpoch || expanded) return false;
     const next = textAtCaret(promptInput.current, latestText.current, value);
-    if (!next) return;
+    if (!next) return false;
     editText(next.text);
-    if (latestText.current === next.text) caretAfterEdit(promptInput, next.caret);
+    if (latestText.current !== next.text) return false;
+    caretAfterEdit(promptInput, next.caret);
+    return true;
   }
   function insertAtCaret(value: string): boolean {
     // Not where the prompt names no skill: a command for a shell, a session whose prompts are not read for skills.
-    if (shell.mode || !skillChoices) return false;
+    // Nor under the large editor, which holds the prompt while it is open.
+    if (shell.mode || !skillChoices || expanded) return false;
     const next = skillCallAtCaret(promptInput.current, latestText.current, value);
     if (!next) return false;
     editText(next.text);
@@ -1083,6 +1086,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       }
       if (request.kind === "draft") { editText(value); request.result = true; }
       else if (request.kind === "insert") request.result = insertAtCaret(value);
+      else if (request.kind === "text") request.result = !!value.trim() && insertTextAtCaret(value);
       else if (request.kind === "compact" || value.trim()) { request.completion = submitPlugin(request); request.result = true; }
     };
     window.addEventListener(pluginComposerEvent, run);
@@ -1810,7 +1814,7 @@ ${value}` : value);
         aria-label={t("Insert equation")} title={t("Write an equation and insert it in the prompt (Alt+=)")} onClick={() => promptInput.current?.editEquation()}
         endIcon={<kbd>{equationKey}</kbd>}>{t("Insert equation")}</Button>
       {/* A type of artifact starts the prompt for one: a command of a shell names none. */}
-      {!shell.mode && <ArtifactTypeChoice projectPath={referenceScope?.projectPath ?? null} disabled={!!pending || invalidEpoch || expanded} onSkill={insertAtCaret} onText={insertTextAtCaret} />}
+      {!shell.mode && <ArtifactTypeChoice projectPath={referenceScope?.projectPath ?? null} disabled={!!pending || invalidEpoch || expanded} onSkill={insertAtCaret} onText={value => { insertTextAtCaret(value); }} />}
       {(!activeChoices?.models.length || choicesNotice.includes("could not")) && <Button variant="minimal" icon={<AppIcon name="refresh" size={16} />}
         disabled={invalidEpoch || !!pending || loadingChoices} aria-label={t("Refresh composer choices")} title={t("Refresh composer choices")} onClick={loadModelChoices}>{t("Refresh composer choices")}</Button>}
       <ActiveProviderStatus epoch={epoch} onOpen={() => onOpenCatalog?.("providers")} onState={setProviderState} providers={activeChoices?.spaceProviders ?? null} />

@@ -31,15 +31,18 @@ public static partial class PromptSkillHistory
     {
         if (details is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return [];
         var names = new List<string>();
+        // (The notes are counted, not the names: a skill the message calls by another name gives two.)
+        var notes = 0;
         foreach (var item in items.EnumerateArray())
         {
-            if (names.Count == MaximumSkills) break;
+            if (notes == MaximumSkills) break;
             if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("$type", out var type) || !type.ValueEquals("hostContext")
                 || !item.TryGetProperty("kind", out var kind) || !kind.ValueEquals(AgentInputItem.HostContext.SkillKind)
                 || !item.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String) continue;
             var note = value.GetString()!;
             var match = SkillName().Match(note);
             if (!match.Success) continue;
+            notes++;
             names.Add(match.Groups["name"].Value);
             // (What the host wrote before the content of the skill: the content itself is not read for this.)
             if (OtherName().Match(note, 0, match.Index) is { Success: true } called) names.Add(called.Groups["name"].Value);

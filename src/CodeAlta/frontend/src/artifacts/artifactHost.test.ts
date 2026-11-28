@@ -244,8 +244,9 @@ test("an artifact is exported to a format, and an export in which secrets were f
     push: async request => {
       requests.push(request);
       if (request.store === "gone") throw new Error("the host is gone");
-      return request.location === null ? { status: "ok", file: "Zip files", findings: [], losses: [], revision: "r2", conflict: true, currentRevision: "r9" }
-        : { status: "conflict", currentRevision: "r9" };
+      return request.location === null ? { status: "ok", file: "Zip files", findings: [], losses: [], store: true, revision: "r2", conflict: true, currentRevision: "r9" }
+        : request.location === "/drive/plain" ? { status: "ok", file: "Zip files (Plain)", store: true }
+        : { status: "conflict", store: true, currentRevision: "r9" };
     },
     revisions: async request => request.token === "k"
       ? { status: "ok", storeName: "Zip files", revisions: [{ id: "r2", modifiedAt: "2026-11-27T10:00:00+00:00", author: null, pinned: false, current: true }] } : { status: "not_kept" },
@@ -272,6 +273,9 @@ test("an artifact is exported to a format, and an export in which secrets were f
   assert.deepEqual(requests.at(-1), { expectedEpoch: "e1", token: "k", store: "zip", location: null, includeReview: false });
   assert.deepEqual(await host.push(opened("k"), shared, true),
     { status: "conflict", file: null, findings: [], losses: [], exportId: null, stored: { revision: null, currentRevision: "r9", conflict: false } });
+  // A store that tells no revision of what it wrote is a store all the same.
+  assert.deepEqual(await host.push(opened("k"), { ...shared, location: "/drive/plain" }, true),
+    { status: "ok", file: "Zip files (Plain)", findings: [], losses: [], exportId: null, stored: { revision: null, currentRevision: null, conflict: false } });
   assert.deepEqual(await host.push(opened("k"), { ...shared, store: "gone" }, true), { status: "failed", findings: [], losses: [] });
   assert.deepEqual(await host.revisions(opened("k")),
     { status: "ok", storeName: "Zip files", revisions: [{ id: "r2", modifiedAt: "2026-11-27T10:00:00+00:00", author: null, pinned: false, current: true }] });

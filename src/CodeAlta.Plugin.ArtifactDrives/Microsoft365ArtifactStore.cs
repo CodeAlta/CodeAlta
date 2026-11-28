@@ -374,7 +374,8 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         // one in another folder, gives none.
         var bare = reference is null && receipt is not null && DriveHttp.Text(receipt.RootElement, "id") is { } id && IsId(id)
             && (DriveHttp.Text(receipt.RootElement, "name") is not { } named || (ArtifactName.TryFromZipFileName(named, out var said) && said == name))
-            && (!receipt.RootElement.TryGetProperty("parentReference", out _) || InFolder(receipt.RootElement, folder))
+            // (An answer that names no folder is completed by asking for the file; one that names another folder is not this write.)
+            && (!receipt.RootElement.TryGetProperty("parentReference", out var where) || DriveHttp.Text(where, "id") is null || InFolder(receipt.RootElement, folder))
             ? id
             : null;
         // What says which file was written: the file that was asked for, or the id Microsoft gave the new one. A new
@@ -388,11 +389,14 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
             using var now = await GetAsync(address, time.Token).ConfigureAwait(false);
             if (Item(now.RootElement, place) is { } found && Written(now.RootElement, found) && (bare is null || DriveHttp.Text(now.RootElement, "id") == bare))
             {
-                var holds = found.Revision is { Length: > 0 } && found.Size == length ? await HoldsAsync(now.RootElement, zip, start, time.Token).ConfigureAwait(false) : false;
-                if (identified) return holds is not false ? new(found) : new(found with { Revision = null }, Conflict: true, CurrentRevision: found.Revision);
-                // Found by its name alone: it is this write when Microsoft gives the sum of its bytes and it is the
-                // one of what was written. Else nothing says so, and nothing is bound to that file.
-                if (holds is true) return new(found);
+                // It is this write when it holds what was written: its size, and the sum of its bytes where Microsoft
+                // gives one, else its bytes themselves, read back. A tag alone says nothing: somebody may have written
+                // a file of the same size right after.
+                if (found.Revision is { Length: > 0 } && found.Size == length && await HoldsAsync(now.RootElement, found.Reference, zip, start, length, time.Token).ConfigureAwait(false))
+                    return new(found);
+                // The file that was written holds something else: somebody wrote after this write. A file known by
+                // its name alone that holds something else is not known to be this write at all: nothing is bound to it.
+                if (identified) return new(found with { Revision = null }, Conflict: true, CurrentRevision: found.Revision);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OperationCanceledException)
@@ -403,14 +407,78 @@ internal sealed class Microsoft365ArtifactStore : IArtifactStore
         throw new IOException($"Microsoft 365 wrote the artifact, and did not say what it wrote: `alta artifact store list {StoreId}` gives it.");
     }
 
-    // Whether a file holds the bytes that were written, by the SHA-256 Microsoft gives of it; null for a drive that
-    // gives none (a work account gives another sum): a file that is known to be the one that was written is then
-    // believed on its size.
-    private static async Task<bool?> HoldsAsync(JsonElement file, Stream zip, long start, CancellationToken cancellationToken)
+    // Whether a file holds the bytes that were written: by the SHA-256 Microsoft gives of it, else (a work account
+    // gives another sum) by its bytes, which are read back and compared as they come.
+    private async Task<bool> HoldsAsync(JsonElement file, string reference, Stream zip, long start, long length, CancellationToken cancellationToken)
     {
-        if (!file.TryGetProperty("file", out var facet) || !facet.TryGetProperty("hashes", out var hashes) || DriveHttp.Text(hashes, "sha256Hash") is not { Length: > 0 } sum) return null;
         zip.Position = start;
-        return string.Equals(sum, Convert.ToHexString(await SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase);
+        if (file.TryGetProperty("file", out var facet) && facet.TryGetProperty("hashes", out var hashes) && DriveHttp.Text(hashes, "sha256Hash") is { Length: > 0 } sum)
+            return string.Equals(sum, Convert.ToHexString(await SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase);
+        await using var compared = new ComparedStream(zip, length);
+        await DownloadAsync($"{Address(reference, nameof(reference))}/content", compared, "reading back what was written", cancellationToken).ConfigureAwait(false);
+        return compared.Same;
+    }
+
+    // Takes bytes and compares them with those of a stream as they come: nothing of them is kept.
+    private sealed class ComparedStream(Stream expected, long length) : Stream
+    {
+        private readonly byte[] _buffer = new byte[81920];
+        private long _taken;
+        private bool _differs;
+
+        /// <summary>Gets whether every byte that was expected came, and no other.</summary>
+        public bool Same => !_differs && _taken == length;
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => _taken;
+
+        public override long Position { get => _taken; set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (!buffer.IsEmpty)
+            {
+                var size = (int)Math.Min(Math.Min(buffer.Length, _buffer.Length), Math.Max(0, length - _taken));
+                // More than was written, or less left of what was written than came: it is another file.
+                if (size == 0 || _differs)
+                {
+                    _differs = true;
+                    _taken += buffer.Length;
+                    return;
+                }
+
+                expected.ReadExactly(_buffer, 0, size);
+                if (!buffer[..size].SequenceEqual(_buffer.AsSpan(0, size))) _differs = true;
+                _taken += size;
+                buffer = buffer[size..];
+            }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     }
 
     // Ends an upload that is given up, so that Microsoft keeps nothing of it. Its failure changes nothing: Microsoft

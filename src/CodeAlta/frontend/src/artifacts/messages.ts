@@ -77,12 +77,20 @@ export const artifactMessages = {
   "New revision in {store}": ["Nueva revisión en {store}", "Nouvelle révision dans {store}", "Neue Revision in {store}", "{store} に新しいリビジョン", "在 {store} 中创建新修订"],
   "Keep in the store": ["Guardar en el almacén", "Garder dans le magasin", "Im Speicher ablegen", "ストアに保存", "保存到存储"],
   "Kept in {place}": ["Guardado en {place}", "Gardé dans {place}", "Abgelegt in {place}", "{place} に保存しました", "已保存到 {place}"],
-  "Kept in {place}. Somebody else saved there at the same time: the store keeps both revisions.": [
-    "Guardado en {place}. Otra persona guardó allí al mismo tiempo: el almacén conserva ambas revisiones.",
-    "Gardé dans {place}. Quelqu’un d’autre y a enregistré en même temps : le magasin garde les deux révisions.",
-    "Abgelegt in {place}. Jemand anderes hat dort gleichzeitig gespeichert: Der Speicher behält beide Revisionen.",
-    "{place} に保存しました。同時に他の人もそこに保存しました。ストアは両方のリビジョンを保持します。",
-    "已保存到 {place}。其他人同时在那里保存：存储会保留两个修订。"],
+  "Kept in {place}. Somebody else saved there at the same time: the store keeps what both wrote.": [
+    "Guardado en {place}. Otra persona guardó allí al mismo tiempo: el almacén conserva lo que ambos escribieron.",
+    "Gardé dans {place}. Quelqu’un d’autre y a enregistré en même temps : le magasin garde ce que chacun a écrit.",
+    "Abgelegt in {place}. Jemand anderes hat dort gleichzeitig gespeichert: Der Speicher behält, was beide geschrieben haben.",
+    "{place} に保存しました。同時に他の人もそこに保存しました。ストアは両方が書いた内容を保持します。",
+    "已保存到 {place}。其他人同时在那里保存：存储会保留双方写入的内容。"],
+  "The store or the artifact was no longer what you chose once you answered: nothing left. Choose again.": [
+    "El almacén o el artefacto ya no era lo que elegiste cuando respondiste: no salió nada. Elige de nuevo.",
+    "Le magasin ou l’artefact n’était plus ce que vous aviez choisi au moment de votre réponse : rien n’est parti. Choisissez à nouveau.",
+    "Der Speicher oder das Artefakt war nicht mehr das, was Sie gewählt hatten, als Sie antworteten: Nichts wurde gesendet. Wählen Sie erneut.",
+    "回答した時点で、ストアまたはアーティファクトは選択したものではなくなっていました。何も送信されていません。もう一度選択してください。",
+    "当你回答时，存储或工件已不再是你选择的内容：没有任何内容发出。请重新选择。"],
+  "The artifact could not be kept in the store.": ["No se pudo guardar el artefacto en el almacén.", "L’artefact n’a pas pu être gardé dans le magasin.", "Das Artefakt konnte nicht im Speicher abgelegt werden.",
+    "アーティファクトをストアに保存できませんでした。", "无法将工件保存到存储。"],
   "Somebody saved a newer revision in the store: nothing was written. Pull it, bring the changes together, then push again.": [
     "Alguien guardó una revisión más reciente en el almacén: no se escribió nada. Tráela, reúne los cambios y vuelve a enviarla.",
     "Quelqu’un a enregistré une révision plus récente dans le magasin : rien n’a été écrit. Récupérez-la, réunissez les modifications, puis poussez à nouveau.",

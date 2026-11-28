@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
-import { exportProblem, findingLine, placeLabel, revisionLine } from "./ArtifactExport";
+import { exportProblem, findingLine, placeKey, placeLabel, revisionLine } from "./ArtifactExport";
 
 test("an export that wrote nothing says why, in words, unless the person chose it", () => {
   for (const status of ["ok", "cancelled", "secrets"]) assert.equal(exportProblem(status), null, status);
@@ -31,4 +31,19 @@ test("a place of a store is named by its store and its name, and a revision by w
 test("a store that refuses a write, or a conflict, is said in words of its own", () => {
   assert.notEqual(exportProblem("conflict"), exportProblem("failed"));
   assert.notEqual(exportProblem("refused"), exportProblem("failed"));
+  assert.notEqual(exportProblem("changed"), exportProblem("failed"));
+  // What failed in a push is not said as an export that failed.
+  assert.notEqual(exportProblem("failed", true), exportProblem("failed"));
+  assert.equal(exportProblem("invalid", true), exportProblem("failed", true));
+  assert.equal(exportProblem("cancelled", true), null);
+});
+
+test("a place is named by its store and its id, whatever the order of the list", () => {
+  const shared = { store: "zip", storeName: "Zip files", location: "/drive", name: "Shared", kept: false };
+  assert.equal(placeKey(shared), placeKey({ ...shared, name: "Renamed", storeName: "Zips" }));
+  assert.notEqual(placeKey(shared), placeKey({ ...shared, location: "/drive2" }));
+  assert.notEqual(placeKey(shared), placeKey({ ...shared, store: "folder" }));
+  // Where the artifact is kept names no place: it is not the place of the same store that has an id.
+  assert.notEqual(placeKey({ ...shared, location: null, kept: true }), placeKey(shared));
+  assert.equal(placeKey({ ...shared, location: null, kept: true }), placeKey({ ...shared, location: undefined, kept: true }));
 });

@@ -3,6 +3,8 @@ import type { ArtifactOperated } from "./artifactEditorCalls";
 export type ArtifactViewOpened = Readonly<{
   token: string; url: string; prefix: string; folder: string; id?: string | null; title?: string | null; description?: string | null;
   typeId?: string | null; revision: string; trust: string; hasCode: boolean; scope?: string | null; projectId?: string | null; network: readonly string[];
+  /** Whether the copy came from outside the projects: its page says nothing to a session. */
+  fromOutside?: boolean | null;
   /** What its files were when the view opened: see `ArtifactsHost.changed`. */
   stamp: string;
   /** What a trust of this copy covers; null when nothing of it needs trust. */
@@ -74,7 +76,8 @@ export type ArtifactExportFinding = Readonly<{ path: string; line: number; rule:
  * the secrets are, and the id that names it), `too_many`, `declined`, `invalid_name`, `failed`… For an artifact kept
  * in a store, `file` names the place, `stored` tells the revision that was written and whether somebody else saved at
  * the same time (the store then keeps both), and the status is also `conflict` (somebody saved a newer revision:
- * nothing was written) or `refused`.
+ * nothing was written), `refused`, or `changed` (the store or the artifact was no longer what the person chose once
+ * they answered: nothing left).
  */
 export type ArtifactExportResult = Readonly<{
   status: string; file?: string | null; findings: readonly ArtifactExportFinding[]; losses: readonly string[]; exportId?: string | null;
@@ -96,7 +99,7 @@ export type ArtifactThreadsResult = { threads: readonly ArtifactThread[]; error?
 type ThreadsReply = Readonly<{ status: string; threads?: readonly ArtifactThread[] | null }>;
 type ExportReply = Readonly<{
   status: string; file?: string | null; findings?: readonly ArtifactExportFinding[] | null; losses?: readonly string[] | null; exportId?: string | null;
-  revision?: string | null; currentRevision?: string | null; conflict?: boolean | null;
+  store?: boolean | null; revision?: string | null; currentRevision?: string | null; conflict?: boolean | null;
 }>;
 
 /** The requests of the views of artifacts of the host (the `artifacts` service), injected for tests. */
@@ -195,8 +198,8 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
   const result = (reply: ViewReply): ArtifactViewResult => reply.status === "ok" && reply.view ? { view: reply.view } : { error: reply.status };
   const exported = (reply: ExportReply): ArtifactExportResult => ({
     status: reply.status, file: reply.file ?? null, findings: reply.findings ?? [], losses: reply.losses ?? [], exportId: reply.exportId ?? null,
-    ...(reply.revision != null || reply.currentRevision != null || reply.conflict
-      ? { stored: { revision: reply.revision ?? null, currentRevision: reply.currentRevision ?? null, conflict: reply.conflict === true } } : {}),
+    // (What went to a store says so, whatever the store told of its revision.)
+    ...(reply.store ? { stored: { revision: reply.revision ?? null, currentRevision: reply.currentRevision ?? null, conflict: reply.conflict === true } } : {}),
   });
   const threads = async (ask: () => Promise<ThreadsReply>): Promise<ArtifactThreadsResult> => {
     try {

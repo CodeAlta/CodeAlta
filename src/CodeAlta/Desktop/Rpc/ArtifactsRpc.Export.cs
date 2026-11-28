@@ -41,8 +41,20 @@ internal sealed partial class ArtifactsService
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
         try
         {
-            var (places, kept) = await PlacesOfAsync(view, cancellationToken).ConfigureAwait(false);
-            return new("ok", await FormatsOfAsync(view, cancellationToken).ConfigureAwait(false)) { Places = places.Length == 0 ? null : places, Kept = kept };
+            var formats = await FormatsOfAsync(view, cancellationToken).ConfigureAwait(false);
+            // The stores are asked apart: what fails there does not take the formats of a file away.
+            ArtifactExportPlace[] places = [];
+            ArtifactKeptView? kept = null;
+            try
+            {
+                (places, kept, _) = await PlacesOfAsync(view, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "The places an artifact can be kept in could not be listed.");
+            }
+
+            return new("ok", formats) { Places = places.Length == 0 ? null : places, Kept = kept };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -103,13 +115,24 @@ internal sealed partial class ArtifactsService
         if (request.Store is not { Length: > 0 and <= 128 } || request.Location is { Length: 0 or > 4096 }) return new("invalid", null, [], [], null);
         try
         {
-            // A place the tab was given, and no other: what the person chose in the list.
-            var (places, _) = await PlacesOfAsync(view, cancellationToken).ConfigureAwait(false);
-            if (places.FirstOrDefault(candidate => candidate.Store == request.Store && string.Equals(candidate.Location, request.Location, StringComparison.Ordinal)) is not { } chosen)
-                return new("invalid", null, [], [], null);
+            // A place the tab was given, and no other: what the person chose in the list. It is kept with the account of
+            // its store and with where the store keeps the artifact: the ids of the places of a drive are the same for
+            // every account, and "where it is kept" names no place at all.
+            var (places, _, choices) = await PlacesOfAsync(view, cancellationToken).ConfigureAwait(false);
+            var index = Array.FindIndex(places, candidate => candidate.Store == request.Store && string.Equals(candidate.Location, request.Location, StringComparison.Ordinal));
+            if (index < 0) return new("invalid", null, [], [], null);
+            var (chosen, choice) = (places[index], choices[index]);
             var project = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).Repository?.ProjectPath;
             var where = chosen.Name.Length == 0 ? chosen.StoreName : $"{chosen.StoreName} ({chosen.Name})";
-            return await LeaveAsync(view, where, async (consent, token) =>
+            // Asked again once the person answered, which may take minutes: somebody signed in as another account, or
+            // another tab kept the artifact elsewhere, and nothing leaves for what was chosen before.
+            async Task<bool> StillAsync(CancellationToken token)
+            {
+                var (_, _, now) = await PlacesOfAsync(view, token).ConfigureAwait(false);
+                return now.Contains(choice);
+            }
+
+            return await LeaveAsync(view, where, still: StillAsync, work: async (consent, token) =>
             {
                 try
                 {
@@ -118,18 +141,18 @@ internal sealed partial class ArtifactsService
                         Folder = view.Folder, Store = chosen.Store, LocationId = chosen.Location, ProjectPath = project, IncludeReview = request.IncludeReview,
                     }, consent, token).ConfigureAwait(false);
                     // Refused by the store: somebody saved a revision this computer did not start from. Nothing was written.
-                    if (pushed.Item is null) return new(null, pushed.Findings, [], pushed.Conflict ? "conflict" : null) { CurrentRevision = pushed.CurrentRevision };
-                    return new(where, pushed.Findings, [], null) { Revision = pushed.Item.Revision, CurrentRevision = pushed.CurrentRevision, Conflict = pushed.Conflict };
+                    if (pushed.Item is null) return new(null, pushed.Findings, [], pushed.Conflict ? "conflict" : null) { Store = true, CurrentRevision = pushed.CurrentRevision };
+                    return new(where, pushed.Findings, [], null) { Store = true, Revision = pushed.Item.Revision, CurrentRevision = pushed.CurrentRevision, Conflict = pushed.Conflict };
                 }
                 catch (Exception exception) when (exception is UnauthorizedAccessException)
                 {
                     if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A store refused an artifact.");
-                    return new(null, [], [], "refused");
+                    return new(null, [], [], "refused") { Store = true };
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or InvalidOperationException or ArgumentException or OperationCanceledException)
                 {
                     if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "An artifact could not be kept in a store.");
-                    return new(null, [], [], "failed");
+                    return new(null, [], [], "failed") { Store = true };
                 }
             }).ConfigureAwait(false);
         }
@@ -163,12 +186,12 @@ internal sealed partial class ArtifactsService
 
     // What leaves a view, to a file or to a store: it is prepared and scanned by `work`, which is given the consent that
     // waits for the person. When secrets are found, the answer names what waits; else it says what became of it.
-    private async Task<ArtifactExportResponse> LeaveAsync(DesktopArtifactView view, string destination, Func<ArtifactSecretConsent, CancellationToken, Task<Written>> work)
+    // `still` says, once the person answered, whether what they chose is still what it was: nothing leaves otherwise.
+    private async Task<ArtifactExportResponse> LeaveAsync(DesktopArtifactView view, string destination, Func<ArtifactSecretConsent, CancellationToken, Task<Written>> work,
+        Func<CancellationToken, Task<bool>>? still = null)
     {
-        // What of this view still waits is over: the person asked for something else.
-        EndExport(view.Token);
         var pending = new PendingExport(Guid.NewGuid().ToString("N"), view.Token, destination);
-        ArtifactSecretConsent consent = async (findings, digest, _, token) =>
+        ArtifactSecretConsent consent = async (findings, digest, resolved, token) =>
         {
             pending.Findings = [.. findings];
             pending.Found.TrySetResult();
@@ -183,25 +206,48 @@ internal sealed partial class ArtifactsService
                 return false;
             }
 
-            // The person read the list: the system asks them, for these bytes and for where they chose to send them.
-            return await _artifacts!.ConfirmSecretsLeaveAsync(findings.Count, digest, destination, token).ConfigureAwait(false);
+            // The person read the list: the system asks them, for these bytes and for where they go. For a store, that
+            // is what the engine resolved (the store, and the artifact or the place in it), beside the name the list gave.
+            var asked = still is not null && resolved is { Length: > 0 } ? $"{destination}: {resolved}" : destination;
+            if (!await _artifacts!.ConfirmSecretsLeaveAsync(findings.Count, digest, asked, token).ConfigureAwait(false)) return false;
+            // A view that closed meanwhile lets nothing leave, whatever was answered after it.
+            token.ThrowIfCancellationRequested();
+            if (still is not null && !await still(token).ConfigureAwait(false))
+            {
+                pending.Changed = true;
+                return false;
+            }
+
+            return true;
         };
         pending.Work = Task.Run(() => work(consent, pending.Ended.Token));
-        lock (_exports) _exports[view.Token] = pending;
+        // What of this view still waits is over: the person asked for something else.
+        PendingExport? before;
+        lock (_exports)
+        {
+            _exports.Remove(view.Token, out before);
+            _exports[view.Token] = pending;
+        }
+
+        if (before is not null) End(before);
+        // (A view that closed while this was prepared is not waited on.)
+        if (_views!.Find(view.Token) is null) EndExport(view.Token, pending);
         await Task.WhenAny(pending.Work, pending.Found.Task).ConfigureAwait(false);
         if (!pending.Work.IsCompleted && pending.Findings.Count <= MaximumShownFindings) return new("secrets", null, Found(pending.Findings), [], pending.Id);
         var written = await pending.Work.ConfigureAwait(false);
         EndExport(view.Token, pending);
-        return written.File is null && pending.Findings.Count > MaximumShownFindings ? new("too_many", null, Found(pending.Findings), written.Losses, null) : Answer(written, declined: "secrets");
+        return written.File is null && pending.Findings.Count > MaximumShownFindings ? new("too_many", null, Found(pending.Findings), written.Losses, null) { Store = written.Store ? true : null }
+            : Answer(written, declined: "secrets");
     }
 
     // The places an artifact can be kept in: those of the stores that are ready, the one it is kept in first; and where
-    // it is kept already, when it is. A store that cannot say what it is now is left out.
-    private async Task<(ArtifactExportPlace[] Places, ArtifactKeptView? Kept)> PlacesOfAsync(DesktopArtifactView view, CancellationToken cancellationToken)
+    // it is kept already, when it is. A store that cannot say what it is now is left out. Each place comes with what
+    // it is for the one who chooses it (`Choices`, in the order of the places).
+    private async Task<(ArtifactExportPlace[] Places, ArtifactKeptView? Kept, StoreChoice[] Choices)> PlacesOfAsync(DesktopArtifactView view, CancellationToken cancellationToken)
     {
         var project = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).Repository?.ProjectPath;
         var binding = _artifacts!.GetStoreBinding(view.Folder);
-        var places = new List<ArtifactExportPlace>();
+        var places = new List<(ArtifactExportPlace Place, StoreChoice Choice)>();
         ArtifactKeptView? kept = null;
         foreach (var store in _artifacts.GetStores(project))
         {
@@ -210,8 +256,9 @@ internal sealed partial class ArtifactsService
             {
                 status = await store.Contribution.Handler.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                // (Whatever a store of a plugin throws: it is left out, and the others are listed.)
                 continue;
             }
 
@@ -220,20 +267,25 @@ internal sealed partial class ArtifactsService
             var bound = binding is not null && binding.Store == store.Id;
             foreach (var location in status.Locations)
             {
-                if (places.Count == MaximumShownPlaces || location.Id is not { Length: > 0 and <= 4096 }) break;
-                places.Add(new(store.Id, name, location.Id, Shown(location.DisplayName, 400), false));
+                // (One place is left for where the artifact is kept.)
+                if (places.Count >= MaximumShownPlaces - 1 || location.Id is not { Length: > 0 and <= 4096 }) break;
+                places.Add((new(store.Id, name, location.Id, Shown(location.DisplayName, 400), false), new(store.Id, location.Id, status.Account, null)));
             }
 
             if (!bound) continue;
             // Where it is kept comes first, and names no place: a new revision goes where the artifact is, wherever
             // the store has it by now.
             var where = status.Locations.FirstOrDefault(location => string.Equals(location.Id, binding!.LocationId, StringComparison.Ordinal))?.DisplayName;
-            places.Insert(0, new(store.Id, name, null, Shown(where ?? string.Empty, 400), true));
-            kept = new(store.Id, name, binding!.LocationId, binding.Revision is { } revision ? Shown(revision, 512) : null);
+            places.Insert(0, (new(store.Id, name, null, Shown(where ?? string.Empty, 400), true), new(store.Id, null, status.Account, binding!.Reference)));
+            kept = new(store.Id, name, binding.LocationId, binding.Revision is { } revision ? Shown(revision, 512) : null);
         }
 
-        return ([.. places], kept);
+        return ([.. places.Select(static place => place.Place)], kept, [.. places.Select(static place => place.Choice)]);
     }
+
+    // What a place is for the one who chooses it: its store and its id, the account the store is signed in with, and,
+    // for where the artifact is kept, what the store names the artifact by.
+    private sealed record StoreChoice(string Store, string? Location, string? Account, string? Reference);
 
     private static string Shown(string text, int most)
     {
@@ -257,7 +309,9 @@ internal sealed partial class ArtifactsService
         pending.Decision.TrySetResult(request.Allow);
         var written = await pending.Work!.ConfigureAwait(false);
         EndExport(view.Token, pending);
-        return request.Allow ? Answer(written, declined: "declined") : new("cancelled", null, [], [], null);
+        if (!request.Allow) return new("cancelled", null, [], [], null);
+        // What the person chose changed while they were asked (another account, another place of the artifact): nothing left.
+        return pending.Changed ? new("changed", null, [], [], null) { Store = true } : Answer(written, declined: "declined");
     }
 
     // Ends the export of a view that waits: the person asked for another one, or the view is gone. Nothing leaves.
@@ -270,16 +324,49 @@ internal sealed partial class ArtifactsService
             _exports.Remove(token);
         }
 
+        End(pending);
+    }
+
+    // Ends what waits on the views that are gone: a change of what an artifact is trusted with closes every view of it.
+    private void EndExportsOfClosedViews()
+    {
+        string[] tokens;
+        lock (_exports) tokens = [.. _exports.Keys];
+        foreach (var token in tokens)
+        {
+            if (_views!.Find(token) is null) EndExport(token);
+        }
+    }
+
+    // What still runs is given up, also while the system asks the person to confirm: an answer that comes after lets nothing leave.
+    private static void End(PendingExport pending)
+    {
         pending.Decision.TrySetResult(false);
-        if (pending.Work is { IsCompleted: true }) pending.Ended.Dispose();
-        else pending.Work?.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), pending.Ended, TaskScheduler.Default);
+        if (pending.Work is { IsCompleted: true })
+        {
+            pending.Ended.Dispose();
+            return;
+        }
+
+        try
+        {
+            pending.Ended.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        pending.Work?.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), pending.Ended, TaskScheduler.Default);
     }
 
     private static ArtifactExportResponse Answer(Written written, string declined)
-        => written.Problem is { } problem ? new(problem, null, [], [], null) { CurrentRevision = written.CurrentRevision }
+        => written.Problem is { } problem ? new(problem, null, [], [], null) { Store = written.Store ? true : null, CurrentRevision = written.CurrentRevision }
             : written.File is not null
-                ? new("ok", written.File, Found(written.Findings), written.Losses, null) { Revision = written.Revision, CurrentRevision = written.CurrentRevision, Conflict = written.Conflict ? true : null }
-            : new(written.Findings.Count > 0 ? declined : "failed", null, Found(written.Findings), written.Losses, null);
+                ? new("ok", written.File, Found(written.Findings), written.Losses, null)
+                {
+                    Store = written.Store ? true : null, Revision = written.Revision, CurrentRevision = written.CurrentRevision, Conflict = written.Conflict ? true : null,
+                }
+            : new(written.Findings.Count > 0 ? declined : "failed", null, Found(written.Findings), written.Losses, null) { Store = written.Store ? true : null };
 
     private static ArtifactExportFinding[] Found(IReadOnlyList<ArtifactSecretFinding> findings)
         => [.. findings.Take(MaximumShownFindings).Select(static finding => new ArtifactExportFinding(finding.Path, finding.Line, finding.Rule, finding.Preview))];
@@ -325,6 +412,9 @@ internal sealed partial class ArtifactsService
     // was written, the one somebody else saved, and whether the store keeps both.
     private sealed record Written(string? File, IReadOnlyList<ArtifactSecretFinding> Findings, IReadOnlyList<string> Losses, string? Problem)
     {
+        // Whether it went to a store, and not to a file.
+        public bool Store { get; init; }
+
         public string? Revision { get; init; }
 
         public string? CurrentRevision { get; init; }
@@ -348,6 +438,9 @@ internal sealed partial class ArtifactsService
         public CancellationTokenSource Ended { get; } = new();
 
         public IReadOnlyList<ArtifactSecretFinding> Findings { get; set; } = [];
+
+        // Whether what the person chose was no longer what it was once they answered.
+        public bool Changed { get; set; }
 
         public Task<Written>? Work { get; set; }
     }
@@ -436,10 +529,15 @@ internal sealed record ArtifactExportFinding(string Path, int Line, string Rule,
 /// <remarks>
 /// For an artifact kept in a store (<c>push</c>), <paramref name="File"/> names the place, and the status is also
 /// <c>conflict</c> (somebody saved a revision this computer did not start from: nothing was written) or <c>refused</c>
-/// (the store refuses it, or nobody is signed in).
+/// (the store refuses it, or nobody is signed in) or <c>changed</c> (the store or the artifact was no longer what the
+/// person chose once they answered: nothing left).
 /// </remarks>
 internal sealed record ArtifactExportResponse(string Status, string? File, IReadOnlyList<ArtifactExportFinding> Findings, IReadOnlyList<string> Losses, string? ExportId)
 {
+    /// <summary>Gets whether the artifact went, or would have gone, to a store and not to a file. Absent for a file.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Store { get; init; }
+
     /// <summary>Gets the revision a store wrote; absent for a file.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Revision { get; init; }

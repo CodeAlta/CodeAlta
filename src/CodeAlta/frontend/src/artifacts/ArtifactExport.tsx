@@ -5,15 +5,25 @@ import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import type { ArtifactExportFinding, ArtifactExportPlace, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
 
-/** What an export that wrote no file says to the person; null when nothing is to be said (they chose no file). */
-export function exportProblem(status: string): MessageKey | null {
+/**
+ * What an export that wrote no file, or a push that kept nothing in a store (`pushing`), says to the person; null when
+ * nothing is to be said (they chose no file).
+ */
+export function exportProblem(status: string, pushing = false): MessageKey | null {
   return status === "cancelled" || status === "ok" || status === "secrets" ? null
     : status === "declined" ? "Nothing left: the secrets stay where they are until you confirm."
     : status === "too_many" ? "More secrets were found than a person reads: remove them from the artifact, then export it."
     : status === "invalid_name" ? "The name of the file is not one of this format: keep the name and the extension that are proposed."
     : status === "conflict" ? "Somebody saved a newer revision in the store: nothing was written. Pull it, bring the changes together, then push again."
     : status === "refused" ? "The store refuses it: check that you are signed in to it and that the place is still connected."
+    : status === "changed" ? "The store or the artifact was no longer what you chose once you answered: nothing left. Choose again."
+    : pushing ? "The artifact could not be kept in the store."
     : "The artifact could not be exported.";
+}
+
+/** What names a place among those of a list, whatever their order: its store and its id, or that it is where the artifact is kept. */
+export function placeKey(place: ArtifactExportPlace): string {
+  return `place:${JSON.stringify([place.store, place.location ?? null])}`;
 }
 
 /** What a place of a store is called in the list: the store and the place, and that a new revision goes there when the artifact is kept there. */
@@ -54,7 +64,7 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
 }) {
   const { t, locale } = useShellLanguage();
   const formats = leaving?.formats ?? null, places = leaving?.places ?? [];
-  // What is chosen: `format:<id>` or `place:<position>`.
+  // What is chosen: `format:<id>`, or a place by what names it (`placeKey`), which a list read again in another order does not change.
   const [choice, setChoice] = useState("");
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -69,9 +79,11 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
   const [losses, setLosses] = useState<readonly string[]>([]);
   // The revisions of the store that keeps the artifact: read when the person asks; "loading" meanwhile.
   const [revisions, setRevisions] = useState<ArtifactRevisionsResult | "loading" | null>(null);
-  const choices = [...(formats ?? []).map(candidate => `format:${candidate.id}`), ...places.map((_, position) => `place:${position}`)];
+  const choices = [...(formats ?? []).map(candidate => `format:${candidate.id}`), ...places.map(placeKey)];
   const chosen = choices.includes(choice) ? choice : choices[0] ?? "";
-  const place = chosen.startsWith("place:") ? places[Number(chosen.slice(6))] ?? null : null;
+  const place = chosen.startsWith("place:") ? places.find(candidate => placeKey(candidate) === chosen) ?? null : null;
+  // Whether what last ran was a push: its failures are those of a store.
+  const pushed = useRef(false);
   // An export that waits is answered when the strip goes: nothing leaves without the person.
   const unanswered = useRef<string | null>(null);
   const decides = useRef(onDecide); decides.current = onDecide;
@@ -82,11 +94,12 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
     const waits = result.status === "secrets" && result.exportId ? { exportId: result.exportId, findings: result.findings } : null;
     setWaiting(waits); unanswered.current = waits?.exportId ?? null;
     setRefused(result.status === "too_many" || result.status === "declined" ? result.findings : null);
-    if (result.status === "ok") { setWritten(result.file ?? ""); setStored(result.stored ?? null); } else setProblem(exportProblem(result.status));
+    if (result.status === "ok") { setWritten(result.file ?? ""); setStored(result.stored ?? null); } else setProblem(exportProblem(result.status, pushed.current));
   };
   const run = () => {
     if (!chosen || busy) return;
     setBusy(true); setProblem(null); setWritten(null); setStored(null); setRefused(null);
+    pushed.current = !!place;
     void (place ? onPush(place, review) : onExport(chosen.slice(7), review)).then(took);
   };
   const listRevisions = () => {
@@ -107,7 +120,7 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
     <AppIcon name="download" size={18} />
     <div className="artifact-export-body">
       {written !== null ? <p role="status">{stored
-          ? t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps both revisions." : "Kept in {place}", { place: written })
+          ? t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps what both wrote." : "Kept in {place}", { place: written })
           : t("Exported to {file}", { file: written })}</p>
         : found && found.length > 0 ? <>
           <p role="alert">{t(found.length === 1 ? "{count} secret was found in what would leave. Nothing was written." : "{count} secrets were found in what would leave. Nothing was written.", { count: found.length })}</p>
@@ -121,7 +134,7 @@ export function ArtifactExport({ leaving, onExport, onPush, onDecide, onRevision
                 {(formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>)}
               </optgroup>
               <optgroup label={t("A store")}>
-                {places.map((candidate, position) => <option key={position} value={`place:${position}`}>{placeLabel(candidate, store => t("New revision in {store}", { store }))}</option>)}
+                {places.map(candidate => <option key={placeKey(candidate)} value={placeKey(candidate)}>{placeLabel(candidate, store => t("New revision in {store}", { store }))}</option>)}
               </optgroup>
             </>}
           </HTMLSelect>

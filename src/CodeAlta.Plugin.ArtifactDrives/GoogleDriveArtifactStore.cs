@@ -165,8 +165,12 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
             {
                 // A revision Google Drive no longer keeps, or refuses to who may not read the revisions of the file, is
                 // one it does not give. A refusal that asks to wait, or says the drive is full, is said as what it is.
+                // What Google did not word, as the page of something on the way, says nothing of the revision.
                 var refused = kept.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden;
-                var failure = await _http.FailureAsync(kept, $"reading the revision `{revision}` of `{item.Name}`", cancellationToken).ConfigureAwait(false);
+                var what = $"reading the revision `{revision}` of `{item.Name}`";
+                var (said, code) = await _http.ReasonAsync(kept, cancellationToken).ConfigureAwait(false);
+                if (refused && said is null && code is null) throw new IOException($"Google Drive refused a request without saying why ({what}): run it again.");
+                var failure = _http.FailureOf(kept, what, said, code);
                 throw refused && failure is FileNotFoundException or UnauthorizedAccessException
                     ? new FileNotFoundException($"Google Drive does not give the revision `{revision}` of `{item.Name}`: it gives an older revision only while it keeps it, and to who may read the revisions of the file.")
                     : failure;
@@ -412,10 +416,11 @@ internal sealed class GoogleDriveArtifactStore : IArtifactStore
     // ended, a request to wait and a drive that fails are failures: they say nothing of what the application is given.
     private async Task<Exception?> RefusesAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
     {
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
         var (said, code) = await _http.ReasonAsync(response, cancellationToken).ConfigureAwait(false);
         // (A refusal Google did not word, as the page of something on the way, says nothing of what Google gives.)
-        if (response.StatusCode == HttpStatusCode.Forbidden && said is null && code is null) return new IOException($"Google Drive refused a request without saying why ({what}): run it again.");
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden && said is null && code is null)
+            return new IOException($"Google Drive refused a request without saying why ({what}): run it again.");
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
         var failure = _http.FailureOf(response, what, said, code);
         return response.StatusCode == HttpStatusCode.Forbidden && failure is UnauthorizedAccessException ? null : failure;
     }

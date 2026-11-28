@@ -46,13 +46,22 @@ internal sealed partial class WorkspaceArtifactCards
                 return default;
             }
 
-            // (A file written a moment ago is read again: two writes of one length may share the date a file system keeps.)
-            if (!_known.TryGetValue(folder, out card) || card.Length != file.Length || card.Written != file.LastWriteTimeUtc || DateTime.UtcNow - file.LastWriteTimeUtc < Settling)
+            // A file written a moment ago is read each time and not kept: two writes of one length may share the date a
+            // file system keeps, and what is kept of the first would stand for the second.
+            var settling = DateTime.UtcNow - file.LastWriteTimeUtc < Settling;
+            if (settling || !_known.TryGetValue(folder, out card) || card.Length != file.Length || card.Written != file.LastWriteTimeUtc)
             {
                 var manifest = ArtifactService.ReadManifest(folder).Manifest;
                 card = new(file.Length, file.LastWriteTimeUtc, manifest?.Type, NameOf(manifest?.Card?.Icon), ColorOf(manifest?.Card?.Color));
-                if (_known.Count >= MaximumKept) _known.Clear();
-                _known[folder] = card;
+                if (settling)
+                {
+                    _known.TryRemove(folder, out _);
+                }
+                else
+                {
+                    if (_known.Count >= MaximumKept) _known.Clear();
+                    _known[folder] = card;
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

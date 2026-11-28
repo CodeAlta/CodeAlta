@@ -181,7 +181,11 @@ internal sealed partial class ArtifactsService
         {
             var outcome = await _artifacts.TrustAsync(view.Folder, view.ShownHash, cancellationToken).ConfigureAwait(false);
             // Trusted: every view of the copy was opened on what it was before, and is closed. Their tabs open them again.
-            if (outcome == ArtifactTrustOutcome.Trusted) _views.CloseFolder(view.Folder);
+            if (outcome == ArtifactTrustOutcome.Trusted)
+            {
+                _views.CloseFolder(view.Folder);
+                EndExportsOfClosedViews();
+            }
             return new(outcome switch
             {
                 ArtifactTrustOutcome.Trusted => "trusted",
@@ -220,6 +224,7 @@ internal sealed partial class ArtifactsService
             // No view of the copy keeps what it was opened with: the network of a trust that was taken back goes with
             // the documents that had it, in this tab and in every other.
             _views.CloseFolder(view.Folder);
+            EndExportsOfClosedViews();
             return new(revoked ? "ok" : "none");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -275,7 +280,7 @@ internal sealed partial class ArtifactsService
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,
-                WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest)) { Editor = editor });
+                WithEditor(stamp, view.Token, artifact, editor), asks, TweaksOf(manifest)) { Editor = editor, FromOutside = place.FromOutside ? true : null });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -425,6 +430,13 @@ internal sealed record ArtifactViewOpened(string Token, string Url, string Prefi
 {
     /// <summary>Gets the editor of its type, which the window shows beside the page; null when the type has none or the copy is not changed here.</summary>
     public ArtifactViewEditor? Editor { get; init; }
+
+    /// <summary>
+    /// Gets whether the copy came from outside the projects (somebody gave it to the user): its page says nothing to a
+    /// session, whatever it is trusted with. Absent for an artifact of a project, for one a session keeps apart and for a plain document.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FromOutside { get; init; }
 };
 
 /// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>

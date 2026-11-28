@@ -2,6 +2,7 @@ using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Plugins.Abstractions;
 using NeoAstra;
 
 namespace CodeAlta.Desktop.Tests;
@@ -570,6 +571,84 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task WhatThePersonChoseToKeepAnArtifactIn_IsStillThatWhenTheyAnswer_OrNothingLeaves()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 report");
+        File.WriteAllText(Path.Combine(report, "notes.md"), "The password is correct-horse-battery-staple.\n");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var person = new Person { Answer = ArtifactConfirmationResult.Confirmed };
+        var drive = new Drive();
+        var artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+            Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts")],
+            Stores = () => [new(new ArtifactStoreContribution { Id = "acme.drive", DisplayName = "Acme Drive", Description = "A drive.", Handler = drive }, "acme")],
+            KnownSecrets = static () => ["correct-horse-battery-staple"], Confirmer = person, StagingRoot = Path.Combine(_root, "staging"),
+            Connections = new ArtifactStoreConnections(Path.Combine(_root, "home", "artifacts", "connections.json")),
+        });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch);
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        var places = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!;
+        Assert.AreEqual(("acme.drive", "root", "My Drive"), (places.Single().Store, places.Single().Location, places.Single().Name));
+
+        // While the person is asked, somebody else is signed in to the drive: the place has the same id in every
+        // account, and what was chosen was the drive of the first. Nothing leaves, and it is said.
+        var found = await service.PushAsync(new(Epoch, view.Token, "acme.drive", "root", false), CancellationToken.None);
+        Assert.AreEqual("secrets", found.Status);
+        drive.Account = "bob@example.com";
+        var changed = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
+        Assert.AreEqual(("changed", true, 0), (changed.Status, changed.Store, drive.Written.Count));
+
+        // With the account it was chosen for, it leaves: the system asked the person for the store and what the engine resolved in it.
+        found = await service.PushAsync(new(Epoch, view.Token, "acme.drive", "root", false), CancellationToken.None);
+        var kept = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
+        Assert.AreEqual(("ok", true, "r1", 1), (kept.Status, kept.Store, kept.Revision, drive.Written.Count));
+        StringAssert.Contains(person.Asked.Last(), "Acme Drive (My Drive)");
+
+        // The view is closed while the system asks the person: an answer that comes after lets nothing leave.
+        found = await service.PushAsync(new(Epoch, view.Token, "acme.drive", null, false), CancellationToken.None);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        (person.Asking, person.Until) = (new(TaskCreationOptions.RunContinuationsAsynchronously), answer.Task);
+        var deciding = service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
+        await person.Asking.Task.WithinAsync(TestTime.Seconds(20));
+        Assert.AreEqual("ok", service.Close(new(Epoch, view.Token)).Status);
+        answer.SetResult();
+        Assert.AreNotEqual("ok", (await deciding.WithinAsync(TestTime.Seconds(20))).Status);
+        Assert.AreEqual(1, drive.Written.Count);
+        (person.Asking, person.Until) = (null, null);
+
+        // A store that fails takes no format of a file away: the artifact is still exported.
+        drive.Broken = true;
+        var again = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        var formats = await service.FormatsAsync(new(Epoch, again.Token), CancellationToken.None);
+        Assert.AreEqual(("ok", 1, true), (formats.Status, formats.Formats.Count, formats.Places is null));
+    }
+
+    // A drive with one place, whose id is the same whoever is signed in.
+    private sealed class Drive : IArtifactStore
+    {
+        public string Account { get; set; } = "ada@example.com";
+
+        public bool Broken { get; set; }
+
+        public List<(string? Reference, string? Location)> Written { get; } = [];
+
+        public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken)
+            => Broken ? throw new InvalidDataException("The state of the drive cannot be read.")
+                : new(new ArtifactStoreStatus(true) { Account = Account, SignedIn = true, Locations = [new("root", "My Drive") { Permanent = true }] });
+
+        public ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken) => new([]);
+
+        public ValueTask<ArtifactStoreItem> ReadAsync(string reference, string? revision, Stream output, CancellationToken cancellationToken) => throw new FileNotFoundException();
+
+        public ValueTask<ArtifactStoreWriteResult> WriteAsync(ArtifactStoreWrite write, Stream zip, CancellationToken cancellationToken)
+        {
+            Written.Add((write.Reference, write.LocationId));
+            return new(new ArtifactStoreWriteResult(new ArtifactStoreItem(write.Reference ?? "file-1", write.Name ?? "report") { Revision = $"r{Written.Count}", LocationId = write.LocationId ?? "root" }));
+        }
+    }
+
+    [TestMethod]
     public async Task TheEditorOfAType_IsGivenWithTheView_AndRunsTheOperationsOfTheType_AtTheRevisionItShows()
     {
         var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
@@ -990,10 +1069,17 @@ public sealed class ArtifactsRpcTests
 
         public List<string> Asked { get; } = [];
 
-        public ValueTask<ArtifactConfirmationResult> ConfirmAsync(ArtifactConfirmation request, CancellationToken cancellationToken)
+        /// <summary>Gets or sets what is told when the person is asked, and what their answer waits for.</summary>
+        public TaskCompletionSource? Asking { get; set; }
+
+        public Task? Until { get; set; }
+
+        public async ValueTask<ArtifactConfirmationResult> ConfirmAsync(ArtifactConfirmation request, CancellationToken cancellationToken)
         {
             Asked.Add(request.Message);
-            return new(Answer);
+            Asking?.TrySetResult();
+            if (Until is { } until) await until;
+            return Answer;
         }
     }
 

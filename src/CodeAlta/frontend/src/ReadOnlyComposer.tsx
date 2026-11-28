@@ -124,8 +124,14 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
     if (!localDraft || localDraft.busy) return;
     const run = (event: Event) => {
       const request = (event as CustomEvent<PluginComposerRequest>).detail;
-      if (request.handled || request.kind !== "insert" || request.sessionId !== sessionId) return;
+      if (request.handled || (request.kind !== "insert" && request.kind !== "text") || request.sessionId !== sessionId) return;
       request.handled = true;
+      // Plain words the person asked for are written in any prompt but a command for a shell.
+      if (request.kind === "text") {
+        if (!shellPrompt.mode && request.text?.trim() && write(textAtCaret(promptInput.current, localDraft.read(), request.text))) request.result = true;
+        return;
+      }
+
       // Not where the prompt names no skill: a command for a shell, a session to start on another machine or in the cloud.
       if (shellPrompt.mode || !skillChoices) return;
       if (write(skillCallAtCaret(promptInput.current, localDraft.read(), request.text ?? ""))) request.result = true;

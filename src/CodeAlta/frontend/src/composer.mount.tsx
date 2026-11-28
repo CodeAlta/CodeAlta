@@ -143,7 +143,7 @@ const fixture = {
     queue.add("Queue", epoch, sessionId, text, [{ title: "Image 1", mediaType: "image/png", base64: "AAAA" }]);
   },
   /** What the shell asks of the composer (a work item started in this session): its answer, and how its prompt ended once it did. */
-  ask(kind: "send" | "enqueue", text: string) {
+  ask(kind: "send" | "enqueue" | "text" | "insert" | "draft", text: string) {
     const request = askPluginComposer(kind, sessionId, text);
     const asked = { handled: request.handled, result: request.result, outcome: undefined as boolean | null | undefined };
     void request.completion?.then(value => { asked.outcome = value; }, () => { asked.outcome = null; });
