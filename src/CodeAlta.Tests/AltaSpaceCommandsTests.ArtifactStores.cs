@@ -162,6 +162,53 @@ public sealed partial class AltaSpaceCommandsTests
     }
 
     [TestMethod]
+    public async Task ArtifactList_IsNarrowedByWhereAnArtifactCameFrom_ByTheStoreThatKeepsIt_AndByTheSpaceOfItsProject()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var fabrikam = await fixture.AddProjectAsync("fabrikam");
+        await fixture.OkAsync("space", "create", "--name", "Work");
+        await fixture.OkAsync("space", "create", "--name", "Personal");
+        await fixture.OkAsync("space", "add", "work", contoso.Slug);
+        await fixture.OkAsync("space", "add", "personal", fabrikam.Slug);
+        // An artifact of contoso, kept in a folder of zips; a copy of it that came from outside, in fabrikam; and an
+        // artifact of fabrikam that no store keeps.
+        await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 metrics", "--stdin"], stdin: PageInput);
+        await fixture.OkAsync(["artifact", "create", "notes", "--type", "page", "--project", fabrikam.Slug, "--title", "Notes", "--stdin"], stdin: PageInput);
+        var shared = Directory.CreateDirectory(Path.Combine(fixture.Root, "shared")).FullName;
+        await fixture.OkAsync("artifact", "store", "connect", "zip", "--location", shared);
+        await fixture.OkAsync("artifact", "push", "q4-metrics", "--store", "zip", "--location", shared);
+        var zip = Directory.GetFiles(CodeAlta.Core.IO.PhysicalPath.Canonical(shared), "*.zip").Single();
+        await fixture.OkAsync("artifact", "unpack", zip, "--project", fabrikam.Slug);
+        (string Title, string? Scope, string? Store)[] Listed(AltaCommandResult result) =>
+        [
+            .. Records(result).Where(static line => Type(line) == "alta.artifact.item")
+                .Select(static line => (line.GetProperty("title").GetString()!, line.GetProperty("scope").GetString(), line.TryGetProperty("store", out var store) ? store.GetString() : null))
+                .OrderBy(static item => item.Item1, StringComparer.Ordinal).ThenBy(static item => item.Item2, StringComparer.Ordinal),
+        ];
+
+        // Each artifact says the store that keeps it, when one does.
+        CollectionAssert.AreEqual(new[] { ("Notes", "repo", (string?)null), ("Q4 metrics", "installed", null), ("Q4 metrics", "repo", "zip") }, Listed(await fixture.OkAsync("artifact", "list", "--all")));
+        // Where it came from.
+        CollectionAssert.AreEqual(new[] { ("Q4 metrics", "installed", (string?)null) }, Listed(await fixture.OkAsync("artifact", "list", "--all", "--origin", "outside")));
+        CollectionAssert.AreEqual(new[] { ("Notes", "repo", (string?)null), ("Q4 metrics", "repo", "zip") }, Listed(await fixture.OkAsync("artifact", "list", "--all", "--origin", "project")));
+        // The store that keeps it.
+        CollectionAssert.AreEqual(new[] { ("Q4 metrics", "repo", (string?)"zip") }, Listed(await fixture.OkAsync("artifact", "list", "--all", "--store", "zip")));
+        Assert.IsEmpty(Listed(await fixture.OkAsync("artifact", "list", "--all", "--store", "folder")));
+        // The space of its project, by the id or the name of the space; with the other filters.
+        CollectionAssert.AreEqual(new[] { ("Q4 metrics", "repo", (string?)"zip") }, Listed(await fixture.OkAsync("artifact", "list", "--all", "--space", "work")));
+        CollectionAssert.AreEqual(new[] { ("Notes", "repo", (string?)null), ("Q4 metrics", "installed", null) }, Listed(await fixture.OkAsync("artifact", "list", "--all", "--space", "Personal")));
+        CollectionAssert.AreEqual(new[] { ("Notes", "repo", (string?)null) }, Listed(await fixture.OkAsync("artifact", "list", "--all", "--space", "personal", "--origin", "project")));
+        CollectionAssert.AreEqual(new[] { ("Q4 metrics", "installed", (string?)null) }, Listed(await fixture.OkAsync("artifact", "list", "--project", fabrikam.Slug, "--origin", "outside")));
+
+        // What is no origin, no store and no space is said; what a session keeps apart is listed alone.
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.invalidOrigin", "artifact", "list", "--all", "--origin", "anywhere");
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.storeNotFound", "artifact", "list", "--all", "--store", "nowhere");
+        await fixture.FailsAsync(AltaExitCodes.NotFound, "space.notFound", "artifact", "list", "--all", "--space", "nowhere");
+        await fixture.FailsAsync(AltaExitCodes.Usage, "usage.scopeConflict", "artifact", "list", "--scratch", "--origin", "outside");
+    }
+
+    [TestMethod]
     public async Task ArtifactCommands_HaveWhatThePluginsBringToTheSpaceOfWhoeverCalls()
     {
         using var fixture = await Fixture.CreateAsync(artifacts: true);

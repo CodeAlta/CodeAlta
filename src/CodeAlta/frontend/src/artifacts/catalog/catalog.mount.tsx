@@ -24,7 +24,8 @@ const types: Wire[] = [
   { type: "alta.artifact.type", id: "acme.board", name: "Board", description: "A board of cards.", icon: "panel-top", command: "/acme-board" },
 ];
 const artifacts: Wire[] = [
-  { type: "alta.artifact.item", id: "a1", title: "Q3 report", description: "Numbers of the quarter.", typeId: "page", state: "current", path: "/code/contoso/artifacts/q3-report", repositoryId: "contoso", scope: "repo", labels: ["finance"] },
+  { type: "alta.artifact.item", id: "a1", title: "Q3 report", description: "Numbers of the quarter.", typeId: "page", state: "current", path: "/code/contoso/artifacts/q3-report", repositoryId: "contoso", scope: "repo", labels: ["finance"],
+    store: "zip" },
   { type: "alta.artifact.item", id: "a2", title: "Roadmap", typeId: "acme.board", state: "needsUpgrade", path: "/code/fabrikam/artifacts/roadmap", repositoryId: "fabrikam", scope: "repo" },
   { type: "alta.artifact.item", id: "a3", title: "Vendor deck", typeId: "page", state: "current", path: "/code/fabrikam/.alta/artifacts/vendor-deck", repositoryId: "fabrikam", scope: "installed" },
 ];
@@ -67,8 +68,11 @@ const api: CatalogApi = {
   projects: () => call("projects", null, () => answer(projects.filter(project => !fixture.gone.includes(String(project.projectId))))),
   types: projectId => call("types", { projectId }, () => answer(projectId === "fabrikam" ? types : types.slice(0, 1))),
   list: request => call("list", request, () => {
+    // (As the command narrows: where it came from, the store that keeps it, and the space of its project: Contoso is of the space Work.)
     const listed = artifacts.filter(artifact => (!request.projectId || artifact.repositoryId === request.projectId) && (!request.type || artifact.typeId === request.type)
-      && (!request.query || String(artifact.title).toLowerCase().includes(request.query.toLowerCase())));
+      && (!request.query || String(artifact.title).toLowerCase().includes(request.query.toLowerCase()))
+      && (!request.origin || (request.origin === "outside") === (artifact.scope === "installed" || artifact.scope === "global"))
+      && (!request.store || artifact.store === request.store) && (!request.space || (request.space === "work") === (artifact.repositoryId === "contoso")));
     return { ...answer([...listed, { type: "alta.artifact.summary", count: listed.length, truncated: fixture.partial }]) };
   }),
   create: request => call("create", request, () => {
@@ -86,6 +90,7 @@ const api: CatalogApi = {
     return answer([{ type: "alta.artifact.unpacked", ...made }]);
   }),
   open: folder => call("open", { folder }, () => answer([{ type: "alta.artifact.opened", path: folder }])),
+  spaces: () => call("spaces", null, () => answer([{ type: "alta.space.item", id: "default", name: "Default" }, { type: "alta.space.item", id: "work", name: "Work" }])),
   stores: () => call("stores", null, () => answer([...stores, { type: "alta.artifact.stores.summary", count: stores.length }])),
   storeConnect: (request, signal) => {
     fixture.calls.push({ name: "storeConnect", input: request });

@@ -111,6 +111,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         string? query = null;
         var all = false;
         var scratch = false;
+        string? origin = null;
+        string? store = null;
+        string? space = null;
         var command = Leaf("list", "List the artifacts the project maps declare: id, key, title, description, type, state and folder.");
         command.Add("project=", "List the artifacts under this project: id, slug or path.", value => project = value);
         command.Add("type=", "List only the artifacts of this type.", value => type = value);
@@ -118,11 +121,15 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("query=", "List the artifacts whose title, description, type, labels or project have these words, the best matches first.", value => query = value);
         command.Add("all", "List the artifacts of every project.", value => all = value is not null);
         command.Add("scratch", "List the artifacts the calling session keeps apart.", value => scratch = value is not null);
-        command.Add(async (_, _) => await HandleArtifactListAsync(context, project, type, label, query, all, scratch).ConfigureAwait(false));
+        command.Add("origin=", "List only the artifacts a project declares (`project`), or only the copies that came from outside (`outside`).", value => origin = value);
+        command.Add("store=", "List only the artifacts kept in this store: an id `alta artifact stores` lists.", value => store = value);
+        command.Add("space=", "List only the artifacts of the projects of this space: its id, the start of its id, or its name.", value => space = value);
+        command.Add(async (_, _) => await HandleArtifactListAsync(context, project, type, label, query, all, scratch, new ArtifactListFilters(origin, store, space)).ConfigureAwait(false));
         AddHelpText(command,
             "Without --project or --all, the artifacts are those of the repository of the calling session, else of the project of the current folder, else all of them.",
             "`state` is `current`, `needsUpgrade` (written by an older version: `alta artifact upgrade`), `newer` (written by a newer CodeAlta: read-only here) or `invalid`.",
             "--query searches the index CodeAlta keeps of the artifacts of the folders of the projects: a session that works in a git worktree lists the artifacts of its own checkout without it.",
+            "`store` of an item is the store that keeps it, when one does. --origin, --store and --space narrow what is listed, and go with --project, --all and --query.",
             "Examples: `alta artifact list`; `alta artifact list --type page`; `alta artifact list --all --query \"quarter metrics\"`.");
         return command;
     }
@@ -1159,14 +1166,61 @@ internal sealed partial class BuiltInAltaCommandContributor
     // The most artifacts a search answers with: the best matches, and `truncated` says that there are more.
     private const int MaximumArtifactSearchResults = 500;
 
-    private static async ValueTask<int> HandleArtifactListAsync(AltaCommandContext context, string? projectRef, string? typeRef, string? labelRef, string? queryRef, bool all, bool scratch)
+    /// <summary>What narrows a list of artifacts beside its project, its type, its label and its words.</summary>
+    /// <param name="Origin"><c>project</c> for the artifacts a project declares, <c>outside</c> for the copies that came from outside; null for both.</param>
+    /// <param name="Store">The id of the store that keeps them; null for any, and for those no store keeps.</param>
+    /// <param name="Space">The space of their project: its id, the start of its id, or its name; null for every space.</param>
+    private sealed record ArtifactListFilters(string? Origin = null, string? Store = null, string? Space = null);
+
+    private static async ValueTask<int> HandleArtifactListAsync(AltaCommandContext context, string? projectRef, string? typeRef, string? labelRef, string? queryRef, bool all, bool scratch,
+        ArtifactListFilters filters)
     {
         const string CommandPath = "alta artifact list";
-        if (!TryGetArtifacts(context, out _)) return AltaExitCodes.ServiceUnavailable;
-        if (scratch && (all || NormalizeOptionalText(projectRef) is not null || NormalizeOptionalText(queryRef) is not null))
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+        var origin = NormalizeOptionalText(filters.Origin);
+        var store = NormalizeOptionalText(filters.Store);
+        if (scratch && (all || NormalizeOptionalText(projectRef) is not null || NormalizeOptionalText(queryRef) is not null || origin is not null || store is not null || NormalizeOptionalText(filters.Space) is not null))
         {
-            return UsageError(context, "usage.scopeConflict", "--scratch lists what the calling session keeps apart: it takes no --project, --all or --query.", CommandPath);
+            return UsageError(context, "usage.scopeConflict", "--scratch lists what the calling session keeps apart: it takes no --project, --all, --query, --origin, --store or --space.", CommandPath);
         }
+
+        if (origin is not (null or "project" or "outside")) return UsageError(context, "usage.invalidOrigin", "--origin is `project` or `outside`.", CommandPath);
+        if (store is not null && !artifacts.GetStores(null).Any(candidate => string.Equals(candidate.Id, store, StringComparison.Ordinal)))
+        {
+            return NotFound(context, "artifact.storeNotFound", $"There is no store of artifacts `{store}`: `alta artifact stores` lists them.");
+        }
+
+        // The projects of the space: an artifact is of a space when its project, or the repository of its project, is.
+        HashSet<string>? members = null;
+        if (NormalizeOptionalText(filters.Space) is { } spaceRef)
+        {
+            if (context.Services.Get<SpaceCatalog>() is not { } spaces) return Unsupported(context, "space.unavailable", "This CodeAlta has no spaces to list the artifacts of.");
+            var (space, spaceExit) = await ResolveSpaceAsync(context, spaces, spaceRef, CommandPath).ConfigureAwait(false);
+            if (space is null) return spaceExit;
+            members = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in await spaces.LoadMembersAsync(includeArchived: true, context.CancellationToken).ConfigureAwait(false))
+            {
+                if (entry.Space.Id == space.Id) members.UnionWith(entry.ProjectIds);
+            }
+        }
+
+        // The store that keeps an artifact; null when none does, or when its folder cannot be read.
+        string? KeptIn(string folder)
+        {
+            try
+            {
+                return artifacts.GetStoreBinding(folder)?.Store;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        bool Wanted(string? scope, string? repositoryId, string? projectId, string? keptIn)
+            => (origin is null || (origin == "outside" ? scope is ArtifactCatalogScopes.Installed or ArtifactCatalogScopes.Global : scope == ArtifactCatalogScopes.Repository))
+               && (store is null || string.Equals(keptIn, store, StringComparison.Ordinal))
+               && (members is null || (repositoryId is not null && members.Contains(repositoryId)) || (projectId is not null && members.Contains(projectId)));
 
         if (all && NormalizeOptionalText(projectRef) is not null)
         {
@@ -1218,6 +1272,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             foreach (var item in found.Items)
             {
                 if (item.LocalPath is not { } folder) continue;
+                var keptIn = KeptIn(folder);
+                if (!Wanted(item.Scope, item.ProjectId, item.SubProjectId, keptIn)) continue;
                 var record = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["type"] = "alta.artifact.item",
@@ -1235,6 +1291,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                     ["scope"] = item.Scope,
                 };
                 if (item.Labels.Count > 0) record["labels"] = item.Labels;
+                if (keptIn is not null) record["store"] = keptIn;
                 AltaJsonlWriter.WriteRecord(context.Stdout, record);
                 count++;
             }
@@ -1248,7 +1305,11 @@ internal sealed partial class BuiltInAltaCommandContributor
                 var read = ManifestOf(target.Folder);
                 if (type is not null && !string.Equals(read.Manifest?.Type, type, StringComparison.Ordinal)) continue;
                 if (label is not null && read.Manifest?.Labels?.Contains(label, StringComparer.Ordinal) != true) continue;
-                AltaJsonlWriter.WriteRecord(context.Stdout, ArtifactRecord(context, "alta.artifact.item", target, read));
+                var keptIn = scratch ? null : KeptIn(target.Folder);
+                if (!scratch && !Wanted(target.ScopeName, target.Repository?.Id, target.Project?.Id, keptIn)) continue;
+                var listed = ArtifactRecord(context, "alta.artifact.item", target, read);
+                if (keptIn is not null) listed["store"] = keptIn;
+                AltaJsonlWriter.WriteRecord(context.Stdout, listed);
                 count++;
             }
         }

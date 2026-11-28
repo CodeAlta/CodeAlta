@@ -18,7 +18,7 @@ In CodeAlta Desktop:
 - In the prompt of a session, type `/page`, the command of the type, and say what the page is about. **New artifact**, in the bar of the composer, lists the types and writes the call for you; for a type without a skill, it writes the name of the type.
 - Open **Artifacts** in the rail, or run `/artifacts`. A card per type starts a new artifact: give it a title, check its name and its project, and choose **Create**. The empty page opens in a tab; ask a session of the project to fill it.
 
-The catalog also lists the artifacts of a project, or of all of them. Find one by its words, narrow the list by type, and select a row to open it.
+The catalog also lists the artifacts of a project, or of all of them. Find one by its words, narrow the list by type, by where it came from (a project, or outside), by the store that keeps it and by space, and select a row to open it.
 
 In the Explorer, an artifact is listed under its project like any [sub-project](../monorepos.md), with its sessions, and drawn with the icon and the color of its card, or of its type. The button on its row shows its page.
 

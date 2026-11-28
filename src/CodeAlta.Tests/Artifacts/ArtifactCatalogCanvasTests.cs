@@ -19,6 +19,10 @@ public sealed class ArtifactCatalogCanvasTests
         CollectionAssert.AreEqual(new[] { "artifact", "list", "--all" }, ArtifactsPlugin.ListArguments(new()).ToArray());
         CollectionAssert.AreEqual(new[] { "artifact", "list", "--project", "contoso", "--type", "page", "--label", "finance", "--query", "quarter metrics" },
             ArtifactsPlugin.ListArguments(new() { ProjectId = "contoso", Type = "page", Label = "finance", Query = " quarter metrics " }).ToArray());
+        // Where an artifact came from, the store that keeps it and the space of its project narrow the list too.
+        CollectionAssert.AreEqual(new[] { "artifact", "list", "--all", "--origin", "outside", "--store", "zip", "--space", "work" },
+            ArtifactsPlugin.ListArguments(new() { Origin = "outside", Store = "zip", Space = "work" }).ToArray());
+        CollectionAssert.AreEqual(new[] { "space", "list" }, ArtifactsPlugin.SpacesArguments.ToArray());
 
         CollectionAssert.AreEqual(new[] { "artifact", "create", "q4-metrics", "--type", "page", "--project", "contoso", "--title", "Q4 metrics", "--description", "Numbers." },
             ArtifactsPlugin.CreateArguments(new() { Name = "q4-metrics", Type = "page", ProjectId = "contoso", Title = "Q4 metrics", Description = "Numbers." }).ToArray());
@@ -40,6 +44,7 @@ public sealed class ArtifactCatalogCanvasTests
         foreach (var bad in new ArtifactCatalogCall[]
         {
             new() { ProjectId = "--all" }, new() { ProjectId = "contoso", Type = "-x" }, new() { Label = "a\nb" }, new() { Query = new string('q', 1025) }, new() { Query = "  --all" },
+            new() { Origin = "anywhere" }, new() { Store = "--all" }, new() { Space = "a\nb" },
         })
         {
             Assert.AreEqual(0, ArtifactsPlugin.ListArguments(bad).Count);
@@ -173,7 +178,7 @@ public sealed class ArtifactCatalogCanvasTests
         var view = await plugin.OpenCatalogAsync(new Canvas(rpc), CancellationToken.None);
         Assert.IsNotNull(view.Script);
         CollectionAssert.AreEquivalent(
-            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.list", "artifacts.create", "artifacts.install", "artifacts.open", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
+            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.spaces", "artifacts.list", "artifacts.create", "artifacts.install", "artifacts.open", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
             rpc.Names.ToArray());
 
         // Nothing of a store is changed before the tab listed it: a connection is answered as a command that failed, and nothing ran.

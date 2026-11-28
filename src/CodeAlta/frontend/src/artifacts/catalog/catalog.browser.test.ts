@@ -29,7 +29,31 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`${rowTitles}.length === 3`, rowTitles);
       assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-group h3")].map(element => element.textContent)`), ["Contoso", "Fabrikam"]);
       assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-row")].map(row => [...row.querySelectorAll(".bp6-tag")].map(tag => tag.textContent))`),
-        [["finance"], ["Needs an upgrade"], ["Came from outside"]]);
+        [["finance", "Kept in Folder of zips"], ["Needs an upgrade"], ["Came from outside"]]);
+
+      // Where an artifact came from, the store that keeps it and the space of its project narrow the list, each alone
+      // and together; the command is given what was chosen.
+      const narrow = (label: string, value: string) => page.evaluate(type(`.artifact-catalog-list select[aria-label="${label}"]`, value));
+      await page.until(`document.querySelectorAll('.artifact-catalog-list select[aria-label="Where it is kept"] option').length > 2 && !!document.querySelector('.artifact-catalog-list select[aria-label="Space"]')`);
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-catalog-list select[aria-label="Where it is kept"] option')].slice(0, 3).map(option => option.textContent)`),
+        ["Kept anywhere", "Kept in Folder of zips", "Kept in Acme Drive"]);
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-catalog-list select[aria-label="Space"] option')].map(option => option.textContent)`), ["Every space", "Default", "Work"]);
+      await narrow("Where it came from", "outside");
+      await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Vendor deck"`, rowTitles);
+      await narrow("Where it came from", "project");
+      await page.until(`${rowTitles}.length === 2`, rowTitles);
+      await narrow("Where it is kept", "zip");
+      await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
+      assert.deepEqual(await page.value(`${calls("list")}.at(-1)`), { projectId: null, type: null, query: null, origin: "project", store: "zip", space: null });
+      await narrow("Where it came from", "");
+      await narrow("Where it is kept", "");
+      await narrow("Space", "work");
+      await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
+      await narrow("Where it came from", "outside");
+      await page.until(`${rowTitles}.length === 0 && [...document.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent === "No artifact matches.")`);
+      await narrow("Where it came from", "");
+      await narrow("Space", "");
+      await page.until(`${rowTitles}.length === 3`, rowTitles);
 
       await page.evaluate(type(".artifact-catalog-search input", "road"));
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Roadmap"`, rowTitles);

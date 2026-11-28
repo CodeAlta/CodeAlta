@@ -107,6 +107,7 @@ public sealed partial class ArtifactsPlugin
         var listed = new CatalogListed();
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.projects", async (_, token) => listed.Projects(await RunAsync(ProjectsArguments, token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.types", (call, token) => RunAsync(TypesArguments(call), token));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.spaces", (_, token) => RunAsync(SpacesArguments, token));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.list", async (call, token) => listed.Artifacts(await RunAsync(ListArguments(call), token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.create", async (call, token) =>
             listed.Artifacts(await RunAsync(listed.HoldsProject(call.ProjectId) ? CreateArguments(call) : [], token).ConfigureAwait(false)));
@@ -134,6 +135,9 @@ public sealed partial class ArtifactsPlugin
     /// <summary>The arguments of <c>alta project list</c> for the canvas: one record per project, whatever its spaces, as the artifacts are listed.</summary>
     internal static IReadOnlyList<string> ProjectsArguments { get; } = ["project", "list", "--detailed", "--all"];
 
+    /// <summary>The arguments of <c>alta space list</c> for the canvas: the spaces a list of artifacts is narrowed by.</summary>
+    internal static IReadOnlyList<string> SpacesArguments { get; } = ["space", "list"];
+
     /// <summary>The arguments of <c>alta artifact types</c> for a call of the canvas; an empty list for a call that is not valid.</summary>
     internal static IReadOnlyList<string> TypesArguments(ArtifactCatalogCall call)
         => !Text(call.ProjectId, out var project) ? [] : project is null ? ["artifact", "types"] : ["artifact", "types", "--project", project];
@@ -144,13 +148,22 @@ public sealed partial class ArtifactsPlugin
     /// </summary>
     internal static IReadOnlyList<string> ListArguments(ArtifactCatalogCall call)
     {
-        if (!Text(call.ProjectId, out var project) || !Text(call.Type, out var type) || !Text(call.Label, out var label) || !Text(call.Query, out var query)) return [];
+        if (!Text(call.ProjectId, out var project) || !Text(call.Type, out var type) || !Text(call.Label, out var label) || !Text(call.Query, out var query)
+            || !Text(call.Origin, out var origin) || origin is not (null or "project" or "outside") || !Text(call.Store, out var store) || !Text(call.Space, out var space))
+        {
+            return [];
+        }
+
         var arguments = new List<string> { "artifact", "list" };
         if (project is not null) arguments.AddRange(["--project", project]);
         else arguments.Add("--all");
         if (type is not null) arguments.AddRange(["--type", type]);
         if (label is not null) arguments.AddRange(["--label", label]);
         if (query is not null) arguments.AddRange(["--query", query]);
+        // What narrows the list beside that: where an artifact came from, the store that keeps it, the space of its project.
+        if (origin is not null) arguments.AddRange(["--origin", origin]);
+        if (store is not null) arguments.AddRange(["--store", store]);
+        if (space is not null) arguments.AddRange(["--space", space]);
         return arguments;
     }
 
@@ -403,6 +416,12 @@ internal sealed record ArtifactCatalogCall
 
     public string? Label { get; init; }
 
+    /// <summary>For a list: <c>project</c> or <c>outside</c>, where the artifacts came from; null for both.</summary>
+    public string? Origin { get; init; }
+
+    /// <summary>For a list: the space of the projects whose artifacts are listed; null for every space.</summary>
+    public string? Space { get; init; }
+
     public string? Query { get; init; }
 
     public string? Name { get; init; }
@@ -416,7 +435,7 @@ internal sealed record ArtifactCatalogCall
     /// <summary>Gets the full path of the zip of an artifact to install.</summary>
     public string? Zip { get; init; }
 
-    /// <summary>Gets the id of a store, for the calls of the stores.</summary>
+    /// <summary>Gets the id of a store, for the calls of the stores; for a list, the store that keeps the artifacts.</summary>
     public string? Store { get; init; }
 
     /// <summary>Gets a place of a store: a folder to connect, or the id of a place to forget.</summary>

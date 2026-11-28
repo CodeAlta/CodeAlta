@@ -17,6 +17,8 @@ export type CatalogArtifact = Readonly<{
   projectId: string | null; repositoryId: string | null;
   /** Declared by a project (`repo`), installed from outside (`installed`, `global`), kept apart by a session (`scratch`); null for a folder nothing declares. */
   scope: string | null;
+  /** The id of the store that keeps it; null when none does. */
+  store: string | null;
   labels: readonly string[];
 }>;
 
@@ -85,8 +87,17 @@ export function artifactsOf(answer: CatalogAnswer | null | undefined): CatalogAr
   return recordsOf(answer).filter(record => record.type === "alta.artifact.item" && text(record.path)).map(record => ({
     id: text(record.id), title: text(record.title) ?? nameOfPath(record.path as string), description: text(record.description), typeId: text(record.typeId),
     state: text(record.state) ?? "current", path: record.path as string, projectId: text(record.projectId), repositoryId: text(record.repositoryId), scope: text(record.scope),
+    store: text(record.store),
     labels: Array.isArray(record.labels) ? record.labels.filter((label): label is string => typeof label === "string") : [],
   }));
+}
+
+/** A space, as a list of artifacts is narrowed by one. */
+export type CatalogSpace = Readonly<{ id: string; name: string }>;
+
+/** The spaces of an answer of `alta space list`, in the order the command gave them. */
+export function spacesOf(answer: CatalogAnswer | null | undefined): CatalogSpace[] {
+  return recordsOf(answer).filter(record => record.type === "alta.space.item" && text(record.id)).map(record => ({ id: record.id as string, name: text(record.name) ?? record.id as string }));
 }
 
 /** The projects of an answer of `alta project list --detailed` that are not archived, by name. */

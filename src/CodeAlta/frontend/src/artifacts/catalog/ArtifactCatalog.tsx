@@ -5,14 +5,17 @@ import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
 import { ArtifactStores, type CatalogStoresApi } from "./ArtifactStores";
-import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogType } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, spacesOf, storesOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogSpace, type CatalogStore, type CatalogType } from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
 export type CatalogApi = Readonly<{
   context(): Promise<CatalogAnswer>;
   projects(): Promise<CatalogAnswer>;
   types(projectId: string | null): Promise<CatalogAnswer>;
-  list(request: { projectId: string | null; type: string | null; query: string | null }): Promise<CatalogAnswer>;
+  /** The artifacts of a project or of all of them, narrowed by their type and their words, by where they came from (`project`, `outside`), by the store that keeps them and by the space of their project. */
+  list(request: { projectId: string | null; type: string | null; query: string | null; origin: string | null; store: string | null; space: string | null }): Promise<CatalogAnswer>;
+  /** The spaces a list is narrowed by. */
+  spaces(): Promise<CatalogAnswer>;
   create(request: { name: string; type: string; title: string; projectId: string }): Promise<CatalogAnswer>;
   /** Installs the copy of an artifact somebody gave the person, from its zip, in a project. */
   install(request: { zip: string; projectId: string }): Promise<CatalogAnswer>;
@@ -35,6 +38,12 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [projectId, setProjectId] = useState<string | null>(null);
   const [types, setTypes] = useState<readonly CatalogType[]>([]);
   const [type, setType] = useState("");
+  // What narrows the list beside that: where an artifact came from, the store that keeps it, the space of its project.
+  const [origin, setOrigin] = useState("");
+  const [store, setStore] = useState("");
+  const [space, setSpace] = useState("");
+  const [stores, setStores] = useState<readonly CatalogStore[]>([]);
+  const [spaces, setSpaces] = useState<readonly CatalogSpace[]>([]);
   const [words, setWords] = useState("");
   const [query, setQuery] = useState("");
   const [artifacts, setArtifacts] = useState<readonly CatalogArtifact[] | null>(null);
@@ -89,7 +98,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   useEffect(() => {
     if (projectId === null || !visible) return;
     let current = true;
-    void api.list({ projectId: projectId || null, type: type || null, query: query || null }).then(answer => {
+    void api.list({ projectId: projectId || null, type: type || null, query: query || null, origin: origin || null, store: store || null, space: space || null }).then(answer => {
       if (!current) return;
       const failed = problemOf(answer);
       setProblem(failed);
@@ -97,7 +106,26 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       setPartial(!failed && isPartial(answer));
     }, () => { if (current) { setProblem("unavailable"); setArtifacts([]); setPartial(false); } });
     return () => { current = false; };
-  }, [api, projectId, type, query, visible, version]);
+  }, [api, projectId, type, query, origin, store, space, visible, version]);
+
+  // The stores and the spaces the list is narrowed by: read when the tab shows. One that is gone since is no filter.
+  useEffect(() => {
+    if (!visible) return;
+    let current = true;
+    void api.stores().then(answer => {
+      if (!current || problemOf(answer)) return;
+      const listed = storesOf(answer);
+      setStores(listed);
+      setStore(asked => asked && !listed.some(candidate => candidate.id === asked) ? "" : asked);
+    }, () => { /* The list is still narrowed by what else it can be. */ });
+    void api.spaces().then(answer => {
+      if (!current || problemOf(answer)) return;
+      const listed = spacesOf(answer);
+      setSpaces(listed);
+      setSpace(asked => asked && !listed.some(candidate => candidate.id === asked) ? "" : asked);
+    }, () => { /* A host without spaces has none to narrow by. */ });
+    return () => { current = false; };
+  }, [api, visible, version]);
 
   const groups = useMemo(() => byProject(artifacts ?? [], projects), [artifacts, projects]);
   const typeOf = (id: string | null) => types.find(candidate => candidate.id === id) ?? null;
@@ -213,13 +241,26 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           <option value="">{t("All types")}</option>
           {types.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
         </HTMLSelect>
+        <HTMLSelect aria-label={t("Where it came from")} value={origin} onChange={event => setOrigin(event.currentTarget.value)}>
+          <option value="">{t("From anywhere")}</option>
+          <option value="project">{t("Of a project")}</option>
+          <option value="outside">{t("From outside")}</option>
+        </HTMLSelect>
+        <HTMLSelect aria-label={t("Where it is kept")} value={store} onChange={event => setStore(event.currentTarget.value)}>
+          <option value="">{t("Kept anywhere")}</option>
+          {stores.map(candidate => <option key={candidate.id} value={candidate.id}>{t("Kept in {store}", { store: candidate.name })}</option>)}
+        </HTMLSelect>
+        {spaces.length > 1 && <HTMLSelect aria-label={t("Space")} value={space} onChange={event => setSpace(event.currentTarget.value)}>
+          <option value="">{t("Every space")}</option>
+          {spaces.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+        </HTMLSelect>}
         <Button variant="minimal" icon={<AppIcon name="refresh" size={14} />} aria-label={t("Refresh")} title={t("Refresh")} onClick={() => setVersion(value => value + 1)} />
       </header>
       {problem && <p className="artifact-catalog-problem" role="alert">{t("The artifacts could not be read.")} <span>{problem}</span></p>}
       {openProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be shown.")} <span>{openProblem}</span></p>}
       {partial && <p className="artifact-catalog-empty" role="status">{t("There are more artifacts than are listed here: narrow the search.")}</p>}
       {artifacts === null ? <p className="artifact-catalog-empty" role="status" aria-label={t("Loading…")}><ActivitySpinner size={16} /></p>
-        : artifacts.length === 0 && !problem ? <p className="artifact-catalog-empty">{query || type ? t("No artifact matches.") : t("No artifact here yet.")}</p>
+        : artifacts.length === 0 && !problem ? <p className="artifact-catalog-empty">{query || type || origin || store || space ? t("No artifact matches.") : t("No artifact here yet.")}</p>
         : groups.map(group => <div key={group.project?.id ?? ""} className="artifact-catalog-group">
           {(projectId === allProjects || !group.project) && <h3>{group.project?.name ?? t("In no project")}</h3>}
           <ul>
@@ -232,6 +273,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
                 <span className="artifact-catalog-row-description">{artifact.description}</span>
                 {artifact.labels.map(label => <Tag key={label} minimal>{label}</Tag>)}
                 {(artifact.scope === "installed" || artifact.scope === "global") && <Tag minimal intent="warning">{t("Came from outside")}</Tag>}
+                {artifact.store && <Tag minimal>{t("Kept in {store}", { store: stores.find(candidate => candidate.id === artifact.store)?.name ?? artifact.store })}</Tag>}
                 {artifact.state === "needsUpgrade" && <Tag minimal>{t("Needs an upgrade")}</Tag>}
                 {artifact.state === "newer" && <Tag minimal>{t("From a newer CodeAlta")}</Tag>}
                 {artifact.state === "invalid" && <Tag minimal intent="danger">{t("Invalid")}</Tag>}

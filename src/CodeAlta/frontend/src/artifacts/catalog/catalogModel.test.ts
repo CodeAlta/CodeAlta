@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, spacesOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -22,7 +22,7 @@ test("the types, the artifacts and the projects are what the commands list", () 
   ]);
 
   const artifacts = artifactsOf(answer([
-    { type: "alta.artifact.item", id: "a1", title: "Q4 report", description: "Numbers.", typeId: "page", state: "current", path: "/code/contoso/artifacts/q4", projectId: "p-q4", repositoryId: "contoso", scope: "repo", labels: ["finance", 4] },
+    { type: "alta.artifact.item", id: "a1", title: "Q4 report", description: "Numbers.", typeId: "page", state: "current", path: "/code/contoso/artifacts/q4", projectId: "p-q4", repositoryId: "contoso", scope: "repo", labels: ["finance", 4], store: "zip" },
     { type: "alta.artifact.item", path: "C:\\code\\fabrikam\\.alta\\artifacts\\deck\\", state: "needsUpgrade", scope: "installed", repositoryId: "fabrikam" },
     { type: "alta.artifact.item", title: "No folder" },
     { type: "alta.artifact.summary", count: 2 },
@@ -30,6 +30,10 @@ test("the types, the artifacts and the projects are what the commands list", () 
   assert.equal(artifacts.length, 2);
   assert.deepEqual(artifacts[0].labels, ["finance"]);
   assert.deepEqual([artifacts[1].title, artifacts[1].state, artifacts[1].id], ["deck", "needsUpgrade", null], "An artifact without a title is named by its folder.");
+  assert.deepEqual([artifacts[0].store, artifacts[1].store], ["zip", null], "The store that keeps an artifact, when one does.");
+  // The spaces of `alta space list`, which a list is narrowed by.
+  assert.deepEqual(spacesOf(answer([{ type: "alta.space.item", id: "default", name: "Default" }, { type: "alta.space.item", id: "work" }, { type: "alta.space.item", name: "No id" }, { type: "alta.space.summary" }])),
+    [{ id: "default", name: "Default" }, { id: "work", name: "work" }]);
 
   // The records of `alta project list --detailed --all`, as the command writes them; the compact list (`alta.project.refs`) names no project the catalog can use.
   const listed = projectsOf(answer([

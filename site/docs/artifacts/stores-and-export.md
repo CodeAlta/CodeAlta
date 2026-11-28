@@ -72,6 +72,7 @@ You can also ask a session to keep an artifact in a store, or run the commands y
 | --- | --- |
 | `alta artifact push <ref> --store <id> [--location <place>]` | Writes the artifact in the store, after the secret check. Later, `alta artifact push <ref>` writes a new revision of it there. |
 | `alta artifact store list <store>` | Lists the artifacts of the connected places. `ref` of each is what `pull` takes. |
+| `alta artifact list --store <id>` | Lists the artifacts of your projects that the store keeps. `--origin outside` lists the copies that came from outside, and `--space <name>` the artifacts of the projects of a space. |
 | `alta artifact store pick <store>` | Lets you give the store one artifact somebody shared with you, in the store's own way. Only you do. |
 | `alta artifact pull <store>:<reference>` | Installs the artifact as a copy from outside, in the project or with `--global` for you alone. |
 | `alta artifact revisions <ref>` | Lists the revisions the store keeps: a drive keeps the older ones, a folder of zips only the current one. The older revisions of a folder are the commits of git that changed it, also for an artifact of a project that is in no store. |
