@@ -40,42 +40,6 @@ export function carriedTweaks(tweaks: readonly ArtifactViewTweak[], before: Arti
   return start;
 }
 
-/**
- * The values of a view once its page declared controls of its own (`fromPage`), beside those of the manifest
- * (`declared`): each control of the page has what the person set for it before when the control allows it, else what
- * the page starts it with; what was set for a control the page no longer declares is gone.
- */
-export function registeredTweaks(declared: readonly ArtifactViewTweak[], fromPage: readonly ArtifactViewTweak[], values: ArtifactTweakValues): ArtifactTweakValues {
-  const next: Record<string, string> = {};
-  for (const tweak of declared) {
-    const value = tweakValue(values, tweak.id);
-    if (value !== undefined) next[tweak.id] = value;
-  }
-  for (const tweak of fromPage) {
-    const kept = tweakValue(values, tweak.id);
-    if (kept !== undefined && allowedTweak(tweak, kept)) next[tweak.id] = kept;
-    else if (typeof tweak.value === "string" && allowedTweak(tweak, tweak.value)) next[tweak.id] = tweak.value;
-  }
-  return next;
-}
-
-/**
- * The values of a view once its page said some (`said`), which the person set with a control of the page itself:
- * those their controls allow are taken, the others stay as they were. Null when the page said nothing of a control
- * there is: nothing changed, and the page is given nothing back.
- */
-export function saidTweaks(tweaks: readonly ArtifactViewTweak[], values: ArtifactTweakValues, said: ArtifactTweakValues): ArtifactTweakValues | null {
-  const next: Record<string, string> = { ...values };
-  let known = false;
-  for (const tweak of tweaks) {
-    const value = tweakValue(said, tweak.id);
-    if (value === undefined) continue;
-    known = true;
-    if (allowedTweak(tweak, value)) next[tweak.id] = value;
-  }
-  return known ? next : null;
-}
-
 /** Whether a control allows a value: the host checks the same before it saves. */
 export function allowedTweak(tweak: ArtifactViewTweak, value: string): boolean {
   if (typeof value !== "string") return false;
@@ -154,7 +118,8 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
         const number = Number(value);
         const id = `artifact-tweak-${tweak.id}`;
         return <div key={tweak.id} className="artifact-tweak" data-kind={tweak.kind} data-from-page={tweak.fromPage || undefined}>
-          <label htmlFor={id}>{tweak.label}{tweak.fromPage && <small> · {t("from the page, not saved")}</small>}</label>
+          {/* (The words of a page are kept to themselves: they do not reorder the words of the window beside them.) */}
+          <label htmlFor={id}><bdi>{tweak.label}</bdi>{tweak.fromPage && <small> · {t("from the page, not saved")}</small>}</label>
           {tweak.kind === "boolean" ? <Switch id={id} checked={value === "true"} onChange={event => onChange(tweak.id, String(event.currentTarget.checked))} />
             : tweak.kind === "select" ? <HTMLSelect id={id} fill value={value} onChange={event => onChange(tweak.id, event.currentTarget.value)}>
               {tweak.options.map(option => <option key={option} value={option}>{option}</option>)}

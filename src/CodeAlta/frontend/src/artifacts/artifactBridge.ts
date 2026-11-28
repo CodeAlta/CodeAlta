@@ -18,6 +18,8 @@ export const maximumDraftLength = 16 * 1024;
 const pickSelectorLimit = 512, pickTextLimit = 300;
 /** The longest id of a request a page gives, which the answer carries back. */
 const idLimit = 64;
+/** The furthest a place of a page is told, in its pixels: the host keeps no rectangle beyond it. */
+export const maximumPageUnit = 10_000_000;
 /** The most elements of a page that are selected at once. */
 export const maximumSelection = 32;
 /** A page tells what is selected once in this time at most, in milliseconds: what it says in between is told at its end, the last only. */
@@ -71,14 +73,14 @@ export type ArtifactBridgeHost = Readonly<{
   /** The elements selected in the document that shows, by the ids its markup gives them (`data-alta-id`); none for a document that starts. */
   onSelection?(ids: readonly string[]): void;
   /**
-   * The document that shows declares controls of its own, beside those of its manifest: all of them, each time (none
-   * for a document that starts). The window answers with the values the page is given then, or with nothing when it
-   * takes no control from a page.
+   * The document that shows declares controls of its own, beside those of its manifest: all of them, each time. The
+   * window answers with the values the page is given then, or with nothing when it has nothing to give.
    */
   onTweaksRegistered?(tweaks: readonly ArtifactViewTweak[]): Readonly<Record<string, string>> | null;
   /**
-   * The page says values the person set with a control of the page itself. The window keeps those their controls
-   * allow, and answers with the values the page is given then; with nothing when nothing changed.
+   * The page says values the person set with a control of the page itself. The window keeps those of the controls
+   * the page declared that their controls allow, and answers with the values the page is given then; with nothing
+   * when nothing changed and nothing was refused.
    */
   onTweaksChanged?(values: Readonly<Record<string, string>>): Readonly<Record<string, string>> | null;
 }>;
@@ -107,8 +109,9 @@ export class ArtifactBridge {
   private linkedAt = Number.NEGATIVE_INFINITY;
   private draftedAt = Number.NEGATIVE_INFINITY;
   private picking = false;
-  // What a page says often (what is selected, its controls, the values of its controls): each is heard once per
-  // interval, and what was said in between is heard at its end, the last only.
+  // What a page says often (what is selected; its controls and their values): each is heard once per interval, and
+  // what was said in between is heard at its end, the last only. When each was last heard stays with the bridge: a
+  // page hands over a new port whenever it wants, and is not heard more often for it.
   private readonly paced = new Map<string, { at: number; later: { value: unknown; timer: ReturnType<typeof setTimeout> } | null }>();
 
   constructor(private readonly host: ArtifactBridgeHost, private readonly now: () => number = Date.now) {}
@@ -135,9 +138,8 @@ export class ArtifactBridge {
     // A document that follows another one ends the pointing: the person asked to point at the page they saw, and a
     // port that is handed over while they point is not told that they do.
     if (this.picking) { this.picking = false; this.host.onPick?.(null); }
-    // What was selected was selected in the document before, and its controls were its own.
+    // What was selected was selected in the document before.
     this.host.onSelection?.([]);
-    this.host.onTweaksRegistered?.([]);
     return true;
   }
 
@@ -157,7 +159,7 @@ export class ArtifactBridge {
    * names it any way.
    */
   markThreads(marks: readonly Readonly<ArtifactThreadMark>[]): void {
-    const area = (rect: ArtifactThreadMark["rect"]) => !!rect && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 10_000_000)
+    const area = (rect: ArtifactThreadMark["rect"]) => !!rect && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximumPageUnit)
       && rect.width >= 0 && rect.height >= 0;
     const kept = marks.filter(mark => Number.isInteger(mark.count) && mark.count > 0 && (typeof mark.selector === "string" ? isElementSelector(mark.selector) : area(mark.rect))).slice(0, 64)
       .map(mark => typeof mark.selector === "string" ? { selector: mark.selector, count: Math.min(mark.count, 99) }
@@ -180,8 +182,11 @@ export class ArtifactBridge {
   stop(): void {
     if (this.port) { this.port.onmessage = null; this.port.close(); }
     this.port = null;
-    for (const slot of this.paced.values()) if (slot.later) clearTimeout(slot.later.timer);
-    this.paced.clear();
+    // What waited to be heard was said on the port that is gone.
+    for (const slot of this.paced.values()) {
+      if (slot.later) clearTimeout(slot.later.timer);
+      slot.later = null;
+    }
   }
 
   // What a page says of one thing, no more often than the window follows: a page that says it without end costs one
@@ -230,7 +235,7 @@ export class ArtifactBridge {
         if (!this.picking) return;
         this.picking = false;
         const { selector, tag, text, rect } = params;
-        const box = record(rect) && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value)) && (rect.width as number) >= 0
+        const box = record(rect) && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximumPageUnit) && (rect.width as number) >= 0
           && (rect.height as number) >= 0
           ? { x: Math.round(rect.x as number), y: Math.round(rect.y as number), width: Math.round(rect.width as number), height: Math.round(rect.height as number) } : null;
         this.host.onPick?.({
@@ -242,21 +247,11 @@ export class ArtifactBridge {
         return;
       }
       case "artifact/selection.changed": this.pace("selection", selectionInterval, selectionOf(params.ids), ids => this.host.onSelection?.(ids)); return;
-      case "artifact/tweaks.register": {
-        // The controls of the document, all of them each time: what it declared before is replaced.
-        this.pace("tweaks.register", tweaksInterval, pageTweaksOf(params.tweaks), tweaks => {
-          const values = this.host.onTweaksRegistered?.(tweaks);
-          if (values) this.applyTweaks(values);
-        });
-        return;
-      }
-      case "artifact/tweaks.changed": {
-        this.pace("tweaks.changed", tweaksInterval, tweakValuesOf(params.values), values => {
-          const given = this.host.onTweaksChanged?.(values);
-          if (given) this.applyTweaks(given);
-        }, (waiting, value) => ({ ...waiting, ...value }));
-        return;
-      }
+      // The controls of the document (all of them each time: what it declared before is replaced) and the values the
+      // person set with them are heard together and in their order: a value said after a declaration is never heard
+      // before it, and one that waited when the controls are declared again was said of the controls before.
+      case "artifact/tweaks.register": this.tweaksSaid({ declared: pageTweaksOf(params.tweaks), values: {} }); return;
+      case "artifact/tweaks.changed": this.tweaksSaid({ declared: null, values: tweakValuesOf(params.values) }); return;
       case "artifact/pick.cancelled": {
         if (!this.picking) return;
         this.picking = false;
@@ -290,6 +285,24 @@ export class ArtifactBridge {
   private answer(id: unknown, result: unknown): void {
     this.port?.postMessage({ jsonrpc: "2.0", id, result });
   }
+
+  private tweaksSaid(said: { declared: ArtifactViewTweak[] | null; values: Record<string, string> }): void {
+    this.pace("tweaks", tweaksInterval, said, heard => {
+      let given = heard.declared ? this.host.onTweaksRegistered?.(heard.declared) ?? null : null;
+      if (Object.keys(heard.values).length > 0) given = this.host.onTweaksChanged?.(heard.values) ?? given;
+      if (given) this.applyTweaks(given);
+    }, (waiting, next) => {
+      if (next.declared) return next;
+      // No more ids wait than a page says at once: one that waits takes its latest value, and a new one waits while
+      // there is room.
+      let count = Object.keys(waiting.values).length;
+      for (const id of Object.keys(next.values)) {
+        if (!Object.hasOwn(waiting.values, id)) { if (count >= maximumTweakValues) continue; count++; }
+        waiting.values[id] = next.values[id];
+      }
+      return waiting;
+    });
+  }
 }
 
 /** The ids of the elements a page says are selected: those that can be the id of one, once each, and no more than a selection holds. */
@@ -313,7 +326,10 @@ export function isTweakId(id: unknown): id is string {
 export function pageTweaksOf(tweaks: unknown): ArtifactViewTweak[] {
   const kept: ArtifactViewTweak[] = [];
   const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1e12 ? value : null;
-  const line = (value: unknown, limit: number) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, " ").trim().slice(0, limit) : "";
+  // A line of text of a page, for the window: no control, and nothing that changes the direction of the words beside
+  // it (the words of the window follow it). Only the start of a long text is looked at.
+  const line = (value: unknown, limit: number) => typeof value === "string"
+    ? value.slice(0, limit * 4).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim().slice(0, limit) : "";
   for (const tweak of Array.isArray(tweaks) ? tweaks.slice(0, maximumPageTweaks * 4) : []) {
     if (kept.length >= maximumPageTweaks || !record(tweak) || !isTweakId(tweak.id) || kept.some(known => known.id === tweak.id)) continue;
     const label = line(tweak.label, tweakLabelLimit);
@@ -336,7 +352,11 @@ export function pageTweaksOf(tweaks: unknown): ArtifactViewTweak[] {
 export function tweakValuesOf(values: unknown): Record<string, string> {
   const kept: Record<string, string> = {};
   if (!record(values)) return kept;
-  for (const id of Object.keys(values).slice(0, maximumTweakValues)) {
+  // (Its first members only, as they come: what a page says is not listed whole to take a part of it.)
+  let looked = 0;
+  for (const id in values) {
+    if (++looked > maximumTweakValues) break;
+    if (!Object.hasOwn(values, id)) continue;
     const value = tweakText(values[id]);
     if (isTweakId(id) && value !== null) kept[id] = value;
   }

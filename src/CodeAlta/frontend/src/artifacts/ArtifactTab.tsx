@@ -10,7 +10,8 @@ import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
 import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type ArtifactBroken, type ArtifactKeptFrame } from "./artifactRecovery";
-import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, registeredTweaks, saidTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
+import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues, type ArtifactPageTweaks } from "./artifactPageTweaks";
+import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
@@ -233,33 +234,46 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const [tweakValues, setTweakValues] = useState<ArtifactTweakValues>({});
   const [tweaksNote, setTweaksNote] = useState<MessageKey | null>(null);
   const [tweaksBusy, setTweaksBusy] = useState(false);
-  const tweakState = useRef<{ values: ArtifactTweakValues; saved: ArtifactTweakValues }>({ values: {}, saved: {} });
-  // The controls the document that shows declared itself, beside those of the manifest: they go with the document.
-  const [pageTweaks, setPageTweaks] = useState<readonly ArtifactViewTweak[]>([]);
-  const pageTweaksNow = useRef<readonly ArtifactViewTweak[]>([]);
+  const tweakState = useRef<{ values: ArtifactTweakValues; saved: ArtifactTweakValues; folder: string | null }>({ values: {}, saved: {}, folder: null });
+  // The controls the document that shows declared itself, and what the person set for them: kept apart from the
+  // tweaks of the manifest, which no page changes and which alone are saved.
+  const [pageTweaks, setPageTweaks] = useState<ArtifactPageTweaks>(noPageTweaks);
+  const pageTweaksNow = useRef(pageTweaks);
+  const setPageControls = (next: ArtifactPageTweaks) => { if (next !== pageTweaksNow.current) { pageTweaksNow.current = next; setPageTweaks(next); } };
   const declaredTweaks = view?.tweaks ?? [];
-  const tweaks = pageTweaks.length === 0 ? declaredTweaks : [...declaredTweaks, ...pageTweaks];
-  const tweaksNow = useRef(tweaks); tweaksNow.current = tweaks;
+  const tweaks = pageTweaks.controls.length === 0 ? declaredTweaks : [...declaredTweaks, ...pageTweaks.controls];
+  // What the panel shows: the values of the manifest's tweaks, and those of the controls of the page.
+  const shownTweakValues = pageTweaks.controls.length === 0 ? tweakValues : { ...tweakValues, ...pagePanelValues(pageTweaks) };
+  // What the page is given: the values their controls allow, of the manifest's tweaks and of its own controls.
+  const givenNow = (declared: readonly ArtifactViewTweak[]) => ({ ...givenTweaks(declared, tweakState.current.values), ...pageTweakValues(pageTweaksNow.current) });
   useLayoutEffect(() => {
     if (!view) return;
     const declared = view.tweaks ?? [];
-    // (What the person set for a control of the page stays with its id: the page that declares it again gets it back.)
-    const ofThePage = Object.entries(tweakState.current.values).filter(([id]) => !declared.some(tweak => tweak.id === id));
-    const next = { ...Object.fromEntries(ofThePage), ...carriedTweaks(declared, tweakState.current.values, tweakState.current.saved) };
-    tweakState.current = { values: next, saved: startingTweaks(declared) };
+    // Another artifact in this tab starts with its own values; the same one, opened again, keeps what was not saved.
+    const same = tweakState.current.folder === view.folder;
+    const next = carriedTweaks(declared, same ? tweakState.current.values : {}, same ? tweakState.current.saved : {});
+    tweakState.current = { values: next, saved: startingTweaks(declared), folder: view.folder };
     setTweakValues(next);
+    if (!same) setPageControls(noPageTweaks);
   }, [view]);
+  // A panel whose last control went (the page took its controls back, or another document shows) closes.
+  useEffect(() => { if (tweaking && tweaks.length === 0) setTweaking(false); }, [tweaking, tweaks.length]);
   const setTweak = (id: string, value: string) => {
-    const next = { ...tweakState.current.values, [id]: value };
-    tweakState.current = { ...tweakState.current, values: next };
-    setTweakValues(next); setTweaksNote(null);
-    bridgeOf.current?.applyTweaks(givenTweaks(tweaks, next));
+    setTweaksNote(null);
+    if (pageTweaksNow.current.controls.some(tweak => tweak.id === id)) setPageControls(pageEdited(pageTweaksNow.current, id, value));
+    else {
+      const next = { ...tweakState.current.values, [id]: value };
+      tweakState.current = { ...tweakState.current, values: next };
+      setTweakValues(next);
+    }
+    bridgeOf.current?.applyTweaks(givenNow(declaredTweaks));
   };
   const resetTweaks = () => {
-    const start = startingTweaks(tweaks);
+    const start = startingTweaks(declaredTweaks);
     tweakState.current = { ...tweakState.current, values: start };
     setTweakValues(start); setTweaksNote(null);
-    bridgeOf.current?.applyTweaks(start);
+    setPageControls(pageReset(pageTweaksNow.current));
+    bridgeOf.current?.applyTweaks(givenNow(declaredTweaks));
   };
   const saveTweaks = () => {
     const current = open.current;
@@ -302,37 +316,25 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         if (pick) setDraft({ anchor: { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect } });
       },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
-      // A document starts with the values the person set, those it could not have by itself.
+      // A document starts with the values the person set for the tweaks of the manifest, those it could not have by
+      // itself; its own controls get theirs when it declares them.
       tweaks: () => givenTweaks(view.tweaks ?? [], tweakState.current.values),
       // The controls a document declares itself: not for a plain file, which has no tweak, and never those the manifest
-      // has. What the person set for one before (the page was read again) is its value; else it starts as the page says.
+      // has. A page the person does not see yet changes nothing that shows: what it declared waits until it is shown.
       onTweaksRegistered: declared => {
-        const own = view.tweaks ?? [];
-        const fromPage = view.document ? [] : declared.filter(tweak => !own.some(known => known.id === tweak.id));
-        if (fromPage.length === 0) {
-          // No control of the page (a document that starts has none yet): what the person set stays for the page
-          // that declares its controls again, and a page that had some is given the values without them.
-          if (pageTweaksNow.current.length === 0) return null;
-          pageTweaksNow.current = []; setPageTweaks([]);
-          return givenTweaks(own, tweakState.current.values);
-        }
-
-        const next = registeredTweaks(own, fromPage, tweakState.current.values);
-        pageTweaksNow.current = fromPage; setPageTweaks(fromPage);
-        tweakState.current = { ...tweakState.current, values: next };
-        setTweakValues(next);
-        return givenTweaks([...own, ...fromPage], next);
+        if (view.document) return null;
+        const before = pageTweaksNow.current;
+        setPageControls(pageDeclared(before, view.tweaks ?? [], declared, unseen.current));
+        return unseen.current || pageTweaksNow.current === before ? null : givenNow(view.tweaks ?? []);
       },
-      // The person set values with a control of the page: those their controls allow are kept, and the page is given
-      // what the window has, also for a value that was refused.
+      // The person set values with a control of the page itself: only the controls of the page are heard (a page
+      // changes no tweak of the manifest, which a save would then write). The page is given what the tab has when a
+      // value changed, or when one was refused.
       onTweaksChanged: values => {
-        if (unseen.current) return null;
-        const all = [...view.tweaks ?? [], ...pageTweaksNow.current];
-        const next = saidTweaks(all, tweakState.current.values, values);
-        if (!next) return null;
-        tweakState.current = { ...tweakState.current, values: next };
-        setTweakValues(next); setTweaksNote(null);
-        return givenTweaks(all, next);
+        if (unseen.current || view.document) return null;
+        const said = pageSaid(pageTweaksNow.current, values);
+        setPageControls(said.state);
+        return said.answer ? givenNow(view.tweaks ?? []) : null;
       },
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
       // Only a page the person sees, in a tab that shows, beside a session; a copy that came from outside says nothing to a session.
@@ -343,7 +345,11 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         return true;
       },
       // The problems are those of the document that shows: another document starts with none, and with no link to open.
-      onDocument: path => { documents.current++; setErrors([]); setProposed(null); setMessage(null); setPage(pageOfPath(path)); setStarted(view.token); setLoaded(null); },
+      onDocument: path => {
+        documents.current++; setErrors([]); setProposed(null); setMessage(null); setPage(pageOfPath(path)); setStarted(view.token); setLoaded(null);
+        // The controls of the document before were its own; what the person set stays for the same document read again.
+        setPageControls(pageDocumentStarted(pageTweaksNow.current, pageOfPath(path), unseen.current));
+      },
       onLoaded: () => setLoaded(`${view.token}:${documents.current}`),
       onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
       onFocus: () => undefined,
@@ -367,7 +373,6 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     return () => {
       window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
       setErrors([]); setProposed(null); setMessage(null); setPointing(false); setPage(null); setSelection([]);
-      pageTweaksNow.current = []; setPageTweaks([]);
     };
   }, [view]);
 
@@ -379,6 +384,13 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The problems are those of the page of this view once it started: until then they are those of the page before.
   const failing = !!view && started === view.token && errors.length > 0;
   const showNew = () => { setKept(null); setBroken(null); };
+  // The page that waited behind the one before is the one the person sees now: the controls it declared are taken,
+  // and it is given their values.
+  useEffect(() => {
+    if (kept || !pageTweaksNow.current.staged) return;
+    setPageControls(pageShown(pageTweaksNow.current, view?.tweaks ?? []));
+    bridgeOf.current?.applyTweaks(givenNow(view?.tweaks ?? []));
+  }, [kept]);
   useEffect(() => {
     // Each document of the view is given its time: `loaded` names the one that ran.
     const next = recoveryNext(!!kept && !!view, broken, ran, failing);
@@ -656,7 +668,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
           </div>
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
             artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} onClosed={editorCalls.forget} />}
-          {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={tweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
+          {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={shownTweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
             onReset={resetTweaks} onSave={saveTweaks} />}
           {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
             sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}

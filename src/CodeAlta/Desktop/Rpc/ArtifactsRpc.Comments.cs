@@ -98,7 +98,7 @@ internal sealed partial class ArtifactsService
         // The page of a comment is a document the view serves; its element is named as the helper of the host names one.
         if (Body(request.Body) is not { } body || (request.Page is not null && (!ArtifactPath.IsSafe(request.Page) || ArtifactContent.Resolve(view.Folder, request.Page) is null))
             || (!string.IsNullOrWhiteSpace(request.Selector) && !IsElementSelector(request.Selector))
-            || request.Rect is { } box && !(double.IsFinite(box.X) && double.IsFinite(box.Y) && double.IsFinite(box.Width) && double.IsFinite(box.Height) && box.Width >= 0 && box.Height >= 0))
+            || request.Rect is { } box && !IsPageRect(box.X, box.Y, box.Width, box.Height))
         {
             return Task.FromResult<ArtifactCommentsResponse>(new("invalid", []));
         }
@@ -214,7 +214,7 @@ internal sealed partial class ArtifactsService
             if (anchor.Page is not null) text.Append("- Page: ").Append(Fenced(OneLine(anchor.Page, 260))).Append('\n');
             if (anchor.Selector is not null) text.Append("- Element: ").Append(Fenced(OneLine(anchor.Selector, MaximumSelectorLength))).Append('\n');
             if (anchor.TextSnippet is not null) text.Append("- Its text: ").Append(Fenced(OneLine(anchor.TextSnippet, MaximumQuoteLength))).Append('\n');
-            if (anchor.Kind is ArtifactReviewAnchorKinds.Area && anchor.Rect is { } rect)
+            if (anchor.Kind is ArtifactReviewAnchorKinds.Area && anchor.Rect is { } rect && IsPageRect(rect.X, rect.Y, rect.Width, rect.Height))
                 text.Append(System.Globalization.CultureInfo.InvariantCulture, $"- Area of the page: x {rect.X:0}, y {rect.Y:0}, {rect.Width:0} by {rect.Height:0}\n");
             if (anchor.Page is null && anchor.Selector is null && anchor.Kind is not ArtifactReviewAnchorKinds.Area) text.Append("- About the artifact as a whole\n");
             foreach (var comment in thread.Comments)
@@ -336,11 +336,13 @@ internal sealed partial class ArtifactsService
 
     // The area a thread is about, for the page that marks it: one that a page can have, of a thread about no element.
     private static ArtifactCommentRect? AreaOf(ArtifactReviewAnchor? anchor)
-        => anchor is { Kind: ArtifactReviewAnchorKinds.Area, Selector: null, Rect: { } rect } && double.IsFinite(rect.X) && double.IsFinite(rect.Y) && double.IsFinite(rect.Width)
-            && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0 && Math.Abs(rect.X) <= MaximumAreaUnit && Math.Abs(rect.Y) <= MaximumAreaUnit
-            && rect.Width <= MaximumAreaUnit && rect.Height <= MaximumAreaUnit
-            ? new(rect.X, rect.Y, rect.Width, rect.Height)
-            : null;
+        => anchor is { Kind: ArtifactReviewAnchorKinds.Area, Selector: null, Rect: { } rect } && IsPageRect(rect.X, rect.Y, rect.Width, rect.Height) ? new(rect.X, rect.Y, rect.Width, rect.Height) : null;
+
+    // A rectangle a page can have, in its pixels: what is kept of one, told to the tab and told to a session. (What a
+    // page says of where something is can be any number.)
+    private static bool IsPageRect(double x, double y, double width, double height)
+        => double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(width) && double.IsFinite(height) && width >= 0 && height >= 0
+            && Math.Abs(x) <= MaximumAreaUnit && Math.Abs(y) <= MaximumAreaUnit && width <= MaximumAreaUnit && height <= MaximumAreaUnit;
 
     private const double MaximumAreaUnit = 10_000_000;
 }

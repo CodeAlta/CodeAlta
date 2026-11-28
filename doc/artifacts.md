@@ -64,8 +64,8 @@ flowchart LR
   connection is kept off by the switch of the engine, which WebView2 does not have: on Windows it is not blocked.
 - **The bridge.** The helper the host adds to each document hands the tab a message port. The tab checks the frame
   and the origin of the message that hands the port over; the page gets tweaks, the theme, the pick mode and the elements open comments are about, and tells its errors, its
-  selection, the links to the web a reader clicked, the controls it declares itself and the values a reader set with them
-  (checked against their controls, kept in the tab, never written by the page). A document that follows another starts on a new port.
+  selection, the links to the web a reader clicked, the controls it declares itself and the values a reader set for those
+  (checked against their controls, kept in the tab apart from the tweaks of the manifest, which no page changes). A document that follows another starts on a new port.
 - **Live reload** has no file watcher: the tab that shows asks for the stamp of the files of its view and opens the
   view again when it changed.
 - **In a web browser** (`ArtifactBrowserServer`, also the only view of the TUI and of `altacli`) the page runs in a

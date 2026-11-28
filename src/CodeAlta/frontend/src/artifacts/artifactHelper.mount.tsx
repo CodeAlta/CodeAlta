@@ -2,48 +2,54 @@
 // side of its bridge with the values of a tab. Driven by artifactHelper.browser.test.ts, which gives the helper.
 import { ArtifactBridge } from "./artifactBridge";
 import type { ArtifactViewTweak } from "./artifactHost";
-import { givenTweaks, registeredTweaks, saidTweaks, type ArtifactTweakValues } from "./ArtifactTweaks";
+import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pageSaid, pageTweakValues, type ArtifactPageTweaks } from "./artifactPageTweaks";
+import { givenTweaks, type ArtifactTweakValues } from "./ArtifactTweaks";
 
-// What the manifest of the artifact declares, and what the tab holds.
+// What the manifest of the artifact declares, and what the tab holds: the values of the manifest's tweaks, and the
+// controls of the page with what was set for them, in the model the tab uses.
 const declared: ArtifactViewTweak[] = [{ id: "accent", label: "Accent", kind: "color", value: "#2d72d2", options: [] }];
 const fixture = {
   values: { accent: "#2d72d2" } as ArtifactTweakValues,
-  fromPage: [] as readonly ArtifactViewTweak[],
+  page: noPageTweaks as ArtifactPageTweaks,
+  /** What the page said of its values, as the bridge heard it. */
+  heard: [] as Record<string, string>[],
   documents: 0,
   picks: [] as unknown[],
   frame: null as HTMLIFrameElement | null,
   bridge: null as ArtifactBridge | null,
+  /** The values the page is given. */
+  given: () => ({ ...givenTweaks(declared, fixture.values), ...pageTweakValues(fixture.page) }),
   /** Shows a document: the helper first, as the host serves it, then the page. */
   show(helper: string, page: string) {
     fixture.frame?.remove();
     const frame = fixture.frame = document.createElement("iframe");
+    frame.style.cssText = "width:600px;height:400px;border:0";
     frame.srcdoc = `<!doctype html><script>${helper}</script>${page}`;
     document.getElementById("root")!.append(frame);
   },
   /** The person sets a value in the panel of the window. */
   set(id: string, value: string) {
-    fixture.values = { ...fixture.values, [id]: value };
-    fixture.bridge!.applyTweaks(givenTweaks([...declared, ...fixture.fromPage], fixture.values));
+    if (fixture.page.controls.some(tweak => tweak.id === id)) fixture.page = pageEdited(fixture.page, id, value);
+    else fixture.values = { ...fixture.values, [id]: value };
+    fixture.bridge!.applyTweaks(fixture.given());
   },
 };
 const bridge = fixture.bridge = new ArtifactBridge({
-  theme: () => "dark", proposeLink: () => false, onDocument: () => { fixture.documents++; }, onError: () => undefined, onFocus: () => undefined, scrollOf: () => null, onScroll: () => undefined,
+  theme: () => "dark", proposeLink: () => false, onError: () => undefined, onFocus: () => undefined, scrollOf: () => null, onScroll: () => undefined,
+  onDocument: path => { fixture.documents++; fixture.page = pageDocumentStarted(fixture.page, path); },
   tweaks: () => givenTweaks(declared, fixture.values),
   onPick: pick => { fixture.picks.push(pick); },
   // As the tab does.
   onTweaksRegistered: tweaks => {
-    const fromPage = tweaks.filter(tweak => !declared.some(known => known.id === tweak.id));
-    if (fromPage.length === 0) { fixture.fromPage = []; return null; }
-    fixture.values = registeredTweaks(declared, fromPage, fixture.values);
-    fixture.fromPage = fromPage;
-    return givenTweaks([...declared, ...fromPage], fixture.values);
+    const before = fixture.page;
+    fixture.page = pageDeclared(before, declared, tweaks, false);
+    return fixture.page === before ? null : fixture.given();
   },
   onTweaksChanged: said => {
-    const all = [...declared, ...fixture.fromPage];
-    const next = saidTweaks(all, fixture.values, said);
-    if (!next) return null;
-    fixture.values = next;
-    return givenTweaks(all, next);
+    fixture.heard.push({ ...said });
+    const next = pageSaid(fixture.page, said);
+    fixture.page = next.state;
+    return next.answer ? fixture.given() : null;
   },
 });
 window.addEventListener("message", event => { if (event.source === fixture.frame?.contentWindow) bridge.connect(event.data, event.ports[0]); });

@@ -28,6 +28,11 @@ export function threadAbout(thread: Pick<ArtifactThread, "kind" | "page" | "sele
   return thread.page ? { label: null, text: thread.page } : { label: "The artifact as a whole", text: "" };
 }
 
+/** What a thread is about, as its line reads: the words of the window, and what the thread names beside them (the page of an area). */
+export function threadAboutLine(about: ReturnType<typeof threadAbout>, t: (key: MessageKey) => string): string {
+  return about.label ? about.text ? `${t(about.label)} · ${about.text}` : t(about.label) : about.text;
+}
+
 /** The threads a round sends: the open ones. */
 export function openThreads(threads: readonly ArtifactThread[]): number {
   return threads.filter(thread => thread.status === "open").length;
@@ -159,7 +164,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
           return <article key={thread.id} className="artifact-thread" data-status={thread.status}>
             <header>
               <Tag minimal intent={look.intent}>{t(look.label)}</Tag>
-              <span className="artifact-thread-about">{about.label ? t(about.label) : about.text}</span>
+              <span className="artifact-thread-about">{threadAboutLine(about, t)}</span>
             </header>
             {thread.selector && <code className="artifact-comment-selector">{thread.selector}</code>}
             {thread.comments.map(comment => {

@@ -49,7 +49,7 @@ The agent does what a thread asks, replies with what it did and marks the thread
 
 ## Tweaks
 
-A page can declare what its reader may adjust: an accent color, a density, a caption. **Tweaks** shows these controls beside the page, and a value you change applies at once. **Save** writes your values into the artifact; until then they are yours, in this tab. A value you set with a control of the page itself is shown there too. A control marked **from the page, not saved** was declared by the page while it runs: its value is tried in the tab and is never written into the artifact.
+A page can declare what its reader may adjust: an accent color, a density, a caption. **Tweaks** shows these controls beside the page, and a value you change applies at once. **Save** writes your values into the artifact; until then they are yours, in this tab. A control marked **from the page, not saved** was declared by the page while it runs: its value is tried in the tab, also when you set it with a control of the page itself, and is never written into the artifact. A page does not change the other values: only you do, here.
 
 ## Preview an HTML file
 

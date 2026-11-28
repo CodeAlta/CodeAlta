@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
-import { commentAuthor, commentProblem, maximumThreadMarks, openThreads, sendProblem, threadAbout, threadLook, threadMarks } from "./ArtifactComments";
+import { commentAuthor, commentProblem, maximumThreadMarks, openThreads, sendProblem, threadAbout, threadAboutLine, threadLook, threadMarks } from "./ArtifactComments";
 
 test("a thread says what it is about, and how far it went", () => {
   // The element as the page described it; the page is named when it is not the first one.
@@ -45,6 +45,11 @@ test("the open threads of the document that shows mark their elements, each once
     [{ selector: "#title", count: 2 }, { selector: "main > p:nth-of-type(2)", count: 1 }, { rect: { x: 40, y: 120, width: 300, height: 80 }, count: 1 }]);
   assert.deepEqual(threadAbout({ kind: "area", page: "index.html", selector: null, text: null }), { label: "An area of the page", text: "" });
   assert.deepEqual(threadAbout({ kind: "area", page: "pages/two.html", selector: null, text: null }), { label: "An area of the page", text: "pages/two.html" });
+  // The line of a thread says both: two areas of two pages do not read the same.
+  const words = (key: string) => `<${key}>`;
+  assert.equal(threadAboutLine(threadAbout({ kind: "area", page: "pages/two.html", selector: null, text: null }), words), "<An area of the page> · pages/two.html");
+  assert.equal(threadAboutLine(threadAbout({ kind: "area", page: "index.html", selector: null, text: null }), words), "<An area of the page>");
+  assert.equal(threadAboutLine(threadAbout({ kind: "element", page: "index.html", selector: "#total", text: "Total" }), words), "Total");
   assert.deepEqual(threadMarks(threads, "pages/two.html"), [{ selector: "#title", count: 1 }]);
   assert.deepEqual(threadMarks(threads, null), []);
   assert.equal(threadMarks(Array.from({ length: 200 }, (_, index) => thread(`n${index}`, "open", "index.html", `#e${index}`)), "index.html").length, maximumThreadMarks);

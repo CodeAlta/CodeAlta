@@ -52,6 +52,9 @@ public sealed class ArtifactsRpcTests
         // A thread about an element tells its element, and no area: the page marks the element, wherever it is by then.
         var element = (await service.CommentAsync(new(Epoch, view.Token, "index.html", "h1", "Page", new(8, 16, 320, 40), "Too long."), CancellationToken.None)).Threads[1];
         Assert.AreEqual(("element", (ArtifactCommentRect?)null), (element.Kind, element.Rect));
+        // A rectangle no page has is not kept, for an area and beside an element.
+        Assert.AreEqual("invalid", (await service.CommentAsync(new(Epoch, view.Token, "index.html", null, null, new(1e200, 0, 4, 4), "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.CommentAsync(new(Epoch, view.Token, "index.html", "h1", "Page", new(0, 0, 4, 1e9), "x"), CancellationToken.None)).Status);
         // An area nothing can draw (a review that came with an artifact from elsewhere) is told as none.
         await artifacts.ChangeReviewAsync(report, (comments, now) => ArtifactReview.Open(comments,
             new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Area, Page = "index.html", Rect = new ArtifactReviewRect { X = 1e12, Y = 0, Width = 4, Height = 4 } },
@@ -63,6 +66,9 @@ public sealed class ArtifactsRpcTests
         ArtifactReviewShown[] shown = [new(area.Id, area.Stamp)];
         Assert.AreEqual("ok", (await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2", shown), CancellationToken.None)).Status);
         StringAssert.Contains(sent.Single(), "- Area of the page: x 40, y 120, 300 by 80");
+        // One nothing can draw is not told to a session either.
+        Assert.AreEqual("ok", (await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2", [new(read[2].Id, read[2].Stamp)]), CancellationToken.None)).Status);
+        Assert.IsFalse(sent[1].Contains("Area of the page", StringComparison.Ordinal), sent[1]);
     }
 
     [TestMethod]

@@ -308,63 +308,87 @@ test("what is selected in a page is told by the ids of its elements, bounded, an
   bridge.select(["slide-3", "<script>"]);
   assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/selection.set", params: { ids: ["slide-3"] } });
 
+  // What the page says is selected right before it hands over another port is not heard on the new one, and the new
+  // port is not heard sooner than the bridge hears a page.
+  page.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: ["slide-3"] } });
+  page.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: ["slide-4"] } });
   const next = port();
   bridge.connect(initialize("pages/next.html"), next);
   assert.deepEqual(selections.at(-1), []);
+  const known = selections.length;
+  next.say({ jsonrpc: "2.0", method: "artifact/selection.changed", params: { ids: ["slide-5"] } });
+  assert.equal(selections.length, known, "Within the interval of the bridge.");
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.deepEqual(selections.slice(known), [["slide-5"]]);
 });
 
-test("a page declares controls of its own and says the values the person set in it: bounded, paced, and answered with what the window keeps", async () => {
-  const registered: { id: string; kind: string }[][] = [], changed: Record<string, string>[] = [];
+test("a page declares controls of its own and says the values the person set in it: bounded, paced, in their order, and answered with what the window keeps", async () => {
+  const heard: string[] = [];
   let given: Record<string, string> | null = { accent: "#ff0000" };
+  let said: Record<string, string> = {};
   const { bridge, port, initialize, advance } = harness({
-    onTweaksRegistered: tweaks => { registered.push(tweaks.map(tweak => ({ id: tweak.id, kind: tweak.kind }))); return tweaks.length > 0 ? given : null; },
-    onTweaksChanged: values => { changed.push({ ...values }); return given; },
+    onTweaksRegistered: tweaks => { heard.push(`declared ${tweaks.map(tweak => `${tweak.id}:${tweak.kind}`).join(",")}`); return given; },
+    onTweaksChanged: values => { said = { ...values }; heard.push(`said ${Object.keys(values).sort().join(",")}`); return given; },
   });
+  const wait = () => new Promise(resolve => setTimeout(resolve, 160));
+  const declare = (page: ReturnType<typeof port>, tweaks: unknown) => page.say({ jsonrpc: "2.0", method: "artifact/tweaks.register", params: { tweaks } });
+  const say = (page: ReturnType<typeof port>, values: unknown) => page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values } });
   const page = port();
   bridge.connect(initialize(), page);
-  assert.deepEqual(registered, [[]], "A document starts with no control of its own.");
+  assert.deepEqual(heard, [], "A document that starts says nothing of controls.");
 
   // The controls of the page, all of them: the window is told, and the page is given the values it has then.
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.register", params: { tweaks: [
+  declare(page, [
     { id: "accent", label: "Accent", kind: "color", default: "#2d72d2" }, { id: "gap", label: "Gap", kind: "number", default: 8, min: 0, max: 48, step: 4 },
     { id: "accent", label: "Twice", kind: "text" }, { id: "no label", label: "x" }, { id: "empty", label: "  " }, "not a control",
-  ] } });
-  assert.deepEqual(registered.at(-1), [{ id: "accent", kind: "color" }, { id: "gap", kind: "number" }]);
+  ]);
+  assert.deepEqual(heard, ["declared accent:color,gap:number"]);
   assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/tweaks-apply", params: { values: { accent: "#ff0000" } } });
 
-  // A page that declares again and again is heard once per interval, and what it declared last stays.
-  const before = registered.length;
-  for (const id of ["a", "b", "c"]) page.say({ jsonrpc: "2.0", method: "artifact/tweaks.register", params: { tweaks: [{ id, label: id }] } });
-  assert.equal(registered.length, before);
-  await new Promise(resolve => setTimeout(resolve, 160));
-  assert.deepEqual(registered.slice(before), [[{ id: "c", kind: "text" }]]);
+  // A page that declares again and again is heard once per interval, and what it declared last stays. A value it
+  // says after a declaration is never heard before that declaration, and one it said before is of the controls before.
+  heard.length = 0;
+  say(page, { gap: 4 });
+  for (const id of ["a", "b", "c"]) declare(page, [{ id, label: id }]);
+  say(page, { c: "of the last declaration" });
+  assert.deepEqual(heard, [], "Nothing more is heard within the interval.");
+  await wait();
+  assert.deepEqual([heard, said], [["declared c:text", "said c"], { c: "of the last declaration" }]);
   advance(200);
 
-  // The values the person set in the page: texts, by ids that can be ones; what was said in between is heard together.
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 12, accent: "#00ff00", dark: true, "not an id": "x", long: "x".repeat(501), nested: { a: 1 } } } });
-  assert.deepEqual(changed.at(-1), { gap: "12", accent: "#00ff00", dark: "true" });
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 16 } } });
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { accent: "#0000ff" } } });
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 20 } } });
-  assert.equal(changed.length, 1, "Nothing more is heard within the interval.");
-  await new Promise(resolve => setTimeout(resolve, 160));
-  assert.deepEqual(changed.slice(1), [{ gap: "20", accent: "#0000ff" }]);
+  // The values the person set in the page: texts, by ids that can be ones.
+  heard.length = 0;
+  say(page, { gap: 12, accent: "#00ff00", dark: true, "not an id": "x", long: "x".repeat(501), nested: { a: 1 } });
+  assert.deepEqual([heard, said], [["said accent,dark,gap"], { gap: "12", accent: "#00ff00", dark: "true" }]);
+  // What is said in between is heard together, the latest of each, and no more ids wait than a page says at once.
+  say(page, { gap: 16 });
+  for (let batch = 0; batch < 20; batch++) say(page, Object.fromEntries(Array.from({ length: 64 }, (_, index) => [`b${batch}-${index}`, "x"])));
+  say(page, { gap: 20, late: "no room" });
+  assert.equal(heard.length, 1);
+  await wait();
+  assert.deepEqual([Object.keys(said).length, said.gap, said.late, said["b0-62"], said["b1-0"]], [64, "20", undefined, "x", undefined]);
   // A window that kept nothing gives nothing back.
   advance(200);
   given = null;
   const posted = page.posted.length;
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: "not values" } });
-  assert.deepEqual(changed.at(-1), {});
-  assert.equal(page.posted.length, posted);
+  say(page, { gap: 24 });
+  assert.deepEqual([said, page.posted.length], [{ gap: "24" }, posted]);
+  say(page, "not values");
+  await wait();
+  assert.deepEqual(said, { gap: "24" }, "What names no control is not even told.");
 
-  // The document that follows starts without the controls of the one before, and what waited to be heard is not heard.
-  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 24 } } });
+  // A page hands over a new port whenever it wants: what waited on the port before is not heard, and the page is
+  // not heard sooner for it.
+  advance(200);
+  heard.length = 0;
+  say(page, { gap: 28 });
+  say(page, { gap: 32 });
   const next = port();
   bridge.connect(initialize("pages/next.html"), next);
-  assert.deepEqual(registered.at(-1), []);
-  const heard = changed.length;
-  await new Promise(resolve => setTimeout(resolve, 160));
-  assert.equal(changed.length, heard);
+  say(next, { gap: 36 });
+  assert.deepEqual(heard, ["said gap"], "The new port is within the interval of the bridge.");
+  await wait();
+  assert.deepEqual([heard, said], [["said gap", "said gap"], { gap: "36" }]);
 });
 
 test("the controls and the values a page gives are taken for what they can be, and no more", () => {
@@ -382,6 +406,9 @@ test("the controls and the values a page gives are taken for what they can be, a
   assert.deepEqual([unknown.kind, unknown.value], ["text", "true"], "A kind the window does not know is a text.");
   assert.equal(pageTweaksOf(Array.from({ length: 100 }, (_, index) => ({ id: `t${index}`, label: "T" }))).length, maximumPageTweaks);
   assert.deepEqual(pageTweaksOf("nothing"), []);
+  // The words of a page do not change the direction of the words of the window beside them, and only their start is read.
+  assert.equal(pageTweaksOf([{ id: "x", label: "Saved \u202egnihton \u2066and\u2069 more\u200f" }])[0].label, "Saved gnihton and more");
+  assert.equal(pageTweaksOf([{ id: "x", label: "L".repeat(100_000) }])[0].label.length, 80);
   // A value is a text, a number or a switch; an id such as `constructor` is one, and names nothing of an object.
   assert.deepEqual(tweakValuesOf({ a: "x", b: 1.5, c: false, d: null, e: [1], f: Number.NaN, constructor: "y" }), { a: "x", b: "1.5", c: "false", constructor: "y" });
   assert.deepEqual(tweakValuesOf(["x"]), {});
@@ -410,4 +437,8 @@ test("the elements of open threads are marked by what names them as the helper d
   pointed.bridge.pickMode(true);
   shown.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params: { selector: "", tag: "", text: "", rect: { x: 40, y: 120.4, width: 300, height: 80 } } });
   assert.deepEqual(picks, [{ page: "pages/two.html", selector: "", tag: "", text: "", rect: { x: 40, y: 120, width: 300, height: 80 } }]);
+  // A rectangle no page has is none.
+  pointed.bridge.pickMode(true);
+  shown.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params: { selector: "#title", tag: "h1", text: "T", rect: { x: 1e200, y: 0, width: 4, height: 4 } } });
+  assert.deepEqual(picks.at(-1), { page: "pages/two.html", selector: "#title", tag: "h1", text: "T", rect: null });
 });

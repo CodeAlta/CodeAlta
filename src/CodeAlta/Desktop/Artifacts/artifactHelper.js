@@ -46,15 +46,18 @@
   let tweaked = [];
   const applyTweaks = values => {
     if (!values || typeof values !== "object") return;
-    // The values replace those before: what is no longer set is taken back, and the page shows its own.
-    for (const id of tweaked) if (!Object.prototype.hasOwnProperty.call(values, id)) document.documentElement.style.removeProperty("--tweak-" + id);
+    // As many as a manifest declares and a page declares itself (64 and 32).
     const applied = {};
-    for (const id of Object.keys(values).slice(0, 64)) {
+    let count = 0;
+    for (const id of Object.keys(values)) {
       const value = values[id];
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) || typeof value !== "string" || value.length > 500) continue;
-      document.documentElement.style.setProperty("--tweak-" + id, value);
+      if (count >= 96 || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) || typeof value !== "string" || value.length > 500) continue;
       applied[id] = value;
+      count++;
     }
+    // The values replace those before: what is no longer set is taken back, and the page shows its own.
+    for (const id of tweaked) if (!Object.prototype.hasOwnProperty.call(applied, id)) document.documentElement.style.removeProperty("--tweak-" + id);
+    for (const id of Object.keys(applied)) document.documentElement.style.setProperty("--tweak-" + id, applied[id]);
     tweaked = Object.keys(applied);
     window.dispatchEvent(new CustomEvent("codealta:tweaks", { detail: { values: applied } }));
   };
@@ -103,6 +106,22 @@
     if (message.method === "host/threads-mark") markThreads(message.params && message.params.marks);
   };
 
+  // What the helper draws over the page (the frame around what the person points at, the marks of the comments) is
+  // kept in a shadow tree of an element of its own: no selector of the page finds it, and the styles of the page do
+  // not reach it. The element is there only while something is drawn.
+  let overlay = null;
+  const layer = () => {
+    if (!overlay) {
+      const element = document.createElement("codealta-overlay");
+      element.setAttribute("aria-hidden", "true");
+      element.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;border:0;";
+      overlay = { element, root: element.attachShadow({ mode: "open" }) };
+    }
+    if (!overlay.element.isConnected) document.documentElement.append(overlay.element);
+    return overlay.root;
+  };
+  const tidy = () => { if (overlay && overlay.root.childElementCount === 0) overlay.element.remove(); };
+
   // Comment mode: the window asks the person to point at an element. The pointer shows which one it is on, a click
   // chooses it, and Escape leaves the mode: the page gets none of this. The frame that shows the choice is the helper's.
   let picking = false, marked = null, frame = null;
@@ -126,66 +145,100 @@
     }
     return parts.join(" > ").slice(0, 512);
   };
-  const show = element => {
-    marked = element;
-    if (!element) { if (frame) frame.remove(); frame = null; return; }
+  // Draws the frame at a box of the window of the page; nothing takes it away.
+  const showBox = box => {
+    if (!box) { if (frame) frame.remove(); frame = null; tidy(); return; }
     if (!frame) {
       frame = document.createElement("div");
-      frame.setAttribute("aria-hidden", "true");
-      frame.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;border:2px solid #2d72d2;border-radius:3px;background:rgba(45,114,210,.14);margin:0;padding:0;";
+      frame.style.cssText = "position:fixed;pointer-events:none;box-sizing:border-box;border:2px solid #2d72d2;border-radius:3px;background:rgba(45,114,210,.14);margin:0;padding:0;";
     }
-    if (!frame.isConnected) document.documentElement.append(frame);
-    const box = element.getBoundingClientRect();
+    if (!frame.isConnected) layer().append(frame);
     frame.style.left = box.left + "px"; frame.style.top = box.top + "px"; frame.style.width = box.width + "px"; frame.style.height = box.height + "px";
   };
-  // An area: the person presses, drags and lets go. `from` is where they pressed, `area` the rectangle they draw
-  // (in the window of the page while they draw), `drawn` the one they chose (in the page, so that it follows a scroll).
-  let from = null, area = null, drawn = null;
-  const showBox = box => {
-    show(document.documentElement);
-    frame.style.left = box.left + "px"; frame.style.top = box.top + "px"; frame.style.width = box.width + "px"; frame.style.height = box.height + "px";
-    marked = null;
+  const show = element => {
+    marked = element;
+    showBox(element ? element.getBoundingClientRect() : null);
+  };
+  // An area: the person presses, drags and lets go. `from` is where they pressed and `area` the rectangle they draw,
+  // both in the page, so that a scroll while they draw moves neither; `drawn` is the one they chose. Once the pointer
+  // moved further than a hand that clicks, it is followed wherever it goes (`pressed`), also outside the frame.
+  let from = null, area = null, drawn = null, pressed = null, afterArea = 0;
+  const showArea = rect => { marked = null; showBox({ left: rect.x - window.scrollX, top: rect.y - window.scrollY, width: rect.width, height: rect.height }); };
+  const endPress = () => {
+    if (pressed !== null) { try { document.documentElement.releasePointerCapture(pressed); } catch { /* It was let go already. */ } }
+    from = area = pressed = null;
   };
   const pickMode = on => {
     picking = on;
     document.documentElement.style.cursor = on ? "crosshair" : "";
-    from = area = drawn = null;
+    endPress();
+    drawn = null;
     if (!on) show(null);
   };
   const pointed = event => {
     const element = event.target instanceof Element ? event.target : null;
-    return element && element !== frame && element !== document.documentElement ? element : null;
+    return element && element !== document.documentElement && (!overlay || element !== overlay.element) ? element : null;
+  };
+  const under = (x, y) => {
+    const element = document.elementFromPoint(x, y);
+    return element && element !== document.documentElement && (!overlay || element !== overlay.element) ? element : null;
   };
   const swallow = event => { if (picking) { event.preventDefault(); event.stopImmediatePropagation(); } };
-  // (Before what keeps the press from the page, which ends the hearing of it.)
-  addEventListener("pointerdown", event => { if (picking && event.isTrusted && event.button === 0) { from = { x: event.clientX, y: event.clientY }; area = null; } }, true);
+  // (These two before what keeps the press from the page, which ends the hearing of it.)
+  addEventListener("pointerdown", event => {
+    if (!picking || !event.isTrusted || event.button !== 0) return;
+    endPress();
+    from = { x: event.clientX + window.scrollX, y: event.clientY + window.scrollY, pointer: event.pointerId };
+  }, true);
+  addEventListener("pointerup", event => {
+    if (!picking || !from || event.pointerId !== from.pointer) return;
+    const chosen = area;
+    endPress();
+    // A press that drew nothing larger than a click is a click: the click that follows chooses the element under the
+    // pointer, which is shown again in the place of what was drawn.
+    if (!chosen || !event.isTrusted || (chosen.width <= 6 && chosen.height <= 6)) {
+      if (chosen) show(under(event.clientX, event.clientY));
+      return;
+    }
+    event.preventDefault(); event.stopImmediatePropagation();
+    // The area stays shown until the window says the mode ended; the click that ends its press is not the page's.
+    picking = false;
+    document.documentElement.style.cursor = "";
+    drawn = { x: Math.round(chosen.x), y: Math.round(chosen.y), width: Math.round(chosen.width), height: Math.round(chosen.height) };
+    showArea(drawn);
+    afterArea = Date.now();
+    notify("artifact/pick.selected", { selector: "", tag: "", text: "", rect: drawn });
+  }, true);
+  const giveUp = () => { if (!from) return; const drawing = !!area; endPress(); if (drawing && picking) show(null); };
+  addEventListener("pointercancel", giveUp, true);
+  addEventListener("blur", giveUp);
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "contextmenu", "touchstart", "touchend", "submit"]) addEventListener(type, swallow, true);
   addEventListener("pointermove", event => {
     if (!picking) return;
-    // Pressed, and moved further than a hand that clicks: it is an area.
-    if (from && event.isTrusted && (event.buttons & 1) && (area || Math.abs(event.clientX - from.x) > 6 || Math.abs(event.clientY - from.y) > 6)) {
-      area = { left: Math.min(from.x, event.clientX), top: Math.min(from.y, event.clientY), width: Math.abs(event.clientX - from.x), height: Math.abs(event.clientY - from.y) };
-      showBox(area);
+    if (from && event.isTrusted && event.pointerId === from.pointer && (event.buttons & 1)) {
+      const x = event.clientX + window.scrollX, y = event.clientY + window.scrollY;
+      const next = { x: Math.min(from.x, x), y: Math.min(from.y, y), width: Math.abs(x - from.x), height: Math.abs(y - from.y) };
+      if (!area && next.width <= 6 && next.height <= 6) return;
+      if (!area) {
+        pressed = from.pointer;
+        try { document.documentElement.setPointerCapture(pressed); } catch { pressed = null; }
+      }
+      area = next;
+      showArea(area);
       return;
     }
-    // (A press that ended where the page does not see it, outside its frame, drew nothing.)
-    if (!(event.buttons & 1)) from = area = null;
+    // (A press that ended where the page does not hear it drew nothing.)
+    if (from) giveUp();
     const element = pointed(event);
     if (element && element !== marked) show(element);
   }, true);
   addEventListener("click", event => {
-    if (!picking) return;
-    swallow(event);
-    if (area && event.isTrusted) {
-      // The area stays shown until the window says the mode ended.
-      const chosen = area;
-      picking = false; from = area = null;
-      document.documentElement.style.cursor = "";
-      drawn = { x: Math.round(chosen.left + window.scrollX), y: Math.round(chosen.top + window.scrollY), width: Math.round(chosen.width), height: Math.round(chosen.height) };
-      notify("artifact/pick.selected", { selector: "", tag: "", text: "", rect: drawn });
+    if (!picking) {
+      if (afterArea && Date.now() - afterArea < 500) { event.preventDefault(); event.stopImmediatePropagation(); }
+      afterArea = 0;
       return;
     }
-    from = null;
+    swallow(event);
     // The person chooses, with their pointer: a click the page makes up chooses nothing.
     const element = event.isTrusted ? pointed(event) || marked : null;
     if (!element) return;
@@ -206,8 +259,8 @@
     pickMode(false);
     notify("artifact/pick.cancelled", {});
   }, true);
-  // The elements the open threads of the review are about, while the person comments: a dashed frame around each,
-  // with how many threads it has. The frames are the helper's, take no pointer, and follow their elements.
+  // The elements and the areas the open threads of the review are about, while the person comments: a dashed frame
+  // around each, with how many threads it has. The frames are the helper's, take no pointer, and follow what they mark.
   let threadMarks = [], threadTimer = 0;
   const placeThreadMarks = () => {
     for (const mark of threadMarks) {
@@ -215,6 +268,8 @@
       if (mark.rect) box = { left: mark.rect.x - window.scrollX, top: mark.rect.y - window.scrollY, width: mark.rect.width, height: mark.rect.height };
       else {
         try { const element = document.querySelector(mark.selector); box = element && element.getBoundingClientRect(); } catch { box = null; }
+        // (An element the page does not draw has no place to mark.)
+        if (box && box.width === 0 && box.height === 0) box = null;
       }
       if (!box) { mark.box.style.display = "none"; continue; }
       mark.box.style.display = "";
@@ -229,23 +284,25 @@
       const rect = mark.rect && [mark.rect.x, mark.rect.y, mark.rect.width, mark.rect.height].every(Number.isFinite) ? mark.rect : null;
       if (!rect && (typeof mark.selector !== "string" || mark.selector.length > 512)) continue;
       const box = document.createElement("div");
-      box.setAttribute("aria-hidden", "true");
-      box.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;box-sizing:border-box;border:2px dashed #d1980b;border-radius:3px;margin:0;padding:0;";
+      box.className = "mark";
+      box.style.cssText = "position:fixed;pointer-events:none;box-sizing:border-box;border:2px dashed #d1980b;border-radius:3px;margin:0;padding:0;";
       const count = document.createElement("span");
       count.textContent = String(Number.isInteger(mark.count) && mark.count > 0 ? Math.min(mark.count, 99) : 1);
       count.style.cssText = "position:absolute;top:-10px;right:-10px;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#d1980b;color:#111;font:600 11px/18px system-ui,sans-serif;text-align:center;";
       box.append(count);
-      document.documentElement.append(box);
+      layer().append(box);
       threadMarks.push({ selector: rect ? null : mark.selector, rect, box });
     }
     placeThreadMarks();
     // (A page draws again without scrolling: the frames are put back on their elements now and then.)
     if (threadMarks.length > 0 && !threadTimer) threadTimer = setInterval(placeThreadMarks, 500);
     if (threadMarks.length === 0 && threadTimer) { clearInterval(threadTimer); threadTimer = 0; }
+    tidy();
   };
   const follow = () => {
     if (marked && frame) show(marked.isConnected ? marked : null);
-    else if (drawn && frame) showBox({ left: drawn.x - window.scrollX, top: drawn.y - window.scrollY, width: drawn.width, height: drawn.height });
+    else if (area && frame) showArea(area);
+    else if (drawn && frame) showArea(drawn);
     placeThreadMarks();
   };
   addEventListener("scroll", follow, { passive: true, capture: true });
