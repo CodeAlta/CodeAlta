@@ -149,3 +149,12 @@ A plugin brings types (`GetArtifactTypes`: creation, operations, checks, upgrade
 beside the page), export formats (`GetArtifactExporters`) and stores (`GetArtifactStores`); see [plugins](plugins.md).
 A type never draws in the frame of the page: its editor is a script of the plugin in a panel of the tab, whose calls
 are the operations of the type.
+
+What a plugin of the user brings is offered in the spaces the plugin is assigned to. `ArtifactService.InSpace(spaceId)`
+gives the engine as a space has it (the same locks and records; one predicate, `Offered`, for the types, the stores and
+the formats, asked of `ArtifactServiceOptions.OfferedInSpace`, which the host answers with
+`PluginContributionAdapterService.IsAvailableInSpace`). A plugin of a project follows its project. Whoever asks says
+its space: a view of the window keeps the space the window showed when it opened it (`ArtifactViewOpenRequest.Space`,
+`DesktopArtifactView.Space`), `artifacts.types` is asked with it, a command of `alta artifact` takes the space of the
+session that calls, else the one the window shows, else none, and the other names of skills (`/page`) are those of the
+space of the session. Where its plugin is not assigned, a type is as the type of a plugin that does not run.

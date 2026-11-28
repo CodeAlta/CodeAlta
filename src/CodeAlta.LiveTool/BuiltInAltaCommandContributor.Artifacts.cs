@@ -651,6 +651,20 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static bool TryGetArtifacts(AltaCommandContext context, out ArtifactService artifacts)
         => context.TryGetRequired(nameof(ArtifactService), out artifacts);
 
+    // The service of artifacts as whoever calls has it: the types, the stores and the formats of the plugins that are
+    // assigned to their space, as for whatever else a plugin brings. The space of the session that calls; for the
+    // person, the space the window shows; and no space where neither is known (a terminal), which has what every
+    // plugin brings. Null, with the error written, when the host has no service of artifacts.
+    private static async ValueTask<ArtifactService?> ArtifactsOfCallerAsync(AltaCommandContext context)
+    {
+        if (!TryGetArtifacts(context, out var artifacts)) return null;
+        if (context.Services.Get<SpaceCatalog>() is not { } spaces) return artifacts;
+        var space = NormalizeOptionalText(context.Caller.SourceSessionId) is null
+            ? await ShownSpaceAsync(context, spaces).ConfigureAwait(false)
+            : await CallerSpaceAsync(context, spaces).ConfigureAwait(false);
+        return artifacts.InSpace(space?.Id);
+    }
+
     private static bool SameArtifactFolder(string left, string right)
         => string.Equals(NormalizePath(left), NormalizePath(right), ArtifactPathComparison);
 
@@ -1081,7 +1095,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static async ValueTask<int> HandleArtifactTypesAsync(AltaCommandContext context, string? projectRef)
     {
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         string? scope;
         if (NormalizeOptionalText(projectRef) is { } reference)
         {
@@ -1254,7 +1268,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactShowAsync(AltaCommandContext context, string? reference, bool detailed)
     {
         const string CommandPath = "alta artifact show";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         try
@@ -1424,7 +1438,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactCreateAsync(AltaCommandContext context, ArtifactCreateOptions options)
     {
         const string CommandPath = "alta artifact create";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (NormalizeOptionalText(options.Type) is not { } type)
         {
             return UsageError(context, "usage.missingType", "An artifact has a type: `--type <id>`. List the types with `alta artifact types`.", CommandPath);
@@ -1497,7 +1511,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactKeepAsync(AltaCommandContext context, string? reference, ArtifactCreateOptions options)
     {
         const string CommandPath = "alta artifact keep";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (source, sourceCaller, sourceExit) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (source is null) return sourceExit;
         if (!source.Scratch)
@@ -1532,7 +1546,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactRemixAsync(AltaCommandContext context, string? reference, ArtifactCreateOptions options)
     {
         const string CommandPath = "alta artifact remix";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (source, _, sourceExit) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (source is null) return sourceExit;
         var (place, caller, exitCode) = await ResolveArtifactPlaceAsync(context, options, CommandPath).ConfigureAwait(false);
@@ -1559,7 +1573,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactPackAsync(AltaCommandContext context, string? reference, string? outputRef, bool includeReview)
     {
         const string CommandPath = "alta artifact pack";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (NormalizeOptionalText(outputRef) is not { } given)
@@ -1635,7 +1649,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactExportAsync(AltaCommandContext context, string? reference, string? formatRef, string? outputRef, bool includeReview, bool useStdin)
     {
         const string CommandPath = "alta artifact export";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (NormalizeOptionalText(formatRef) is not { } format)
@@ -1691,7 +1705,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactUnpackAsync(AltaCommandContext context, string? zipRef, string? projectRef, string? nameRef, bool global)
     {
         const string CommandPath = "alta artifact unpack";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (NormalizeOptionalText(zipRef) is not { } given)
         {
             return UsageError(context, "usage.missingZip", $"The zip of an artifact is required: `<name>{ArtifactArchive.FileSuffix}`.", CommandPath);
@@ -1808,7 +1822,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactOperationAsync(AltaCommandContext context, string? reference, string? operationName, string? expectedRevision, bool useStdin)
     {
         const string CommandPath = "alta artifact op";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (NormalizeOptionalText(operationName) is not { } name)
@@ -1879,7 +1893,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactUpdateAsync(AltaCommandContext context, string? reference, ArtifactUpdateOptions options)
     {
         const string CommandPath = "alta artifact update";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (options.NoLabels && options.Labels.Count > 0) return UsageError(context, "usage.labelConflict", "Use either --label or --no-labels, not both.", CommandPath);
         if (options.Title is not null && NormalizeOptionalText(options.Title) is null) return UsageError(context, "artifact.invalidInput", "An artifact has a title.", CommandPath);
         if (options.NoLibraries && options.Libraries.Count > 0) return UsageError(context, "usage.libraryConflict", "Use either --library or --no-libraries, not both.", CommandPath);
@@ -1918,7 +1932,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactVendorAsync(AltaCommandContext context, string? reference)
     {
         const string CommandPath = "alta artifact vendor";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (RefuseArtifactChange(context, caller, target.Folder, "change an artifact") is { } refused) return refused;
@@ -1948,7 +1962,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactCheckAsync(AltaCommandContext context, string? reference)
     {
         const string CommandPath = "alta artifact check";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         try
@@ -1987,7 +2001,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactAnalyzeAsync(AltaCommandContext context, string? reference, string? modelRef)
     {
         const string CommandPath = "alta artifact analyze";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         // The files go to a model provider, and what comes back is what a person reads before trusting: a session
         // chooses neither the provider nor the model that says an artifact is safe.
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
@@ -2061,7 +2075,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactUpgradeAsync(AltaCommandContext context, string? reference, bool dryRun)
     {
         const string CommandPath = "alta artifact upgrade";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (!dryRun && RefuseArtifactChange(context, caller, target.Folder, "upgrade an artifact") is { } refused) return refused;
@@ -2120,7 +2134,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactCommentListAsync(AltaCommandContext context, string? reference, string? statusRef)
     {
         const string CommandPath = "alta artifact comment list";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var status = NormalizeOptionalText(statusRef)?.ToLowerInvariant();
         if (status is not (null or ArtifactReviewStatuses.Open or ArtifactReviewStatuses.Addressed or ArtifactReviewStatuses.Resolved))
         {
@@ -2181,7 +2195,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         ArtifactTextOptions options)
     {
         const string CommandPath = "alta artifact comment add";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (RefuseArtifactChange(context, caller, target.Folder, "comment an artifact") is { } refused) return refused;
@@ -2213,7 +2227,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     // Replies to a thread (with a text), or marks it addressed (without one).
     private static async ValueTask<int> HandleArtifactCommentChangeAsync(AltaCommandContext context, string? reference, string? threadRef, ArtifactTextOptions? text, string commandPath)
     {
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, commandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (NormalizeOptionalText(threadRef) is not { } threadText)
@@ -2259,7 +2273,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactDeleteAsync(AltaCommandContext context, string? reference, bool deleteFiles)
     {
         const string CommandPath = "alta artifact delete";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (target.MapRoot is null && !deleteFiles)

@@ -3897,8 +3897,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The types of artifact, for the choice of one beside the prompt: asked of the host of this window when the choice opens.
   const artifactTypesEpoch = owned ? status?.hostEpoch ?? null : null;
   const artifactTypes = useMemo<ArtifactTypesSource | null>(() => artifactTypesEpoch
-    ? async projectPath => { const reply = await artifactsApi.types({ expectedEpoch: artifactTypesEpoch, projectPath }); return reply.status === "ok" ? reply.types : []; }
-    : null, [artifactTypesEpoch]);
+    ? async projectPath => { const reply = await artifactsApi.types({ expectedEpoch: artifactTypesEpoch, projectPath, space: spaceId }); return reply.status === "ok" ? reply.types : []; }
+    : null, [artifactTypesEpoch, spaceId]);
   const skillChoices = useMemo<SkillChoices | null>(() => skillEpoch ? {
     skills: searchSkills?.key === skillsKey ? searchSkills.skills : null, refresh: () => setSkillsRequest(value => value + 1), mentions: promptSkillMentions, canBegin: promptSkillCanBegin,
   } : null, [skillEpoch, skillsKey, searchSkills]);
@@ -6923,7 +6923,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               ? <RunTab key={fileTabKey(tab)} api={workflowsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} runId={tab.key ?? ""}
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} onGone={() => closeFile(tab)} />
               : isArtifactTab(tab)
-              ? <ArtifactTab key={fileTabKey(tab)} api={artifactsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} folder={tab.key ?? ""} title={tab.name}
+              ? <ArtifactTab key={fileTabKey(tab)} api={artifactsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} spaceId={spaceId} folder={tab.key ?? ""} title={tab.name}
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
                 onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))}
                 onOpenLink={url => { openMessageLink(url, null); return true; }}

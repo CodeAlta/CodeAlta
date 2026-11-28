@@ -3310,7 +3310,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             // The catalog is read once, whatever the number of names: a pasted text can hold thousands of `/word`.
             var (query, offered) = await AwaitRetentionAwareAsync(OfferedPromptSkillsAsync(project, space, cancellationToken)).ConfigureAwait(false);
             // The other names of skills (the command of a type of artifact), read once as the skills are.
-            var aliases = AliasesOf(project, offered);
+            var aliases = AliasesOf(project, offered, space.SpaceId);
             var notes = new List<AgentInputItem>();
             var given = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in names)

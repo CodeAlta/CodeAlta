@@ -60,7 +60,7 @@ public sealed class SkillsRpcTests
         {
             PromptSkills = service.PromptSkills,
             // (Given the skills that were just listed. One that is spelled as a skill of that list, or twice, is offered once: the skill.)
-            PromptSkillAliases = static (_, listed) => [new("page", "alpha", "Page", "A page of the project."), new("PAGE", "alpha", "Again", "Twice."), new(listed[0].Name.ToUpperInvariant(), "alpha", "As a skill", "Its name.")],
+            PromptSkillAliases = static (_, listed, _) => [new("page", "alpha", "Page", "A page of the project."), new("PAGE", "alpha", "Again", "Twice."), new(listed[0].Name.ToUpperInvariant(), "alpha", "As a skill", "Its name.")],
         };
         var withName = (await named.OfferedAsync(new(Epoch, null), default)).Skills;
         CollectionAssert.AreEqual(new[] { "alpha", "page" }, withName.Select(static skill => skill.Name).ToArray());

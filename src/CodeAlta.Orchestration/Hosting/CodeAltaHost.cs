@@ -101,13 +101,15 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 }
             },
             Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath) { PluginKey = type.RuntimeKey })],
+            // A plugin of the user brings its types, its stores and its formats to the spaces it is assigned to.
+            OfferedInSpace = (pluginId, spaceId) => pluginRuntime.Adapter.IsAvailableInSpace(pluginId, PluginScope.Global, spaceId),
             ApplicationVersion = ApplicationVersion(),
             Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),
         });
         // The command of a type of artifact is another name of its skill in a prompt: `/page` calls the skill that writes a page.
-        runtimeService.PromptSkillAliases = projectPath =>
+        runtimeService.PromptSkillAliases = (projectPath, spaceId) =>
         [
-            .. Artifacts.GetTypes(projectPath).Select(static type => type.Contribution)
+            .. Artifacts.InSpace(spaceId).GetTypes(projectPath).Select(static type => type.Contribution)
                 .Where(static type => type.SkillName is { Length: > 0 } skill && !string.Equals(type.Command, skill, StringComparison.OrdinalIgnoreCase))
                 .Select(static type => new Runtime.PromptSkillAlias(type.Command, type.SkillName!, type.DisplayName, type.Description)),
         ];

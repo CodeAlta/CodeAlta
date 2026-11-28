@@ -162,6 +162,50 @@ public sealed partial class AltaSpaceCommandsTests
     }
 
     [TestMethod]
+    public async Task ArtifactCommands_HaveWhatThePluginsBringToTheSpaceOfWhoeverCalls()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        await fixture.OkAsync("space", "create", "--name", "Work");
+        await fixture.OkAsync("space", "create", "--name", "Personal");
+        var fabrikam = await fixture.AddProjectAsync("fabrikam");
+        await fixture.OkAsync("space", "add", "work", contoso.Slug);
+        await fixture.OkAsync("space", "add", "personal", fabrikam.Slug);
+        // The plugin that brings the page, and the one that brings the drive and the text format, are assigned to `work` alone.
+        fixture.OfferedInSpace = static (_, space) => space == "work";
+        string[] Types(AltaCommandResult result) => [.. Records(result).Where(static line => Type(line) == "alta.artifact.type").Select(static line => line.GetProperty("id").GetString()!)];
+        string[] Stores(AltaCommandResult result) => [.. Records(result).Where(static line => Type(line) == "alta.artifact.store").Select(static line => line.GetProperty("id").GetString()!)];
+
+        // The person, in the window of a space: what the canvas of the catalog lists and creates with is of that space.
+        fixture.View.ShownSpaceId = "work";
+        CollectionAssert.AreEqual(new[] { "page" }, Types(await fixture.OkAsync("artifact", "types")));
+        CollectionAssert.AreEqual(new[] { "folder", "zip", "fixture.drive" }, Stores(await fixture.OkAsync("artifact", "stores")));
+        var created = fixture.Single(await fixture.OkAsync(["artifact", "create", "q4-metrics", "--type", "page", "--project", contoso.Slug, "--title", "Q4 metrics", "--stdin"], stdin: PageInput), "alta.artifact.created");
+        fixture.View.ShownSpaceId = "personal";
+        Assert.IsEmpty(Types(await fixture.OkAsync("artifact", "types")));
+        CollectionAssert.AreEqual(new[] { "folder", "zip" }, Stores(await fixture.OkAsync("artifact", "stores")));
+        await fixture.FailsWithAsync(AltaExitCodes.NotFound, "artifact.typeNotFound", ["artifact", "create", "notes", "--type", "page", "--project", contoso.Slug, "--title", "Notes", "--stdin"], stdin: PageInput);
+        Assert.IsFalse(Directory.Exists(Path.Combine(contoso.ProjectPath, "artifacts", "notes")));
+        // The artifact that is there is still listed and shown there, and packed: its type is not, so its operations are not.
+        Assert.AreEqual(created.GetProperty("id").GetString(), fixture.Single(await fixture.OkAsync("artifact", "show", "q4-metrics"), "alta.artifact.detail").GetProperty("id").GetString());
+        Assert.AreEqual(1, Records(await fixture.OkAsync("artifact", "list", "--project", contoso.Slug)).Count(static line => Type(line) == "alta.artifact.item"));
+        var zip = Path.Combine(fixture.Root, "q4-metrics.alta-artifact.zip");
+        await fixture.OkAsync("artifact", "pack", "q4-metrics", "--out", zip);
+        Assert.IsTrue(File.Exists(zip));
+        var without = await fixture.FailsWithAsync(AltaExitCodes.Failure, "artifact.notWritable", ["artifact", "op", "q4-metrics", "write-file", "--stdin"], stdin: """{ "path": "index.html", "content": "x" }""");
+        StringAssert.Contains(without.GetProperty("message").GetString(), "it has no operation here");
+        // A window that says no space (and a terminal) has what every plugin brings.
+        fixture.View.ShownSpaceId = null;
+        CollectionAssert.AreEqual(new[] { "page" }, Types(await fixture.OkAsync("artifact", "types")));
+
+        // A session calls with its own space (the one of its project), whatever the window shows.
+        fixture.View.ShownSpaceId = "work";
+        Assert.IsEmpty(Types(await fixture.OkAsync(["artifact", "types"], caller: new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = fabrikam.Id })));
+        fixture.View.ShownSpaceId = "personal";
+        CollectionAssert.AreEqual(new[] { "page" }, Types(await fixture.OkAsync(["artifact", "types"], caller: new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = contoso.Id })));
+    }
+
+    [TestMethod]
     public async Task Artifact_OfAProjectInNoStore_HasTheCommitsOfGitThatChangedItsFolder()
     {
         using var fixture = await Fixture.CreateAsync(artifacts: true);

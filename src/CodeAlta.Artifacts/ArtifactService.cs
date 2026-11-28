@@ -26,6 +26,13 @@ public sealed class ArtifactServiceOptions
     /// <summary>Gets what gives the types of artifact the running plugins bring, in their registration order.</summary>
     public required Func<IReadOnlyList<ArtifactTypeRegistration>> Types { get; init; }
 
+    /// <summary>
+    /// Gets what says whether a plugin of the user is assigned to a space, by the id of the plugin and the id of the
+    /// space: what such a plugin brings (a type, a store, a format) is offered only there
+    /// (<see cref="ArtifactService.InSpace"/>). Null for a host without spaces, where everything is offered everywhere.
+    /// </summary>
+    public Func<string, string, bool>? OfferedInSpace { get; init; }
+
     /// <summary>Gets what gives the formats the running plugins export artifacts to, in their registration order.</summary>
     public Func<IReadOnlyList<ArtifactExporterRegistration>> Exporters { get; init; } = static () => [];
 
@@ -214,6 +221,8 @@ public sealed class ArtifactTrustRequiredException : Exception
 public sealed partial class ArtifactService
 {
     private readonly ArtifactServiceOptions _options;
+    // The space this service is asked from; null for no space, where every plugin brings what it has.
+    private readonly string? _space;
 
     /// <summary>Creates the service.</summary>
     /// <param name="options">What its host gives it.</param>
@@ -223,6 +232,35 @@ public sealed partial class ArtifactService
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
     }
+
+    private ArtifactService(ArtifactServiceOptions options, string? space)
+        : this(options) => _space = space;
+
+    /// <summary>Gets the space this service is asked from (<see cref="InSpace"/>); null for none.</summary>
+    public string? Space => _space;
+
+    /// <summary>
+    /// Gives the service as a space has it: the same artifacts, locks and records, with the types, the stores and the
+    /// formats of the plugins that are assigned to that space, as for whatever else a plugin brings.
+    /// </summary>
+    /// <param name="spaceId">The id of the space of whoever asks; null or blank for no space, where every plugin brings what it has.</param>
+    /// <returns>The service for that space; this one when it is asked from that space already.</returns>
+    /// <remarks>
+    /// In a space its plugin is not assigned to, a type is as the type of a plugin that does not run: no artifact of it
+    /// is created there and its operations and its editor are not there, while an artifact of it is still listed,
+    /// shown, packed, exported to the formats that are offered, and installed. A plugin of a project follows its
+    /// project, which is assigned to spaces itself.
+    /// </remarks>
+    public ArtifactService InSpace(string? spaceId)
+    {
+        var space = string.IsNullOrWhiteSpace(spaceId) ? null : spaceId;
+        return string.Equals(space, _space, StringComparison.Ordinal) ? this : new ArtifactService(_options, space);
+    }
+
+    // Whether what a plugin brings is offered where this service is asked from: the one place that says so, for the
+    // types, the stores and the formats.
+    private bool Offered(string pluginId, string? projectPath)
+        => _space is null || projectPath is not null || _options.OfferedInSpace is not { } offered || offered(pluginId, _space);
 
     /// <summary>Gets the types of artifact an artifact of a project may have: those every project uses, then those of the plugins of that project.</summary>
     /// <param name="projectPath">The folder of the project; null for the types every project uses.</param>
@@ -234,6 +272,7 @@ public sealed partial class ArtifactService
         foreach (var type in _options.Types().OrderBy(static type => type.ProjectPath is null ? 0 : 1))
         {
             if (type.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, type.ProjectPath))) continue;
+            if (!Offered(type.PluginId, type.ProjectPath)) continue;
             if (ids.Add(type.Contribution.Id)) types.Add(type);
         }
 
@@ -1308,6 +1347,7 @@ public sealed partial class ArtifactService
         foreach (var exporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
         {
             if (exporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, exporter.ProjectPath))) continue;
+            if (!Offered(exporter.PluginId, exporter.ProjectPath)) continue;
             if (typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
             if (ids.Add(exporter.Contribution.Id)) exporters.Add(exporter);
         }

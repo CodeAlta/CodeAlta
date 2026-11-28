@@ -1292,6 +1292,55 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task TheWindowOfASpace_HasWhatThePluginsAssignedToItBring_AndStillShowsAnArtifactOfAnotherType()
+    {
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        // A plugin that is assigned to the space `business` alone brings the type (with an editor) and a format.
+        var type = CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution with { Editor = CodeAlta.Plugins.Abstractions.PluginScript.Inline("export function mount() {}") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = () => [new ArtifactTypeRegistration(type, "artifacts") { PluginKey = "builtin:artifacts" }],
+            Exporters = static () => [new(new ArtifactExporterContribution { Id = "text", DisplayName = "Text", FileExtension = ".txt", MediaType = "text/plain", Handler = new NoExporter() }, "artifacts")],
+            OfferedInSpace = static (_, space) => space == "business",
+        });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch) { PublishEditor = static (_, _) => "/plugin/key/1/editor.js" };
+        var report = Path.Combine(_contoso.ProjectPath, "artifacts", "report");
+        await artifacts.CreateAsync(new ArtifactCreateRequest { Folder = report, Type = "page", Title = "Report" }, CancellationToken.None);
+
+        // The choice of a type: in the space the plugin is assigned to, and for a window that says no space; not elsewhere.
+        Assert.AreEqual((1, 1, 0), (service.Types(new(Epoch, null, "business")).Types.Count, service.Types(new(Epoch, null)).Types.Count, service.Types(new(Epoch, null, "personal")).Types.Count));
+        Assert.AreEqual("ok", service.Types(new(Epoch, null, "personal")).Status);
+        Assert.AreEqual(("invalid", "invalid"), (service.Types(new(Epoch, null, "a\nb")).Status, service.Types(new(Epoch, null, new string('s', 129))).Status));
+
+        // A view of the space: the editor of the type, its operations and the format of the plugin.
+        var there = (await service.OpenAsync(new(Epoch, report, "business"), CancellationToken.None)).View!;
+        Assert.IsNotNull(there.Editor);
+        CollectionAssert.Contains((await service.FormatsAsync(new(Epoch, there.Token), CancellationToken.None)).Formats.Select(static format => format.Id).ToArray(), "text");
+
+        // In another space the artifact is still shown, with its page and what its manifest says, and is still packed:
+        // the editor, the operations of the type and the format of that plugin are not there.
+        var opened = await service.OpenAsync(new(Epoch, report, "personal"), CancellationToken.None);
+        var elsewhere = opened.View!;
+        Assert.AreEqual(("ok", "page", "Report", (ArtifactViewEditor?)null), (opened.Status, elsewhere.TypeId, elsewhere.Title, elsewhere.Editor));
+        Assert.AreEqual(200, _views.GetResponse(Request(elsewhere.Url))!.StatusCode);
+        var formats = (await service.FormatsAsync(new(Epoch, elsewhere.Token), CancellationToken.None)).Formats;
+        Assert.AreEqual((1, ".alta-artifact.zip"), (formats.Count, formats[0].Extension));
+        Assert.AreEqual("read_only", (await service.OperateAsync(new(Epoch, elsewhere.Token, "write-file", """{ "path": "index.html", "content": "x" }""", elsewhere.Revision), CancellationToken.None)).Status);
+        Assert.AreEqual("ok", (await service.OperateAsync(new(Epoch, there.Token, "write-file", """{ "path": "index.html", "content": "<h1>Changed</h1>" }""", there.Revision), CancellationToken.None)).Status);
+        // The view keeps the space it was opened for when it is read again.
+        var again = (await service.ReloadAsync(new(Epoch, elsewhere.Token), CancellationToken.None)).View!;
+        Assert.IsNull(again.Editor);
+        Assert.IsNotNull((await service.ReloadAsync(new(Epoch, there.Token), CancellationToken.None)).View!.Editor);
+        // What a window says of its space is the id of one, or nothing.
+        Assert.AreEqual("invalid", (await service.OpenAsync(new(Epoch, report, string.Empty), CancellationToken.None)).Status);
+    }
+
+    private sealed class NoExporter : IArtifactExporter
+    {
+        public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [TestMethod]
     public async Task ThePageOfAnArtifact_CallsThePluginItCarries_OnlyWhereItsCodeMayRun()
     {
         // The code of an artifact, as the host that builds it would give it: one handler that answers what it was

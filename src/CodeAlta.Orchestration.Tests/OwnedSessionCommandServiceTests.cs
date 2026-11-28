@@ -1947,7 +1947,7 @@ public sealed class OwnedSessionCommandServiceTests
     {
         // The host gives other names for skills, as the command of a type of artifact is one. A name that is the name
         // of a skill, that leads to no skill a prompt can name, or that a prompt cannot write, is none.
-        f.Host.RuntimeService.PromptSkillAliases = static _ =>
+        f.Host.RuntimeService.PromptSkillAliases = static (_, _) =>
         [
             new("page", "fixture-builtin", "Page", "A page."), new("fixture-builtin", "fixture-builtin", "Itself", "The name of a skill."),
             new("nowhere", "no-such-skill", "Nowhere", "Leads to no skill."), new("two words", "fixture-builtin", "No name", "Not a name of a prompt."),

@@ -93,6 +93,8 @@ A [plugin](../plugins/developers.md) extends artifacts by overriding methods of 
 
 The page and the export formats come with CodeAlta, in the built-in plugin `artifacts`; the two stores of this computer are part of CodeAlta itself; Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
 
+A plugin brings its types, its stores and its formats to the [spaces it is assigned to](../spaces.md#what-a-space-has), as it does everything else. In another space, its types are not offered (beside the prompt, in the catalog, by `alta artifact types` and `create`, and `/page` names no skill), and an artifact of one of them is as an artifact whose type is not installed: still listed, shown, packed and installed, without its operations and its editor. A session has what its own space has, whatever space the window shows; a command you run in a terminal has what every plugin brings.
+
 ## Code of an artifact
 
 An artifact can carry C# code in `plugin/plugin.cs`, written as a plugin: it adds operations to this artifact (`GetArtifactOperations()`), which `alta artifact op` runs beside those of its type, and handlers its page calls (`GetArtifactPageHandlers()`). What the artifact asks for besides, such as the origins its page reaches, is in its manifest (`capabilities`), and a trust covers both.

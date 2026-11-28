@@ -93,6 +93,82 @@ public sealed class ArtifactServiceTests
     }
 
     [TestMethod]
+    public async Task WhatAPluginBrings_IsOfferedInTheSpacesThePluginIsAssignedTo_AndAnArtifactOfItsTypeIsStillRead()
+    {
+        // A plugin of the user that is assigned to the space `business` alone brings a type, a store and a format; a
+        // plugin that is in every space brings the deck; and a plugin of a project brings a type of its own.
+        var project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        _types.Add(new(_deck.Contribution("acme.board"), "acme"));
+        _types.Add(new(_deck.Contribution("local.note"), "local", project));
+        var asked = new List<(string Plugin, string Space)>();
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = () => _types, Time = _time, ApplicationVersion = "5.0.0-test",
+            Stores = static () => [new(new ArtifactStoreContribution { Id = "acme.drive", DisplayName = "Acme", Handler = new NoStore() }, "acme"), new(new ArtifactStoreContribution { Id = "open.drive", DisplayName = "Open", Handler = new NoStore() }, "fixture")],
+            Exporters = static () =>
+            [
+                new(new ArtifactExporterContribution { Id = "acme.slides", DisplayName = "Acme slides", FileExtension = ".acme", MediaType = "application/x-acme", Handler = new NoExporter() }, "acme"),
+                new(new ArtifactExporterContribution { Id = "open.text", DisplayName = "Text", FileExtension = ".txt", MediaType = "text/plain", Handler = new NoExporter() }, "fixture"),
+            ],
+            OfferedInSpace = (plugin, space) => { asked.Add((plugin, space)); return plugin == "fixture" || space == "business"; },
+        });
+        static string[] Ids(IEnumerable<ArtifactTypeRegistration> types) => [.. types.Select(static type => type.Contribution.Id)];
+
+        // Asked from no space, everything is there; from a space, what the plugins assigned to it bring. A plugin of a
+        // project follows its project: nobody is asked for it.
+        CollectionAssert.AreEqual(new[] { "fixture.deck", "acme.board", "local.note" }, Ids(service.GetTypes(project)));
+        Assert.IsEmpty(asked);
+        var business = service.InSpace("business");
+        var personal = service.InSpace("personal");
+        CollectionAssert.AreEqual(new[] { "fixture.deck", "acme.board", "local.note" }, Ids(business.GetTypes(project)));
+        CollectionAssert.AreEqual(new[] { "fixture.deck", "local.note" }, Ids(personal.GetTypes(project)));
+        CollectionAssert.AreEqual(new[] { "fixture.deck" }, Ids(personal.GetTypes(null)));
+        Assert.IsFalse(asked.Any(static question => question.Plugin == "local"));
+        // The stores (the two of this computer are in every space) and the formats, by the same rule.
+        CollectionAssert.AreEqual(new[] { "folder", "zip", "acme.drive", "open.drive" }, business.GetStores(null).Select(static store => store.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { "folder", "zip", "open.drive" }, personal.GetStores(null).Select(static store => store.Id).ToArray());
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => Task.FromResult(personal.GetStore("acme.drive")));
+        CollectionAssert.AreEqual(new[] { "acme.slides", "open.text" }, business.GetExporters(null).Select(static exporter => exporter.Contribution.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { "open.text" }, personal.GetExporters(null).Select(static exporter => exporter.Contribution.Id).ToArray());
+        // The space of a service is the one it was asked for: the same one again is the same service, and no space is every space.
+        Assert.AreEqual(("personal", true, true, (string?)null), (personal.Space, ReferenceEquals(personal.InSpace("personal"), personal), ReferenceEquals(service.InSpace(" "), service), business.InSpace(null).Space));
+
+        // An artifact of the type is made where the type is offered, and nowhere else.
+        var folder = Path.Combine(_root, "board");
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await personal.CreateAsync(new ArtifactCreateRequest { Folder = folder, Type = "acme.board", Title = "Board" }, CancellationToken.None));
+        Assert.IsFalse(Directory.Exists(folder));
+        var created = await business.CreateAsync(new ArtifactCreateRequest { Folder = folder, Type = "acme.board", Title = "Board" }, CancellationToken.None);
+        Assert.AreEqual("acme.board", created.Type!.Contribution.Id);
+
+        // In a space its plugin is not assigned to, the artifact is still read, checked and packed, as an artifact whose
+        // plugin does not run is: its type is not there, so its operations are not either.
+        var elsewhere = personal.Open(folder);
+        Assert.AreEqual((ArtifactManifestState.Current, "acme.board", null, created.Revision), (elsewhere.Manifest.State, elsewhere.Manifest.Manifest!.Type, elsewhere.Type, elsewhere.Revision));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await personal.RunOperationAsync(folder, "add-slide", Json("""{ "title": "Results" }"""), created.Revision, null, CancellationToken.None));
+        Assert.AreEqual(created.Revision, personal.Open(folder).Revision, "Nothing of it changed.");
+        var packed = await personal.PackAsync(folder, Path.Combine(_root, "board.alta-artifact.zip"), includeReview: false, consent: null, CancellationToken.None);
+        Assert.IsTrue(packed.Path is not null && File.Exists(packed.Path));
+        // Where it is offered, the operation runs.
+        Assert.AreNotEqual(created.Revision, (await business.RunOperationAsync(folder, "add-slide", Json("""{ "title": "Results" }"""), created.Revision, null, CancellationToken.None)).Revision);
+    }
+
+    private sealed class NoStore : IArtifactStore
+    {
+        public ValueTask<ArtifactStoreStatus> GetStatusAsync(CancellationToken cancellationToken) => new(new ArtifactStoreStatus(false));
+
+        public ValueTask<IReadOnlyList<ArtifactStoreItem>> ListAsync(string? locationId, CancellationToken cancellationToken) => new([]);
+
+        public ValueTask<ArtifactStoreItem> ReadAsync(string reference, string? revision, Stream output, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public ValueTask<ArtifactStoreWriteResult> WriteAsync(ArtifactStoreWrite write, Stream zip, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    private sealed class NoExporter : IArtifactExporter
+    {
+        public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [TestMethod]
     public async Task AnOperation_ChangesTheRevision_AndIsRefusedOnARevisionItsCallerHasNotSeen()
     {
         var artifact = await CreateDeckAsync();

@@ -133,8 +133,8 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(request);
         if (_artifacts is null) return new("unavailable", null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
-        if (request.Folder is not { Length: > 0 and <= MaximumPathUnits } folder || !Path.IsPathFullyQualified(folder)) return new("invalid", null);
-        return await ShowAsync(folder, cancellationToken).ConfigureAwait(false);
+        if (request.Folder is not { Length: > 0 and <= MaximumPathUnits } folder || !Path.IsPathFullyQualified(folder) || !IsSpace(request.Space)) return new("invalid", null);
+        return await ShowAsync(folder, request.Space, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -154,7 +154,7 @@ internal sealed partial class ArtifactsService
         _editors.TryRemove(view.Token, out _);
         _views.Close(view.Token);
         EndExport(view.Token);
-        return await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, cancellationToken).ConfigureAwait(false);
+        return await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, view.Space, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -290,12 +290,18 @@ internal sealed partial class ArtifactsService
     // What a view shows: the stamp of its files, and how far its artifact is trusted with what it asks for.
     private static string StampOf(string files, ArtifactTrustReport trust) => $"{files}:{ArtifactTrustNames.Of(trust.State)}:{trust.Subject?.Hash}";
 
-    private async Task<ArtifactViewResponse> ShowAsync(string folder, CancellationToken cancellationToken)
+    // Whether what a window says of its space can be the id of one: nothing, or a short text without controls.
+    internal static bool IsSpace(string? space) => space is null || space is { Length: > 0 and <= 128 } && !space.Any(char.IsControl);
+
+    // The engine as the space of a view has it: what the plugins bring for its artifact is what they bring there.
+    private ArtifactService Of(DesktopArtifactView view) => _artifacts!.InSpace(view.Space);
+
+    private async Task<ArtifactViewResponse> ShowAsync(string folder, string? space, CancellationToken cancellationToken)
     {
         try
         {
             if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
-                return IsPlainDocument(folder) ? await ShowDocumentAsync(folder, cancellationToken).ConfigureAwait(false) : new("not_found", null);
+                return IsPlainDocument(folder) ? await ShowDocumentAsync(folder, space, cancellationToken).ConfigureAwait(false) : new("not_found", null);
             var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
             // The stamp of the files first, then what the artifact is trusted with: a change of either after this is
             // one the view did not show, and the next stamp says so. The trust is read a moment before the view is
@@ -311,14 +317,14 @@ internal sealed partial class ArtifactsService
             for (var attempt = 0; ; attempt++)
             {
                 var changes = TrustChangesOf(place.Folder);
-                artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
+                artifact = _artifacts!.InSpace(space).Open(place.Folder, place.Repository?.ProjectPath);
                 if (artifact.Manifest.Manifest is not { } read || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
                 manifest = read;
                 files = ArtifactService.GetStamp(place.Folder);
                 trust = _artifacts.GetTrust(place.Folder, place.OfProject);
                 // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
                 network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
-                view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
+                view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision, space);
                 // (The count moves before the views of the copy are closed: a view that was registered between the
                 // two is closed with them, and is no view to give.)
                 if (TrustChangesOf(place.Folder) == changes && _views.Find(view.Token) is not null) break;
@@ -370,14 +376,14 @@ internal sealed partial class ArtifactsService
 
     // A plain HTML document of a project is shown as a page with no manifest: nothing is written beside it, its page
     // reaches no network, and nothing of it is trusted, commented, exported or saved. A document of no project is not shown.
-    private async Task<ArtifactViewResponse> ShowDocumentAsync(string path, CancellationToken cancellationToken)
+    private async Task<ArtifactViewResponse> ShowDocumentAsync(string path, string? space, CancellationToken cancellationToken)
     {
         var folder = Path.GetDirectoryName(path);
         var name = Path.GetFileName(path);
         if (string.IsNullOrEmpty(folder) || !ArtifactPath.IsSafe(name)) return new("invalid", null);
         // A document of an artifact is shown by its artifact, which says what its page may load: the one at the root of
         // an artifact opens it, and one deeper in it is not a plain document.
-        if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return await ShowAsync(folder, cancellationToken).ConfigureAwait(false);
+        if (File.Exists(Path.Combine(folder, ArtifactManifest.FileName))) return await ShowAsync(folder, space, cancellationToken).ConfigureAwait(false);
         for (var above = Path.GetDirectoryName(folder); !string.IsNullOrEmpty(above); above = Path.GetDirectoryName(above))
         {
             if (File.Exists(Path.Combine(above, ArtifactManifest.FileName))) return new("in_artifact", null);
@@ -455,7 +461,8 @@ internal sealed partial class ArtifactsService
 /// <summary>A request to open a view of an artifact.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
 /// <param name="Folder">The full path of the folder of the artifact.</param>
-internal sealed record ArtifactViewOpenRequest(string ExpectedEpoch, string Folder);
+/// <param name="Space">The space the window shows: what the plugins bring for the artifact is what they bring to that space; null for no space.</param>
+internal sealed record ArtifactViewOpenRequest(string ExpectedEpoch, string Folder, string? Space = null);
 
 /// <summary>A request about an open view.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>

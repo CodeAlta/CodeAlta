@@ -89,8 +89,10 @@ export function messagePreview(text: string): string {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null }: {
+export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null }: {
   api: ArtifactsApi;
+  /** The space the window shows: a plugin brings the type of an artifact, its stores and its formats to the spaces it is assigned to. */
+  spaceId?: string | null;
   /** The epoch of the host of the window; null in a window without a host of its own, undefined while it is not known. */
   epoch: string | null | undefined;
   /** The folder of the artifact. */
@@ -111,7 +113,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   onShowSession?: (sessionId: string) => void;
 }) {
   const { t } = useShellLanguage();
-  const host = useMemo(() => epoch ? createArtifactsHost(api, epoch) : null, [api, epoch]);
+  // (The space as it is when a view is opened: a view is not opened again because the window shows another space.)
+  const space = useRef(spaceId);
+  space.current = spaceId;
+  const host = useMemo(() => epoch ? createArtifactsHost(api, epoch, () => space.current) : null, [api, epoch]);
   const [view, setView] = useState<ArtifactViewOpened | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

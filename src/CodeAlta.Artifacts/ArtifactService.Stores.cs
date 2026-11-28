@@ -125,6 +125,7 @@ public sealed partial class ArtifactService
         foreach (var store in _options.Stores().OrderBy(static store => store.ProjectPath is null ? 0 : 1))
         {
             if (store.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, store.ProjectPath))) continue;
+            if (!Offered(store.PluginId, store.ProjectPath)) continue;
             if (!stores.Exists(existing => string.Equals(existing.Id, store.Id, StringComparison.Ordinal))) stores.Add(store);
         }
 

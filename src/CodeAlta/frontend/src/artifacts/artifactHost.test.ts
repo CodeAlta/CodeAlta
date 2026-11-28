@@ -28,8 +28,18 @@ test("a view of an artifact opens for a folder, and what does not open says why"
   assert.deepEqual(await host.open("/projects/contoso/artifacts/report"), { view: opened("a") });
   assert.deepEqual(await host.open("/projects/contoso/artifacts/none"), { error: "not_found" });
   assert.deepEqual(requests, [
-    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/report" },
-    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/none" },
+    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/report", space: null },
+    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/none", space: null },
+  ]);
+  // The window says the space it shows, as it is when the view is opened: also for a view that is opened again.
+  let shown = "work";
+  const inSpace = createArtifactsHost(api, "epoch-1", () => shown);
+  await inSpace.open("/projects/contoso/artifacts/report");
+  shown = "personal";
+  await inSpace.reload(opened("a"));
+  assert.deepEqual(requests.slice(2), [
+    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/report", space: "work" },
+    { expectedEpoch: "epoch-1", folder: "/projects/contoso/artifacts/report", space: "personal" },
   ]);
 });
 

@@ -36,7 +36,7 @@ internal sealed partial class ArtifactsService
             if (place.FromOutside) return new("read_only");
             // The manifest and the revision it is read at: the save is for that revision, so that what somebody else
             // changed meanwhile is not written over.
-            var artifact = _artifacts!.Open(view.Folder, place.Repository?.ProjectPath);
+            var artifact = Of(view).Open(view.Folder, place.Repository?.ProjectPath);
             if (artifact.Manifest is not { State: ArtifactManifestState.Current, Manifest.Tweaks: { Count: > 0 } declared }) return new("read_only");
             var controls = new JsonArray();
             foreach (var tweak in declared)
@@ -61,7 +61,7 @@ internal sealed partial class ArtifactsService
 
             if (values.Any(value => declared.All(tweak => tweak.Id != value.Id))) return new("invalid");
             using var input = JsonDocument.Parse(new JsonObject { ["tweaks"] = controls }.ToJsonString());
-            await _artifacts.RunOperationAsync(view.Folder, "set-tweaks", input.RootElement, artifact.Revision, place.Repository?.ProjectPath, place.OfProject, allowCode: false, cancellationToken)
+            await Of(view).RunOperationAsync(view.Folder, "set-tweaks", input.RootElement, artifact.Revision, place.Repository?.ProjectPath, place.OfProject, allowCode: false, cancellationToken)
                 .ConfigureAwait(false);
             return new("ok");
         }

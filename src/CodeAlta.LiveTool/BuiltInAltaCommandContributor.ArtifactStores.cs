@@ -136,7 +136,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static async ValueTask<int> HandleArtifactStoresAsync(AltaCommandContext context)
     {
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var stores = artifacts.GetStores(await ArtifactStoreScopeAsync(context).ConfigureAwait(false));
         foreach (var store in stores)
         {
@@ -206,7 +206,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactStoreConnectAsync(AltaCommandContext context, string? storeRef, string? locationRef)
     {
         const string CommandPath = "alta artifact store connect";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (NormalizeOptionalText(storeRef) is not { } storeId) return UsageError(context, "usage.missingStore", "The id of a store is required: `alta artifact stores` lists them.", CommandPath);
         // What a store reaches is what a person gave it: a session gives it nothing.
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
@@ -251,7 +251,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactStoreDisconnectAsync(AltaCommandContext context, string? storeRef, string? locationRef)
     {
         const string CommandPath = "alta artifact store disconnect";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (NormalizeOptionalText(storeRef) is not { } storeId) return UsageError(context, "usage.missingStore", "The id of a store is required: `alta artifact stores` lists them.", CommandPath);
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
         {
@@ -292,7 +292,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactStoreUserActionAsync(AltaCommandContext context, string? storeRef, bool pick)
     {
         var commandPath = pick ? "alta artifact store pick" : "alta artifact store signout";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (NormalizeOptionalText(storeRef) is not { } storeId) return UsageError(context, "usage.missingStore", "The id of a store is required: `alta artifact stores` lists them.", commandPath);
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not null)
         {
@@ -363,7 +363,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactStoreListAsync(AltaCommandContext context, string? storeRef, string? locationRef)
     {
         const string CommandPath = "alta artifact store list";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         if (NormalizeOptionalText(storeRef) is not { } storeId) return UsageError(context, "usage.missingStore", "The id of a store is required: `alta artifact stores` lists them.", CommandPath);
         try
         {
@@ -393,7 +393,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactPushAsync(AltaCommandContext context, string? reference, string? storeRef, string? locationRef, string? baseRevision, bool includeReview)
     {
         const string CommandPath = "alta artifact push";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         // A session publishes what it may change, and nothing else it can read: a push also says where the artifact is kept from now on.
@@ -467,7 +467,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactPullAsync(AltaCommandContext context, string? storeRef, string? projectRef, string? nameRef, string? revisionRef, bool global)
     {
         const string CommandPath = "alta artifact pull";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         // `<store>:<reference>`: the id of a store holds no colon, a reference may.
         if (NormalizeOptionalText(storeRef) is not { } given || given.IndexOf(':') is not (> 0 and var colon) || colon == given.Length - 1)
         {
@@ -523,7 +523,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactRevisionsAsync(AltaCommandContext context, string? reference, int? limitRef)
     {
         const string CommandPath = "alta artifact revisions";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         if (limitRef is <= 0 or > 200) return UsageError(context, "usage.invalidLimit", "--limit is a number from 1 to 200.", CommandPath);
@@ -572,7 +572,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleArtifactLinkAsync(AltaCommandContext context, string? reference, string? revisionRef)
     {
         const string CommandPath = "alta artifact link";
-        if (!TryGetArtifacts(context, out var artifacts)) return AltaExitCodes.ServiceUnavailable;
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
         var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         try

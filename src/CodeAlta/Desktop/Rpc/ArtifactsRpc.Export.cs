@@ -98,7 +98,7 @@ internal sealed partial class ArtifactsService
                 || (format.Extension == ArtifactArchive.FileSuffix && !ArtifactName.TryFromZipFileName(Path.GetFileName(output), out _))) return new("invalid_name", null, [], [], null);
             var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
             // The dialog of the system asked before it gave the name of a file that exists: it is replaced when the new one may leave.
-            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view.Folder, format.Id, output, request.IncludeReview, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
+            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view, format.Id, output, request.IncludeReview, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
@@ -142,7 +142,7 @@ internal sealed partial class ArtifactsService
             {
                 try
                 {
-                    var pushed = await _artifacts!.PushAsync(new ArtifactPushRequest
+                    var pushed = await Of(view).PushAsync(new ArtifactPushRequest
                     {
                         Folder = view.Folder, Store = chosen.Store, LocationId = chosen.Location, ProjectPath = project, IncludeReview = request.IncludeReview,
                         // What is written is what the list showed: the store of that plugin, under that account, and,
@@ -190,7 +190,7 @@ internal sealed partial class ArtifactsService
         try
         {
             var project = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).Repository?.ProjectPath;
-            var (store, binding, revisions) = await _artifacts!.ListRevisionsAsync(view.Folder, MaximumShownRevisions, project, cancellationToken).ConfigureAwait(false);
+            var (store, binding, revisions) = await Of(view).ListRevisionsAsync(view.Folder, MaximumShownRevisions, project, cancellationToken).ConfigureAwait(false);
             // (An artifact of a project that is in no store has the commits of git that changed its folder, when there are some.)
             if ((store is null || binding is null) && revisions.Count == 0) return new("not_kept", null, []);
             return new("ok", store is null ? null : Shown(store.Contribution.DisplayName, 200), [.. revisions.Take(MaximumShownRevisions).Select(revision => new ArtifactRevisionView(
@@ -278,7 +278,7 @@ internal sealed partial class ArtifactsService
         var binding = _artifacts!.GetStoreBinding(view.Folder);
         var places = new List<(ArtifactExportPlace Place, StoreChoice Choice)>();
         ArtifactKeptView? kept = null;
-        foreach (var store in _artifacts.GetStores(project))
+        foreach (var store in Of(view).GetStores(project))
         {
             ArtifactStoreStatus status;
             try
@@ -431,8 +431,9 @@ internal sealed partial class ArtifactsService
         => [.. findings.Take(MaximumShownFindings).Select(static finding => new ArtifactExportFinding(finding.Path, finding.Line, finding.Rule, finding.Preview))];
 
     // Packs or exports, and says what became of it: a failure is an answer, since nobody waits for this task to throw.
-    private async Task<Written> WriteAsync(string folder, string format, string output, bool includeReview, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
+    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
     {
+        var folder = view.Folder;
         try
         {
             if (format == PackFormat)
@@ -441,7 +442,7 @@ internal sealed partial class ArtifactsService
                 return new(packed.Path, packed.Findings, [], null);
             }
 
-            var exported = await _artifacts!.ExportAsync(folder, format, output, includeReview, exportOptions: null, consent, projectPath, replace: true, cancellationToken).ConfigureAwait(false);
+            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: null, consent, projectPath, replace: true, cancellationToken).ConfigureAwait(false);
             return new(exported.Path, exported.Findings, [.. exported.Losses.Select(static loss => loss.Message).Take(20)], null);
         }
         catch (ArgumentException exception)
@@ -461,7 +462,7 @@ internal sealed partial class ArtifactsService
     {
         var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
         var type = ArtifactService.ReadManifest(view.Folder).Manifest?.Type;
-        var formats = _artifacts!.GetExporters(place.Repository?.ProjectPath, type)
+        var formats = Of(view).GetExporters(place.Repository?.ProjectPath, type)
             .Select(static exporter => new ArtifactExportFormat(exporter.Contribution.Id, exporter.Contribution.DisplayName, exporter.Contribution.FileExtension)).ToList();
         if (!formats.Any(static format => format.Extension == ArtifactArchive.FileSuffix)) formats.Insert(0, new(PackFormat, "CodeAlta artifact", ArtifactArchive.FileSuffix));
         return [.. formats];

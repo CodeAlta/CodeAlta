@@ -622,6 +622,9 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
         public List<string> KnownSecrets { get; } = [];
 
+        /// <summary>Whether a plugin is assigned to a space, by their ids; null for every plugin in every space.</summary>
+        public Func<string, string, bool>? OfferedInSpace { get; set; }
+
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
         public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true, bool browser = false)
@@ -643,6 +646,8 @@ public sealed partial class AltaSpaceCommandsTests
                     Connections = new CodeAlta.Artifacts.ArtifactStoreConnections(CodeAlta.Artifacts.ArtifactStoreConnections.PathOf(fixture.Options.GlobalRoot)),
                     Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
                     KnownSecrets = () => fixture.KnownSecrets,
+                    // Every plugin is in every space, unless a test says which plugin is in which.
+                    OfferedInSpace = (plugin, space) => fixture.OfferedInSpace?.Invoke(plugin, space) ?? true,
                     Code = fixture.Code,
                     Analyst = fixture.Analyst,
                 }));

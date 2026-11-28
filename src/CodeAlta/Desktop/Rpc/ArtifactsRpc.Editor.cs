@@ -87,7 +87,9 @@ internal sealed partial class ArtifactsService
             }
         }
 
-        var types = _artifacts.GetTypes(project);
+        if (!IsSpace(request.Space)) return new("invalid", []);
+        // The types of the space the window shows: a plugin brings its types to the spaces it is assigned to.
+        var types = _artifacts.InSpace(request.Space).GetTypes(project);
         return new("ok", [.. types.Take(MaximumListedTypes).Select(static type => type.Contribution).Select(static type =>
             new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName))]) { More = types.Count > MaximumListedTypes };
     }
@@ -123,8 +125,8 @@ internal sealed partial class ArtifactsService
             {
                 var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
                 // What the view was given an editor for is judged again: the copy, its manifest and its type as they are now.
-                if (EditedBy(_artifacts!.Open(view.Folder, place.Repository?.ProjectPath), place) is null) return new("read_only");
-                var outcome = await _artifacts!.RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
+                if (EditedBy(Of(view).Open(view.Folder, place.Repository?.ProjectPath), place) is null) return new("read_only");
+                var outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
                     allowCode: false, cancellationToken).ConfigureAwait(false);
                 var output = outcome.Output?.GetRawText();
                 // An output the window does not carry is not given in part: the operation ran, and its revision says so.
@@ -158,7 +160,8 @@ internal sealed partial class ArtifactsService
 /// <summary>Asks for the types of artifact.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
 /// <param name="ProjectPath">The folder of the project whose plugins bring types of their own; null for the types every project uses.</param>
-internal sealed record ArtifactTypesRequest(string ExpectedEpoch, string? ProjectPath);
+/// <param name="Space">The space the window shows: the types are those of the plugins assigned to it; null for no space.</param>
+internal sealed record ArtifactTypesRequest(string ExpectedEpoch, string? ProjectPath, string? Space = null);
 
 /// <summary>The types of artifact.</summary>
 /// <param name="Status"><c>ok</c>, <c>invalid</c>, <c>stale_epoch</c> or <c>unavailable</c>.</param>

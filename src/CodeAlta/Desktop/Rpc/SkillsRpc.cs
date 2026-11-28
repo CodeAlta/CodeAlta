@@ -89,7 +89,7 @@ internal sealed partial class SkillsService
     /// Gets what gives the other names a prompt can call a skill by, such as the command of a type of artifact
     /// (<c>/page</c>), from the skills that were listed for it, as a send reads them; null where there is none.
     /// </summary>
-    internal Func<ProjectDescriptor?, IReadOnlyList<SkillDescriptor>, IReadOnlyList<CodeAlta.Orchestration.Runtime.PromptSkillAlias>>? PromptSkillAliases { get; init; }
+    internal Func<ProjectDescriptor?, IReadOnlyList<SkillDescriptor>, string?, IReadOnlyList<CodeAlta.Orchestration.Runtime.PromptSkillAlias>>? PromptSkillAliases { get; init; }
 
     /// <summary>The source a name that is no skill itself is listed under: the command of a type of artifact.</summary>
     internal const string AliasSource = "ArtifactType";
@@ -146,7 +146,7 @@ internal sealed partial class SkillsService
             // The other names of skills are offered with them, and shown as what they are: the composer names a skill by
             // either. They are those of the list that was just read, and none takes the name of a skill of it.
             var names = skills.Select(static skill => skill.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var aliases = PromptSkillAliases is null ? [] : PromptSkillAliases(scope.Project, skills).Where(alias => names.Add(alias.Name)).ToArray();
+            var aliases = PromptSkillAliases is null ? [] : PromptSkillAliases(scope.Project, skills, request.SpaceId).Where(alias => names.Add(alias.Name)).ToArray();
             return new("ok",
             [
                 .. skills.Select(static skill => new SkillsOffered(

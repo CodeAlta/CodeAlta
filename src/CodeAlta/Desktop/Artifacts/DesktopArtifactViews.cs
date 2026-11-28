@@ -104,12 +104,26 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty, or a value of <paramref name="trustedOrigins"/> is not an origin.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="trustedOrigins"/> is null.</exception>
     internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins, bool ofProject, string? shownHash, bool fromOutside, string? revision)
+        => Open(folder, trustedOrigins, ofProject, shownHash, fromOutside, revision, space: null);
+
+    /// <summary>Opens a view of an artifact for the window of a space.</summary>
+    /// <param name="folder">The folder of the copy of the artifact.</param>
+    /// <param name="trustedOrigins">The network origins the page may reach in this view.</param>
+    /// <param name="ofProject">Whether the copy was found to be a folder of a project.</param>
+    /// <param name="shownHash">The hash of what a trust of the copy covers, as the view shows it to the person; null when nothing of it needs trust.</param>
+    /// <param name="fromOutside">Whether the copy came from outside the projects (<see cref="ArtifactPlace.FromOutside"/>).</param>
+    /// <param name="revision">The revision of the artifact when the view opened; null when not known.</param>
+    /// <param name="space">The space the window that asks shows; null when it says none.</param>
+    /// <returns>The open view.</returns>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is empty, or a value of <paramref name="trustedOrigins"/> is not an origin.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="trustedOrigins"/> is null.</exception>
+    internal DesktopArtifactView Open(string folder, IReadOnlyList<string> trustedOrigins, bool ofProject, string? shownHash, bool fromOutside, string? revision, string? space)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(trustedOrigins);
         var full = Path.GetFullPath(folder);
         var opened = new DesktopArtifactView(NewToken(), ArtifactOrigin.Compute(_profileSecret().Span, full), full,
-            ArtifactResponsePolicy.Build(trustedOrigins, FrameAncestor), ofProject, shownHash) { FromOutside = fromOutside, Revision = revision };
+            ArtifactResponsePolicy.Build(trustedOrigins, FrameAncestor), ofProject, shownHash) { FromOutside = fromOutside, Revision = revision, Space = space };
         lock (_gate) Add(opened);
         return opened;
     }
@@ -411,6 +425,12 @@ internal sealed record DesktopArtifactView(string Token, string Origin, string F
 
     /// <summary>Gets the revision of the artifact when the view opened; null when not known.</summary>
     internal string? Revision { get; init; }
+
+    /// <summary>
+    /// Gets the space the window showed when it opened the view; null when it said none. What the plugins bring for
+    /// the artifact (its type, the stores, the formats) is what they bring to that space.
+    /// </summary>
+    internal string? Space { get; init; }
 
     /// <summary>
     /// Gets the name of the document the view is of, when it shows a plain document of a project and no artifact: its

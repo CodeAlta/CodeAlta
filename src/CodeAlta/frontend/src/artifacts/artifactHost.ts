@@ -120,7 +120,7 @@ type ExportReply = Readonly<{
 
 /** The requests of the views of artifacts of the host (the `artifacts` service), injected for tests. */
 export type ArtifactsApi = Readonly<{
-  open(request: { expectedEpoch: string; folder: string }): Promise<ViewReply>;
+  open(request: { expectedEpoch: string; folder: string; space?: string | null }): Promise<ViewReply>;
   reload(request: { expectedEpoch: string; token: string }): Promise<ViewReply>;
   close(request: { expectedEpoch: string; token: string }): Promise<unknown>;
   stamp(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; stamp?: string | null }>>;
@@ -216,7 +216,7 @@ export function targetOfView(view: Pick<ArtifactViewOpened, "folder" | "document
 }
 
 /** The host of the artifact views of a window of an owned host. */
-export function createArtifactsHost(api: ArtifactsApi, epoch: string): ArtifactsHost {
+export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () => string | null = () => null): ArtifactsHost {
   const result = (reply: ViewReply): ArtifactViewResult => reply.status === "ok" && reply.view ? { view: reply.view } : { error: reply.status };
   const exported = (reply: ExportReply): ArtifactExportResult => ({
     status: reply.status, file: reply.file ?? null, findings: reply.findings ?? [], losses: reply.losses ?? [], exportId: reply.exportId ?? null,
@@ -292,11 +292,12 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string): Artifacts
         return reply.status === "ok" ? { sent: reply.threads ?? 0 } : { sent: 0, error: reply.status };
       } catch { return { sent: 0, error: "failed" }; }
     },
-    open: async folder => result(await api.open({ expectedEpoch: epoch, folder })),
+    // (With the space the window shows: what the plugins bring for the artifact is what they bring to that space.)
+    open: async folder => result(await api.open({ expectedEpoch: epoch, folder, space: space() })),
     async reload(view) {
       const reply = await api.reload({ expectedEpoch: epoch, token: view.token });
       // A view the host no longer has is opened again from what it was opened on: the folder of an artifact, or the plain file.
-      return reply.status === "closed" ? result(await api.open({ expectedEpoch: epoch, folder: targetOfView(view) })) : result(reply);
+      return reply.status === "closed" ? result(await api.open({ expectedEpoch: epoch, folder: targetOfView(view), space: space() })) : result(reply);
     },
     close(token) { void api.close({ expectedEpoch: epoch, token }).catch(() => undefined); },
     async trust(view) {
