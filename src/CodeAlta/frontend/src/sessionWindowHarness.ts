@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { pressElement } from "./browserPointer";
-import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, browserStateOf, endBrowser, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimitRanOut } from "./testTime";
 
 /** The window in headless Edge, with what a test of its tabs needs to drive it and to read it. */
@@ -76,7 +76,7 @@ export async function withSessionWindow(storage: Readonly<Record<string, string>
         socket!.removeEventListener("message", reply); clearTimeout(timer);
         value.error ? reject(new Error(JSON.stringify(value.error))) : resolve(value.result);
       };
-      const timer = setTimeout(() => { socket!.removeEventListener("message", reply); reject(new Error(testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`))); }, devToolsAnswerLimit);
+      const timer = setTimeout(() => { socket!.removeEventListener("message", reply); reject(new Error(`${testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`)} ${browserStateOf(browser, socket)}.`)); }, devToolsAnswerLimit);
       socket!.addEventListener("message", reply); socket!.send(JSON.stringify({ id, method, params }));
     });
     const evaluate = async (expression: string) => {

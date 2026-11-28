@@ -87,6 +87,18 @@ export const browserBaseArgs: readonly string[] = Object.freeze([
   "--blink-settings=preferredColorScheme=0,primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
 ]);
 
+/**
+ * What a browser is doing when a DevTools command got no answer, for the message of that failure: whether the process
+ * the test started is still there, and whether the socket is open. A page that only waits and a browser that is gone
+ * read the same without it.
+ */
+export function browserStateOf(browser: ChildProcess | undefined, socket: { readyState: number } | undefined): string {
+  const process = !browser ? "no browser was started" : browser.exitCode !== null ? `the process the test started exited with code ${browser.exitCode}`
+    : browser.signalCode ? `the process the test started was ended by ${browser.signalCode}` : `the process the test started runs (pid ${browser.pid ?? "none"})`;
+  const state = socket ? ["connecting", "open", "closing", "closed"][socket.readyState] ?? String(socket.readyState) : "not there";
+  return `${process}; the DevTools socket is ${state}`;
+}
+
 /** Waits through missing/partial port files, with a real deadline and bounded launch diagnostics. */
 export async function waitForBrowserPort(profile: string, browser: ChildProcess, timeoutMs = browserStartLimit): Promise<string> {
   let stderr = "", probe = "not read", launchError: Error | undefined;

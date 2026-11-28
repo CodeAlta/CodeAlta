@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
+import { browserBaseArgs, browserExecutable, browserStateOf, endBrowser, waitForBrowserPort } from "../browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 export type Point = Readonly<{ x: number; y: number }>;
@@ -75,7 +75,7 @@ export async function openReviewPage(entry: URL, ready: string, neoastra?: URL) 
         opened.removeEventListener("message", reply); clearTimeout(timer);
         value.error ? reject(new Error(JSON.stringify(value.error))) : resolve(value.result);
       };
-      const timer = setTimeout(() => { opened.removeEventListener("message", reply); reject(new Error(testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`))); }, devToolsAnswerLimit);
+      const timer = setTimeout(() => { opened.removeEventListener("message", reply); reject(new Error(`${testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`)} ${browserStateOf(browser, socket)}.`)); }, devToolsAnswerLimit);
       opened.addEventListener("message", reply); opened.send(JSON.stringify({ id, method, params }));
     });
     const evaluate = async (expression: string) => {

@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { browserVariable, endBrowser, findBrowser, waitForBrowserPort } from "./browserTarget";
+import { browserStateOf, browserVariable, endBrowser, findBrowser, waitForBrowserPort } from "./browserTarget";
 import { testLimit, testLimitRanOut } from "./testTime";
 
 test("an existing empty DevTools file is still a pending browser launch", async () => {
@@ -98,4 +98,12 @@ test("an owned browser is ended before its profile is removed", async () => {
   assert.ok(browser.exitCode !== null || browser.signalCode !== null);
   await endBrowser(browser); // One that is gone, or was never started, is nothing to end.
   await endBrowser(undefined);
+});
+
+test("a command without an answer says what the browser was doing", () => {
+  const process = (state: object) => state as unknown as ChildProcess;
+  assert.equal(browserStateOf(process({ exitCode: null, signalCode: null, pid: 42 }), { readyState: 1 }), "the process the test started runs (pid 42); the DevTools socket is open");
+  assert.equal(browserStateOf(process({ exitCode: 1, signalCode: null }), { readyState: 3 }), "the process the test started exited with code 1; the DevTools socket is closed");
+  assert.equal(browserStateOf(process({ exitCode: null, signalCode: "SIGKILL" }), undefined), "the process the test started was ended by SIGKILL; the DevTools socket is not there");
+  assert.equal(browserStateOf(undefined, undefined), "no browser was started; the DevTools socket is not there");
 });
