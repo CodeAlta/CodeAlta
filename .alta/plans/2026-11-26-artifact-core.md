@@ -1,6 +1,6 @@
 ---
 title: Artifact core framework for CodeAlta 5.0
-status: in-progress
+status: blocked
 created: 2026-11-26
 summary: The core framework for artifacts in CodeAlta 5.0: the versioned folder and zip format, type/store/exporter plugin contracts, project-folder/zip/Google Drive/Microsoft 365 stores, SQLite catalog index and sub-project behavior, sandboxed Desktop viewer and versioned bridge, trust and outgoing secret scanning with a consent only a person gives, `alta artifact` commands for agents and Code Mode, and the built-in plain `page` type. Reviewed twice; the owner's answers of 2026-11-26 are in section 6, and phase 0 holds the proofs to make before the contracts are written.
 ---
