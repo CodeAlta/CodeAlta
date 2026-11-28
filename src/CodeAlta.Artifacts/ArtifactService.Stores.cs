@@ -278,7 +278,8 @@ public sealed partial class ArtifactService
         // (A store names its sign-in by a key, by the account it shows, or by neither: what there is must stay.)
         var account = request.Expected is { } expected ? (Key: expected.AccountKey, Name: expected.Account) : (Key: status.AccountKey, Name: status.Account);
         ThrowIfAnotherAccount(store, status, account);
-        var staged = NewStage(ArtifactName.ToZipFileName(name));
+        // (Prepared under a name that says nothing: a store reads no name from the file it is given.)
+        var staged = NewStage("artifact" + ArtifactArchive.FileSuffix);
         try
         {
             var secrets = SecretsOfWhatLeaves();
@@ -319,9 +320,11 @@ public sealed partial class ArtifactService
                 var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false));
                 if (now != digest) throw new IOException("The zip changed after it was scanned: nothing was written. Run it again.");
                 zip.Position = 0;
-                // A store that names its sign-in by a key holds its own write to it. One that only shows an account
-                // cannot: it is looked at once more, now that nobody and nothing is waited for, and this is the last look.
-                if (account is { Key: null, Name: not null }) ThrowIfAnotherAccount(store, await ReadyStatusAsync(store, cancellationToken).ConfigureAwait(false), account);
+                // A store that names its sign-in by a key holds its own write to it. One that somebody is signed in
+                // to and that gives no key cannot (it shows an account, or not even that): it is looked at once more,
+                // now that nobody and nothing is waited for, and this is the last look.
+                if (account.Key is null && (account.Name is not null || status.SignedIn))
+                    ThrowIfAnotherAccount(store, await ReadyStatusAsync(store, cancellationToken).ConfigureAwait(false), account);
                 written = await store.Contribution.Handler.WriteAsync(new ArtifactStoreWrite
                 {
                     Reference = kept?.Reference,
@@ -358,7 +361,7 @@ public sealed partial class ArtifactService
         if (status.Ready) return status;
         var why = status.Message is { Length: > 0 } said ? said : $"{store.Contribution.DisplayName} is not ready: connect it first.";
         // (Somebody is signed in and the store cannot be used all the same: it is not a refusal of who asks.)
-        throw status.SignedIn ? new IOException(why) : new UnauthorizedAccessException(why);
+        throw status.SignedIn || status.Account is { Length: > 0 } ? new IOException(why) : new UnauthorizedAccessException(why);
     }
 
     private static void ThrowIfAnotherAccount(ArtifactStoreRegistration store, ArtifactStoreStatus status, (string? Key, string? Name) account)

@@ -534,7 +534,9 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       setTrustNote(note);
     };
     if (action === "trust") void host.trust(current).then(answer => decided(answer === "trusted" || answer === "changed", trustProblem(answer)));
-    else void host.revoke(current).then(done => decided(done, done ? null : "The trust could not be taken back."));
+    // (Taking a trust back closes the views of the copy, also when it could not be taken back: the view is opened
+    // again either way.)
+    else void host.revoke(current).then(done => decided(true, done ? null : "The trust could not be taken back."));
   };
 
   const [browseNote, setBrowseNote] = useState<MessageKey | null>(null);

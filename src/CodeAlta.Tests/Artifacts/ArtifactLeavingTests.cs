@@ -118,11 +118,11 @@ public sealed class ArtifactLeavingTests
 
         // A file that holds nothing, and one that holds no secret, under a name that is one: nobody to ask, nothing is
         // written, and the exporter is not even run.
-        var ran = _exporter.Calls;
+        var (ran, asked) = (_exporter.Calls, _exporter.Asked);
         foreach (var content in new[] { Array.Empty<byte>(), "nothing to hide"u8.ToArray() })
         {
             var named = await ExportAsync(folder, $"{Secret}.out", content);
-            Assert.AreEqual((null, ran), (named.Path, _exporter.Calls));
+            Assert.AreEqual((null, ran, asked), (named.Path, _exporter.Calls, _exporter.Asked), "The code of the exporter is given nothing of what does not leave.");
             var finding = named.Findings.Single();
             Assert.AreEqual((ArtifactSecretScanner.NamePath, "known-secret"), (finding.Path, finding.Rule));
             Assert.IsFalse(finding.Preview?.Contains(Secret, StringComparison.Ordinal) ?? false, "A finding shows nothing of the secret.");
@@ -143,9 +143,20 @@ public sealed class ArtifactLeavingTests
         Assert.AreEqual((null, 1), (packed.Path, packed.Findings.Count));
         Assert.AreEqual(1, (await ExportAsync(folder, $"{Secret}.out", "nothing to hide"u8.ToArray())).Findings.Count);
         // Once the person let it leave, the file that is there is not written over.
-        await Assert.ThrowsAsync<IOException>(async () => await _service.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None));
+        // (The folder takes no new file meanwhile: a copy put beside the file that is there would fail another way.)
+        var unix = !OperatingSystem.IsWindows();
+        if (unix) File.SetUnixFileMode(Path.Combine(_root, "out"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var there = await Assert.ThrowsExactlyAsync<IOException>(async () => await _service.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None));
+            StringAssert.Contains(there.Message, "exists");
+        }
+        finally
+        {
+            if (unix) File.SetUnixFileMode(Path.Combine(_root, "out"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
         Assert.AreEqual("what was there", File.ReadAllText(zip));
-        Assert.AreEqual(2, Directory.GetFiles(Path.Combine(_root, "out")).Length, "Nothing was put beside the file that is there.");
         File.Delete(zip);
         File.Delete(Path.Combine(_root, "out", $"{Secret}.out"));
         // (A name that holds no secret is still told at once that a file is there.)
@@ -186,9 +197,9 @@ public sealed class ArtifactLeavingTests
         File.Delete(Path.Combine(_root, "out", "once.alta-artifact.zip"));
 
         // A person lets it leave: it is written under that name.
-        var asked = 0;
-        packed = await _service.PackAsync(folder, zip, includeReview: false, (findings, _, _, _) => { asked += findings.Count; return new(true); }, CancellationToken.None);
-        Assert.AreEqual((zip, 1), (packed.Path, asked));
+        var confirmed = 0;
+        packed = await _service.PackAsync(folder, zip, includeReview: false, (findings, _, _, _) => { confirmed += findings.Count; return new(true); }, CancellationToken.None);
+        Assert.AreEqual((zip, 1), (packed.Path, confirmed));
     }
 
     [TestMethod]
@@ -276,7 +287,14 @@ public sealed class ArtifactLeavingTests
 
         public int Calls { get; private set; }
 
-        public bool CanExport(ArtifactTypeContext context) => true;
+        /// <summary>Gets how often the exporter was asked whether it can export, which hands it the copy too.</summary>
+        public int Asked { get; private set; }
+
+        public bool CanExport(ArtifactTypeContext context)
+        {
+            Asked++;
+            return true;
+        }
 
         public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
         {

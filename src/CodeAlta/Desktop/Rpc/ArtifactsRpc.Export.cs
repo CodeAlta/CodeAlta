@@ -290,14 +290,19 @@ internal sealed partial class ArtifactsService
             var name = Shown(store.Contribution.DisplayName, 200);
             var account = status.Account is { Length: > 0 } signedInAs ? Shown(signedInAs, 200) : null;
             var bound = binding is not null && binding.Store == store.Id;
+            // (A store that names its sign-in by a key is that sign-in whatever its account is called by now: the name
+            // is shown, and is no part of what was chosen.)
+            var named = status.AccountKey is null ? status.Account : null;
             foreach (var location in status.Locations)
             {
                 // (One place is left for where the artifact is kept.)
                 if (places.Count >= MaximumShownPlaces - 1 || location.Id is not { Length: > 0 and <= 4096 }) break;
-                // (A place the store keeps the artifact in is chosen for a new revision of it, and a place it does
-                // not for a new artifact: an artifact kept there since the list is not the one that was chosen.)
-                var there = bound && string.Equals(binding!.LocationId, location.Id, StringComparison.Ordinal) ? binding.Reference : null;
-                var choice = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, location.Id, status.AccountKey, status.Account, there);
+                // The place the store keeps the artifact in is listed once, as where it is kept (below): a push there
+                // writes a new revision, and says so.
+                if (bound && string.Equals(binding!.LocationId, location.Id, StringComparison.Ordinal)) continue;
+                // (A place the store does not keep the artifact in is chosen for a new artifact: one kept there since
+                // the list is not what was chosen.)
+                var choice = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, location.Id, status.AccountKey, named, null);
                 places.Add((new(store.Id, name, location.Id, Shown(location.DisplayName, 400), false, ChoiceOf(choice)) { Account = account }, choice));
             }
 
@@ -305,7 +310,7 @@ internal sealed partial class ArtifactsService
             // Where it is kept comes first, and names no place: a new revision goes where the artifact is, wherever
             // the store has it by now.
             var where = status.Locations.FirstOrDefault(location => string.Equals(location.Id, binding!.LocationId, StringComparison.Ordinal))?.DisplayName;
-            var keptThere = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, null, status.AccountKey, status.Account, binding!.Reference);
+            var keptThere = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, null, status.AccountKey, named, binding!.Reference);
             places.Insert(0, (new(store.Id, name, null, Shown(where ?? string.Empty, 400), true, ChoiceOf(keptThere)) { Account = account }, keptThere));
             kept = new(store.Id, name, binding.LocationId, binding.Revision is { } revision ? Shown(revision, 512) : null);
         }

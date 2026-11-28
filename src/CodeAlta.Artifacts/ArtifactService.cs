@@ -950,11 +950,11 @@ public sealed partial class ArtifactService
     // again while nobody else can write them, since a person may have taken a while to answer.
     private static async ValueTask PublishAsync(string staged, string output, string digest, bool replace, CancellationToken cancellationToken)
     {
-        await using (var stream = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-        {
-            var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-            if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
-        }
+        // The bytes that were scanned are read once more, and it is that very file, held open, that is copied: what
+        // takes its name meanwhile is not what leaves.
+        await using var stream = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
 
         // Only now is anything asked of where the file goes, and anything put there. A file that is there and is not to
         // be replaced is found before anything is copied beside it.
@@ -965,7 +965,12 @@ public sealed partial class ArtifactService
         var arriving = output + ".arriving-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
-            File.Copy(staged, arriving);
+            stream.Position = 0;
+            await using (var copy = new FileStream(arriving, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+            }
+
             File.Move(arriving, output, overwrite: replace);
         }
         finally
@@ -1367,7 +1372,6 @@ public sealed partial class ArtifactService
             Directory.CreateDirectory(copy);
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
-            if (!exporter.Handler.CanExport(new ArtifactTypeContext(copy, Clone(manifest)))) throw new ArgumentException($"The format `{format}` cannot export this artifact.", nameof(format));
             var findings = new List<ArtifactSecretFinding>();
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
@@ -1377,6 +1381,8 @@ public sealed partial class ArtifactService
 
             // Nobody to ask: what holds a secret, or is to be written under a name that is one, is not even handed to the exporter.
             if ((findings.Count > 0 || inName.Count > 0) && consent is null) return new(null, 0, [.. findings, .. inName], []);
+            // (Asked only now: an exporter is code of a plugin, and sees nothing of what does not leave.)
+            if (!exporter.Handler.CanExport(new ArtifactTypeContext(copy, Clone(manifest)))) throw new ArgumentException($"The format `{format}` cannot export this artifact.", nameof(format));
 
             IReadOnlyList<ArtifactProblem> losses;
             string digest;

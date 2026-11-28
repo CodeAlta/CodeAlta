@@ -327,16 +327,9 @@ public sealed partial class ProjectCatalog
         try
         {
             // Created in one step by the system: of two windows that give the project its file at once, one does.
-            try
-            {
-                created = await _projectNameFiles.TryCreateAsync(markdownPath, markdown, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // That step needs a second name for one file, which some volumes do not have (exFAT, a folder of
-                // another computer). There the file is made as a new one: never over a file or a link that is there.
-                created = TryCreateNew(markdownPath, markdown);
-            }
+            // (The step needs a second name for one file: on a volume that has none, it fails, as every file the
+            // catalog creates this way does, rather than put half a file where a reader finds it.)
+            created = await _projectNameFiles.TryCreateAsync(markdownPath, markdown, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -347,23 +340,6 @@ public sealed partial class ProjectCatalog
         project.SourcePath = markdownPath;
         Raise(new ProjectCatalogChange(project.Copy(), ProjectCatalogChangeKind.Added, origin));
         return true;
-    }
-
-    // Creates a file with a text when no file, folder or link has its name: the system refuses the name otherwise.
-    // What is written is whole before the file is closed; a reader in between may read its start.
-    internal static bool TryCreateNew(string path, string text)
-    {
-        try
-        {
-            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            stream.Write(new System.Text.UTF8Encoding(false, true).GetBytes(text));
-            stream.Flush(flushToDisk: true);
-            return true;
-        }
-        catch (IOException) when (File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null)
-        {
-            return false;
-        }
     }
 
     /// <summary>
@@ -445,47 +421,56 @@ public sealed partial class ProjectCatalog
     // identifier it had in memory, and an archived project is shown again.
     internal async Task<ProjectDescriptor> UseExistingAsync(ProjectDescriptor existing, string? origin, CancellationToken cancellationToken)
     {
-        var (created, lost) = (false, false);
+        if (IsReadOnly) return existing;
         // Its first file is made only when there is none. One another window made meanwhile is read instead, by the
         // folder of the project (that window may know it under another identifier), and what was kept in it stays.
         // A file of that name that is of another project leaves this one without a file: it is tried again, under
         // the name the catalog gives it then.
-        for (var attempt = 0; attempt < 3 && !created && existing is { IsSubProject: true, SourcePath: null } && !IsReadOnly; attempt++)
+        for (var attempt = 0; existing is { IsSubProject: true, SourcePath: null }; attempt++)
         {
+            if (attempt == FirstFileAttempts)
+                throw new IOException($"The project `{existing.DisplayName}` could not be given its file: something else has the name of it in the catalog.");
             var archived = existing.Archived;
             existing.Archived = false;
-            created = await TryCreateFileAsync(existing, origin, cancellationToken).ConfigureAwait(false);
-            if (created) break;
+            if (await TryCreateFileAsync(existing, origin, cancellationToken).ConfigureAwait(false)) return existing;
             existing.Archived = archived;
-            lost = true;
             existing = await GetByPathAsync(existing.ProjectPath, cancellationToken).ConfigureAwait(false) ?? existing;
         }
 
-        if (created) return existing;
-        if (existing.Archived && !IsReadOnly)
+        if (existing.Archived)
         {
-            // The file another window just wrote is edited where it says that the project is archived, from the
-            // revision that is read: nothing else that window kept in it is written over.
-            if (lost && existing.SourcePath is not null && await ReadArchiveAsync(existing.Id, existing.ProjectPath, cancellationToken).ConfigureAwait(false) is { } snapshot)
+            // Shown again by an edit of the one field that says it is archived, from the revision that is read: what
+            // another window, or anybody else, keeps in the file is not written over. A file that changes under the
+            // edit is read again.
+            var (restored, edited) = (false, false);
+            for (var attempt = 0; !restored && existing.SourcePath is not null && attempt < FirstFileAttempts; attempt++)
             {
-                if (!snapshot.Archived
-                    || await SetArchivedAsync(existing.Id, existing.ProjectPath, snapshot.SourcePath, snapshot.Revision, snapshot.Archived, false, cancellationToken).ConfigureAwait(false) == ProjectDisplayNameRenameStatus.Updated)
-                    existing.Archived = false;
+                if (await ReadArchiveAsync(existing.Id, existing.ProjectPath, cancellationToken).ConfigureAwait(false) is not { } snapshot) break;
+                // (Somebody else showed it again meanwhile.)
+                if (!snapshot.Archived) restored = true;
+                else
+                {
+                    var result = await SetArchivedAsync(existing.Id, existing.ProjectPath, snapshot.SourcePath, snapshot.Revision, snapshot.Archived, false, cancellationToken).ConfigureAwait(false);
+                    if (result == ProjectDisplayNameRenameStatus.Unsupported) break;
+                    restored = edited = result == ProjectDisplayNameRenameStatus.Updated;
+                    if (!restored && attempt == FirstFileAttempts - 1)
+                        throw new IOException($"The project `{existing.DisplayName}` could not be shown again: its file kept changing. Try again.");
+                }
             }
-            else
-            {
-                existing.Archived = false;
-                await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        else if (existing.IsSubProject)
-        {
-            // A project added by hand that a map declares learns which entry it is, at its next session.
-            await WriteBindingAsync(existing, cancellationToken).ConfigureAwait(false);
+
+            existing.Archived = false;
+            if (edited) Raise(new ProjectCatalogChange(existing.Copy(), ProjectCatalogChangeKind.Saved, origin));
+            // (A file whose field cannot be read that way is written whole, as a save of the catalog writes it.)
+            else if (!restored) await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
         }
 
+        // A project added by hand that a map declares learns which entry it is, at its next session.
+        if (existing.IsSubProject) await WriteBindingAsync(existing, cancellationToken).ConfigureAwait(false);
         return existing;
     }
+
+    // How often the first file of a project, and the edit that shows it again, are tried while another writer is at it.
+    private const int FirstFileAttempts = 3;
 
     /// <summary>
     /// Deletes a project descriptor from the portable catalog.

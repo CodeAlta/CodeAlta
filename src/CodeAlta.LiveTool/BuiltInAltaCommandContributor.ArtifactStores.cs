@@ -406,7 +406,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             // No person answers a command: a secret that is found keeps the artifact from leaving.
             var pushed = await artifacts.PushAsync(new ArtifactPushRequest
             {
-                Folder = target.Folder, Store = storeId, LocationId = location, BaseRevision = NormalizeOptionalText(baseRevision), IncludeReview = includeReview, ProjectPath = target.Scope,
+                // (A store that was not named stays unnamed: the engine takes the one the artifact is kept in once it
+                // holds the artifact, whatever it was a moment ago.)
+                Folder = target.Folder, Store = NormalizeOptionalText(storeRef), LocationId = location, BaseRevision = NormalizeOptionalText(baseRevision), IncludeReview = includeReview,
+                ProjectPath = target.Scope,
             }, consent: null, context.CancellationToken).ConfigureAwait(false);
             if (pushed.Item is not { } item)
             {

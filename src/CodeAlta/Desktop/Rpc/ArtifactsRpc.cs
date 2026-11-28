@@ -184,6 +184,7 @@ internal sealed partial class ArtifactsService
             // Trusted: every view of the copy was opened on what it was before, and is closed. Their tabs open them again.
             if (outcome == ArtifactTrustOutcome.Trusted)
             {
+                TrustChanged(view.Folder);
                 _views.CloseFolder(view.Folder);
                 EndExportsOfClosedViews();
             }
@@ -236,7 +237,9 @@ internal sealed partial class ArtifactsService
             {
                 // A view that opened while the trust was taken back was opened with it: it closes too, and its tab
                 // opens it again with what the copy is trusted with now. (Also when the trust could not be taken back:
-                // the tabs open their views again as they were.)
+                // the tabs open their views again as they were.) One that read the trust before and is registered
+                // after this is told by the count of the changes, and reads again.
+                TrustChanged(view.Folder);
                 _views.CloseFolder(view.Folder);
                 EndExportsOfClosedViews();
             }
@@ -253,6 +256,14 @@ internal sealed partial class ArtifactsService
             return new("failed");
         }
     }
+
+    // How often what a copy is trusted with changed here, by its folder: what tells a view that read the trust that
+    // it is no longer so by the time the view is there.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _trustChanges = new(StringComparer.Ordinal);
+
+    private void TrustChanged(string folder) => _trustChanges.AddOrUpdate(Path.GetFullPath(folder), 1, static (_, count) => count + 1);
+
+    private int TrustChangesOf(string folder) => _trustChanges.GetValueOrDefault(Path.GetFullPath(folder));
 
     // The most libraries a view is told are missing: as many as a manifest names.
     private const int MaximumToldLibraries = 32;
@@ -285,13 +296,27 @@ internal sealed partial class ArtifactsService
             var artifact = _artifacts!.Open(place.Folder, place.Repository?.ProjectPath);
             if (artifact.Manifest.Manifest is not { } manifest || artifact.Manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact", null);
             // The stamp of the files first, then what the artifact is trusted with: a change of either after this is
-            // one the view did not show, and the next stamp says so.
-            var files = ArtifactService.GetStamp(place.Folder);
-            var trust = _artifacts.GetTrust(place.Folder, place.OfProject);
+            // one the view did not show, and the next stamp says so. The trust is read a moment before the view is
+            // there to be closed: when it changed in between (given, or taken back, which closes the views of the
+            // copy), this view was opened with what is no longer so. It is closed, and all of it is read again.
+            string files;
+            ArtifactTrustReport trust;
+            IReadOnlyList<string> network;
+            DesktopArtifactView view;
+            for (var attempt = 0; ; attempt++)
+            {
+                var changes = TrustChangesOf(place.Folder);
+                files = ArtifactService.GetStamp(place.Folder);
+                trust = _artifacts.GetTrust(place.Folder, place.OfProject);
+                // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
+                network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
+                view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
+                if (TrustChangesOf(place.Folder) == changes) break;
+                _views.Close(view.Token);
+                if (attempt == 2) return new("failed", null);
+            }
+
             var stamp = StampOf(files, trust);
-            // The network a page reaches is what its manifest asks for, once what it asks for is trusted: none before.
-            IReadOnlyList<string> network = trust.State is ArtifactTrustState.Project or ArtifactTrustState.Trusted && trust.Subject is { } subject ? subject.Network : [];
-            var view = _views!.Open(place.Folder, network, place.OfProject, trust.Subject is { NeedsTrust: true } shown ? shown.Hash : null, place.FromOutside, artifact.Revision);
             // (A view that opens may close the oldest of too many: what waited on it is over.)
             EndExportsOfClosedViews();
             // What a trust of this copy covers, for the person who decides: nothing when nothing of it needs trust.

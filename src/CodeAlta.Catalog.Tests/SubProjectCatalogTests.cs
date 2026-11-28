@@ -513,46 +513,62 @@ public sealed class SubProjectCatalogTests
     {
         using var fixture = new Fixture();
         await fixture.RepositoryAsync(Map);
+        var changes = new List<(ProjectCatalogChangeKind Kind, string? Origin)>();
+        fixture.Projects.Changed += change => changes.Add((change.Kind, change.Origin));
         // This window listed the sub-project without a file; the other one hides it and describes it, which writes its file.
         var held = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
         var there = new ProjectCatalog(fixture.Options);
-        var theirs = (await there.LoadAsync()).First(static project => project.DeclaredKey == "billing");
-        theirs.Archived = true;
-        theirs.FileDescription = "Hidden by the other window.";
-        await there.SaveAsync(theirs, ProjectOrigins.Window);
-        var path = theirs.SourcePath!;
-        // (Something this CodeAlta does not write, which a rewrite of the file would lose.)
-        await File.AppendAllTextAsync(path, "\n<!-- kept by somebody else -->\n");
+        async Task<string> HiddenThereAsync(string key)
+        {
+            var theirs = (await there.LoadAsync()).First(project => project.DeclaredKey == key);
+            theirs.Archived = true;
+            theirs.FileDescription = "Hidden by the other window.";
+            await there.SaveAsync(theirs, ProjectOrigins.Window);
+            // (Something this CodeAlta does not write, in the part of the file a save writes anew: a rewrite loses it.)
+            var written = await File.ReadAllTextAsync(theirs.SourcePath!);
+            StringAssert.StartsWith(written, "---\n");
+            await File.WriteAllTextAsync(theirs.SourcePath!, "---\nkept_by_somebody_else: yes\n" + written[4..]);
+            return theirs.SourcePath!;
+        }
 
         // A session starts in it from what this window holds: the project is the one of the file that is there, shown
-        // again by an edit of that one field. What the other window and anybody else kept in the file stays.
+        // again by an edit of that one field. What the other window and anybody else kept in the file stays, and
+        // whoever follows the catalog is told once, with what asked.
+        var path = await HiddenThereAsync("billing");
         var used = await fixture.Projects.UseExistingAsync(held, ProjectOrigins.Window, CancellationToken.None);
         Assert.AreEqual((path, false, "Hidden by the other window."), (used.SourcePath, used.Archived, used.Description));
         var text = await File.ReadAllTextAsync(path);
-        StringAssert.Contains(text, "<!-- kept by somebody else -->");
+        StringAssert.Contains(text, "kept_by_somebody_else: yes");
         StringAssert.Contains(text, "Hidden by the other window.");
+        CollectionAssert.AreEqual(new[] { (ProjectCatalogChangeKind.Saved, (string?)ProjectOrigins.Window) }, changes);
         var read = (await new ProjectCatalog(fixture.Options).LoadAsync()).First(static project => project.DeclaredKey == "billing");
         Assert.AreEqual((false, "Hidden by the other window."), (read.Archived, read.Description));
+
+        // The same through what a session calls, for a project that has its file and was hidden since it was listed.
+        var webHeld = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "web");
+        var webPath = await HiddenThereAsync("web");
+        var web = await fixture.Projects.EnsurePersistedAsync(webHeld, ProjectOrigins.Window);
+        Assert.AreEqual((webPath, false), (web.SourcePath, web.Archived));
+        StringAssert.Contains(await File.ReadAllTextAsync(webPath), "kept_by_somebody_else: yes");
+
         // One that has no file gets it when it is used.
-        var web = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "web");
-        Assert.IsTrue(File.Exists((await fixture.Projects.UseExistingAsync(web, null, CancellationToken.None)).SourcePath));
+        var core = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "core");
+        Assert.IsTrue(File.Exists((await fixture.Projects.UseExistingAsync(core, null, CancellationToken.None)).SourcePath));
     }
 
     [TestMethod]
-    public void AFileIsCreatedWhereNoHardLinkCanBe_OnlyWhenNothingHasItsName()
+    public async Task ASubProjectWhoseNameInTheCatalogIsTaken_IsNotSaidToHaveItsFile()
     {
         using var fixture = new Fixture();
-        var folder = Directory.CreateDirectory(Path.Combine(fixture.Options.GlobalRoot, "links")).FullName;
-        var path = Path.Combine(folder, "project.md");
-        Assert.IsTrue(ProjectCatalog.TryCreateNew(path, "first"));
-        Assert.IsFalse(ProjectCatalog.TryCreateNew(path, "second"));
-        Assert.AreEqual("first", File.ReadAllText(path));
-        // A folder of that name, and a link that leads nowhere, are names that are taken: nothing is made through them.
-        Assert.IsFalse(ProjectCatalog.TryCreateNew(folder, "x"));
-        var link = Path.Combine(folder, "linked.md");
-        File.CreateSymbolicLink(link, Path.Combine(folder, "nowhere.md"));
-        Assert.IsFalse(ProjectCatalog.TryCreateNew(link, "through a link"));
-        Assert.IsFalse(File.Exists(Path.Combine(folder, "nowhere.md")));
+        await fixture.RepositoryAsync(Map);
+        var held = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        // Something that is no project has the name its file would have, and keeps it: the catalog lists no project
+        // for it, so the name is tried again and again.
+        var taken = Path.Combine(fixture.Options.ProjectsRoot, held.Slug + ".md");
+        Directory.CreateDirectory(taken);
+        await Assert.ThrowsExactlyAsync<IOException>(async () => await fixture.Projects.UseExistingAsync(held, null, CancellationToken.None));
+        Assert.IsTrue(Directory.Exists(taken), "Nothing is written over what has the name.");
+        Assert.IsNull((await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing").SourcePath);
     }
 
     [TestMethod]
