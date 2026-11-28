@@ -291,7 +291,9 @@ test("the Explorer keeps what is open; closing the window asks first; Ctrl+O foc
         await evaluate(`document.querySelector('button[aria-label="Project actions"]').click()`);
         assert.equal(await wait(`!!${line}`), true);
         await evaluate(`${line}.click()`);
-        assert.equal(await wait(`${form}?.textContent.includes('Delete this project?') && document.activeElement===${cancel}`), true);
+        // The menu the question was asked from is gone before a key is pressed: while it closes, it is the menu that
+        // takes Escape, and the question stays.
+        assert.equal(await wait(`${form}?.textContent.includes('Delete this project?') && document.activeElement===${cancel} && !${line}`), true);
       };
       await openDelete();
       assert.equal(await evaluate(`${form}.querySelector('.confirm-subject').textContent`), "Project");

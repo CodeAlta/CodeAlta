@@ -147,10 +147,12 @@ public sealed class FleetMetadataKeyTests
     public void TheKeyOfASpaceIsBoundToItsSpace_InItsDescriptorAndItsGrant()
     {
         var key = FleetMetadataKey.Generate();
-        var descriptor = key.SealSpace("space-a", "work");
-        Assert.IsFalse(descriptor.Contains("work", StringComparison.Ordinal), "the server never reads which space it is");
+        // (A name long enough that the sealed text, which is random letters and digits, never holds it by chance.)
+        const string Space = "work-of-the-quarter-7f3c2b9e4d1a";
+        var descriptor = key.SealSpace("space-a", Space);
+        Assert.IsFalse(descriptor.Contains(Space, StringComparison.Ordinal), "the server never reads which space it is");
         Assert.IsTrue(key.TryOpenSpace("space-a", descriptor, out var local));
-        Assert.AreEqual("work", local);
+        Assert.AreEqual(Space, local);
         Assert.IsFalse(key.TryOpenSpace("space-b", descriptor, out _), "moved to another space by the server");
         Assert.IsFalse(FleetMetadataKey.Generate().TryOpenSpace("space-a", descriptor, out _));
         Assert.IsFalse(key.TryOpen("space-a", descriptor, out _), "a descriptor never reads as the title of a session");
