@@ -773,7 +773,31 @@ public sealed partial class ArtifactService
     /// <returns>The comments after the change.</returns>
     /// <exception cref="InvalidOperationException">The artifact, or its review, cannot be changed by this version.</exception>
     /// <exception cref="IOException">Another process changed the review at the same moment: nothing was written.</exception>
-    public async ValueTask<ArtifactReviewComments> ChangeReviewAsync(string folder, Func<ArtifactReviewComments, DateTimeOffset, ArtifactReviewComments> change, CancellationToken cancellationToken)
+    public ValueTask<ArtifactReviewComments> ChangeReviewAsync(string folder, Func<ArtifactReviewComments, DateTimeOffset, ArtifactReviewComments> change, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        return ChangeReviewWithFilesAsync(folder, (comments, now) => (change(comments, now), null), cancellationToken);
+    }
+
+    /// <summary>The largest file attached to a comment of a review, in bytes.</summary>
+    public const int MaximumReviewAttachmentBytes = 2 * 1024 * 1024;
+
+    /// <summary>
+    /// Changes the comments of the review of an artifact and puts beside them the files the change attaches to a comment
+    /// (a picture of what a thread is about), under the lock of the artifact: the comments never name a file that is not there.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="change">
+    /// The change: it receives the comments as they are and the time, and gives the comments to write with the new files
+    /// they name, by their path inside the review folder (null for none).
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the change.</param>
+    /// <returns>The comments after the change.</returns>
+    /// <exception cref="ArgumentException">A file is named by a path a review cannot hold, takes the name of a file that is there, or is larger than <see cref="MaximumReviewAttachmentBytes"/>.</exception>
+    /// <exception cref="InvalidOperationException">The artifact, or its review, cannot be changed by this version.</exception>
+    /// <exception cref="IOException">Another process changed the review at the same moment: nothing was written.</exception>
+    public async ValueTask<ArtifactReviewComments> ChangeReviewWithFilesAsync(string folder,
+        Func<ArtifactReviewComments, DateTimeOffset, (ArtifactReviewComments Comments, IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? Files)> change, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(change);
         var full = FullPath(folder);
@@ -785,9 +809,46 @@ public sealed partial class ArtifactService
         if (read is not { IsWritable: true, Comments: { } comments }) throw new InvalidOperationException(read.State == ArtifactManifestState.Newer
             ? "The review of this artifact was written by a newer CodeAlta: update CodeAlta to change it."
             : Reasons("The review of this artifact cannot be read", read.Problems));
-        var changed = change(comments, _options.Time.GetUtcNow()) ?? throw new InvalidOperationException("A review has comments.");
-        if (!ArtifactReview.Save(reviewFolder, changed, read.Revision)) throw new IOException("The review of the artifact changed while it was being changed: nothing was written.");
-        return changed;
+        var (changed, files) = change(comments, _options.Time.GetUtcNow());
+        if (changed is null) throw new InvalidOperationException("A review has comments.");
+        // The files first, each under a name nothing has: when the comments are not written after all, they are taken away again.
+        var written = new List<string>();
+        try
+        {
+            foreach (var (path, bytes) in files ?? new Dictionary<string, ReadOnlyMemory<byte>>())
+            {
+                if (!ArtifactPath.IsSafe(path) || ArtifactPath.ForbiddenReason(path) is not null || string.Equals(path, ArtifactReviewComments.FileName, StringComparison.OrdinalIgnoreCase)
+                    || bytes.Length is 0 or > MaximumReviewAttachmentBytes)
+                {
+                    throw new ArgumentException($"'{path}' is not a file a comment of a review can attach.", nameof(change));
+                }
+
+                var target = ArtifactPath.Combine(reviewFolder, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                try
+                {
+                    await using var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    written.Add(target);
+                    await file.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                }
+                catch (IOException) when (!written.Contains(target))
+                {
+                    throw new ArgumentException($"'{path}' is the name of a file the review has already.", nameof(change));
+                }
+            }
+
+            if (!ArtifactReview.Save(reviewFolder, changed, read.Revision)) throw new IOException("The review of the artifact changed while it was being changed: nothing was written.");
+            written.Clear();
+            return changed;
+        }
+        finally
+        {
+            foreach (var left in written)
+            {
+                try { File.Delete(left); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The failure that brought here is the one that is told. */ }
+            }
+        }
     }
 
     /// <summary>
@@ -1611,6 +1672,16 @@ public sealed partial class ArtifactService
 
     // The folder of the review record: the one the manifest names, inside the artifact.
     private static string ReviewFolder(string folder, ArtifactManifest? manifest) => ArtifactPath.Combine(folder, manifest?.Review?.Path ?? "review");
+
+    /// <summary>Gives the folder of the review of an artifact: where its comments are, and the files they name as attached.</summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <returns>The full path of the review folder, which may not exist yet.</returns>
+    /// <exception cref="IOException">A link along the path leaves the folder of the artifact.</exception>
+    public static string GetReviewFolder(string folder)
+    {
+        var full = FullPath(folder);
+        return ReviewFolder(full, ReadManifest(full).Manifest);
+    }
 
     // The artifact as one that can be changed, with the type that handles it.
     private static (ArtifactManifest Manifest, ArtifactTypeRegistration Type) Writable(ArtifactSnapshot artifact)

@@ -45,7 +45,11 @@ export type ArtifactPageError = Readonly<{ kind: "error" | "rejection" | "policy
 export type ArtifactThreadMark = { selector?: string; rect?: { x: number; y: number; width: number; height: number }; count: number };
 
 /** An element of a page the person pointed at, or an area they drew (no selector), as the page describes it: data of the page, bounded and checked. */
-export type ArtifactPick = Readonly<{ page: string; selector: string; tag: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
+export type ArtifactPick = Readonly<{
+  page: string; selector: string; tag: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+  /** Where it is in the frame of the page when it was chosen, in the pixels of that frame: what a picture of it is taken of. */
+  seen?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+}>;
 
 /** Where a document is scrolled. */
 export type ArtifactScroll = Readonly<{ x: number; y: number }>;
@@ -258,15 +262,18 @@ export class ArtifactBridge {
         // Heard only while the window asked: a page does not open the form of a comment by itself.
         if (!this.picking) return;
         this.picking = false;
-        const { selector, tag, text, rect } = params;
-        const box = record(rect) && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximumPageUnit) && (rect.width as number) >= 0
-          && (rect.height as number) >= 0
+        const { selector, tag, text, rect, seen } = params;
+        const boxOf = (rect: unknown) => record(rect) && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximumPageUnit)
+          && (rect.width as number) >= 0 && (rect.height as number) >= 0
           ? { x: Math.round(rect.x as number), y: Math.round(rect.y as number), width: Math.round(rect.width as number), height: Math.round(rect.height as number) } : null;
+        const box = boxOf(rect);
         this.host.onPick?.({
           // The element is named as the helper of the host names one, or not at all: nothing else a page says is kept.
           page: pageOfPath(this.path), selector: typeof selector === "string" && isElementSelector(selector) ? selector : "",
           tag: typeof tag === "string" && /^[a-z][a-z0-9-]{0,40}$/u.test(tag) ? tag : "",
           text: typeof text === "string" ? text.replace(/\s+/gu, " ").trim().slice(0, pickTextLimit) : "", rect: box,
+          // (Where it is in the frame now, when the helper says it: what a picture of it is taken of.)
+          ...boxOf(seen) ? { seen: boxOf(seen) } : {},
         });
         return;
       }
@@ -431,6 +438,24 @@ export function invokeInputOf(input: unknown): string | null | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The part of the page of the window that shows what was chosen in the page of an artifact: the rectangle the frame
+ * says (`seen`, in its own pixels), where the frame is in the window (`frame`, with its inner size, which says how
+ * much the frame is scaled), a margin around it, and no more than the frame and the window show. Null when nothing of
+ * it shows, or when it is too small to be a picture.
+ */
+export function pictureRegionOf(seen: Readonly<{ x: number; y: number; width: number; height: number }> | null | undefined,
+  frame: Readonly<{ left: number; top: number; width: number; height: number; innerWidth: number; innerHeight: number }>,
+  viewport: Readonly<{ width: number; height: number }>, margin = 12): { x: number; y: number; width: number; height: number } | null {
+  if (!seen || !(frame.innerWidth > 0) || !(frame.innerHeight > 0) || !(frame.width > 0) || !(frame.height > 0)) return null;
+  const [scaleX, scaleY] = [frame.width / frame.innerWidth, frame.height / frame.innerHeight];
+  const left = Math.max(frame.left, 0, frame.left + seen.x * scaleX - margin), top = Math.max(frame.top, 0, frame.top + seen.y * scaleY - margin);
+  const right = Math.min(frame.left + frame.width, viewport.width, frame.left + (seen.x + seen.width) * scaleX + margin);
+  const bottom = Math.min(frame.top + frame.height, viewport.height, frame.top + (seen.y + seen.height) * scaleY + margin);
+  const region = { x: Math.floor(left), y: Math.floor(top), width: Math.ceil(right - left), height: Math.ceil(bottom - top) };
+  return region.width >= 8 && region.height >= 8 && [region.x, region.y, region.width, region.height].every(Number.isFinite) ? region : null;
 }
 
 /** The ids of the elements a page says are selected: those that can be the id of one, once each, and no more than a selection holds. */

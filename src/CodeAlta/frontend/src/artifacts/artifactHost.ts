@@ -53,6 +53,8 @@ export type ArtifactThread = Readonly<{
   id: string; status: string; kind: string; page?: string | null; selector?: string | null; text?: string | null; comments: readonly ArtifactComment[];
   /** The area of the page a thread about no element is about, in the pixels of the page. */
   rect?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+  /** Whether the review keeps a picture of what the thread is about. */
+  hasPicture?: boolean | null;
   /** What says that the thread is the one that was shown: a request to send it gives this back. */
   stamp?: string | null;
 }>;
@@ -141,7 +143,9 @@ export type ArtifactsApi = Readonly<{
   download(request: { expectedEpoch: string; token: string; name: string; content: string }): Promise<Readonly<{ status: string }>>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
-    rect: { x: number; y: number; width: number; height: number } | null; body: string }): Promise<ThreadsReply>;
+    rect: { x: number; y: number; width: number; height: number } | null; body: string; picture?: string | null }): Promise<ThreadsReply>;
+  capture(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number }): Promise<Readonly<{ status: string; id?: string | null }>>;
+  picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
   sendReview(request: { expectedEpoch: string; token: string; sessionId: string; threads: { id: string; stamp: string }[] }): Promise<Readonly<{ status: string; threads?: number | null }>>;
@@ -199,7 +203,11 @@ export type ArtifactsHost = Readonly<{
   /** The threads of the review of the artifact of a view. */
   comments(view: ArtifactViewOpened): Promise<ArtifactThreadsResult>;
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
-  comment(view: ArtifactViewOpened, anchor: ArtifactCommentAnchor | null, body: string): Promise<ArtifactThreadsResult>;
+  comment(view: ArtifactViewOpened, anchor: ArtifactCommentAnchor | null, body: string, picture?: string | null): Promise<ArtifactThreadsResult>;
+  /** Takes a picture of a part of the page of the window, for the comment the person writes next: what names it, or null when none was taken. */
+  capture(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number }>): Promise<string | null>;
+  /** The picture of what a thread is about, as the address of an image; null when the thread has none that can be read. */
+  picture(view: ArtifactViewOpened, thread: string): Promise<string | null>;
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
   /** Resolves a thread, which only the person does. */
   resolve(view: ArtifactViewOpened, thread: string): Promise<ArtifactThreadsResult>;
@@ -279,9 +287,22 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
       try { return (await api.saveTweaks({ expectedEpoch: epoch, token: view.token, values: values.map(value => ({ id: value.id, value: value.value })) })).status; } catch { return "failed"; }
     },
     comments: view => threads(() => api.comments({ expectedEpoch: epoch, token: view.token })),
-    comment: (view, anchor, body) => threads(() => api.comment({
+    comment: (view, anchor, body, picture) => threads(() => api.comment({
       expectedEpoch: epoch, token: view.token, page: anchor?.page ?? null, selector: anchor?.selector || null, text: anchor?.text || null, rect: anchor?.rect ?? null, body,
+      picture: picture ?? null,
     })),
+    async capture(view, region) {
+      try {
+        const reply = await api.capture({ expectedEpoch: epoch, token: view.token, ...region });
+        return reply.status === "ok" && reply.id ? reply.id : null;
+      } catch { return null; }
+    },
+    async picture(view, thread) {
+      try {
+        const reply = await api.picture({ expectedEpoch: epoch, token: view.token, thread });
+        return reply.status === "ok" && reply.png ? `data:image/png;base64,${reply.png}` : null;
+      } catch { return null; }
+    },
     reply: (view, thread, body) => threads(() => api.reply({ expectedEpoch: epoch, token: view.token, thread, body })),
     resolve: (view, thread) => threads(() => api.resolve({ expectedEpoch: epoch, token: view.token, thread })),
     async sendReview(view, sessionId, shown) {

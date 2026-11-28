@@ -262,7 +262,8 @@
       endPointing();
       drawn = { x: Math.round(chosen.x), y: Math.round(chosen.y), width: Math.round(chosen.width), height: Math.round(chosen.height) };
       showArea(drawn);
-      notify("artifact/pick.selected", { selector: "", tag: "", text: "", rect: drawn });
+      // (`seen` is where it is in the frame now, for the window that takes a picture of it.)
+      notify("artifact/pick.selected", { selector: "", tag: "", text: "", rect: drawn, seen: { x: drawn.x - window.scrollX, y: drawn.y - window.scrollY, width: drawn.width, height: drawn.height } });
       return;
     }
     // A press that drew nothing larger than a click chooses the element under the pointer. Over nothing of the page,
@@ -277,6 +278,7 @@
       selector: selectorOf(element), tag: element.localName,
       text: String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300),
       rect: { x: Math.round(box.left + window.scrollX), y: Math.round(box.top + window.scrollY), width: Math.round(box.width), height: Math.round(box.height) },
+      seen: { x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height) },
     });
   }, true);
   const giveUp = () => { if (!from) return; const drawing = !!area; endPress(); if (drawing && picking) show(null); };

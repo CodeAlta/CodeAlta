@@ -5,7 +5,7 @@ import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { askPluginComposer } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
-import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
@@ -324,7 +324,15 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       onSelection: ids => unseen.current ? undefined : setSelection(known => known.length === ids.length && known.every((id, index) => id === ids[index]) ? known : ids),
       onPick: pick => {
         setPointing(false);
-        if (pick) setDraft({ anchor: { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect } });
+        if (!pick) return;
+        const anchor = { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect };
+        setDraft({ anchor });
+        // A picture of it, as the person sees it now (the page still shows what they chose): taken of that part of
+        // the window, and kept with the comment they write. A comment is written as well without one.
+        const shown = frame.current, box = shown?.getBoundingClientRect();
+        const region = shown && box ? pictureRegionOf(pick.seen, { left: box.left + shown.clientLeft, top: box.top + shown.clientTop, width: box.width, height: box.height,
+          innerWidth: shown.clientWidth, innerHeight: shown.clientHeight }, { width: window.innerWidth, height: window.innerHeight }) : null;
+        if (region && host) void host.capture(view, region).then(picture => { if (picture) setDraft(current => current?.anchor === anchor ? { anchor, picture } : current); });
       },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       // A document starts with the values the person set for the tweaks of the manifest, those it could not have by
@@ -698,7 +706,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
             sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
             onCancelDraft={() => { setDraft(null); unmark(); }}
-            onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body), () => { setDraft(null); unmark(); })}
+            onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body, draft?.picture ?? null), () => { setDraft(null); unmark(); })}
+            onPicture={thread => host!.picture(view, thread)}
             onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
             onSend={sendReview} note={reviewNote} />}
         </div>}

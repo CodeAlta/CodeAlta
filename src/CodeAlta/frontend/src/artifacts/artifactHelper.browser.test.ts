@@ -265,7 +265,8 @@ test("the person points at an element with a click, and at an area with a press 
     await mouse("mouseMoved", 150, 70, 1);
     await mouse("mouseReleased", 150, 70, 0);
     await shown.until(`${fixture}.picks.length === 1`);
-    assert.deepEqual(await shown.value(`${fixture}.picks[0]`), { page: "srcdoc", selector: "", tag: "", text: "", rect: { x: 30, y: 20, width: 120, height: 50 } });
+    assert.deepEqual(await shown.value(`${fixture}.picks[0]`), { page: "srcdoc", selector: "", tag: "", text: "", rect: { x: 30, y: 20, width: 120, height: 50 },
+      seen: { x: 30, y: 20, width: 120, height: 50 } });
     assert.deepEqual([await heard(), await touch(), await cursor()], [nothing, "pan-y", "grab important"]);
     // What was drawn stays shown until the window ends the mode, and follows the page when it scrolls.
     assert.deepEqual(await shown.value(frameBox), [30, 20, 120, 50]);
@@ -290,6 +291,8 @@ test("the person points at an element with a click, and at an area with a press 
     await mouse("mouseReleased", 90, 40, 0);
     await shown.until(`${fixture}.picks.length === 2`);
     assert.deepEqual(await shown.value(`${fixture}.picks[1].rect`), { x: 30, y: 20, width: 60, height: 120 });
+    // (Where it is seen in the frame, which scrolled by a hundred pixels: what a picture of it is taken of.)
+    assert.deepEqual(await shown.value(`${fixture}.picks[1].seen`), { x: 30, y: -80, width: 60, height: 120 });
     await shown.evaluate(`${inPage}.scrollTo(0, 0); ${fixture}.bridge.pickMode(false)`);
 
     // The window ends the mode while the button is down (the person pressed Escape, or the tab went away): the
@@ -371,6 +374,7 @@ test("the person points at an element with a click, and at an area with a press 
     await mouse("mouseReleased", title.x + 2, title.y + 1, 0);
     await shown.until(`${fixture}.picks.length === ${picked + 1}`);
     assert.deepEqual(await shown.value(`[${fixture}.picks.at(-1).selector, ${fixture}.picks.at(-1).tag]`), ["#title", "h1"]);
+    assert.deepEqual(await shown.value(`(pick => [pick.seen.x === pick.rect.x, pick.seen.y === pick.rect.y, pick.seen.width === pick.rect.width])(${fixture}.picks.at(-1))`), [true, true, true]);
     assert.deepEqual(await heard(), nothing);
     assert.equal(await touch(), "pan-y", "An element that is chosen ends the mode in the page too.");
     // The window asks again without having ended the mode: what was chosen before is no longer shown.

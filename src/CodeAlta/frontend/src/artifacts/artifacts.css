@@ -29,6 +29,8 @@
 .artifact-comments > .artifact-comment-form { flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .artifact-comment-about { margin: 0; }
 /* The element a comment names, as the page gave it: shown whole, since it goes with the comment. */
+.artifact-thread-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.artifact-thread-picture img { max-width: 100%; max-height: 240px; border: 1px solid var(--panel-border, rgba(127, 127, 127, .4)); border-radius: 3px; }
 .artifact-comment-selector { display: block; padding: 2px 5px; overflow-wrap: anywhere; border-radius: 3px; background: var(--panel-2); color: var(--muted); font-family: var(--code-font); font-size: 11px; }
 .artifact-comment-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .artifact-comments > footer { display: flex; flex-direction: column; gap: 6px; flex: none; padding: 8px 10px; border-top: 1px solid var(--line); }

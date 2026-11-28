@@ -95,6 +95,11 @@ The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`
   and answers the document that asked; `artifacts.invoke` calls `ArtifactService.InvokePageHandlerAsync`, which
   judges the copy again at each call, so a view opened before a trust was taken back calls nothing. The page is told
   that a handler failed, never what it threw.
+- A **picture of what is commented** is a part of the page of the window, taken when the person points
+  (`artifacts.capture`, `NeoView.CaptureAsync` with the region the tab computes from where the helper says the pick
+  is seen in its frame). It waits in the host for the comment, then is written as `review/pictures/<thread>.png` with
+  the comments, under the lock of the artifact (`ArtifactService.ChangeReviewWithFilesAsync`), and named by the
+  comment (`attachments`). The prompt that gives a session the threads names the file.
 - A **file a page saves** (`artifact/download`, for the event `codealta:download`) goes through the dialog of the
   system an export uses (`ArtifactsService.DownloadAsync`): only for a copy whose manifest declares
   `capabilities.downloads` and that is a folder of a project or trusted, judged at the call; a name of a document or

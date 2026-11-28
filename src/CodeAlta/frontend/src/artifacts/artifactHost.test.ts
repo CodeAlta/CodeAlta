@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, targetOfView, type ArtifactsApi, type Ar
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "capture" | "picture" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
+  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, capture: async () => silent, picture: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
@@ -179,8 +179,8 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   assert.deepEqual(await host.comment(view, { page: "index.html", selector: "main > h1", text: "", rect: { x: 1, y: 2, width: 3, height: 4 } }, "Too long."), { threads: [thread] });
   assert.deepEqual(await host.comment(view, null, "A summary."), { threads: [thread] });
   assert.deepEqual(requests.slice(1), [
-    ["comment", { expectedEpoch: "e1", token: "a", page: "index.html", selector: "main > h1", text: null, rect: { x: 1, y: 2, width: 3, height: 4 }, body: "Too long." }],
-    ["comment", { expectedEpoch: "e1", token: "a", page: null, selector: null, text: null, rect: null, body: "A summary." }],
+    ["comment", { expectedEpoch: "e1", token: "a", page: "index.html", selector: "main > h1", text: null, rect: { x: 1, y: 2, width: 3, height: 4 }, body: "Too long.", picture: null }],
+    ["comment", { expectedEpoch: "e1", token: "a", page: null, selector: null, text: null, rect: null, body: "A summary.", picture: null }],
   ]);
   // What the host refuses says why, and a host that does not answer is a failure, not an exception.
   assert.deepEqual(await host.comment(view, null, ""), { error: "invalid" });
@@ -341,6 +341,30 @@ test("a call of the page to the plugin of its artifact names the view, and a hos
   assert.deepEqual(await host.invoke(opened("a"), "rows", '{"from":1}'), { status: "ok", output: "[1]" });
   assert.deepEqual(requests, [{ expectedEpoch: "e1", token: "a", handler: "rows", input: '{"from":1}' }]);
   assert.equal((await host.invoke(opened("a"), "gone", null)).status, "failed");
+});
+
+test("a picture of what a comment is about is taken for the view, named by the comment, and read back as an image", async () => {
+  const requests: unknown[] = [];
+  const api: ArtifactsApi = {
+    ...others,
+    open: async () => ({ status: "failed" }), reload: async () => ({ status: "failed" }), close: async () => undefined, stamp: async () => ({ status: "closed" }),
+    trust: async () => ({ status: "failed" }), revoke: async () => ({ status: "failed" }), browse: async () => ({ status: "unavailable" }),
+    capture: async request => { requests.push(request); if (request.x < 0) throw new Error("the host is gone"); return request.width > 1000 ? { status: "too_large" } : { status: "ok", id: "p1" }; },
+    comment: async request => { requests.push(request); return { status: "ok", threads: [] }; },
+    picture: async request => { requests.push(request); return request.thread === "t1" ? { status: "ok", png: "iVBORw==" } : { status: "not_found" }; },
+  };
+  const host = createArtifactsHost(api, "e1");
+  const view = opened("a");
+
+  assert.equal(await host.capture(view, { x: 10, y: 20, width: 300, height: 200 }), "p1");
+  assert.equal(await host.capture(view, { x: 10, y: 20, width: 3000, height: 200 }), null, "No picture is no failure of the comment.");
+  assert.equal(await host.capture(view, { x: -1, y: 20, width: 300, height: 200 }), null);
+  await host.comment(view, { page: "index.html", selector: "#total", text: "42", rect: null }, "Too large.", "p1");
+  await host.comment(view, null, "As a whole.");
+  assert.deepEqual([requests[0], requests[3], (requests[4] as { picture: unknown }).picture], [
+    { expectedEpoch: "e1", token: "a", x: 10, y: 20, width: 300, height: 200 },
+    { expectedEpoch: "e1", token: "a", page: "index.html", selector: "#total", text: "42", rect: null, body: "Too large.", picture: "p1" }, null]);
+  assert.deepEqual([await host.picture(view, "t1"), await host.picture(view, "t2")], ["data:image/png;base64,iVBORw==", null]);
 });
 
 test("a file the page asks to save names the view, and a host that does not answer is a failure", async () => {

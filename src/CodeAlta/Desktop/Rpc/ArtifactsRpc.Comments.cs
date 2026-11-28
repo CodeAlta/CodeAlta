@@ -113,8 +113,17 @@ internal sealed partial class ArtifactsService
             TextSnippet = Quote(request.Text),
             Rect = request.Rect is { } rect ? new ArtifactReviewRect { X = rect.X, Y = rect.Y, Width = rect.Width, Height = rect.Height } : null,
         };
-        return ChangeAsync(view, (comments, now) => ArtifactReview.Open(comments, anchor, ArtifactArchive.ContentHash(view.Folder, includeReview: false), "user", ArtifactReviewAuthorKinds.User, body, now),
-            cancellationToken);
+        // The picture the person was shown what they point at with, when one waits: kept beside the comments, and named by the comment.
+        var picture = anchor.Kind is ArtifactReviewAnchorKinds.Element or ArtifactReviewAnchorKinds.Area ? TakePicture(request.Picture, view.Token) : null;
+        return ChangeAsync(view, (comments, now) =>
+        {
+            var opened = ArtifactReview.Open(comments, anchor, ArtifactArchive.ContentHash(view.Folder, includeReview: false), "user", ArtifactReviewAuthorKinds.User, body, now);
+            if (picture is null) return (opened, null);
+            var thread = opened.Threads[^1];
+            var path = $"{PicturesFolder}/{thread.Id}.png";
+            thread.Comments[0].Attachments = [path];
+            return (opened, new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal) { [path] = picture });
+        }, cancellationToken);
     }
 
     /// <summary>Adds a comment of the person to a thread: a thread that was answered or resolved is open again.</summary>
@@ -172,7 +181,7 @@ internal sealed partial class ArtifactsService
             }
 
             var title = ArtifactService.ReadManifest(view.Folder).Manifest?.Card?.Title;
-            var prompt = ReviewPrompt(title, view.Folder, open);
+            var prompt = ReviewPrompt(title, view.Folder, open, ArtifactService.GetReviewFolder(view.Folder));
             // What leaves for a model provider is looked at whole, whoever wrote it.
             if (LooksSecret(prompt)) return new("secrets", 0);
             var problem = await _send(request.SessionId, prompt, cancellationToken).ConfigureAwait(false);
@@ -194,7 +203,15 @@ internal sealed partial class ArtifactsService
     /// <param name="folder">The folder of the artifact, which names it in the commands.</param>
     /// <param name="threads">The open threads.</param>
     /// <returns>The prompt.</returns>
-    internal static string ReviewPrompt(string? title, string folder, IReadOnlyList<ArtifactReviewThread> threads)
+    internal static string ReviewPrompt(string? title, string folder, IReadOnlyList<ArtifactReviewThread> threads) => ReviewPrompt(title, folder, threads, reviewFolder: null);
+
+    /// <summary>Writes the prompt of the open threads (<see cref="ReviewPrompt(string?, string, IReadOnlyList{ArtifactReviewThread})"/>), naming the pictures of the threads in the review folder.</summary>
+    /// <param name="title">The title of the artifact; null when it has none.</param>
+    /// <param name="folder">The folder of the artifact, which names it in the commands.</param>
+    /// <param name="threads">The open threads.</param>
+    /// <param name="reviewFolder">The folder of the review, where the pictures are; null for <c>review</c> in the folder of the artifact.</param>
+    /// <returns>The prompt.</returns>
+    internal static string ReviewPrompt(string? title, string folder, IReadOnlyList<ArtifactReviewThread> threads, string? reviewFolder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(threads);
@@ -217,6 +234,8 @@ internal sealed partial class ArtifactsService
             if (anchor.Kind is ArtifactReviewAnchorKinds.Area && anchor.Rect is { } rect && IsPageRect(rect.X, rect.Y, rect.Width, rect.Height))
                 text.Append(System.Globalization.CultureInfo.InvariantCulture, $"- Area of the page: x {rect.X:0}, y {rect.Y:0}, {rect.Width:0} by {rect.Height:0}\n");
             if (anchor.Page is null && anchor.Selector is null && anchor.Kind is not ArtifactReviewAnchorKinds.Area) text.Append("- About the artifact as a whole\n");
+            // The picture the person was shown what they pointed at with: a file of the review, which a session can look at.
+            if (PictureOf(thread) is { } picture) text.Append("- A picture of it, as the person saw it: ").Append(Fenced(OneLine(Path.Combine(reviewFolder ?? Path.Combine(folder, "review"), picture), 1024))).Append('\n');
             foreach (var comment in thread.Comments)
             {
                 if (comment is null) continue;
@@ -241,6 +260,8 @@ internal sealed partial class ArtifactsService
         {
             Add(comment?.Id); Add(comment?.Author); Add(comment?.AuthorKind); Add(comment?.Body);
         }
+
+        Add(PictureOf(thread));
 
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
@@ -303,11 +324,15 @@ internal sealed partial class ArtifactsService
         return null;
     }
 
-    private async Task<ArtifactCommentsResponse> ChangeAsync(DesktopArtifactView view, Func<ArtifactReviewComments, DateTimeOffset, ArtifactReviewComments> change, CancellationToken cancellationToken)
+    private Task<ArtifactCommentsResponse> ChangeAsync(DesktopArtifactView view, Func<ArtifactReviewComments, DateTimeOffset, ArtifactReviewComments> change, CancellationToken cancellationToken)
+        => ChangeAsync(view, (comments, now) => (change(comments, now), null), cancellationToken);
+
+    private async Task<ArtifactCommentsResponse> ChangeAsync(DesktopArtifactView view,
+        Func<ArtifactReviewComments, DateTimeOffset, (ArtifactReviewComments Comments, IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? Files)> change, CancellationToken cancellationToken)
     {
         try
         {
-            var changed = await _artifacts!.ChangeReviewAsync(view.Folder, change, cancellationToken).ConfigureAwait(false);
+            var changed = await _artifacts!.ChangeReviewWithFilesAsync(view.Folder, change, cancellationToken).ConfigureAwait(false);
             return new("ok", Threads(changed));
         }
         catch (KeyNotFoundException)
@@ -332,7 +357,7 @@ internal sealed partial class ArtifactsService
             thread.Anchor?.Kind ?? ArtifactReviewAnchorKinds.Document, thread.Anchor?.Page, thread.Anchor?.Selector, thread.Anchor?.TextSnippet,
             [.. thread.Comments.Where(static comment => comment is not null).Select(static comment => new ArtifactCommentEntry(comment.Id ?? string.Empty, comment.Author ?? string.Empty,
                 comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty))],
-            StampOf(thread)) { Rect = AreaOf(thread.Anchor) })];
+            StampOf(thread)) { Rect = AreaOf(thread.Anchor), HasPicture = PictureOf(thread) is not null ? true : null })];
 
     // The area a thread is about, for the page that marks it: one that a page can have, of a thread about no element.
     private static ArtifactCommentRect? AreaOf(ArtifactReviewAnchor? anchor)
@@ -384,6 +409,9 @@ internal sealed record ArtifactCommentThread(string Id, string Status, string Ki
 {
     /// <summary>Gets the area of the page a thread about no element is about, in the pixels of the page; null for any other thread.</summary>
     public ArtifactCommentRect? Rect { get; init; }
+
+    /// <summary>Gets a value that is true when the review keeps a picture of what the thread is about (<c>picture</c> gives it).</summary>
+    public bool? HasPicture { get; init; }
 }
 
 /// <summary>A comment of a thread.</summary>
@@ -402,7 +430,11 @@ internal sealed record ArtifactCommentEntry(string Id, string Author, string Aut
 /// <param name="Text">What the element reads, as the page says; null for none.</param>
 /// <param name="Rect">Where it is in the page; null when not known.</param>
 /// <param name="Body">The comment.</param>
-internal sealed record ArtifactCommentRequest(string ExpectedEpoch, string Token, string? Page, string? Selector, string? Text, ArtifactCommentRect? Rect, string Body);
+internal sealed record ArtifactCommentRequest(string ExpectedEpoch, string Token, string? Page, string? Selector, string? Text, ArtifactCommentRect? Rect, string Body)
+{
+    /// <summary>Gets the id of the picture that waits for this comment (<c>capture</c>); null for none.</summary>
+    public string? Picture { get; init; }
+}
 
 /// <summary>A rectangle of a page, in its own pixels.</summary>
 /// <param name="X">The left.</param>

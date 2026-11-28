@@ -1553,7 +1553,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
                             caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
                         return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
-                    }, artifactContexts) { ChooseSavePath = shell.ChooseSavePathAsync, PublishEditor = canvases is null ? null : canvases.PublishScriptOf });
+                    }, artifactContexts)
+                    {
+                        ChooseSavePath = shell.ChooseSavePathAsync, PublishEditor = canvases is null ? null : canvases.PublishScriptOf,
+                        // A picture of what the person points at in the page of an artifact: a part of the page of their window.
+                        CapturePicture = async (label, x, y, width, height, token) => label is not null && application.TryGetView(label, out var shown) && shown is not null
+                            ? (await shown.CaptureAsync(new NeoCaptureOptions { Region = new NeoRect(x, y, width, height) }, token).ConfigureAwait(false)).Data.ToArray()
+                            : null,
+                    });
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)
                     {

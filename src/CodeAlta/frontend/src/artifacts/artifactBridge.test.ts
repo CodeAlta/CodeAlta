@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, compactSteps, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, compactSteps, pictureRegionOf, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -212,6 +212,7 @@ test("the person points at an element only while the window asks, and what the p
   bridge.pickMode(true);
   pick({ selector: "#total", tag: "td", text: "42", rect: { x: 8.4, y: 16.6, width: 320, height: 40 } });
   assert.deepEqual(picks[1], { page: "pages/start.html", selector: "#total", tag: "td", text: "42", rect: { x: 8, y: 17, width: 320, height: 40 } });
+
   // Escape in the page leaves the mode, and the window is told.
   bridge.pickMode(true);
   page.say({ jsonrpc: "2.0", method: "artifact/pick.cancelled", params: {} });
@@ -634,4 +635,31 @@ test("the elements of open threads are marked by what names them as the helper d
   pointed.bridge.pickMode(true);
   shown.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params: { selector: "#title", tag: "h1", text: "T", rect: { x: 1e200, y: 0, width: 4, height: 4 } } });
   assert.deepEqual(picks.at(-1), { page: "pages/two.html", selector: "#title", tag: "h1", text: "T", rect: null });
+});
+
+test("a pick says where it is seen in its frame, and a picture is taken of that part of the window", () => {
+  const picks: unknown[] = [];
+  const { bridge, port, initialize } = harness({ onPick: pick => { picks.push(pick); } });
+  const page = port();
+  bridge.connect(initialize("pages/start.html"), page);
+  const pick = (params: unknown) => page.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params });
+  // Where it is seen in the frame is told when the helper says it, checked as the rectangle is.
+  bridge.pickMode(true);
+  pick({ selector: "#total", tag: "td", text: "42", rect: { x: 8, y: 617, width: 320, height: 40 }, seen: { x: 8.2, y: 17, width: 320, height: 40 } });
+  assert.deepEqual((picks.at(-1) as { seen?: unknown }).seen, { x: 8, y: 17, width: 320, height: 40 });
+  bridge.pickMode(true);
+  pick({ selector: "#total", tag: "td", text: "42", rect: { x: 8, y: 617, width: 320, height: 40 }, seen: { x: Number.NaN, y: 17, width: 320, height: 40 } });
+  assert.equal("seen" in (picks.at(-1) as object), false);
+
+  // The part of the window a picture is taken of: the rectangle of the frame, scaled as the frame is, with a margin,
+  // and never more than the frame and the window show.
+  const frameAt = { left: 400, top: 100, width: 800, height: 600, innerWidth: 800, innerHeight: 600 };
+  const windowSize = { width: 1280, height: 860 };
+  assert.deepEqual(pictureRegionOf({ x: 50, y: 40, width: 200, height: 100 }, frameAt, windowSize), { x: 438, y: 128, width: 224, height: 124 });
+  assert.deepEqual(pictureRegionOf({ x: 50, y: 40, width: 200, height: 100 }, { ...frameAt, width: 400, height: 300 }, windowSize), { x: 413, y: 108, width: 124, height: 74 }, "A frame shown at half its size.");
+  assert.deepEqual(pictureRegionOf({ x: -20, y: -80, width: 2000, height: 120 }, frameAt, windowSize), { x: 400, y: 100, width: 800, height: 52 }, "What the frame does not show is not in the picture.");
+  assert.deepEqual(pictureRegionOf({ x: 300, y: 500, width: 400, height: 400 }, { ...frameAt, left: 900 }, windowSize), { x: 1188, y: 588, width: 92, height: 112 }, "Nor what the window does not show.");
+  assert.equal(pictureRegionOf({ x: 50, y: 900, width: 10, height: 10 }, frameAt, windowSize), null, "Nothing of it shows.");
+  assert.equal(pictureRegionOf(null, frameAt, windowSize), null);
+  assert.equal(pictureRegionOf({ x: 0, y: 0, width: 10, height: 10 }, { ...frameAt, innerWidth: 0 }, windowSize), null);
 });

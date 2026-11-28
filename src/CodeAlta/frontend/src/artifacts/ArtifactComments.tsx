@@ -13,7 +13,11 @@ export const maximumArtifactComment = 8000;
 export type ArtifactReviewSession = Readonly<{ id: string; title: string }>;
 
 /** What the person comments next: an element they pointed at, an area they drew, or the artifact as a whole. */
-export type ArtifactCommentDraft = Readonly<{ anchor: ArtifactCommentAnchor | null }>;
+export type ArtifactCommentDraft = Readonly<{
+  anchor: ArtifactCommentAnchor | null;
+  /** The picture that was taken of what the person points at, which the comment keeps: what names it, or null for none. */
+  picture?: string | null;
+}>;
 
 /** How a thread is told apart at a glance. */
 export function threadLook(status: string): Readonly<{ label: MessageKey; intent: "primary" | "success" | "none" }> {
@@ -92,11 +96,28 @@ function editorKey(event: ReactKeyboardEvent, save: () => void, cancel: () => vo
   else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); cancel(); }
 }
 
+/** The picture of what a thread is about: read when the person asks to see it, since a review may keep many. */
+function ThreadPicture({ read }: { read: () => Promise<string | null> }) {
+  const { t } = useShellLanguage();
+  const [picture, setPicture] = useState<string | null | "reading" | "none">(null);
+  const show = () => {
+    if (picture === "reading") return;
+    if (picture) { setPicture(null); return; }
+    setPicture("reading");
+    void read().then(address => setPicture(address ?? "none"), () => setPicture("none"));
+  };
+  return <div className="artifact-thread-picture">
+    <Button size="small" variant="minimal" active={!!picture && picture !== "none"} onClick={show}>{t("Picture")}</Button>
+    {picture === "none" ? <span className="artifact-comments-hint" role="status">{t("The picture could not be read.")}</span>
+      : picture && picture !== "reading" ? <img src={picture} alt={t("What the comment is about, as it was seen")} /> : null}
+  </div>;
+}
+
 /**
  * The review of an artifact, beside its page: the person points at an element or comments the artifact as a whole,
  * answers and resolves the threads, and sends what is open to a session. An agent answers with `alta artifact comment`.
  */
-export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, onPoint, onWhole, onCancelDraft, onAdd, onReply, onResolve, onSend }: {
+export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, onPoint, onWhole, onCancelDraft, onAdd, onReply, onResolve, onSend, onPicture }: {
   /** The threads; null while they are read. */
   threads: readonly ArtifactThread[] | null;
   /** Why the last request failed. */
@@ -117,6 +138,8 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   onReply: (thread: string, body: string) => Promise<boolean>;
   onResolve: (thread: string) => void;
   onSend: (sessionId: string) => void;
+  /** Reads the picture of what a thread is about, as the address of an image; null when it has none that can be read. */
+  onPicture?: (thread: string) => Promise<string | null>;
 }) {
   const { t } = useShellLanguage();
   const [body, setBody] = useState("");
@@ -149,6 +172,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
       {/* What the comment will name, all of it: the page said it, and the person sees it before they write. */}
       <p className="artifact-comment-about">{anchor ? anchor.text || anchor.selector || (anchor.rect ? `${t("An area of the page")}${anchor.page !== "index.html" ? ` · ${anchor.page}` : ""}` : anchor.page) : t("The artifact as a whole")}</p>
       {anchor?.selector && <code className="artifact-comment-selector">{anchor.page !== "index.html" ? `${anchor.page} · ` : ""}{anchor.selector}</code>}
+      {draft.picture && <p className="artifact-comments-hint">{t("A picture of it is kept with the comment.")}</p>}
       <TextArea fill autoFocus autoResize value={body} maxLength={maximumArtifactComment} aria-label={t("Comment")} placeholder={t("What should change here?")}
         onChange={event => setBody(event.currentTarget.value)} onKeyDown={event => editorKey(event, add, onCancelDraft)} />
       <div className="artifact-comment-actions">
@@ -167,6 +191,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
               <span className="artifact-thread-about">{threadAboutLine(about, t)}</span>
             </header>
             {thread.selector && <code className="artifact-comment-selector">{thread.selector}</code>}
+            {thread.hasPicture && onPicture && <ThreadPicture key={thread.id} read={() => onPicture(thread.id)} />}
             {thread.comments.map(comment => {
               const author = commentAuthor(comment);
               return <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind}>

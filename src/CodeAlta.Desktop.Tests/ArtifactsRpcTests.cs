@@ -73,6 +73,83 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task APictureOfWhatIsCommented_IsKeptWithTheReview_AndTheSessionIsToldWhereItIs()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 report");
+        var sent = new List<string>();
+        var asked = new List<(string? Label, int X, int Y, int Width, int Height)>();
+        byte[]? png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [] });
+        var places = new ArtifactPlaces(new ProjectCatalog(catalog), catalog);
+        var service = new ArtifactsService(artifacts, places, _views, Epoch, send: (_, text, _) => { sent.Add(text); return Task.FromResult<string?>(null); })
+        {
+            CapturePicture = (label, x, y, width, height, _) => { asked.Add((label, x, y, width, height)); return Task.FromResult<byte[]?>(png); },
+        };
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        ArtifactCommentRequest About(string? selector, string body, string? picture) => new(Epoch, view.Token, "index.html", selector, selector is null ? null : "Page", new(8, 16, 320, 40), body) { Picture = picture };
+
+        // The person points at an element: a picture is taken of that part of the page of their window, whole pixels around it.
+        var taken = await service.CaptureAsync(new(Epoch, view.Token, 437.6, 128.2, 224.3, 124), "main", CancellationToken.None);
+        Assert.AreEqual(("ok", ("main", 437, 128, 225, 124)), (taken.Status, asked.Single()));
+        Assert.IsFalse(Directory.Exists(Path.Combine(report, "review", "pictures")), "A picture that waits for its comment is in no file.");
+
+        // They write their comment: the picture is a file of the review, which the comment names.
+        var thread = (await service.CommentAsync(About("h1", "Too long.", taken.Id), CancellationToken.None)).Threads.Single();
+        var file = Path.Combine(report, "review", "pictures", thread.Id + ".png");
+        CollectionAssert.AreEqual(png, File.ReadAllBytes(file));
+        Assert.AreEqual(true, thread.HasPicture);
+        CollectionAssert.AreEqual(new[] { $"pictures/{thread.Id}.png" }, artifacts.ReadReview(report).Comments!.Threads.Single().Comments[0].Attachments!.ToArray());
+        var read = await service.PictureAsync(new(Epoch, view.Token, thread.Id), CancellationToken.None);
+        Assert.AreEqual(("ok", Convert.ToBase64String(png)), (read.Status, read.Png));
+        // The review travels with its pictures, and an artifact that leaves without its review leaves without them.
+        CollectionAssert.Contains(ArtifactArchive.ListContent(report, includeReview: true, []).ToArray(), $"review/pictures/{thread.Id}.png");
+        Assert.IsFalse(ArtifactArchive.ListContent(report, includeReview: false, []).Any(static path => path.StartsWith("review/", StringComparison.Ordinal)));
+
+        // A picture is of one comment: named again, it is of nothing, and the comment is written without one. So is a
+        // comment on the artifact as a whole, and one whose picture was taken for another view.
+        var again = (await service.CommentAsync(About("h1", "Again.", taken.Id), CancellationToken.None)).Threads[1];
+        Assert.IsNull(again.HasPicture);
+        var whole = await service.CaptureAsync(new(Epoch, view.Token, 0, 0, 100, 100), "main", CancellationToken.None);
+        Assert.IsNull((await service.CommentAsync(new(Epoch, view.Token, null, null, null, null, "As a whole.") { Picture = whole.Id }, CancellationToken.None)).Threads[2].HasPicture);
+        var other = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        var theirs = await service.CaptureAsync(new(Epoch, other.Token, 0, 0, 100, 100), "main", CancellationToken.None);
+        Assert.IsNull((await service.CommentAsync(About(null, "An area.", theirs.Id), CancellationToken.None)).Threads[3].HasPicture);
+        Assert.AreEqual(1, Directory.GetFiles(Path.Combine(report, "review", "pictures")).Length);
+        Assert.AreEqual("not_found", (await service.PictureAsync(new(Epoch, view.Token, again.Id), CancellationToken.None)).Status);
+
+        // The session is told where the picture is, as a file it can look at.
+        Assert.AreEqual("ok", (await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2", [new(thread.Id, thread.Stamp), new(again.Id, again.Stamp)]), CancellationToken.None)).Status);
+        StringAssert.Contains(sent.Single(), $"- A picture of it, as the person saw it: `{file}`");
+        Assert.AreEqual(1, sent.Single().Split("A picture of it").Length - 1);
+
+        // What is no part of a page, a window that cannot be drawn, what is no picture and one that is too large: none is kept.
+        foreach (var bad in new ArtifactCaptureRequest[]
+        {
+            new(Epoch, view.Token, -1, 0, 100, 100), new(Epoch, view.Token, 0, 0, 4, 100), new(Epoch, view.Token, 0, 0, 100, ArtifactsService.MaximumPictureSide + 1),
+            new(Epoch, view.Token, double.NaN, 0, 100, 100), new(Epoch, view.Token, 0, 1e9, 100, 100),
+        })
+        {
+            Assert.AreEqual("invalid", (await service.CaptureAsync(bad, "main", CancellationToken.None)).Status);
+        }
+
+        var asks = asked.Count;
+        png = null;
+        Assert.AreEqual("unavailable", (await service.CaptureAsync(new(Epoch, view.Token, 0, 0, 100, 100), "main", CancellationToken.None)).Status);
+        png = "not a picture"u8.ToArray();
+        Assert.AreEqual("failed", (await service.CaptureAsync(new(Epoch, view.Token, 0, 0, 100, 100), "main", CancellationToken.None)).Status);
+        png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, .. new byte[ArtifactService.MaximumReviewAttachmentBytes]];
+        Assert.AreEqual("too_large", (await service.CaptureAsync(new(Epoch, view.Token, 0, 0, 100, 100), "main", CancellationToken.None)).Status);
+        Assert.AreEqual(asks + 3, asked.Count);
+        Assert.AreEqual("closed", (await service.CaptureAsync(new(Epoch, new string('0', 32), 0, 0, 100, 100), "main", CancellationToken.None)).Status);
+        var without = new ArtifactsService(artifacts, places, _views, Epoch);
+        Assert.AreEqual("unavailable", (await without.CaptureAsync(new(Epoch, view.Token, 0, 0, 100, 100), "main", CancellationToken.None)).Status);
+        // A file under the name of the picture that is no picture is not given as one.
+        File.WriteAllText(file, "<script>alert(1)</script>");
+        Assert.AreEqual("not_found", (await service.PictureAsync(new(Epoch, view.Token, thread.Id), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
     public async Task ThePersonCommentsAnArtifactInItsTab_AndSendsWhatTheyReadToASession()
     {
         var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 `report`", entry: "pages/start.html");

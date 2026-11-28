@@ -93,6 +93,40 @@ public sealed class ArtifactServiceTests
     }
 
     [TestMethod]
+    public async Task AChangeOfAReview_PutsTheFilesItAttachesBesideTheComments_OrChangesNothing()
+    {
+        var artifact = await CreateDeckAsync();
+        var anchor = new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Document };
+        ReadOnlyMemory<byte> picture = new byte[] { 1, 2, 3 };
+        (ArtifactReviewComments, IReadOnlyDictionary<string, ReadOnlyMemory<byte>>?) Open(ArtifactReviewComments comments, DateTimeOffset now, string path, ReadOnlyMemory<byte> bytes)
+            => (ArtifactReview.Open(comments, anchor, null, "user", ArtifactReviewAuthorKinds.User, "A comment.", now), new Dictionary<string, ReadOnlyMemory<byte>> { [path] = bytes });
+
+        var changed = await _service.ChangeReviewWithFilesAsync(artifact.Folder, (comments, now) => Open(comments, now, "pictures/one.png", picture), CancellationToken.None);
+        Assert.AreEqual(1, changed.Threads.Count);
+        CollectionAssert.AreEqual(picture.ToArray(), File.ReadAllBytes(Path.Combine(artifact.Folder, "review", "pictures", "one.png")));
+
+        // A name the review has, a path that leaves the review, a file an artifact does not carry, the comments
+        // themselves, nothing and too much: nothing is written, the comments included.
+        foreach (var (path, bytes) in new (string, ReadOnlyMemory<byte>)[]
+        {
+            ("pictures/one.png", picture), ("../outside.png", picture), ("pictures/.env", picture), ("run.sh", picture), ("comments.json", picture), ("pictures/empty.png", ReadOnlyMemory<byte>.Empty),
+            ("pictures/large.png", new byte[ArtifactService.MaximumReviewAttachmentBytes + 1]),
+        })
+        {
+            await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await _service.ChangeReviewWithFilesAsync(artifact.Folder, (comments, now) => Open(comments, now, path, bytes), CancellationToken.None), path);
+        }
+
+        Assert.AreEqual(1, _service.ReadReview(artifact.Folder).Comments!.Threads.Count);
+        CollectionAssert.AreEqual(new[] { "one.png" }, Directory.GetFiles(Path.Combine(artifact.Folder, "review", "pictures")).Select(Path.GetFileName).ToArray());
+        Assert.IsFalse(File.Exists(Path.Combine(artifact.Folder, "outside.png")));
+        // Two files of one change: when the second is refused, the first is taken away again.
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await _service.ChangeReviewWithFilesAsync(artifact.Folder, (comments, now) =>
+            (ArtifactReview.Open(comments, anchor, null, "user", ArtifactReviewAuthorKinds.User, "Two.", now),
+                new Dictionary<string, ReadOnlyMemory<byte>> { ["pictures/two.png"] = picture, ["pictures/one.png"] = picture }), CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { "one.png" }, Directory.GetFiles(Path.Combine(artifact.Folder, "review", "pictures")).Select(Path.GetFileName).ToArray());
+    }
+
+    [TestMethod]
     public async Task WhatAPluginBrings_IsOfferedInTheSpacesThePluginIsAssignedTo_AndAnArtifactOfItsTypeIsStillRead()
     {
         // A plugin of the user that is assigned to the space `business` alone brings a type, a store and a format; a
