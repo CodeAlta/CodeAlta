@@ -24,7 +24,9 @@ const fixture = {
     fixture.frame?.remove();
     const frame = fixture.frame = document.createElement("iframe");
     frame.style.cssText = "width:600px;height:400px;border:0";
-    frame.srcdoc = `<!doctype html><script>${helper}</script>${page}`;
+    // (Before the helper, what tells the test which releases of the pointer reached the document, whatever the helper
+    // does with them.)
+    frame.srcdoc = `<!doctype html><script>window.releases = 0; addEventListener("pointerup", () => { releases++; }, true);</script><script>${helper}</script>${page}`;
     document.getElementById("root")!.append(frame);
   },
   /** The person sets a value in the panel of the window. */

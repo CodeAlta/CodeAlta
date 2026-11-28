@@ -18,9 +18,10 @@ export type ArtifactPageTweaks = Readonly<{
   edits: ArtifactTweakValues;
   /**
    * A document the person does not see yet (the page before is kept in front), and what it declared, taken when it is
-   * shown: null while it declared nothing, which is not the same as having declared none.
+   * shown: null while it declared nothing, which is not the same as having declared none. `withdrew` says that it
+   * took its controls back at some point: what was set for them before is not theirs when it declares them again.
    */
-  staged: Readonly<{ path: string; declared: readonly ArtifactViewTweak[] | null }> | null;
+  staged: Readonly<{ path: string; declared: readonly ArtifactViewTweak[] | null; withdrew?: boolean }> | null;
 }>;
 
 /** No control of a page. */
@@ -57,19 +58,23 @@ export function pageViewChanged(state: ArtifactPageTweaks, manifest: readonly Ar
 export function pageDeclared(state: ArtifactPageTweaks, manifest: readonly ArtifactViewTweak[], declared: readonly ArtifactViewTweak[], unseen: boolean): ArtifactPageTweaks {
   const controls = declared.filter(tweak => !manifest.some(known => known.id === tweak.id))
     .map(tweak => typeof tweak.value === "string" && !allowedTweak(tweak, tweak.value) ? { ...tweak, value: null } : tweak);
-  if (unseen) return { ...state, staged: { path: state.staged?.path ?? state.path ?? "", declared: controls } };
+  if (unseen) return { ...state, staged: { path: state.staged?.path ?? state.path ?? "", declared: controls, withdrew: state.staged?.withdrew === true || controls.length === 0 } };
   if (controls.length === 0) return state.controls.length === 0 && Object.keys(state.edits).length === 0 && !state.staged ? state : { ...state, controls: [], edits: {}, staged: null };
   // What was set for a control that is gone is gone with it, and so is what the control declared now does not allow:
   // the panel shows what the page is given.
   const edits = Object.fromEntries(controls.map(tweak => [tweak.id, tweakValue(state.edits, tweak.id), tweak] as const)
     .filter((entry): entry is readonly [string, string, ArtifactViewTweak] => entry[1] !== undefined && allowedTweak(entry[2], entry[1])).map(([id, value]) => [id, value]));
-  return { ...state, controls, edits, staged: null };
+  // (A page that declares what it has declared already changed nothing: it is told nothing again.)
+  return !state.staged && same(controls, state.controls) && same(edits, state.edits) ? state : { ...state, controls, edits, staged: null };
 }
+
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 /** The document that waited is the one the person sees now: what it declared is taken. */
 export function pageShown(state: ArtifactPageTweaks, manifest: readonly ArtifactViewTweak[]): ArtifactPageTweaks {
   if (!state.staged) return state;
-  const started = pageDocumentStarted({ ...state, staged: null }, state.staged.path);
+  const begun = pageDocumentStarted({ ...state, staged: null }, state.staged.path);
+  const started = state.staged.withdrew ? { ...begun, edits: {} } : begun;
   // (A document that declared nothing yet took nothing back: what was set for it stays for when it declares. One
   // that declared none did.)
   return state.staged.declared === null ? started : pageDeclared(started, manifest, state.staged.declared, false);

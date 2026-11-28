@@ -48,6 +48,14 @@ test("what the person set for a control of the page is kept apart from what the 
   assert.deepEqual(pageTweakValues(pageDeclared(withdrawn, manifest, [gap], false)), { gap: "8" });
 });
 
+test("a page that declares what it declared already changed nothing", () => {
+  const state = pageEdited(pageDeclared(started, manifest, [gap, note], false), "gap", "16");
+  // (The same controls, made anew as the bridge makes them each time: the window has nothing to answer.)
+  assert.equal(pageDeclared(state, manifest, [{ ...gap }, { ...note }], false), state);
+  assert.notEqual(pageDeclared(state, manifest, [{ ...gap, max: 96 }, note], false), state);
+  assert.notEqual(pageDeclared(state, manifest, [gap], false), state);
+});
+
 test("a page changes the values of its own controls, and none of the manifest", () => {
   const state = pageDeclared(started, manifest, [gap, mode], false);
   // A value its control allows is kept, and the page is given what there is.
@@ -93,6 +101,11 @@ test("a document the person does not see yet changes nothing that shows, and is 
   assert.deepEqual(pageTweakValues(pageDeclared(silent, manifest, [gap], false)), { gap: "16" });
   const withdrawn = pageShown(pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [], true), manifest);
   assert.deepEqual([withdrawn.edits, pageTweakValues(pageDeclared(withdrawn, manifest, [gap], false))], [{}, { gap: "8" }]);
+  // One that took its controls back and declared them again while it waited starts them as it says: what was set
+  // before was of the controls it took back. The page in front keeps its value meanwhile.
+  let again = pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [], true);
+  again = pageDeclared(again, manifest, [gap], true);
+  assert.deepEqual([pageTweakValues(again), pageTweakValues(pageShown(again, manifest))], [{ gap: "16" }, { gap: "8" }]);
   // A document of another path that waited does not get what was set in the one before.
   assert.deepEqual(pageTweakValues(pageShown(pageDeclared(pageDocumentStarted(shown, "pages/two.html", true), manifest, [gap], true), manifest)), { gap: "8" });
 });

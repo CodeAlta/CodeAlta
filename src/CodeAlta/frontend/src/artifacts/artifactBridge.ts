@@ -287,16 +287,18 @@ export class ArtifactBridge {
     this.port?.postMessage({ jsonrpc: "2.0", id, result });
   }
 
-  // What waits is the steps a page took, in their order: values said one after the other are one step (the latest of
-  // each id, and no more ids than a page says at once), and controls declared again replace the declaration before,
-  // unless one of the two takes the controls back, which is a step of its own. So what the window hears is what the
-  // page did, whatever the time between its messages. More steps than a page has reasons for leave the oldest out.
+  // What waits is the steps a page took, as it took them and in their order: each declaration is a step, and values
+  // said one after the other are one (the latest of each id, and no more ids than a page says at once). A page has no
+  // reason for more steps in one interval than wait: one that takes more is heard for what it declares last, or, when
+  // it only says values, loses the oldest of what it said.
   private tweaksSaid(said: { declared: ArtifactViewTweak[] | null; values: Record<string, string> }): void {
+    // (Values that name nothing are no step.)
+    if (!said.declared && Object.keys(said.values).length === 0) return;
     this.pace<{ declared: ArtifactViewTweak[] | null; values: Record<string, string> }[]>("tweaks", tweaksInterval, [said], steps => {
       let given: Readonly<Record<string, string>> | null = null;
       for (const step of steps) {
         if (step.declared) given = this.host.onTweaksRegistered?.(step.declared) ?? given;
-        else if (Object.keys(step.values).length > 0) given = this.host.onTweaksChanged?.(step.values) ?? given;
+        else given = this.host.onTweaksChanged?.(step.values) ?? given;
       }
       if (given) this.applyTweaks(given);
     }, (waiting, [next]) => {
@@ -307,11 +309,17 @@ export class ArtifactBridge {
           if (!Object.hasOwn(last.values, id)) { if (count >= maximumTweakValues) continue; count++; }
           last.values[id] = next.values[id];
         }
-      } else if (next.declared && last.declared && next.declared.length > 0 && last.declared.length > 0) waiting[waiting.length - 1] = next;
-      else {
-        if (waiting.length >= maximumTweakSteps) waiting.shift();
-        waiting.push(next);
+        return waiting;
       }
+
+      // (Controls taken back twice are taken back once.)
+      if (next.declared?.length === 0 && last.declared?.length === 0) return waiting;
+      if (waiting.length < maximumTweakSteps) { waiting.push(next); return waiting; }
+      if (next.declared) return [next];
+      // Values after a declaration, and no room: the oldest step goes, with the values said of what it changed.
+      waiting.shift();
+      while (waiting.length > 0 && !waiting[0].declared) waiting.shift();
+      waiting.push(next);
       return waiting;
     });
   }

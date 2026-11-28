@@ -20,11 +20,13 @@
   let nextId = 1;
   let connected = false;
 
-  const send = message => {
+  // (What a page says before the window answers waits, up to a number of messages; what says that the document is
+  // there always waits, whatever the page said before it.)
+  const send = (message, always) => {
     if (connected) port.postMessage(message);
-    else if (queued.length < 64) queued.push(message);
+    else if (always || queued.length < 64) queued.push(message);
   };
-  const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
+  const notify = (method, params, always) => send({ jsonrpc: "2.0", method, params }, always);
   const request = (method, params) => new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });
@@ -168,15 +170,18 @@
     marked = element;
     showBox(element ? element.getBoundingClientRect() : null);
   };
-  // An area: the person presses, drags and lets go. `from` is where they pressed and `area` the rectangle they draw,
-  // both in the page, so that a scroll while they draw moves neither; `drawn` is the one they chose. One pointer is
-  // followed, the one that pressed: once it moved further than a hand that clicks, wherever it goes (`pressed`), also
-  // outside the frame. Another pointer, and what the page makes up, change nothing of it.
+  // The person points with one press: where they let go without having drawn chooses the element under the pointer,
+  // and a press that draws chooses an area. `from` is where they pressed and `area` the rectangle they draw, both in
+  // the page, so that a scroll while they draw moves neither; `drawn` is the area they chose. One pointer is followed,
+  // the one that pressed while the window asked: once it draws, wherever it goes (`pressed`), also outside the frame.
+  // Another pointer, a press that started before the window asked, a click the keyboard makes, and what the page
+  // makes up, choose nothing.
   let from = null, area = null, drawn = null, pressed = null;
-  // What follows a press the helper took is not the page's: the rest of its release (mouseup, touchend, the click)
+  // What follows a press the helper took is not the page's: what ends it (the release, mouseup, touchend, the click)
   // is eaten until the browser is done with it (`eating`), and a press that was given up while the button was down
   // still owes its release (`owed`), which is eaten with what follows it.
   let owed = null, eating = false;
+  const ending = new Set(["pointerup", "mouseup", "touchend", "click"]);
   const eat = () => { eating = true; setTimeout(() => { eating = false; }, 0); };
   const rectTo = (x, y) => ({ x: Math.min(from.x, x), y: Math.min(from.y, y), width: Math.abs(x - from.x), height: Math.abs(y - from.y) });
   const showArea = rect => { marked = null; showBox({ left: rect.x - window.scrollX, top: rect.y - window.scrollY, width: rect.width, height: rect.height }); };
@@ -184,20 +189,26 @@
     if (pressed !== null) { try { document.documentElement.releasePointerCapture(pressed); } catch { /* It was let go already. */ } }
     from = area = pressed = null;
   };
-  let touchBefore = "";
+  // While the person points, the pointer says so, and a finger draws an area: it does not scroll the page. What the
+  // page had for both comes back as soon as they chose, or the window ended the mode.
+  let touchBefore = null;
+  const startPointing = () => {
+    picking = true;
+    document.documentElement.style.cursor = "crosshair";
+    if (touchBefore === null) { touchBefore = document.documentElement.style.touchAction; document.documentElement.style.touchAction = "none"; }
+  };
+  const endPointing = () => {
+    picking = false;
+    document.documentElement.style.cursor = "";
+    if (touchBefore !== null) { document.documentElement.style.touchAction = touchBefore; touchBefore = null; }
+  };
   const pickMode = on => {
-    // A press that is still down when the mode ends (the window ended it, or Escape) owes its release.
+    // A press that is still down when the mode ends or starts again owes its release.
     if (from) owed = from.pointer;
-    if (on !== picking) {
-      // (While the person points, a finger draws an area: it does not scroll the page.)
-      if (on) touchBefore = document.documentElement.style.touchAction;
-      document.documentElement.style.touchAction = on ? "none" : touchBefore;
-    }
-    picking = on;
-    document.documentElement.style.cursor = on ? "crosshair" : "";
     endPress();
     drawn = null;
     show(null);
+    if (on) startPointing(); else endPointing();
   };
   const pointed = event => {
     const element = event.target instanceof Element ? event.target : null;
@@ -207,12 +218,13 @@
     const element = document.elementFromPoint(x, y);
     return element && element !== document.documentElement && (!overlay || element !== overlay.element) ? element : null;
   };
-  const swallow = event => { if (picking || eating) { event.preventDefault(); event.stopImmediatePropagation(); } };
+  const taken = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+  const swallow = event => { if (picking || (eating && ending.has(event.type))) taken(event); };
   // (These two before what keeps the press from the page, which ends the hearing of it.)
   addEventListener("pointerdown", event => {
     if (!event.isTrusted) return;
-    // (A new press: nothing is owed for the one before, whose release was not heard.)
-    owed = null;
+    // (That pointer presses again: the release it owed was not heard, and is owed no more.)
+    if (owed !== null && event.pointerId === owed) owed = null;
     if (!picking || event.button !== 0 || !event.isPrimary || from) return;
     from = { x: event.clientX + window.scrollX, y: event.clientY + window.scrollY, pointer: event.pointerId };
   }, true);
@@ -220,7 +232,7 @@
     if (!event.isTrusted) return;
     if (owed !== null && event.pointerId === owed) {
       owed = null;
-      event.preventDefault(); event.stopImmediatePropagation();
+      taken(event);
       eat();
       return;
     }
@@ -228,31 +240,43 @@
     // Where the pointer is let go ends the area, whatever its last move was (the page may have scrolled since).
     const chosen = area ? rectTo(event.clientX + window.scrollX, event.clientY + window.scrollY) : null;
     endPress();
-    // A press that drew nothing larger than a click is a click: the click that follows chooses the element under the
-    // pointer, which is shown again in the place of what was drawn.
-    if (!chosen || (chosen.width <= 6 && chosen.height <= 6)) {
-      if (chosen) show(under(event.clientX, event.clientY));
+    taken(event);
+    eat();
+    if (chosen && (chosen.width > 6 || chosen.height > 6)) {
+      // The area stays shown until the window says the mode ended.
+      endPointing();
+      drawn = { x: Math.round(chosen.x), y: Math.round(chosen.y), width: Math.round(chosen.width), height: Math.round(chosen.height) };
+      showArea(drawn);
+      notify("artifact/pick.selected", { selector: "", tag: "", text: "", rect: drawn });
       return;
     }
-    event.preventDefault(); event.stopImmediatePropagation();
-    // The area stays shown until the window says the mode ended.
-    picking = false;
-    document.documentElement.style.cursor = "";
-    drawn = { x: Math.round(chosen.x), y: Math.round(chosen.y), width: Math.round(chosen.width), height: Math.round(chosen.height) };
-    showArea(drawn);
-    eat();
-    notify("artifact/pick.selected", { selector: "", tag: "", text: "", rect: drawn });
+    // A press that drew nothing larger than a click chooses the element under the pointer. Over nothing of the page,
+    // it chooses nothing, and the person points again.
+    const element = under(event.clientX, event.clientY);
+    show(element);
+    if (!element) return;
+    // The choice stays shown until the window says the mode ended.
+    endPointing();
+    const box = element.getBoundingClientRect();
+    notify("artifact/pick.selected", {
+      selector: selectorOf(element), tag: element.localName,
+      text: String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300),
+      rect: { x: Math.round(box.left + window.scrollX), y: Math.round(box.top + window.scrollY), width: Math.round(box.width), height: Math.round(box.height) },
+    });
   }, true);
   const giveUp = () => { if (!from) return; const drawing = !!area; endPress(); if (drawing && picking) show(null); };
   addEventListener("pointercancel", event => { if (event.isTrusted && from && event.pointerId === from.pointer) giveUp(); }, true);
   addEventListener("blur", giveUp);
-  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "contextmenu", "touchstart", "touchend", "submit"]) addEventListener(type, swallow, { capture: true, passive: false });
+  // (A click while the person points is theirs or the keyboard's: it chooses nothing, and is not the page's.)
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "contextmenu", "touchstart", "touchend", "submit"]) addEventListener(type, swallow, { capture: true, passive: false });
   addEventListener("pointermove", event => {
     if (!picking || !event.isTrusted) return;
     if (from) {
       // (Another pointer changes nothing of the one that is followed.)
       if (event.pointerId !== from.pointer) return;
       if (event.buttons & 1) {
+        // (The moves of the press that points are not the page's: a page that draws under the pointer draws nothing.)
+        event.stopImmediatePropagation();
         const next = rectTo(event.clientX + window.scrollX, event.clientY + window.scrollY);
         if (!area && next.width <= 6 && next.height <= 6) return;
         if (!area) {
@@ -268,26 +292,6 @@
     }
     const element = pointed(event);
     if (element && element !== marked) show(element);
-  }, true);
-  addEventListener("click", event => {
-    if (!picking) {
-      if (eating) { event.preventDefault(); event.stopImmediatePropagation(); }
-      return;
-    }
-    swallow(event);
-    // The person chooses, with their pointer: a click the page makes up chooses nothing.
-    const element = event.isTrusted ? pointed(event) || marked : null;
-    if (!element) return;
-    // The choice stays shown until the window says the mode ended.
-    picking = false;
-    document.documentElement.style.cursor = "";
-    show(element);
-    const box = element.getBoundingClientRect();
-    notify("artifact/pick.selected", {
-      selector: selectorOf(element), tag: element.localName,
-      text: String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300),
-      rect: { x: Math.round(box.left + window.scrollX), y: Math.round(box.top + window.scrollY), width: Math.round(box.width), height: Math.round(box.height) },
-    });
   }, true);
   addEventListener("keydown", event => {
     if (!picking || !event.isTrusted || event.key !== "Escape") return;
@@ -440,7 +444,7 @@
   }, { passive: true });
 
   // The document was read and ran the scripts it starts with: a page whose script never ends does not get here.
-  const loaded = () => notify("artifact/loaded", {});
+  const loaded = () => notify("artifact/loaded", {}, true);
   if (document.readyState === "loading") addEventListener("DOMContentLoaded", loaded, { once: true }); else loaded();
 
   // The first message carries the port of all the others. It says nothing of the page but the path of its document.

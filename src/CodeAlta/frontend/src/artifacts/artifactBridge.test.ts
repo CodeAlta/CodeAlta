@@ -345,15 +345,15 @@ test("a page declares controls of its own and says the values the person set in 
   assert.deepEqual(heard, ["declared accent:color,gap:number"]);
   assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/tweaks-apply", params: { values: { accent: "#ff0000" } } });
 
-  // A page that declares again and again is heard once per interval, and what it declared last stays. A value it
-  // says after a declaration is never heard before that declaration, and one it said before is of the controls before.
+  // A page that declares again and again is heard once per interval, for each thing it did and in its order. A value
+  // it says after a declaration is never heard before that declaration, and one it said before is of the controls before.
   heard.length = 0;
   say(page, { gap: 4 });
   for (const id of ["a", "b", "c"]) declare(page, [{ id, label: id }]);
   say(page, { c: "of the last declaration" });
   assert.deepEqual(heard, [], "Nothing more is heard within the interval.");
   await wait();
-  assert.deepEqual([heard, said], [["said gap", "declared c:text", "said c"], { c: "of the last declaration" }]);
+  assert.deepEqual([heard, said], [["said gap", "declared a:text", "declared b:text", "declared c:text", "said c"], { c: "of the last declaration" }]);
   advance(200);
 
   // What waits is what the page did, in its order: a page that takes its controls back and declares them again did
@@ -362,19 +362,24 @@ test("a page declares controls of its own and says the values the person set in 
   declare(page, [{ id: "first", label: "First" }]);
   say(page, { c: "before" });
   declare(page, []);
+  declare(page, []);
+  say(page, "values that name nothing are no step");
   declare(page, [{ id: "c", label: "C" }]);
   declare(page, [{ id: "c", label: "C" }, { id: "d", label: "D" }]);
   say(page, { d: "after" });
   assert.deepEqual(heard, ["declared first:text"]);
   await wait();
-  assert.deepEqual(heard, ["declared first:text", "said c", "declared ", "declared c:text,d:text", "said d"]);
-  // A page that takes more turns in one interval than it has reasons for is heard for its last ones.
+  assert.deepEqual(heard, ["declared first:text", "said c", "declared ", "declared c:text", "declared c:text,d:text", "said d"]);
+  // A page that takes more turns in one interval than wait is heard for what it declares last; one that only says
+  // values after too many turns loses the oldest of them, never a declaration its values were said after.
   advance(200);
   heard.length = 0;
   declare(page, [{ id: "z", label: "Z" }]);
   for (let turn = 0; turn < 20; turn++) { declare(page, []); declare(page, [{ id: `t${turn}`, label: "T" }]); }
+  say(page, { t19: "last" });
   await wait();
-  assert.deepEqual([heard.length, heard.at(-1)], [9, "declared t19:text"]);
+  assert.ok(heard.length <= 10, heard.join(" | "));
+  assert.deepEqual(heard.slice(-2), ["declared t19:text", "said t19"]);
   advance(200);
 
   // The values the person set in the page: texts, by ids that can be ones.
@@ -395,8 +400,11 @@ test("a page declares controls of its own and says the values the person set in 
   say(page, { gap: 24 });
   assert.deepEqual([said, page.posted.length], [{ gap: "24" }, posted]);
   say(page, "not values");
-  await wait();
-  assert.deepEqual(said, { gap: "24" }, "What names no control is not even told.");
+  say(page, { "not an id": 1 });
+  // (And it takes no turn: what the page says next is heard at once.)
+  advance(200);
+  say(page, { gap: 28 });
+  assert.deepEqual(said, { gap: "28" }, "What names no control is not even told.");
 
   // A page hands over a new port whenever it wants: what waited on the port before is not heard, and the page is
   // not heard sooner for it.

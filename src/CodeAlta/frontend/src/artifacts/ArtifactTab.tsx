@@ -393,10 +393,14 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   // The page that waited behind the one before is the one the person sees now: the controls it declared are taken,
   // and it is given their values.
   // (A layout effect: the page that is seen from now on is not heard before what it declared is taken.)
+  const wasKept = useRef(false);
   useLayoutEffect(() => {
-    const before = pageTweaksNow.current;
-    if (kept || !before.staged) return;
-    if (!view) { setPageControls(pageViewChanged(before, [], false)); return; }
+    const before = pageTweaksNow.current, left = wasKept.current && !kept;
+    wasKept.current = !!kept;
+    if (kept) return;
+    // The page before is no longer in front, and the one that follows said nothing yet (it never started, or there
+    // is none): the controls of the page before go with it. What was set waits for the same document.
+    if (!before.staged || !view) { if (left || before.staged) setPageControls(pageViewChanged(before, view?.tweaks ?? [], false)); return; }
     setPageControls(pageShown(before, view.tweaks ?? []));
     // (A page that has no control of its own, and takes none away, has its values already.)
     if (pageTweaksNow.current.controls.length > 0 || before.controls.length > 0) bridgeOf.current?.applyTweaks(givenNow(view.tweaks ?? []));
@@ -680,7 +684,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
           </div>
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
             artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} onClosed={editorCalls.forget} />}
-          {tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={shownTweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
+          {view && tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={shownTweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
             onReset={resetTweaks} onSave={saveTweaks} />}
           {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
             sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}

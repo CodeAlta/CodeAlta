@@ -118,17 +118,21 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
     {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
     <div className="artifact-threads">
       {tweaks.map(tweak => {
-        const value = tweakValue(values, tweak.id) ?? "";
+        const set = tweakValue(values, tweak.id), value = set ?? "";
+        // (The place of what is chosen in a list; none while the list has no value, or one that is none of its choices.)
+        const chosenAt = set === undefined ? -1 : tweak.options.indexOf(set);
         const number = Number(value);
         const id = `${panel}-tweak-${tweak.id}`;
         return <div key={tweak.id} className="artifact-tweak" data-kind={tweak.kind} data-from-page={tweak.fromPage || undefined}>
           {/* (The words of a page are kept to themselves: they do not reorder the words of the window beside them.) */}
           <label htmlFor={id}><bdi>{tweak.label}</bdi>{tweak.fromPage && <small> · {t("from the page, not saved")}</small>}</label>
           {tweak.kind === "boolean" ? <Switch id={id} checked={value === "true"} onChange={event => onChange(tweak.id, String(event.currentTarget.checked))} />
-            : tweak.kind === "select" ? <HTMLSelect id={id} fill value={tweak.options.includes(value) ? value : ""} onChange={event => { if (event.currentTarget.value) onChange(tweak.id, event.currentTarget.value); }}>
+            // (A choice is named by its place in the list: one of them may be the empty text.)
+            : tweak.kind === "select" ? <HTMLSelect id={id} fill value={String(chosenAt)}
+              onChange={event => { const chosen = tweak.options[Number(event.currentTarget.value)]; if (chosen !== undefined) onChange(tweak.id, chosen); }}>
               {/* (A list that has no value yet says so: its first choice is not shown as if it were chosen.) */}
-              {!tweak.options.includes(value) && <option value="">—</option>}
-              {tweak.options.map(option => <option key={option} value={option}>{option}</option>)}
+              {chosenAt < 0 && <option value="-1">—</option>}
+              {tweak.options.map((option, index) => <option key={index} value={String(index)}>{option}</option>)}
             </HTMLSelect>
             : tweak.kind === "color" ? <span className="artifact-tweak-color">
               <input id={id} type="color" value={sixDigitColor(value)} onChange={event => onChange(tweak.id, event.currentTarget.value)} />
