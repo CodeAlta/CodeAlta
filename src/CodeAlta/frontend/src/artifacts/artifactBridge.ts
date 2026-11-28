@@ -1,4 +1,5 @@
 import { safeMarkdownHref } from "../markdownLinks";
+import type { ArtifactViewTweak } from "./artifactHost";
 
 /** The version of the conversation between the page of an artifact and the window that shows it. */
 export const artifactBridgeVersion = "1.0";
@@ -21,11 +22,20 @@ const idLimit = 64;
 export const maximumSelection = 32;
 /** A page tells what is selected once in this time at most, in milliseconds: what it says in between is told at its end, the last only. */
 export const selectionInterval = 100;
+/** The most controls a page declares while it runs, and the most values it says at once. */
+export const maximumPageTweaks = 32, maximumTweakValues = 64;
+/** A page declares its controls, and says the values the person set with them, once in this time at most each, in milliseconds. */
+export const tweaksInterval = 100;
+/** The longest label of a control, the most options of a list, the longest option and the longest value. */
+const tweakLabelLimit = 80, tweakOptionsLimit = 32, tweakOptionLimit = 100, tweakValueLimit = 500;
 
 /** Something that went wrong in the page: an uncaught error, a rejected promise, what its policy refused, `console.error`. */
 export type ArtifactPageError = Readonly<{ kind: "error" | "rejection" | "policy" | "console"; message: string; source?: string; line?: number; column?: number }>;
 
-/** An element of a page the person pointed at, as the page describes it: data of the page, bounded and checked. */
+/** What open threads are about in a page, for the page that marks it: an element by what names it, or an area in the pixels of the page. */
+export type ArtifactThreadMark = { selector?: string; rect?: { x: number; y: number; width: number; height: number }; count: number };
+
+/** An element of a page the person pointed at, or an area they drew (no selector), as the page describes it: data of the page, bounded and checked. */
 export type ArtifactPick = Readonly<{ page: string; selector: string; tag: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
 
 /** Where a document is scrolled. */
@@ -60,6 +70,17 @@ export type ArtifactBridgeHost = Readonly<{
   onPick?(pick: ArtifactPick | null): void;
   /** The elements selected in the document that shows, by the ids its markup gives them (`data-alta-id`); none for a document that starts. */
   onSelection?(ids: readonly string[]): void;
+  /**
+   * The document that shows declares controls of its own, beside those of its manifest: all of them, each time (none
+   * for a document that starts). The window answers with the values the page is given then, or with nothing when it
+   * takes no control from a page.
+   */
+  onTweaksRegistered?(tweaks: readonly ArtifactViewTweak[]): Readonly<Record<string, string>> | null;
+  /**
+   * The page says values the person set with a control of the page itself. The window keeps those their controls
+   * allow, and answers with the values the page is given then; with nothing when nothing changed.
+   */
+  onTweaksChanged?(values: Readonly<Record<string, string>>): Readonly<Record<string, string>> | null;
 }>;
 
 /** The end of the port a page hands over, as much of it as the bridge uses: a `MessagePort` is one. */
@@ -86,8 +107,9 @@ export class ArtifactBridge {
   private linkedAt = Number.NEGATIVE_INFINITY;
   private draftedAt = Number.NEGATIVE_INFINITY;
   private picking = false;
-  private selectedAt = Number.NEGATIVE_INFINITY;
-  private selectionLater: { ids: string[]; timer: ReturnType<typeof setTimeout> } | null = null;
+  // What a page says often (what is selected, its controls, the values of its controls): each is heard once per
+  // interval, and what was said in between is heard at its end, the last only.
+  private readonly paced = new Map<string, { at: number; later: { value: unknown; timer: ReturnType<typeof setTimeout> } | null }>();
 
   constructor(private readonly host: ArtifactBridgeHost, private readonly now: () => number = Date.now) {}
 
@@ -113,8 +135,9 @@ export class ArtifactBridge {
     // A document that follows another one ends the pointing: the person asked to point at the page they saw, and a
     // port that is handed over while they point is not told that they do.
     if (this.picking) { this.picking = false; this.host.onPick?.(null); }
-    // What was selected was selected in the document before.
+    // What was selected was selected in the document before, and its controls were its own.
     this.host.onSelection?.([]);
+    this.host.onTweaksRegistered?.([]);
     return true;
   }
 
@@ -126,6 +149,20 @@ export class ArtifactBridge {
   /** Gives the page the values of the tweaks of its artifact, as the person set them. */
   applyTweaks(values: Readonly<Record<string, string>>): void {
     this.port?.postMessage({ jsonrpc: "2.0", method: "host/tweaks-apply", params: { values } });
+  }
+
+  /**
+   * Marks the elements and the areas of the page that open threads are about, each with how many (none takes the
+   * marks away). An element is named as the helper names one: a thread that came with an artifact from elsewhere
+   * names it any way.
+   */
+  markThreads(marks: readonly Readonly<ArtifactThreadMark>[]): void {
+    const area = (rect: ArtifactThreadMark["rect"]) => !!rect && [rect.x, rect.y, rect.width, rect.height].every(value => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 10_000_000)
+      && rect.width >= 0 && rect.height >= 0;
+    const kept = marks.filter(mark => Number.isInteger(mark.count) && mark.count > 0 && (typeof mark.selector === "string" ? isElementSelector(mark.selector) : area(mark.rect))).slice(0, 64)
+      .map(mark => typeof mark.selector === "string" ? { selector: mark.selector, count: Math.min(mark.count, 99) }
+        : { rect: { x: Math.round(mark.rect!.x), y: Math.round(mark.rect!.y), width: Math.round(mark.rect!.width), height: Math.round(mark.rect!.height) }, count: Math.min(mark.count, 99) });
+    this.port?.postMessage({ jsonrpc: "2.0", method: "host/threads-mark", params: { marks: kept } });
   }
 
   /** Asks the person to point at an element of the page, or ends that: the page then marks nothing. */
@@ -143,22 +180,24 @@ export class ArtifactBridge {
   stop(): void {
     if (this.port) { this.port.onmessage = null; this.port.close(); }
     this.port = null;
-    if (this.selectionLater) clearTimeout(this.selectionLater.timer);
-    this.selectionLater = null;
+    for (const slot of this.paced.values()) if (slot.later) clearTimeout(slot.later.timer);
+    this.paced.clear();
   }
 
-  // What a page says is selected, no more often than the window follows: a page that changes it without end costs one
-  // update per interval, and the last thing it said is the one that stays.
-  private selected(ids: string[]): void {
+  // What a page says of one thing, no more often than the window follows: a page that says it without end costs one
+  // update per interval, and the last thing it said is the one that stays (`merge` puts two that wait together).
+  private pace<T>(what: string, interval: number, value: T, hear: (value: T) => void, merge?: (waiting: T, value: T) => T): void {
     const now = this.now();
-    if (this.selectionLater) { this.selectionLater.ids = ids; return; }
-    if (now - this.selectedAt >= selectionInterval) { this.selectedAt = now; this.host.onSelection?.(ids); return; }
-    const later = this.selectionLater = { ids, timer: setTimeout(() => {
-      if (this.selectionLater !== later) return;
-      this.selectionLater = null;
-      this.selectedAt = this.now();
-      this.host.onSelection?.(later.ids);
-    }, selectionInterval - (now - this.selectedAt)) };
+    let slot = this.paced.get(what);
+    if (!slot) this.paced.set(what, slot = { at: Number.NEGATIVE_INFINITY, later: null });
+    if (slot.later) { slot.later.value = merge ? merge(slot.later.value as T, value) : value; return; }
+    if (now - slot.at >= interval) { slot.at = now; hear(value); return; }
+    const waiting = slot, later = slot.later = { value: value as unknown, timer: setTimeout(() => {
+      if (waiting.later !== later || this.paced.get(what) !== waiting) return;
+      waiting.later = null;
+      waiting.at = this.now();
+      hear(later.value as T);
+    }, interval - (now - slot.at)) };
   }
 
   private receive(data: unknown): void {
@@ -202,7 +241,22 @@ export class ArtifactBridge {
         });
         return;
       }
-      case "artifact/selection.changed": this.selected(selectionOf(params.ids)); return;
+      case "artifact/selection.changed": this.pace("selection", selectionInterval, selectionOf(params.ids), ids => this.host.onSelection?.(ids)); return;
+      case "artifact/tweaks.register": {
+        // The controls of the document, all of them each time: what it declared before is replaced.
+        this.pace("tweaks.register", tweaksInterval, pageTweaksOf(params.tweaks), tweaks => {
+          const values = this.host.onTweaksRegistered?.(tweaks);
+          if (values) this.applyTweaks(values);
+        });
+        return;
+      }
+      case "artifact/tweaks.changed": {
+        this.pace("tweaks.changed", tweaksInterval, tweakValuesOf(params.values), values => {
+          const given = this.host.onTweaksChanged?.(values);
+          if (given) this.applyTweaks(given);
+        }, (waiting, value) => ({ ...waiting, ...value }));
+        return;
+      }
       case "artifact/pick.cancelled": {
         if (!this.picking) return;
         this.picking = false;
@@ -245,6 +299,54 @@ export function selectionOf(ids: unknown): string[] {
     if (typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/u.test(id) && !kept.includes(id)) kept.push(id);
   }
   return kept;
+}
+
+/** Whether a text is the id of a tweak: what a custom property of a page can be named by (`--tweak-<id>`). */
+export function isTweakId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(id);
+}
+
+/**
+ * The controls a page declares while it runs, as the window takes them: those that have an id and a label, once each,
+ * each bounded, and no more than a page declares. A kind the window does not know is a text, as for a manifest.
+ */
+export function pageTweaksOf(tweaks: unknown): ArtifactViewTweak[] {
+  const kept: ArtifactViewTweak[] = [];
+  const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1e12 ? value : null;
+  const line = (value: unknown, limit: number) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, " ").trim().slice(0, limit) : "";
+  for (const tweak of Array.isArray(tweaks) ? tweaks.slice(0, maximumPageTweaks * 4) : []) {
+    if (kept.length >= maximumPageTweaks || !record(tweak) || !isTweakId(tweak.id) || kept.some(known => known.id === tweak.id)) continue;
+    const label = line(tweak.label, tweakLabelLimit);
+    if (!label) continue;
+    const kind = typeof tweak.kind === "string" && ["number", "boolean", "select", "color"].includes(tweak.kind) ? tweak.kind : "text";
+    const options = kind === "select" && Array.isArray(tweak.options)
+      ? [...new Set(tweak.options.slice(0, tweakOptionsLimit).map(option => line(option, tweakOptionLimit)).filter(option => option))] : [];
+    // A list without a choice is no control.
+    if (kind === "select" && options.length === 0) continue;
+    const start = tweakText(tweak.default);
+    kept.push({
+      id: tweak.id, label, kind, options, fromPage: true, value: start,
+      ...kind === "number" ? { min: number(tweak.min), max: number(tweak.max), step: number(tweak.step) !== null && (number(tweak.step) as number) > 0 ? number(tweak.step) : null } : {},
+    });
+  }
+  return kept;
+}
+
+/** The values a page says its controls have, by the id of each: texts, bounded, and no more than a page says at once. */
+export function tweakValuesOf(values: unknown): Record<string, string> {
+  const kept: Record<string, string> = {};
+  if (!record(values)) return kept;
+  for (const id of Object.keys(values).slice(0, maximumTweakValues)) {
+    const value = tweakText(values[id]);
+    if (isTweakId(id) && value !== null) kept[id] = value;
+  }
+  return kept;
+}
+
+// A value of a tweak as a text: a page gives a text, a number or a switch.
+function tweakText(value: unknown): string | null {
+  const text = typeof value === "string" ? value : typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) ? String(value) : null;
+  return text !== null && text.length <= tweakValueLimit ? text : null;
 }
 
 /**

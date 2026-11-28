@@ -10,10 +10,10 @@ import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
 import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type ArtifactBroken, type ArtifactKeptFrame } from "./artifactRecovery";
-import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
-import { ArtifactComments, commentProblem, openThreads, sendProblem, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
+import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, registeredTweaks, saidTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
+import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, targetOfView, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened } from "./artifactHost";
+import { createArtifactsHost, targetOfView, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -234,11 +234,18 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const [tweaksNote, setTweaksNote] = useState<MessageKey | null>(null);
   const [tweaksBusy, setTweaksBusy] = useState(false);
   const tweakState = useRef<{ values: ArtifactTweakValues; saved: ArtifactTweakValues }>({ values: {}, saved: {} });
-  const tweaks = view?.tweaks ?? [];
+  // The controls the document that shows declared itself, beside those of the manifest: they go with the document.
+  const [pageTweaks, setPageTweaks] = useState<readonly ArtifactViewTweak[]>([]);
+  const pageTweaksNow = useRef<readonly ArtifactViewTweak[]>([]);
+  const declaredTweaks = view?.tweaks ?? [];
+  const tweaks = pageTweaks.length === 0 ? declaredTweaks : [...declaredTweaks, ...pageTweaks];
+  const tweaksNow = useRef(tweaks); tweaksNow.current = tweaks;
   useLayoutEffect(() => {
     if (!view) return;
     const declared = view.tweaks ?? [];
-    const next = carriedTweaks(declared, tweakState.current.values, tweakState.current.saved);
+    // (What the person set for a control of the page stays with its id: the page that declares it again gets it back.)
+    const ofThePage = Object.entries(tweakState.current.values).filter(([id]) => !declared.some(tweak => tweak.id === id));
+    const next = { ...Object.fromEntries(ofThePage), ...carriedTweaks(declared, tweakState.current.values, tweakState.current.saved) };
     tweakState.current = { values: next, saved: startingTweaks(declared) };
     setTweakValues(next);
   }, [view]);
@@ -256,9 +263,10 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   };
   const saveTweaks = () => {
     const current = open.current;
-    const changed = changedTweaks(tweaks, tweakState.current.values);
+    // (What the manifest declares: a control of the page is tried here, and kept by nothing.)
+    const changed = changedTweaks(declaredTweaks, tweakState.current.values);
     if (!host || !current || tweaksBusy || changed.length === 0) return;
-    if (changed.some(value => !allowedTweak(tweaks.find(tweak => tweak.id === value.id)!, value.value))) { setTweaksNote(tweaksProblem("invalid")); return; }
+    if (changed.some(value => !allowedTweak(declaredTweaks.find(tweak => tweak.id === value.id)!, value.value))) { setTweaksNote(tweaksProblem("invalid")); return; }
     setTweaksBusy(true); setTweaksNote(null);
     // Saved, the manifest changed: the tab opens the view again, and the page starts with these values.
     void host.saveTweaks(current, changed).then(status => { setTweaksBusy(false); if (status !== "ok") setTweaksNote(tweaksProblem(status)); });
@@ -296,6 +304,36 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       // A document starts with the values the person set, those it could not have by itself.
       tweaks: () => givenTweaks(view.tweaks ?? [], tweakState.current.values),
+      // The controls a document declares itself: not for a plain file, which has no tweak, and never those the manifest
+      // has. What the person set for one before (the page was read again) is its value; else it starts as the page says.
+      onTweaksRegistered: declared => {
+        const own = view.tweaks ?? [];
+        const fromPage = view.document ? [] : declared.filter(tweak => !own.some(known => known.id === tweak.id));
+        if (fromPage.length === 0) {
+          // No control of the page (a document that starts has none yet): what the person set stays for the page
+          // that declares its controls again, and a page that had some is given the values without them.
+          if (pageTweaksNow.current.length === 0) return null;
+          pageTweaksNow.current = []; setPageTweaks([]);
+          return givenTweaks(own, tweakState.current.values);
+        }
+
+        const next = registeredTweaks(own, fromPage, tweakState.current.values);
+        pageTweaksNow.current = fromPage; setPageTweaks(fromPage);
+        tweakState.current = { ...tweakState.current, values: next };
+        setTweakValues(next);
+        return givenTweaks([...own, ...fromPage], next);
+      },
+      // The person set values with a control of the page: those their controls allow are kept, and the page is given
+      // what the window has, also for a value that was refused.
+      onTweaksChanged: values => {
+        if (unseen.current) return null;
+        const all = [...view.tweaks ?? [], ...pageTweaksNow.current];
+        const next = saidTweaks(all, tweakState.current.values, values);
+        if (!next) return null;
+        tweakState.current = { ...tweakState.current, values: next };
+        setTweakValues(next); setTweaksNote(null);
+        return givenTweaks(all, next);
+      },
       proposeLink: url => { if (!openLink.current || unseen.current) return false; setProposed(url); return true; },
       // Only a page the person sees, in a tab that shows, beside a session; a copy that came from outside says nothing to a session.
       proposeMessage: text => {
@@ -329,6 +367,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     return () => {
       window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
       setErrors([]); setProposed(null); setMessage(null); setPointing(false); setPage(null); setSelection([]);
+      pageTweaksNow.current = []; setPageTweaks([]);
     };
   }, [view]);
 
@@ -367,11 +406,15 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
     const timer = commenting && visible ? setInterval(read, artifactCommentsMilliseconds) : null;
     return () => { stopped = true; if (timer) clearInterval(timer); };
   }, [host, token, commenting, visible]);
+  // While the person comments, the elements the open threads are about are marked on the page that shows: again for
+  // each document, once it was read, and taken away when they stop commenting.
+  const marksKey = JSON.stringify(commenting && threads ? threadMarks(threads, page) : []);
+  useEffect(() => { bridgeOf.current?.markThreads(JSON.parse(marksKey) as { selector: string; count: number }[]); }, [marksKey, loaded, started]);
   // The session the user is in is told what the tab shows while it shows: the document, whether they comment, what
   // they point at, what went wrong in the page. A tab that hides, or closes, shows beside no session.
   // What they point at is told while its document shows: a selection made in one document is not one of the next.
   const anchor = draft?.anchor && draft.anchor.page === page ? draft.anchor : null;
-  const problemCount = errors.length, lastProblem = errors.at(-1)?.message, dirty = changedTweaks(tweaks, tweakValues).length > 0;
+  const problemCount = errors.length, lastProblem = errors.at(-1)?.message, dirty = changedTweaks(declaredTweaks, tweakValues).length > 0;
   const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty, selection };
   const shownLatest = useRef(shownNow); shownLatest.current = shownNow;
   const shownDue = useRef<number | null>(null);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, artifactBridgeVersion, isElementSelector, maximumDraftLength, originOfView, pageOfPath, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, artifactBridgeVersion, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -311,4 +311,103 @@ test("what is selected in a page is told by the ids of its elements, bounded, an
   const next = port();
   bridge.connect(initialize("pages/next.html"), next);
   assert.deepEqual(selections.at(-1), []);
+});
+
+test("a page declares controls of its own and says the values the person set in it: bounded, paced, and answered with what the window keeps", async () => {
+  const registered: { id: string; kind: string }[][] = [], changed: Record<string, string>[] = [];
+  let given: Record<string, string> | null = { accent: "#ff0000" };
+  const { bridge, port, initialize, advance } = harness({
+    onTweaksRegistered: tweaks => { registered.push(tweaks.map(tweak => ({ id: tweak.id, kind: tweak.kind }))); return tweaks.length > 0 ? given : null; },
+    onTweaksChanged: values => { changed.push({ ...values }); return given; },
+  });
+  const page = port();
+  bridge.connect(initialize(), page);
+  assert.deepEqual(registered, [[]], "A document starts with no control of its own.");
+
+  // The controls of the page, all of them: the window is told, and the page is given the values it has then.
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.register", params: { tweaks: [
+    { id: "accent", label: "Accent", kind: "color", default: "#2d72d2" }, { id: "gap", label: "Gap", kind: "number", default: 8, min: 0, max: 48, step: 4 },
+    { id: "accent", label: "Twice", kind: "text" }, { id: "no label", label: "x" }, { id: "empty", label: "  " }, "not a control",
+  ] } });
+  assert.deepEqual(registered.at(-1), [{ id: "accent", kind: "color" }, { id: "gap", kind: "number" }]);
+  assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/tweaks-apply", params: { values: { accent: "#ff0000" } } });
+
+  // A page that declares again and again is heard once per interval, and what it declared last stays.
+  const before = registered.length;
+  for (const id of ["a", "b", "c"]) page.say({ jsonrpc: "2.0", method: "artifact/tweaks.register", params: { tweaks: [{ id, label: id }] } });
+  assert.equal(registered.length, before);
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.deepEqual(registered.slice(before), [[{ id: "c", kind: "text" }]]);
+  advance(200);
+
+  // The values the person set in the page: texts, by ids that can be ones; what was said in between is heard together.
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 12, accent: "#00ff00", dark: true, "not an id": "x", long: "x".repeat(501), nested: { a: 1 } } } });
+  assert.deepEqual(changed.at(-1), { gap: "12", accent: "#00ff00", dark: "true" });
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 16 } } });
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { accent: "#0000ff" } } });
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 20 } } });
+  assert.equal(changed.length, 1, "Nothing more is heard within the interval.");
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.deepEqual(changed.slice(1), [{ gap: "20", accent: "#0000ff" }]);
+  // A window that kept nothing gives nothing back.
+  advance(200);
+  given = null;
+  const posted = page.posted.length;
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: "not values" } });
+  assert.deepEqual(changed.at(-1), {});
+  assert.equal(page.posted.length, posted);
+
+  // The document that follows starts without the controls of the one before, and what waited to be heard is not heard.
+  page.say({ jsonrpc: "2.0", method: "artifact/tweaks.changed", params: { values: { gap: 24 } } });
+  const next = port();
+  bridge.connect(initialize("pages/next.html"), next);
+  assert.deepEqual(registered.at(-1), []);
+  const heard = changed.length;
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.equal(changed.length, heard);
+});
+
+test("the controls and the values a page gives are taken for what they can be, and no more", () => {
+  assert.ok(isTweakId("accent-2") && isTweakId("a_b") && !isTweakId("-a") && !isTweakId("a b") && !isTweakId("") && !isTweakId(4) && !isTweakId("x".repeat(65)));
+  const [gap, mode, note, unknown] = pageTweaksOf([
+    { id: "gap", label: " Gap\n of the grid ", kind: "number", default: 8, min: 0, max: Number.POSITIVE_INFINITY, step: -1 },
+    { id: "mode", label: "Mode", kind: "select", default: "dense", options: ["dense", "dense", "airy", 4, "", "x".repeat(200)] },
+    { id: "note", label: "N".repeat(200), kind: "text", default: "x".repeat(501) },
+    { id: "other", label: "Other", kind: "slider-3000", default: true },
+    { id: "list", label: "A list without a choice", kind: "select", options: [] },
+  ]);
+  assert.deepEqual(gap, { id: "gap", label: "Gap of the grid", kind: "number", options: [], fromPage: true, value: "8", min: 0, max: null, step: null });
+  assert.deepEqual([mode.options.length, mode.options[0], mode.options[1], mode.options[2].length, mode.value], [3, "dense", "airy", 100, "dense"]);
+  assert.deepEqual([note.label.length, note.value], [80, null], "A value longer than a tweak holds is none.");
+  assert.deepEqual([unknown.kind, unknown.value], ["text", "true"], "A kind the window does not know is a text.");
+  assert.equal(pageTweaksOf(Array.from({ length: 100 }, (_, index) => ({ id: `t${index}`, label: "T" }))).length, maximumPageTweaks);
+  assert.deepEqual(pageTweaksOf("nothing"), []);
+  // A value is a text, a number or a switch; an id such as `constructor` is one, and names nothing of an object.
+  assert.deepEqual(tweakValuesOf({ a: "x", b: 1.5, c: false, d: null, e: [1], f: Number.NaN, constructor: "y" }), { a: "x", b: "1.5", c: "false", constructor: "y" });
+  assert.deepEqual(tweakValuesOf(["x"]), {});
+});
+
+test("the elements of open threads are marked by what names them as the helper does, and no other", () => {
+  const { bridge, port, initialize } = harness();
+  const page = port();
+  bridge.connect(initialize(), page);
+  bridge.markThreads([{ selector: "#title", count: 2 }, { selector: "main > p:nth-of-type(3)", count: 250 }, { selector: "p, script", count: 1 }, { selector: "#x", count: 0 }, { selector: "#y", count: 1.5 }]);
+  assert.deepEqual(page.posted.at(-1), { jsonrpc: "2.0", method: "host/threads-mark", params: { marks: [{ selector: "#title", count: 2 }, { selector: "main > p:nth-of-type(3)", count: 99 }] } });
+  bridge.markThreads(Array.from({ length: 100 }, (_, index) => ({ selector: `#e${index}`, count: 1 })));
+  assert.equal(page.posted.at(-1).params.marks.length, 64);
+  // An area is marked where it is, in whole pixels; one that is no rectangle of a page is not.
+  bridge.markThreads([{ rect: { x: 40.4, y: 120.6, width: 300, height: 80 }, count: 1 }, { rect: { x: 0, y: 0, width: -1, height: 4 }, count: 1 },
+    { rect: { x: Number.NaN, y: 0, width: 1, height: 1 }, count: 1 }, { rect: { x: 1e9, y: 0, width: 1, height: 1 }, count: 1 }, { count: 1 }]);
+  assert.deepEqual(page.posted.at(-1).params.marks, [{ rect: { x: 40, y: 121, width: 300, height: 80 }, count: 1 }]);
+  bridge.markThreads([]);
+  assert.deepEqual(page.posted.at(-1).params.marks, []);
+
+  // An area the person drew while the window asked: no element is named, and the rectangle is the anchor.
+  const picks: unknown[] = [];
+  const pointed = harness({ onPick: pick => { picks.push(pick); } });
+  const shown = pointed.port();
+  pointed.bridge.connect(pointed.initialize("pages/two.html"), shown);
+  pointed.bridge.pickMode(true);
+  shown.say({ jsonrpc: "2.0", method: "artifact/pick.selected", params: { selector: "", tag: "", text: "", rect: { x: 40, y: 120.4, width: 300, height: 80 } } });
+  assert.deepEqual(picks, [{ page: "pages/two.html", selector: "", tag: "", text: "", rect: { x: 40, y: 120, width: 300, height: 80 } }]);
 });

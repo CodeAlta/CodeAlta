@@ -332,7 +332,17 @@ internal sealed partial class ArtifactsService
             thread.Anchor?.Kind ?? ArtifactReviewAnchorKinds.Document, thread.Anchor?.Page, thread.Anchor?.Selector, thread.Anchor?.TextSnippet,
             [.. thread.Comments.Where(static comment => comment is not null).Select(static comment => new ArtifactCommentEntry(comment.Id ?? string.Empty, comment.Author ?? string.Empty,
                 comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty))],
-            StampOf(thread)))];
+            StampOf(thread)) { Rect = AreaOf(thread.Anchor) })];
+
+    // The area a thread is about, for the page that marks it: one that a page can have, of a thread about no element.
+    private static ArtifactCommentRect? AreaOf(ArtifactReviewAnchor? anchor)
+        => anchor is { Kind: ArtifactReviewAnchorKinds.Area, Selector: null, Rect: { } rect } && double.IsFinite(rect.X) && double.IsFinite(rect.Y) && double.IsFinite(rect.Width)
+            && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0 && Math.Abs(rect.X) <= MaximumAreaUnit && Math.Abs(rect.Y) <= MaximumAreaUnit
+            && rect.Width <= MaximumAreaUnit && rect.Height <= MaximumAreaUnit
+            ? new(rect.X, rect.Y, rect.Width, rect.Height)
+            : null;
+
+    private const double MaximumAreaUnit = 10_000_000;
 }
 
 /// <summary>What the tab of a view shows beside a session.</summary>
@@ -368,7 +378,11 @@ internal sealed record ArtifactCommentsResponse(string Status, IReadOnlyList<Art
 /// <param name="Text">What that element read.</param>
 /// <param name="Comments">Its comments, the first one first.</param>
 /// <param name="Stamp">What says that the thread is the one that was shown: a request to send it gives this back.</param>
-internal sealed record ArtifactCommentThread(string Id, string Status, string Kind, string? Page, string? Selector, string? Text, IReadOnlyList<ArtifactCommentEntry> Comments, string Stamp);
+internal sealed record ArtifactCommentThread(string Id, string Status, string Kind, string? Page, string? Selector, string? Text, IReadOnlyList<ArtifactCommentEntry> Comments, string Stamp)
+{
+    /// <summary>Gets the area of the page a thread about no element is about, in the pixels of the page; null for any other thread.</summary>
+    public ArtifactCommentRect? Rect { get; init; }
+}
 
 /// <summary>A comment of a thread.</summary>
 /// <param name="Id">Its id.</param>

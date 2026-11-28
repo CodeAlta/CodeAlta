@@ -37,6 +37,35 @@ public sealed class ArtifactsRpcTests
     public void DeleteHost() => Directory.Delete(_root, recursive: true);
 
     [TestMethod]
+    public async Task AnAreaOfAPage_IsWhatACommentIsAbout_AndTheSessionIsToldWhereItIs()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 report");
+        var sent = new List<string>();
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [] });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch, send: (_, text, _) => { sent.Add(text); return Task.FromResult<string?>(null); });
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        // The person drew a rectangle on the page: no element is named, and the thread keeps where the area is.
+        var area = (await service.CommentAsync(new(Epoch, view.Token, "index.html", null, null, new(40, 120.4, 300, 80), "These two charts say the same thing."), CancellationToken.None)).Threads.Single();
+        Assert.AreEqual(("area", "index.html", (string?)null, new ArtifactCommentRect(40, 120.4, 300, 80)), (area.Kind, area.Page, area.Selector, area.Rect));
+        // A thread about an element tells its element, and no area: the page marks the element, wherever it is by then.
+        var element = (await service.CommentAsync(new(Epoch, view.Token, "index.html", "h1", "Page", new(8, 16, 320, 40), "Too long."), CancellationToken.None)).Threads[1];
+        Assert.AreEqual(("element", (ArtifactCommentRect?)null), (element.Kind, element.Rect));
+        // An area nothing can draw (a review that came with an artifact from elsewhere) is told as none.
+        await artifacts.ChangeReviewAsync(report, (comments, now) => ArtifactReview.Open(comments,
+            new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Area, Page = "index.html", Rect = new ArtifactReviewRect { X = 1e12, Y = 0, Width = 4, Height = 4 } },
+            "hash", "somebody", ArtifactReviewAuthorKinds.User, "From elsewhere.", now), CancellationToken.None);
+        var read = service.Comments(new(Epoch, view.Token)).Threads;
+        Assert.AreEqual(("area", (ArtifactCommentRect?)null), (read[2].Kind, read[2].Rect));
+
+        // The session is told where the area is.
+        ArtifactReviewShown[] shown = [new(area.Id, area.Stamp)];
+        Assert.AreEqual("ok", (await service.SendReviewAsync(new(Epoch, view.Token, "01a21c24-9a9c-7fa8-acec-0156382564e2", shown), CancellationToken.None)).Status);
+        StringAssert.Contains(sent.Single(), "- Area of the page: x 40, y 120, 300 by 80");
+    }
+
+    [TestMethod]
     public async Task ThePersonCommentsAnArtifactInItsTab_AndSendsWhatTheyReadToASession()
     {
         var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "report"), "Q4 `report`", entry: "pages/start.html");

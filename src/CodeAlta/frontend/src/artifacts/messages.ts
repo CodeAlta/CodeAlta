@@ -67,6 +67,7 @@ export const artifactMessages = {
   "The page shows your values. Save them to keep them in the artifact.": ["La página muestra sus valores. Guárdelos para conservarlos en el artefacto.", "La page montre vos valeurs. Enregistrez-les pour les garder dans l’artefact.", "Die Seite zeigt Ihre Werte. Speichern Sie sie, um sie im Artefakt zu behalten.", "ページにはあなたの値が表示されています。アーティファクトに残すには保存してください。", "页面显示的是您的值。保存后才会保留在工件中。"],
   "This artifact is shown, not changed: its tweaks are tried here and not saved.": ["Este artefacto se muestra, no se modifica: sus ajustes se prueban aquí y no se guardan.", "Cet artefact est affiché, non modifié : ses réglages s’essaient ici et ne sont pas enregistrés.", "Dieses Artefakt wird angezeigt, nicht geändert: Seine Anpassungen werden hier ausprobiert und nicht gespeichert.", "このアーティファクトは表示のみで変更されません。調整はここで試せますが保存されません。", "此工件仅显示而不更改：其调整可在此试用，但不会保存。"],
   "A value is not one its control allows: nothing was saved.": ["Un valor no es de los que admite su control: no se guardó nada.", "Une valeur n’est pas de celles que son contrôle admet : rien n’a été enregistré.", "Ein Wert ist für sein Steuerelement nicht zulässig: Es wurde nichts gespeichert.", "コントロールで許可されていない値があるため、何も保存されませんでした。", "某个值不是其控件允许的值：未保存任何内容。"],
+  "from the page, not saved": ["de la página, no se guarda", "de la page, non enregistré", "von der Seite, nicht gespeichert", "ページ由来、保存されません", "来自页面，不保存"],
   "The tweaks could not be saved.": ["No se pudieron guardar los ajustes.", "Les réglages n’ont pas pu être enregistrés.", "Die Anpassungen konnten nicht gespeichert werden.", "調整を保存できませんでした。", "无法保存调整。"],
   // The export of an artifact from its tab.
   "Export the artifact": ["Exportar el artefacto", "Exporter l’artefact", "Artefakt exportieren", "アーティファクトをエクスポート", "导出工件"],
@@ -132,6 +133,7 @@ export const artifactMessages = {
   "Point at an element of the page to comment it": ["Señale un elemento de la página para comentarlo", "Désignez un élément de la page pour le commenter", "Zeigen Sie auf ein Element der Seite, um es zu kommentieren", "ページの要素を指定してコメントします", "指向页面中的元素以对其评论"],
   "Whole artifact": ["Todo el artefacto", "Tout l’artefact", "Ganzes Artefakt", "アーティファクト全体", "整个工件"],
   "Comment the artifact as a whole": ["Comentar el artefacto en su conjunto", "Commenter l’artefact dans son ensemble", "Das Artefakt als Ganzes kommentieren", "アーティファクト全体にコメント", "评论整个工件"],
+  "An area of the page": ["Una zona de la página", "Une zone de la page", "Ein Bereich der Seite", "ページの一部の領域", "页面的一个区域"],
   "The artifact as a whole": ["El artefacto en su conjunto", "L’artefact dans son ensemble", "Das Artefakt als Ganzes", "アーティファクト全体", "整个工件"],
   "Click an element of the page. Esc leaves this mode.": ["Haga clic en un elemento de la página. Esc sale de este modo.", "Cliquez sur un élément de la page. Échap quitte ce mode.", "Klicken Sie auf ein Element der Seite. Esc beendet diesen Modus.", "ページの要素をクリックします。Esc でこのモードを終了します。", "单击页面中的元素。按 Esc 退出此模式。"],
   "What should change here?": ["¿Qué debería cambiar aquí?", "Que faut-il changer ici ?", "Was soll sich hier ändern?", "ここで何を変更しますか?", "这里应该改什么?"],

@@ -3,6 +3,7 @@ import { Button, HTMLSelect, Tag, TextArea } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
+import { isElementSelector, type ArtifactThreadMark } from "./artifactBridge";
 import type { ArtifactCommentAnchor, ArtifactThread } from "./artifactHost";
 
 /** The longest comment the panel takes: the host refuses a longer one. */
@@ -11,7 +12,7 @@ export const maximumArtifactComment = 8000;
 /** A session the open threads can be sent to. */
 export type ArtifactReviewSession = Readonly<{ id: string; title: string }>;
 
-/** What the person comments next: an element they pointed at, or the artifact as a whole. */
+/** What the person comments next: an element they pointed at, an area they drew, or the artifact as a whole. */
 export type ArtifactCommentDraft = Readonly<{ anchor: ArtifactCommentAnchor | null }>;
 
 /** How a thread is told apart at a glance. */
@@ -23,12 +24,37 @@ export function threadLook(status: string): Readonly<{ label: MessageKey; intent
 export function threadAbout(thread: Pick<ArtifactThread, "kind" | "page" | "selector" | "text">): Readonly<{ label: MessageKey | null; text: string }> {
   const quote = thread.text?.trim() || thread.selector?.trim() || "";
   if (quote) return { label: null, text: thread.page && thread.page !== "index.html" ? `${thread.page} · ${quote}` : quote };
+  if (thread.kind === "area") return { label: "An area of the page", text: thread.page && thread.page !== "index.html" ? thread.page : "" };
   return thread.page ? { label: null, text: thread.page } : { label: "The artifact as a whole", text: "" };
 }
 
 /** The threads a round sends: the open ones. */
 export function openThreads(threads: readonly ArtifactThread[]): number {
   return threads.filter(thread => thread.status === "open").length;
+}
+
+/** The most elements of a page that are marked as commented. */
+export const maximumThreadMarks = 64;
+
+/**
+ * The elements and the areas of a document that open threads are about, each element once with how many: what is
+ * marked on the page while the person comments. An element is named as the helper of the host names one, or is not
+ * marked.
+ */
+export function threadMarks(threads: readonly ArtifactThread[], page: string | null): ArtifactThreadMark[] {
+  const marks: ArtifactThreadMark[] = [];
+  for (const thread of threads) {
+    if (thread.status !== "open" || !page || thread.page !== page) continue;
+    if (thread.selector) {
+      if (!isElementSelector(thread.selector)) continue;
+      const known = marks.find(mark => mark.selector === thread.selector);
+      if (known) known.count++;
+      else if (marks.length < maximumThreadMarks) marks.push({ selector: thread.selector, count: 1 });
+    } else if (thread.kind === "area" && thread.rect && marks.length < maximumThreadMarks) {
+      marks.push({ rect: { x: thread.rect.x, y: thread.rect.y, width: thread.rect.width, height: thread.rect.height }, count: 1 });
+    }
+  }
+  return marks;
 }
 
 /** Why the threads were not sent, in words; null when they were. */
@@ -116,7 +142,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     {note ? <p className="artifact-comments-hint" role="status">{t(note === 1 ? "{count} comment was sent to the session." : "{count} comments were sent to the session.", { count: note })}</p> : null}
     {draft && <form className="artifact-comment-form" onSubmit={event => { event.preventDefault(); add(); }}>
       {/* What the comment will name, all of it: the page said it, and the person sees it before they write. */}
-      <p className="artifact-comment-about">{anchor ? anchor.text || anchor.selector || anchor.page : t("The artifact as a whole")}</p>
+      <p className="artifact-comment-about">{anchor ? anchor.text || anchor.selector || (anchor.rect ? `${t("An area of the page")}${anchor.page !== "index.html" ? ` · ${anchor.page}` : ""}` : anchor.page) : t("The artifact as a whole")}</p>
       {anchor?.selector && <code className="artifact-comment-selector">{anchor.page !== "index.html" ? `${anchor.page} · ` : ""}{anchor.selector}</code>}
       <TextArea fill autoFocus autoResize value={body} maxLength={maximumArtifactComment} aria-label={t("Comment")} placeholder={t("What should change here?")}
         onChange={event => setBody(event.currentTarget.value)} onKeyDown={event => editorKey(event, add, onCancelDraft)} />

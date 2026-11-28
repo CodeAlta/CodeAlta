@@ -38,9 +38,9 @@ A session that is open beside the tab knows which artifact and which document yo
 
 ## Comment it
 
-Choose **Comment this artifact** to open the comments beside the page.
+Choose **Comment this artifact** to open the comments beside the page. While they are open, the page marks the elements and the areas that open comments are about with a dashed frame and their number.
 
-- **Point at an element**, then click what is wrong in the page and write what should change. `Esc` leaves the mode.
+- **Point at an element**, then click what is wrong in the page and write what should change. Press and drag instead to comment an area of the page. `Esc` leaves the mode.
 - **Whole artifact** comments the artifact as a whole.
 - Answer a thread, or resolve it when you agree with the result.
 - **Send the open comments to this session** gives the open threads to a session of the project.
@@ -49,7 +49,7 @@ The agent does what a thread asks, replies with what it did and marks the thread
 
 ## Tweaks
 
-A page can declare what its reader may adjust: an accent color, a density, a caption. **Tweaks** shows these controls beside the page, and a value you change applies at once. **Save** writes your values into the artifact; until then they are yours, in this tab.
+A page can declare what its reader may adjust: an accent color, a density, a caption. **Tweaks** shows these controls beside the page, and a value you change applies at once. **Save** writes your values into the artifact; until then they are yours, in this tab. A value you set with a control of the page itself is shown there too. A control marked **from the page, not saved** was declared by the page while it runs: its value is tried in the tab and is never written into the artifact.
 
 ## Preview an HTML file
 

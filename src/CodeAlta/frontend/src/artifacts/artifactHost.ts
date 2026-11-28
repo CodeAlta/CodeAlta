@@ -22,9 +22,14 @@ export type ArtifactViewOpened = Readonly<{
   document?: string | null;
 }>;
 
-/** A tweak of an artifact: a control (`number`, `boolean`, `select`, `color` or `text`), and the value the page starts with, as a text. */
+/**
+ * A tweak of an artifact: a control (`number`, `boolean`, `select`, `color` or `text`), and the value the page starts
+ * with, as a text. `fromPage` is set for a control the page declared while it ran, which no manifest has: its value is
+ * tried in the tab, and not saved.
+ */
 export type ArtifactViewTweak = Readonly<{
   id: string; label: string; kind: string; value?: string | null; min?: number | null; max?: number | null; step?: number | null; options: readonly string[];
+  fromPage?: boolean;
 }>;
 
 /** What a trust of a copy of an artifact covers: what a person is shown before they decide. */
@@ -44,11 +49,13 @@ export type ArtifactComment = Readonly<{ id: string; author: string; authorKind:
 /** A thread of the review of an artifact: what it is about, and its comments. */
 export type ArtifactThread = Readonly<{
   id: string; status: string; kind: string; page?: string | null; selector?: string | null; text?: string | null; comments: readonly ArtifactComment[];
+  /** The area of the page a thread about no element is about, in the pixels of the page. */
+  rect?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
   /** What says that the thread is the one that was shown: a request to send it gives this back. */
   stamp?: string | null;
 }>;
 
-/** What a comment is about: an element of a document of the artifact, as its page described it. */
+/** What a comment is about: an element of a document of the artifact, as its page described it, or an area of it (no selector, and a rectangle). */
 export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
 
 /** A format an artifact is exported to. */

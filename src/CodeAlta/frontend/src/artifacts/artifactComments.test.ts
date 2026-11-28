@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
-import { commentAuthor, commentProblem, openThreads, sendProblem, threadAbout, threadLook } from "./ArtifactComments";
+import { commentAuthor, commentProblem, maximumThreadMarks, openThreads, sendProblem, threadAbout, threadLook, threadMarks } from "./ArtifactComments";
 
 test("a thread says what it is about, and how far it went", () => {
   // The element as the page described it; the page is named when it is not the first one.
@@ -29,4 +29,23 @@ test("what was not kept or not sent is said in words", () => {
   assert.deepEqual(commentAuthor({ author: "codex", authorKind: "agent" }), { label: null, text: "codex" });
   assert.ok("A person" in messages);
   assert.ok("The artifact as a whole" in messages);
+});
+
+test("the open threads of the document that shows mark their elements, each once with how many", () => {
+  const thread = (id: string, status: string, page: string | null, selector: string | null) => ({ id, status, kind: selector ? "element" : "artifact", page, selector, comments: [] });
+  const threads = [
+    thread("t1", "open", "index.html", "#title"), thread("t2", "open", "index.html", "main > p:nth-of-type(2)"), thread("t3", "open", "index.html", "#title"),
+    thread("t4", "resolved", "index.html", "#footer"), thread("t5", "open", "pages/two.html", "#title"), thread("t6", "open", null, null),
+    // A thread that came with an artifact from elsewhere names its element any way: it is not marked.
+    thread("t7", "open", "index.html", "body *, script"),
+    // A thread about an area the person drew: marked where it is. One without its area is not.
+    { ...thread("t8", "open", "index.html", null), kind: "area", rect: { x: 40, y: 120, width: 300, height: 80 } }, { ...thread("t9", "open", "index.html", null), kind: "area" },
+  ];
+  assert.deepEqual(threadMarks(threads, "index.html"),
+    [{ selector: "#title", count: 2 }, { selector: "main > p:nth-of-type(2)", count: 1 }, { rect: { x: 40, y: 120, width: 300, height: 80 }, count: 1 }]);
+  assert.deepEqual(threadAbout({ kind: "area", page: "index.html", selector: null, text: null }), { label: "An area of the page", text: "" });
+  assert.deepEqual(threadAbout({ kind: "area", page: "pages/two.html", selector: null, text: null }), { label: "An area of the page", text: "pages/two.html" });
+  assert.deepEqual(threadMarks(threads, "pages/two.html"), [{ selector: "#title", count: 1 }]);
+  assert.deepEqual(threadMarks(threads, null), []);
+  assert.equal(threadMarks(Array.from({ length: 200 }, (_, index) => thread(`n${index}`, "open", "index.html", `#e${index}`)), "index.html").length, maximumThreadMarks);
 });

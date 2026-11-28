@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
 import type { ArtifactViewTweak } from "./artifactHost";
-import { allowedTweak, carriedTweaks, changedTweaks, givenTweaks, sixDigitColor, slidTweak, startingTweaks, tweakValue, tweaksProblem } from "./ArtifactTweaks";
+import { allowedTweak, carriedTweaks, changedTweaks, givenTweaks, registeredTweaks, saidTweaks, sixDigitColor, slidTweak, startingTweaks, tweakValue, tweaksProblem } from "./ArtifactTweaks";
 
 const tweaks: ArtifactViewTweak[] = [
   { id: "accent", label: "Accent", kind: "color", value: "#2d72d2", options: [] },
@@ -72,4 +72,28 @@ test("a slider draws a number a person can point at, and a field takes the other
 
 test("a colour is given to the control of the system with six digits", () => {
   assert.deepEqual(["#fff", "#C2410C", "#1aB", "red", ""].map(sixDigitColor), ["#ffffff", "#c2410c", "#11aabb", "#000000", "#000000"]);
+});
+
+test("a control the page declares has what the person set for it before, else what the page starts it with", () => {
+  const declared: ArtifactViewTweak[] = [{ id: "accent", label: "Accent", kind: "color", value: "#2d72d2", options: [] }];
+  const fromPage: ArtifactViewTweak[] = [
+    { id: "gap", label: "Gap", kind: "number", value: "8", min: 0, max: 48, step: 4, options: [], fromPage: true },
+    { id: "mode", label: "Mode", kind: "select", value: "nothing it lists", options: ["dense", "airy"], fromPage: true },
+    { id: "note", label: "Note", kind: "text", options: [], fromPage: true },
+  ];
+  // The page declares them for the first time: each starts as the page says, when its control allows that.
+  assert.deepEqual(registeredTweaks(declared, fromPage, { accent: "#c2410c" }), { accent: "#c2410c", gap: "8" });
+  // The page was read again: what the person set stays, unless the control no longer allows it; what was set for a
+  // control that is gone is gone.
+  assert.deepEqual(registeredTweaks(declared, fromPage, { accent: "#c2410c", gap: "16", mode: "airy", note: "kept", old: "x" }),
+    { accent: "#c2410c", gap: "16", mode: "airy", note: "kept" });
+  assert.deepEqual(registeredTweaks(declared, fromPage, { gap: "17" }), { gap: "8" }, "A value its control does not step on gives way to the start.");
+  // What the person set with a control of the page itself is taken when its control allows it; the rest stays.
+  const all = [...declared, ...fromPage];
+  assert.deepEqual(saidTweaks(all, { accent: "#2d72d2", gap: "8" }, { gap: "12", accent: "red", constructor: "x" }), { accent: "#2d72d2", gap: "12" });
+  assert.deepEqual(saidTweaks(all, { gap: "8" }, { gap: "13" }), { gap: "8" }, "A value that is refused changes nothing, and the page is given what there is.");
+  assert.equal(saidTweaks(all, { gap: "8" }, { unknown: "1" }), null, "Nothing of a control there is: nothing to give back.");
+  // A control of the page is tried, and is nothing a save writes.
+  assert.deepEqual(changedTweaks(declared, { accent: "#2d72d2", gap: "16" }), []);
+  assert.deepEqual(givenTweaks([...declared, ...fromPage], { accent: "#2d72d2", gap: "16", mode: "nothing" }), { accent: "#2d72d2", gap: "16" });
 });

@@ -40,6 +40,42 @@ export function carriedTweaks(tweaks: readonly ArtifactViewTweak[], before: Arti
   return start;
 }
 
+/**
+ * The values of a view once its page declared controls of its own (`fromPage`), beside those of the manifest
+ * (`declared`): each control of the page has what the person set for it before when the control allows it, else what
+ * the page starts it with; what was set for a control the page no longer declares is gone.
+ */
+export function registeredTweaks(declared: readonly ArtifactViewTweak[], fromPage: readonly ArtifactViewTweak[], values: ArtifactTweakValues): ArtifactTweakValues {
+  const next: Record<string, string> = {};
+  for (const tweak of declared) {
+    const value = tweakValue(values, tweak.id);
+    if (value !== undefined) next[tweak.id] = value;
+  }
+  for (const tweak of fromPage) {
+    const kept = tweakValue(values, tweak.id);
+    if (kept !== undefined && allowedTweak(tweak, kept)) next[tweak.id] = kept;
+    else if (typeof tweak.value === "string" && allowedTweak(tweak, tweak.value)) next[tweak.id] = tweak.value;
+  }
+  return next;
+}
+
+/**
+ * The values of a view once its page said some (`said`), which the person set with a control of the page itself:
+ * those their controls allow are taken, the others stay as they were. Null when the page said nothing of a control
+ * there is: nothing changed, and the page is given nothing back.
+ */
+export function saidTweaks(tweaks: readonly ArtifactViewTweak[], values: ArtifactTweakValues, said: ArtifactTweakValues): ArtifactTweakValues | null {
+  const next: Record<string, string> = { ...values };
+  let known = false;
+  for (const tweak of tweaks) {
+    const value = tweakValue(said, tweak.id);
+    if (value === undefined) continue;
+    known = true;
+    if (allowedTweak(tweak, value)) next[tweak.id] = value;
+  }
+  return known ? next : null;
+}
+
 /** Whether a control allows a value: the host checks the same before it saves. */
 export function allowedTweak(tweak: ArtifactViewTweak, value: string): boolean {
   if (typeof value !== "string") return false;
@@ -107,7 +143,8 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
   onSave: () => void;
 }) {
   const { t } = useShellLanguage();
-  const changed = changedTweaks(tweaks, values).length;
+  // What a save writes is of the manifest; a control of the page is tried, and reset with the others.
+  const changed = changedTweaks(tweaks.filter(tweak => !tweak.fromPage), values).length, tried = changedTweaks(tweaks, values).length;
   return <aside className="artifact-comments artifact-tweaks" aria-label={t("Tweaks")}>
     <header><h3>{t("Tweaks")}</h3></header>
     {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
@@ -116,8 +153,8 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
         const value = tweakValue(values, tweak.id) ?? "";
         const number = Number(value);
         const id = `artifact-tweak-${tweak.id}`;
-        return <div key={tweak.id} className="artifact-tweak" data-kind={tweak.kind}>
-          <label htmlFor={id}>{tweak.label}</label>
+        return <div key={tweak.id} className="artifact-tweak" data-kind={tweak.kind} data-from-page={tweak.fromPage || undefined}>
+          <label htmlFor={id}>{tweak.label}{tweak.fromPage && <small> · {t("from the page, not saved")}</small>}</label>
           {tweak.kind === "boolean" ? <Switch id={id} checked={value === "true"} onChange={event => onChange(tweak.id, String(event.currentTarget.checked))} />
             : tweak.kind === "select" ? <HTMLSelect id={id} fill value={value} onChange={event => onChange(tweak.id, event.currentTarget.value)}>
               {tweak.options.map(option => <option key={option} value={option}>{option}</option>)}
@@ -138,7 +175,7 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
     <footer>
       <p>{t(changed === 0 ? "The page shows the values of the artifact." : "The page shows your values. Save them to keep them in the artifact.")}</p>
       <div className="artifact-comment-actions">
-        <Button variant="minimal" disabled={busy || changed === 0} onClick={onReset}>{t("Reset")}</Button>
+        <Button variant="minimal" disabled={busy || tried === 0} onClick={onReset}>{t("Reset")}</Button>
         <Button intent="primary" disabled={busy || changed === 0} onClick={onSave}>{t("Save")}</Button>
       </div>
     </footer>
