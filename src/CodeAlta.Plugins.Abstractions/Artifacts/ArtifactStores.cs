@@ -192,7 +192,11 @@ public sealed record ArtifactStoreLocation(string Id, string DisplayName)
 }
 
 /// <summary>An artifact in a store.</summary>
-/// <param name="Reference">The artifact, as the store names it: what its other members take.</param>
+/// <param name="Reference">
+/// The artifact, as the store names it: what its other members take. A reference names one artifact for every account
+/// of the store: CodeAlta keeps it with an artifact of this computer and gives it back later, whoever the store is
+/// signed in as by then. A store whose names are good for one account only puts the account in them.
+/// </param>
 /// <param name="Name">The name of the artifact (<see cref="ArtifactName"/>).</param>
 public sealed record ArtifactStoreItem(string Reference, string Name)
 {

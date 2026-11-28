@@ -327,7 +327,16 @@ public sealed partial class ProjectCatalog
         try
         {
             // Created in one step by the system: of two windows that give the project its file at once, one does.
-            created = await _projectNameFiles.TryCreateAsync(markdownPath, markdown, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                created = await _projectNameFiles.TryCreateAsync(markdownPath, markdown, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // That step needs a second name for one file, which some volumes do not have (exFAT, a folder of
+                // another computer). There the file is made as a new one: never over a file or a link that is there.
+                created = TryCreateNew(markdownPath, markdown);
+            }
         }
         finally
         {
@@ -338,6 +347,23 @@ public sealed partial class ProjectCatalog
         project.SourcePath = markdownPath;
         Raise(new ProjectCatalogChange(project.Copy(), ProjectCatalogChangeKind.Added, origin));
         return true;
+    }
+
+    // Creates a file with a text when no file, folder or link has its name: the system refuses the name otherwise.
+    // What is written is whole before the file is closed; a reader in between may read its start.
+    internal static bool TryCreateNew(string path, string text)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(new System.Text.UTF8Encoding(false, true).GetBytes(text));
+            stream.Flush(flushToDisk: true);
+            return true;
+        }
+        catch (IOException) when (File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -397,37 +423,7 @@ public sealed partial class ProjectCatalog
         var projects = await LoadAsync(cancellationToken).ConfigureAwait(false);
         var existing = projects.FirstOrDefault(candidate =>
             string.Equals(NormalizePath(candidate.ProjectPath), project.ProjectPath, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
-        {
-            // A sub-project a map declares gets its file once it is used, with the identifier it had in memory.
-            var created = false;
-            if (existing is { IsSubProject: true, SourcePath: null } && !IsReadOnly)
-            {
-                // Its first file is made only when there is none: one another window made meanwhile is read instead,
-                // and what that window kept in it stays.
-                var archived = existing.Archived;
-                existing.Archived = false;
-                created = await TryCreateFileAsync(existing, origin, cancellationToken).ConfigureAwait(false);
-                if (!created)
-                {
-                    existing.Archived = archived;
-                    existing = await GetByIdAsync(existing.Id, cancellationToken).ConfigureAwait(false) ?? existing;
-                }
-            }
-
-            if (!created && existing.Archived && !IsReadOnly)
-            {
-                existing.Archived = false;
-                await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
-            }
-            else if (!created && existing.IsSubProject)
-            {
-                // A project added by hand that a map declares learns which entry it is, at its next session.
-                await WriteBindingAsync(existing, cancellationToken).ConfigureAwait(false);
-            }
-
-            return existing;
-        }
+        if (existing is not null) return await UseExistingAsync(existing, origin, cancellationToken).ConfigureAwait(false);
 
         if (projects.Any(candidate =>
                 !string.Equals(candidate.Id, project.Id, StringComparison.OrdinalIgnoreCase) &&
@@ -443,6 +439,52 @@ public sealed partial class ProjectCatalog
 
         await SaveAsync(project, origin, cancellationToken).ConfigureAwait(false);
         return project;
+    }
+
+    // A project the catalog has, as it was listed, is used: a sub-project a map declares gets its file then, with the
+    // identifier it had in memory, and an archived project is shown again.
+    internal async Task<ProjectDescriptor> UseExistingAsync(ProjectDescriptor existing, string? origin, CancellationToken cancellationToken)
+    {
+        var (created, lost) = (false, false);
+        // Its first file is made only when there is none. One another window made meanwhile is read instead, by the
+        // folder of the project (that window may know it under another identifier), and what was kept in it stays.
+        // A file of that name that is of another project leaves this one without a file: it is tried again, under
+        // the name the catalog gives it then.
+        for (var attempt = 0; attempt < 3 && !created && existing is { IsSubProject: true, SourcePath: null } && !IsReadOnly; attempt++)
+        {
+            var archived = existing.Archived;
+            existing.Archived = false;
+            created = await TryCreateFileAsync(existing, origin, cancellationToken).ConfigureAwait(false);
+            if (created) break;
+            existing.Archived = archived;
+            lost = true;
+            existing = await GetByPathAsync(existing.ProjectPath, cancellationToken).ConfigureAwait(false) ?? existing;
+        }
+
+        if (created) return existing;
+        if (existing.Archived && !IsReadOnly)
+        {
+            // The file another window just wrote is edited where it says that the project is archived, from the
+            // revision that is read: nothing else that window kept in it is written over.
+            if (lost && existing.SourcePath is not null && await ReadArchiveAsync(existing.Id, existing.ProjectPath, cancellationToken).ConfigureAwait(false) is { } snapshot)
+            {
+                if (!snapshot.Archived
+                    || await SetArchivedAsync(existing.Id, existing.ProjectPath, snapshot.SourcePath, snapshot.Revision, snapshot.Archived, false, cancellationToken).ConfigureAwait(false) == ProjectDisplayNameRenameStatus.Updated)
+                    existing.Archived = false;
+            }
+            else
+            {
+                existing.Archived = false;
+                await SaveAsync(existing, origin, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else if (existing.IsSubProject)
+        {
+            // A project added by hand that a map declares learns which entry it is, at its next session.
+            await WriteBindingAsync(existing, cancellationToken).ConfigureAwait(false);
+        }
+
+        return existing;
     }
 
     /// <summary>

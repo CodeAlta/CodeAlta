@@ -116,11 +116,13 @@ public sealed class ArtifactLeavingTests
     {
         var folder = await CreateAsync("report");
 
-        // A file that holds nothing, and one that holds no secret, under a name that is one: nobody to ask, nothing is written.
+        // A file that holds nothing, and one that holds no secret, under a name that is one: nobody to ask, nothing is
+        // written, and the exporter is not even run.
+        var ran = _exporter.Calls;
         foreach (var content in new[] { Array.Empty<byte>(), "nothing to hide"u8.ToArray() })
         {
             var named = await ExportAsync(folder, $"{Secret}.out", content);
-            Assert.IsNull(named.Path);
+            Assert.AreEqual((null, ran), (named.Path, _exporter.Calls));
             var finding = named.Findings.Single();
             Assert.AreEqual((ArtifactSecretScanner.NamePath, "known-secret"), (finding.Path, finding.Rule));
             Assert.IsFalse(finding.Preview?.Contains(Secret, StringComparison.Ordinal) ?? false, "A finding shows nothing of the secret.");
@@ -143,6 +145,7 @@ public sealed class ArtifactLeavingTests
         // Once the person let it leave, the file that is there is not written over.
         await Assert.ThrowsAsync<IOException>(async () => await _service.PackAsync(folder, zip, includeReview: false, static (_, _, _, _) => new(true), CancellationToken.None));
         Assert.AreEqual("what was there", File.ReadAllText(zip));
+        Assert.AreEqual(2, Directory.GetFiles(Path.Combine(_root, "out")).Length, "Nothing was put beside the file that is there.");
         File.Delete(zip);
         File.Delete(Path.Combine(_root, "out", $"{Secret}.out"));
         // (A name that holds no secret is still told at once that a file is there.)
@@ -150,19 +153,37 @@ public sealed class ArtifactLeavingTests
         await Assert.ThrowsExactlyAsync<IOException>(async () => await ExportAsync(folder, "report.out", "nothing to hide"u8.ToArray()));
         File.Delete(Path.Combine(_root, "out", "report.out"));
 
-        // The folders of a zip an exporter writes have names too.
+        // The folders of a zip an exporter writes have names too, and what a zip calls a folder may hold bytes.
         using (var zipped = new MemoryStream())
         {
             using (var archive = new ZipArchive(zipped, ZipArchiveMode.Create, leaveOpen: true))
             {
                 archive.CreateEntry($"data/{Secret}/");
-                using var entry = archive.CreateEntry("data/clean.txt").Open();
-                entry.Write("nothing to hide"u8);
+                using (var entry = archive.CreateEntry("data/clean.txt").Open()) entry.Write("nothing to hide"u8);
+                using var hidden = archive.CreateEntry("notes/").Open();
+                hidden.Write(Encoding.UTF8.GetBytes($"The password is {Secret}."));
             }
 
             var foldered = await ExportAsync(folder, "folders.out", zipped.ToArray());
-            Assert.AreEqual((null, ArtifactSecretScanner.NamePath, "known-secret"), (foldered.Path, foldered.Findings.Single().Path, foldered.Findings.Single().Rule));
+            Assert.IsNull(foldered.Path);
+            CollectionAssert.AreEquivalent(new[] { ArtifactSecretScanner.NamePath, "notes/" }, foldered.Findings.Select(static finding => finding.Path).ToArray());
         }
+
+        // The secrets this computer knows are read once for what leaves: its name and its bytes are looked at for the same ones.
+        var reads = 0;
+        var counting = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [new(PageArtifactType.Contribution, "artifacts")],
+            Exporters = () => [new(new ArtifactExporterContribution { Id = "fixture.echo", DisplayName = "Echo", Description = "Writes what it is told.", FileExtension = ".out", MediaType = "application/octet-stream", Handler = _exporter }, "fixture")],
+            KnownSecrets = () => { reads++; return [Secret]; }, StagingRoot = Path.Combine(_root, "staging"),
+        });
+        _exporter.Content = "nothing to hide"u8.ToArray();
+        await counting.ExportAsync(folder, "fixture.echo", Path.Combine(_root, "out", "once.out"), includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        Assert.AreEqual(1, reads);
+        await counting.PackAsync(folder, Path.Combine(_root, "out", "once.alta-artifact.zip"), includeReview: false, consent: null, CancellationToken.None);
+        Assert.AreEqual(2, reads);
+        File.Delete(Path.Combine(_root, "out", "once.out"));
+        File.Delete(Path.Combine(_root, "out", "once.alta-artifact.zip"));
 
         // A person lets it leave: it is written under that name.
         var asked = 0;

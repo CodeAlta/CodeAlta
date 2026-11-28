@@ -213,7 +213,7 @@ public sealed class Microsoft365StoreTests
         graph.BeforeContent = () => { graph.BeforeContent = null; file.NoTag = true; };
         var tagless = await drive.Store.WriteAsync(new ArtifactStoreWrite { Reference = item.Reference, ExpectedRevision = file.Tag }, new MemoryStream(Second), CancellationToken.None);
         file.NoTag = false;
-        Assert.AreEqual((true, (string?)null), (tagless.Conflict, tagless.Item!.Revision));
+        Assert.AreEqual((true, (string?)null, (string?)null), (tagless.Conflict, tagless.Item!.Revision, tagless.CurrentRevision), "No revision is told that the last look did not give.");
         // And where Microsoft gives the sum of the file, by that sum: nothing is read back.
         file.Sums = true;
         downloads = graph.Downloads;

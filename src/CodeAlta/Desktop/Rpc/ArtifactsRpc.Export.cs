@@ -150,7 +150,7 @@ internal sealed partial class ArtifactsService
                         // the artifact held, also when nobody is asked, and the store under its sign-in.
                         Expected = new()
                         {
-                            PluginId = choice.PluginId, ProjectPath = choice.ProjectPath, AccountKey = choice.AccountKey, Account = choice.Account, Kept = chosen.Kept, Reference = choice.Reference,
+                            PluginId = choice.PluginId, ProjectPath = choice.ProjectPath, AccountKey = choice.AccountKey, Account = choice.Account, Reference = choice.Reference,
                         },
                     }, consent, token).ConfigureAwait(false);
                     // Refused by the store: somebody saved a revision this computer did not start from. Nothing was written.
@@ -294,7 +294,10 @@ internal sealed partial class ArtifactsService
             {
                 // (One place is left for where the artifact is kept.)
                 if (places.Count >= MaximumShownPlaces - 1 || location.Id is not { Length: > 0 and <= 4096 }) break;
-                var choice = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, location.Id, status.AccountKey, status.Account, null);
+                // (A place the store keeps the artifact in is chosen for a new revision of it, and a place it does
+                // not for a new artifact: an artifact kept there since the list is not the one that was chosen.)
+                var there = bound && string.Equals(binding!.LocationId, location.Id, StringComparison.Ordinal) ? binding.Reference : null;
+                var choice = new StoreChoice(store.PluginId, store.ProjectPath, store.Id, location.Id, status.AccountKey, status.Account, there);
                 places.Add((new(store.Id, name, location.Id, Shown(location.DisplayName, 400), false, ChoiceOf(choice)) { Account = account }, choice));
             }
 
@@ -312,8 +315,8 @@ internal sealed partial class ArtifactsService
 
     // What a place is for the one who chooses it: the plugin that brings its store (two may bring a store of one id) and
     // the project that plugin is of, its store and its id, the sign-in of the store (what names it, and the name the
-    // store shows for it: a store of a plugin may give the name alone), and, for where the artifact is kept, what the
-    // store names the artifact by.
+    // store shows for it: a store of a plugin may give the name alone), and what the store names the artifact by
+    // where it keeps it: what a push there writes a new revision of.
     private sealed record StoreChoice(string PluginId, string? ProjectPath, string Store, string? Location, string? AccountKey, string? Account, string? Reference);
 
     // What names a choice for the tab that was given it: nothing of it can be read back, and no other window makes it.

@@ -956,8 +956,11 @@ public sealed partial class ArtifactService
             if (now != digest) throw new IOException("The file changed after it was scanned: nothing was written. Run it again.");
         }
 
-        // Only now does anything go where the file goes: copied beside its place, then put there, so that the place never
-        // holds half a file, and a file that was there stays until the new one is whole.
+        // Only now is anything asked of where the file goes, and anything put there. A file that is there and is not to
+        // be replaced is found before anything is copied beside it.
+        if (Directory.Exists(output) || (!replace && File.Exists(output))) throw new IOException($"'{output}' exists: it is written to a new file.");
+        // Copied beside its place, then put there, so that the place never holds half a file, and a file that was
+        // there stays until the new one is whole.
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         var arriving = output + ".arriving-" + Guid.NewGuid().ToString("N")[..8];
         try
@@ -1216,14 +1219,17 @@ public sealed partial class ArtifactService
         // A name that holds a secret is asked of nothing before a person lets it leave, not even whether a file of
         // that name is there (a folder of another computer would be told the name): the file is then refused when it
         // is written, if one is there.
-        var inName = ArtifactSecretScanner.ScanName(Path.GetFileName(output), SecretsOfWhatLeaves());
+        // (The secrets are read once: the name and the bytes are looked at for the same ones.)
+        var known = SecretsOfWhatLeaves();
+        var inName = ArtifactSecretScanner.ScanName(Path.GetFileName(output), known);
         if (inName.Count == 0 && (Directory.Exists(output) || (!replace && File.Exists(output)))) throw new IOException($"'{outputPath}' exists: the zip of an artifact is written to a new file.");
-        var staged = NewStage(output);
+        // (Prepared under a name that says nothing: the name of the file is given to its place alone.)
+        var staged = NewStage("artifact" + ArtifactArchive.FileSuffix);
         try
         {
             // A manifest that does not read is refused by the pack, as it was.
             var manifest = ReadManifest(full) is { State: ArtifactManifestState.Current, Manifest: { } current } ? current : null;
-            var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, includeReview, cancellationToken).ConfigureAwait(false);
+            var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, includeReview, known, cancellationToken).ConfigureAwait(false);
             // (The name of the zip leaves with it.)
             IReadOnlyList<ArtifactSecretFinding> findings = [.. scanned, .. inName];
             // Only a person lets a secret leave, and for these bytes and this place alone.
@@ -1244,7 +1250,7 @@ public sealed partial class ArtifactService
     // Packs an artifact into a staged zip and scans those bytes: what a pack and a push both do before anything leaves.
     // The zip carries the libraries the artifact names; the folder is left as it is.
     private async ValueTask<(ArtifactArchiveResult Packed, IReadOnlyList<ArtifactSecretFinding> Findings, string Digest)> PackStagedAsync(string full, ArtifactManifest? manifest, string staged,
-        bool includeReview, CancellationToken cancellationToken)
+        bool includeReview, IReadOnlyCollection<string> known, CancellationToken cancellationToken)
     {
         string? withLibraries = null;
         try
@@ -1265,7 +1271,7 @@ public sealed partial class ArtifactService
             if (!packed.Succeeded) throw new InvalidDataException(Reasons("The artifact cannot be packed", packed.Problems));
             await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             stream.Position = 0;
-            var findings = ArtifactSecretScanner.ScanArchive(stream, SecretsOfWhatLeaves());
+            var findings = ArtifactSecretScanner.ScanArchive(stream, known);
             stream.Position = 0;
             return (packed, findings, Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false)));
         }
@@ -1349,10 +1355,12 @@ public sealed partial class ArtifactService
         if (!output.EndsWith(exporter.FileExtension, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(output).Length == exporter.FileExtension.Length)
             throw new ArgumentException($"A file of the format `{format}` is named `<name>{exporter.FileExtension}`.", nameof(outputPath));
         // (A name that holds a secret is asked of nothing before a person lets it leave: see the pack.)
-        var inName = ArtifactSecretScanner.ScanName(Path.GetFileName(output), SecretsOfWhatLeaves());
+        var known = SecretsOfWhatLeaves();
+        var inName = ArtifactSecretScanner.ScanName(Path.GetFileName(output), known);
         if (inName.Count == 0 && (Directory.Exists(output) || (!replace && File.Exists(output)))) throw new IOException($"'{outputPath}' exists: an export is written to a new file.");
         var copy = Path.Combine(Path.GetTempPath(), "codealta-artifact-export-" + Guid.NewGuid().ToString("N"));
-        var staged = NewStage(output);
+        // (Prepared under a name that says nothing: an exporter is not given the name the file will have.)
+        var staged = NewStage("export" + exporter.FileExtension);
         try
         {
             // What the exporter is given is what the export may hold, and nothing else of the artifact.
@@ -1360,7 +1368,6 @@ public sealed partial class ArtifactService
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
             if (!exporter.Handler.CanExport(new ArtifactTypeContext(copy, Clone(manifest)))) throw new ArgumentException($"The format `{format}` cannot export this artifact.", nameof(format));
-            var known = SecretsOfWhatLeaves();
             var findings = new List<ArtifactSecretFinding>();
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
@@ -1368,8 +1375,8 @@ public sealed partial class ArtifactService
                 findings.AddRange(ArtifactSecretScanner.ScanFile(file, await File.ReadAllBytesAsync(ArtifactPath.Combine(copy, file), cancellationToken).ConfigureAwait(false), known));
             }
 
-            // Nobody to ask: what holds a secret is not even handed to the exporter.
-            if (findings.Count > 0 && consent is null) return new(null, 0, findings, []);
+            // Nobody to ask: what holds a secret, or is to be written under a name that is one, is not even handed to the exporter.
+            if ((findings.Count > 0 || inName.Count > 0) && consent is null) return new(null, 0, [.. findings, .. inName], []);
 
             IReadOnlyList<ArtifactProblem> losses;
             string digest;

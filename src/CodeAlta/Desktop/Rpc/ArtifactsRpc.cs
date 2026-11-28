@@ -227,7 +227,20 @@ internal sealed partial class ArtifactsService
             // taking a trust back waits for nobody.
             _views.CloseFolder(view.Folder);
             EndExportsOfClosedViews();
-            var revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            bool revoked;
+            try
+            {
+                revoked = await _artifacts.RevokeTrustAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                // A view that opened while the trust was taken back was opened with it: it closes too, and its tab
+                // opens it again with what the copy is trusted with now. (Also when the trust could not be taken back:
+                // the tabs open their views again as they were.)
+                _views.CloseFolder(view.Folder);
+                EndExportsOfClosedViews();
+            }
+
             return new(revoked ? "ok" : "none");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

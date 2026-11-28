@@ -509,6 +509,53 @@ public sealed class SubProjectCatalogTests
     }
 
     [TestMethod]
+    public async Task ASubProjectThatIsUsed_AfterAnotherWindowGaveItItsFile_IsThatOne_ShownAgain()
+    {
+        using var fixture = new Fixture();
+        await fixture.RepositoryAsync(Map);
+        // This window listed the sub-project without a file; the other one hides it and describes it, which writes its file.
+        var held = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        var there = new ProjectCatalog(fixture.Options);
+        var theirs = (await there.LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        theirs.Archived = true;
+        theirs.FileDescription = "Hidden by the other window.";
+        await there.SaveAsync(theirs, ProjectOrigins.Window);
+        var path = theirs.SourcePath!;
+        // (Something this CodeAlta does not write, which a rewrite of the file would lose.)
+        await File.AppendAllTextAsync(path, "\n<!-- kept by somebody else -->\n");
+
+        // A session starts in it from what this window holds: the project is the one of the file that is there, shown
+        // again by an edit of that one field. What the other window and anybody else kept in the file stays.
+        var used = await fixture.Projects.UseExistingAsync(held, ProjectOrigins.Window, CancellationToken.None);
+        Assert.AreEqual((path, false, "Hidden by the other window."), (used.SourcePath, used.Archived, used.Description));
+        var text = await File.ReadAllTextAsync(path);
+        StringAssert.Contains(text, "<!-- kept by somebody else -->");
+        StringAssert.Contains(text, "Hidden by the other window.");
+        var read = (await new ProjectCatalog(fixture.Options).LoadAsync()).First(static project => project.DeclaredKey == "billing");
+        Assert.AreEqual((false, "Hidden by the other window."), (read.Archived, read.Description));
+        // One that has no file gets it when it is used.
+        var web = (await fixture.Projects.LoadAsync()).First(static project => project.DeclaredKey == "web");
+        Assert.IsTrue(File.Exists((await fixture.Projects.UseExistingAsync(web, null, CancellationToken.None)).SourcePath));
+    }
+
+    [TestMethod]
+    public void AFileIsCreatedWhereNoHardLinkCanBe_OnlyWhenNothingHasItsName()
+    {
+        using var fixture = new Fixture();
+        var folder = Directory.CreateDirectory(Path.Combine(fixture.Options.GlobalRoot, "links")).FullName;
+        var path = Path.Combine(folder, "project.md");
+        Assert.IsTrue(ProjectCatalog.TryCreateNew(path, "first"));
+        Assert.IsFalse(ProjectCatalog.TryCreateNew(path, "second"));
+        Assert.AreEqual("first", File.ReadAllText(path));
+        // A folder of that name, and a link that leads nowhere, are names that are taken: nothing is made through them.
+        Assert.IsFalse(ProjectCatalog.TryCreateNew(folder, "x"));
+        var link = Path.Combine(folder, "linked.md");
+        File.CreateSymbolicLink(link, Path.Combine(folder, "nowhere.md"));
+        Assert.IsFalse(ProjectCatalog.TryCreateNew(link, "through a link"));
+        Assert.IsFalse(File.Exists(Path.Combine(folder, "nowhere.md")));
+    }
+
+    [TestMethod]
     public async Task OfTwoWindowsThatGiveASubProjectItsFileAtOnce_OneDoes_AndItsFileStays()
     {
         for (var round = 0; round < 12; round++)

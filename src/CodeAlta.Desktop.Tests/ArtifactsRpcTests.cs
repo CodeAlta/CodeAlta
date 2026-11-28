@@ -664,26 +664,21 @@ public sealed class ArtifactsRpcTests
         drive.Key = "sign-in-1";
         found = await service.PushAsync(new(Epoch, view.Token, listed[1].Choice, false), CancellationToken.None);
         Assert.AreEqual("secrets", found.Status);
-        // (The drive is looked at twice more once the person answered, by the tab and then by the engine right before
-        // the write: the sign-in changes after the last of them.)
+        // (The drive is looked at once more by the tab once the person answered: the sign-in changes right after.
+        // A drive that names its sign-in by a key is not looked at again by the engine: it holds its own write.)
         void SwitchAfter(int looks) => drive.AfterStatus = () => { if (--looks == 0) { drive.AfterStatus = null; drive.Key = "sign-in-2"; } };
-        SwitchAfter(2);
+        SwitchAfter(1);
         changed = await service.ExportDecideAsync(new(Epoch, view.Token, found.ExportId!, true), CancellationToken.None);
         Assert.AreEqual(("changed", true, 1), (changed.Status, changed.Store, drive.Written.Count));
         Assert.AreEqual("sign-in-1", drive.Refused.Single());
-        // The same without a tab: a push writes for the sign-in the drive was under when it looked at what leaves.
-        // One that changes while the person is asked is seen by the engine, before the drive is given anything; one
-        // that changes after its last look is refused by the drive.
+        // The same without a tab: a push writes for the sign-in the drive was under when it looked at what leaves, and
+        // looks at such a drive once. One that changes while the person is asked is refused by the drive.
         drive.Key = "sign-in-1";
+        var looked = drive.Statuses;
         SwitchAfter(1);
         await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await artifacts.PushAsync(
             new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root" }, static (_, _, _, _) => new(true), CancellationToken.None));
-        Assert.AreEqual((1, 1), (drive.Written.Count, drive.Refused.Count));
-        drive.Key = "sign-in-1";
-        SwitchAfter(2);
-        await Assert.ThrowsExactlyAsync<ArtifactStoreAccountChangedException>(async () => await artifacts.PushAsync(
-            new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root" }, static (_, _, _, _) => new(true), CancellationToken.None));
-        Assert.AreEqual((1, 2), (drive.Written.Count, drive.Refused.Count));
+        Assert.AreEqual((1, 2, looked + 1), (drive.Written.Count, drive.Refused.Count, drive.Statuses));
         // Under the sign-in it was chosen for, it is written.
         drive.Key = "sign-in-1";
         found = await service.PushAsync(new(Epoch, view.Token, listed[1].Choice, false), CancellationToken.None);
@@ -720,6 +715,12 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("secrets", found.Status);
         var revoked = await service.RevokeAsync(new(Epoch, other.Token), CancellationToken.None).WithinAsync(TestTime.Seconds(20));
         Assert.AreEqual("none", revoked.Status, "The copy is one of the project: it had no trust to take back, and the artifact was asked for all the same.");
+        // The views of the copy are closed by it, those that were open and any that opened while it ran: their tabs
+        // open them again, with what the copy is trusted with now.
+        var reopened = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+        Assert.AreEqual("ok", service.Stamp(new(Epoch, reopened.Token)).Status);
+        Assert.AreEqual("none", (await service.RevokeAsync(new(Epoch, reopened.Token), CancellationToken.None).WithinAsync(TestTime.Seconds(20))).Status);
+        Assert.AreEqual(("closed", "closed"), (service.Stamp(new(Epoch, reopened.Token)).Status, service.Stamp(new(Epoch, first.Token)).Status));
         Assert.AreNotEqual("ok", (await service.ExportDecideAsync(new(Epoch, first.Token, found.ExportId!, true), CancellationToken.None)).Status);
         Assert.AreEqual(2, drive.Written.Count);
 
@@ -785,16 +786,29 @@ public sealed class ArtifactsRpcTests
         var kept = await service.PushAsync(new(Epoch, view.Token, place.Choice, false), CancellationToken.None);
         Assert.AreEqual(("ok", 1), (kept.Status, drive.Written.Count));
 
-        // "Where it is kept" is the artifact the store kept when the person chose: once the store keeps it as another
-        // (another tab kept it elsewhere meanwhile), nothing is written to that other.
+        // The place was chosen when the drive kept no artifact of this one there: for a new artifact. Now that it
+        // keeps one there, what was chosen is not a new revision of that one, for the tab and for the engine.
+        Assert.AreEqual("changed", (await service.PushAsync(new(Epoch, view.Token, place.Choice, false), CancellationToken.None)).Status);
+        await Assert.ThrowsExactlyAsync<ArtifactPushChangedException>(async () => await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "root", Expected = chosen }, null, CancellationToken.None));
+        // "Where it is kept" is the artifact the store kept when the person chose: once the store keeps it as another,
+        // nothing is written to that other.
         await Assert.ThrowsExactlyAsync<ArtifactPushChangedException>(async () => await artifacts.PushAsync(
-            new ArtifactPushRequest { Folder = report, Store = "acme.drive", Expected = chosen with { Kept = true, Reference = "file-9" } }, null, CancellationToken.None));
+            new ArtifactPushRequest { Folder = report, Store = "acme.drive", Expected = chosen with { Reference = "file-9" } }, null, CancellationToken.None));
         Assert.AreEqual(1, drive.Written.Count);
-        var again = await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", Expected = chosen with { Kept = true, Reference = "file-1" } }, null, CancellationToken.None);
+        var again = await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", Expected = chosen with { Reference = "file-1" } }, null, CancellationToken.None);
         Assert.AreEqual(("file-1", 2), (again.Item!.Reference, drive.Written.Count));
-        // The tab's own choice of where it is kept goes the same way.
-        var where = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!.First(static candidate => candidate.Kept);
+        // The tab's own choices go the same way: where it is kept, and the place it is kept in, are both that artifact.
+        var listed = (await service.FormatsAsync(new(Epoch, view.Token), CancellationToken.None)).Places!;
+        var where = listed.First(static candidate => candidate.Kept);
         Assert.AreEqual(("ok", 3), ((await service.PushAsync(new(Epoch, view.Token, where.Choice, false), CancellationToken.None)).Status, drive.Written.Count));
+        Assert.AreEqual(("ok", 4), ((await service.PushAsync(new(Epoch, view.Token, listed.First(static candidate => !candidate.Kept).Choice, false), CancellationToken.None)).Status, drive.Written.Count));
+        // Another tab keeps the artifact elsewhere meanwhile, as another artifact of the drive: neither of the two
+        // choices is that one.
+        drive.NewReference = "file-2";
+        var moved = await artifacts.PushAsync(new ArtifactPushRequest { Folder = report, Store = "acme.drive", LocationId = "elsewhere" }, null, CancellationToken.None);
+        Assert.AreEqual(("file-2", 5), (moved.Item!.Reference, drive.Written.Count));
+        foreach (var stale in listed) Assert.AreEqual("changed", (await service.PushAsync(new(Epoch, view.Token, stale.Choice, false), CancellationToken.None)).Status, stale.Name);
+        Assert.AreEqual(5, drive.Written.Count);
     }
 
     // A drive with one place, whose id is the same whoever is signed in.

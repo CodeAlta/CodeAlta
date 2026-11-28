@@ -61,10 +61,10 @@ public sealed record ArtifactPushExpectation
     /// <summary>Gets the account the store showed (<see cref="ArtifactStoreStatus.Account"/>); null for a store that showed none.</summary>
     public string? Account { get; init; }
 
-    /// <summary>Gets a value indicating whether what was chosen is where the store keeps the artifact: a new revision of it.</summary>
-    public bool Kept { get; init; }
-
-    /// <summary>Gets what the store named the artifact by, for one it keeps (<see cref="Kept"/>).</summary>
+    /// <summary>
+    /// Gets what the store named the artifact by where it was chosen to go: the artifact a push writes a new revision
+    /// of. Null for a place the store kept no artifact of this one in: a push makes a new artifact there.
+    /// </summary>
     public string? Reference { get; init; }
 }
 
@@ -233,7 +233,7 @@ public sealed partial class ArtifactService
     /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
     /// <exception cref="ArtifactStoreAccountChangedException">The store is under another sign-in than the one the artifact is written for: nothing is written.</exception>
     /// <exception cref="ArtifactPushChangedException">The store, or where it keeps the artifact, is no longer what its caller was shown: nothing is written.</exception>
-    /// <exception cref="UnauthorizedAccessException">The store is not ready (nobody is signed in to it), or it refuses the write.</exception>
+    /// <exception cref="UnauthorizedAccessException">Nobody is signed in to the store, or it refuses the write.</exception>
     /// <exception cref="IOException">The store could not be written.</exception>
     public async ValueTask<ArtifactPushResult> PushAsync(ArtifactPushRequest request, ArtifactSecretConsent? consent, CancellationToken cancellationToken)
     {
@@ -252,13 +252,14 @@ public sealed partial class ArtifactService
         // The artifact stays where the store keeps it, unless its caller names another store or another place of it.
         var kept = binding is not null && binding.Store == store.Id && (location is null || string.Equals(location, binding.LocationId, StringComparison.Ordinal)) ? binding : null;
         // What a person chose is what is written: the store of the plugin that showed it (another plugin may bring a
-        // store of the same id by now), and, for "where it is kept", the artifact the store kept then. Looked at here,
-        // with the artifact held: nothing changes where it is kept from now on.
+        // store of the same id by now), and the artifact the store kept where they chose, or none: a new revision of
+        // that one, or a new artifact, and never one for the other. Looked at here, with the artifact held: nothing
+        // changes where it is kept from now on.
         if (request.Expected is { } chosen)
         {
             if (!string.Equals(store.PluginId, chosen.PluginId, StringComparison.Ordinal) || !string.Equals(store.ProjectPath, chosen.ProjectPath, StringComparison.Ordinal))
                 throw new ArtifactPushChangedException($"{store.Contribution.DisplayName} is no longer the store that was chosen: nothing was written. Choose again.");
-            if (chosen.Kept && (kept is null || !string.Equals(kept.Reference, chosen.Reference, StringComparison.Ordinal)))
+            if (!string.Equals(kept?.Reference, chosen.Reference, StringComparison.Ordinal))
                 throw new ArtifactPushChangedException($"{store.Contribution.DisplayName} no longer keeps the artifact where it did when the place was chosen: nothing was written. Choose again.");
         }
 
@@ -280,13 +281,13 @@ public sealed partial class ArtifactService
         var staged = NewStage(ArtifactName.ToZipFileName(name));
         try
         {
-            var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, cancellationToken).ConfigureAwait(false);
+            var secrets = SecretsOfWhatLeaves();
+            var (packed, scanned, digest) = await PackStagedAsync(full, manifest, staged, request.IncludeReview, secrets, cancellationToken).ConfigureAwait(false);
             // What the store is told beside the zip leaves too, as it is told: the name of a new artifact, which is
             // no file of the zip, and the title, the type and the identity, which the zip holds as JSON writes them
             // (an escape there can hide from the scan of the zip what the store is then given in clear). A name, a
             // type and an identity are looked at for the secrets this computer knows: an ordinary name has the shape
             // of a key (`sk-telecom-q4-revenue-report`). A title is free text, and is looked at as a text is.
-            var secrets = SecretsOfWhatLeaves();
             // What has the shape of a credential in the manifest was found there by the scan of the zip unless an
             // escape hid it: it is not said twice. (A finding of a secret this computer knows shows its length and no
             // more: two that look the same may be two secrets, so each is said, as is what is in no file of the zip.)
@@ -318,10 +319,9 @@ public sealed partial class ArtifactService
                 var now = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(zip, cancellationToken).ConfigureAwait(false));
                 if (now != digest) throw new IOException("The zip changed after it was scanned: nothing was written. Run it again.");
                 zip.Position = 0;
-                // The store is looked at once more, now that nobody and nothing is waited for: a store that names its
-                // sign-in by a key holds its own write to it, and one that only shows an account cannot. For that
-                // one, this is the last look.
-                ThrowIfAnotherAccount(store, await ReadyStatusAsync(store, cancellationToken).ConfigureAwait(false), account);
+                // A store that names its sign-in by a key holds its own write to it. One that only shows an account
+                // cannot: it is looked at once more, now that nobody and nothing is waited for, and this is the last look.
+                if (account is { Key: null, Name: not null }) ThrowIfAnotherAccount(store, await ReadyStatusAsync(store, cancellationToken).ConfigureAwait(false), account);
                 written = await store.Contribution.Handler.WriteAsync(new ArtifactStoreWrite
                 {
                     Reference = kept?.Reference,
@@ -355,12 +355,16 @@ public sealed partial class ArtifactService
     private static async ValueTask<ArtifactStoreStatus> ReadyStatusAsync(ArtifactStoreRegistration store, CancellationToken cancellationToken)
     {
         var status = await store.Contribution.Handler.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        return status.Ready ? status : throw new UnauthorizedAccessException(status.Message is { Length: > 0 } why ? why : $"{store.Contribution.DisplayName} is not ready: connect it first.");
+        if (status.Ready) return status;
+        var why = status.Message is { Length: > 0 } said ? said : $"{store.Contribution.DisplayName} is not ready: connect it first.";
+        // (Somebody is signed in and the store cannot be used all the same: it is not a refusal of who asks.)
+        throw status.SignedIn ? new IOException(why) : new UnauthorizedAccessException(why);
     }
 
     private static void ThrowIfAnotherAccount(ArtifactStoreRegistration store, ArtifactStoreStatus status, (string? Key, string? Name) account)
     {
-        if (!string.Equals(status.AccountKey, account.Key, StringComparison.Ordinal) || !string.Equals(status.Account, account.Name, StringComparison.Ordinal))
+        // By its key when the store gives one: the name an account is shown by may change. Else by that name.
+        if (!string.Equals(status.AccountKey, account.Key, StringComparison.Ordinal) || (account.Key is null && !string.Equals(status.Account, account.Name, StringComparison.Ordinal)))
             throw new ArtifactStoreAccountChangedException($"{store.Contribution.DisplayName} is no longer signed in as it was: nothing was written. Choose again.");
     }
 
