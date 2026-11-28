@@ -10,7 +10,7 @@ import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
 import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type ArtifactBroken, type ArtifactKeptFrame } from "./artifactRecovery";
-import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues, type ArtifactPageTweaks } from "./artifactPageTweaks";
+import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues, pageViewChanged, type ArtifactPageTweaks } from "./artifactPageTweaks";
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
@@ -241,31 +241,37 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const pageTweaksNow = useRef(pageTweaks);
   const setPageControls = (next: ArtifactPageTweaks) => { if (next !== pageTweaksNow.current) { pageTweaksNow.current = next; setPageTweaks(next); } };
   const declaredTweaks = view?.tweaks ?? [];
-  const tweaks = pageTweaks.controls.length === 0 ? declaredTweaks : [...declaredTweaks, ...pageTweaks.controls];
-  // What the panel shows: the values of the manifest's tweaks, and those of the controls of the page.
-  const shownTweakValues = pageTweaks.controls.length === 0 ? tweakValues : { ...tweakValues, ...pagePanelValues(pageTweaks) };
-  // What the page is given: the values their controls allow, of the manifest's tweaks and of its own controls.
-  const givenNow = (declared: readonly ArtifactViewTweak[]) => ({ ...givenTweaks(declared, tweakState.current.values), ...pageTweakValues(pageTweaksNow.current) });
+  // (A control the manifest has is the manifest's, whatever a page declared: its id is in the panel once, and its
+  // value is the one of the manifest's tweak.)
+  const pageControls = pageTweaks.controls.filter(tweak => !declaredTweaks.some(known => known.id === tweak.id));
+  const tweaks = pageControls.length === 0 ? declaredTweaks : [...declaredTweaks, ...pageControls];
+  // What the panel shows: the values of the controls of the page, and those of the manifest's tweaks.
+  const shownTweakValues = pageControls.length === 0 ? tweakValues : { ...pagePanelValues(pageTweaks), ...tweakValues };
+  // What the page is given: the values their controls allow, of its own controls and of the manifest's tweaks.
+  const givenNow = (declared: readonly ArtifactViewTweak[]) => ({ ...pageTweakValues(pageTweaksNow.current), ...givenTweaks(declared, tweakState.current.values) });
+  // Whether the page before is kept in front of the one that starts (set further down, with `kept`).
+  const unseen = useRef(false);
   useLayoutEffect(() => {
-    if (!view) return;
+    // The frame of the view before is gone, unless its page is kept in front: its controls go with it. What waited
+    // behind a kept page was of a view that is gone too.
+    if (!view) { setPageControls(unseen.current ? pageViewChanged(pageTweaksNow.current, [], true) : noPageTweaks); return; }
     const declared = view.tweaks ?? [];
     // Another artifact in this tab starts with its own values; the same one, opened again, keeps what was not saved.
     const same = tweakState.current.folder === view.folder;
     const next = carriedTweaks(declared, same ? tweakState.current.values : {}, same ? tweakState.current.saved : {});
     tweakState.current = { values: next, saved: startingTweaks(declared), folder: view.folder };
     setTweakValues(next);
-    if (!same) setPageControls(noPageTweaks);
+    setPageControls(same ? pageViewChanged(pageTweaksNow.current, declared, unseen.current) : noPageTweaks);
   }, [view]);
   // A panel whose last control went (the page took its controls back, or another document shows) closes.
   useEffect(() => { if (tweaking && tweaks.length === 0) setTweaking(false); }, [tweaking, tweaks.length]);
   const setTweak = (id: string, value: string) => {
     setTweaksNote(null);
-    if (pageTweaksNow.current.controls.some(tweak => tweak.id === id)) setPageControls(pageEdited(pageTweaksNow.current, id, value));
-    else {
+    if (declaredTweaks.some(tweak => tweak.id === id)) {
       const next = { ...tweakState.current.values, [id]: value };
       tweakState.current = { ...tweakState.current, values: next };
       setTweakValues(next);
-    }
+    } else setPageControls(pageEdited(pageTweaksNow.current, id, value));
     bridgeOf.current?.applyTweaks(givenNow(declaredTweaks));
   };
   const resetTweaks = () => {
@@ -302,7 +308,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const [loaded, setLoaded] = useState<string | null>(null);
   const documents = useRef(0);
   // Whether a page is kept in front of this one: what the page that is not seen proposes is not shown.
-  const unseen = useRef(false); unseen.current = !!kept;
+  unseen.current = !!kept;
   // A layout effect: the listener is there before the document of the frame can speak, in the task that inserts it.
   useLayoutEffect(() => {
     if (!view) return;
@@ -386,11 +392,15 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
   const showNew = () => { setKept(null); setBroken(null); };
   // The page that waited behind the one before is the one the person sees now: the controls it declared are taken,
   // and it is given their values.
-  useEffect(() => {
-    if (kept || !pageTweaksNow.current.staged) return;
-    setPageControls(pageShown(pageTweaksNow.current, view?.tweaks ?? []));
-    bridgeOf.current?.applyTweaks(givenNow(view?.tweaks ?? []));
-  }, [kept]);
+  // (A layout effect: the page that is seen from now on is not heard before what it declared is taken.)
+  useLayoutEffect(() => {
+    const before = pageTweaksNow.current;
+    if (kept || !before.staged) return;
+    if (!view) { setPageControls(pageViewChanged(before, [], false)); return; }
+    setPageControls(pageShown(before, view.tweaks ?? []));
+    // (A page that has no control of its own, and takes none away, has its values already.)
+    if (pageTweaksNow.current.controls.length > 0 || before.controls.length > 0) bridgeOf.current?.applyTweaks(givenNow(view.tweaks ?? []));
+  }, [kept, view]);
   useEffect(() => {
     // Each document of the view is given its time: `loaded` names the one that ran.
     const next = recoveryNext(!!kept && !!view, broken, ran, failing);
@@ -587,7 +597,7 @@ export function ArtifactTab({ api, epoch, folder, title, visible, onActivate, on
         onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
         onClick={() => { const shown = editing && !commenting && !tweaking; setEditing(!shown); if (!shown) { setTweaking(false); if (commenting) closeComments(); } }} />}
-      {tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
+      {view && tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
         onClick={() => { setTweaking(shown => !shown); if (!tweaking && commenting) closeComments(); }} />}
       <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
         onChange={event => setViewport(event.currentTarget.value as ArtifactViewport["id"])}>

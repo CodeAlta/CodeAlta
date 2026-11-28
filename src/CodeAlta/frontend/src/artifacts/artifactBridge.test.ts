@@ -353,7 +353,28 @@ test("a page declares controls of its own and says the values the person set in 
   say(page, { c: "of the last declaration" });
   assert.deepEqual(heard, [], "Nothing more is heard within the interval.");
   await wait();
-  assert.deepEqual([heard, said], [["declared c:text", "said c"], { c: "of the last declaration" }]);
+  assert.deepEqual([heard, said], [["said gap", "declared c:text", "said c"], { c: "of the last declaration" }]);
+  advance(200);
+
+  // What waits is what the page did, in its order: a page that takes its controls back and declares them again did
+  // both, also within one interval, and a value it said before that was said of the controls before.
+  heard.length = 0;
+  declare(page, [{ id: "first", label: "First" }]);
+  say(page, { c: "before" });
+  declare(page, []);
+  declare(page, [{ id: "c", label: "C" }]);
+  declare(page, [{ id: "c", label: "C" }, { id: "d", label: "D" }]);
+  say(page, { d: "after" });
+  assert.deepEqual(heard, ["declared first:text"]);
+  await wait();
+  assert.deepEqual(heard, ["declared first:text", "said c", "declared ", "declared c:text,d:text", "said d"]);
+  // A page that takes more turns in one interval than it has reasons for is heard for its last ones.
+  advance(200);
+  heard.length = 0;
+  declare(page, [{ id: "z", label: "Z" }]);
+  for (let turn = 0; turn < 20; turn++) { declare(page, []); declare(page, [{ id: `t${turn}`, label: "T" }]); }
+  await wait();
+  assert.deepEqual([heard.length, heard.at(-1)], [9, "declared t19:text"]);
   advance(200);
 
   // The values the person set in the page: texts, by ids that can be ones.

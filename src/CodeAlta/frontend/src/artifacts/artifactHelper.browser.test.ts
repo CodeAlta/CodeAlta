@@ -74,17 +74,30 @@ test("a page declares a control of its own and sets its value: the window keeps 
     await shown.evaluate(`${inPage}.declare([])`);
     await shown.until(`${fixture}.page.controls.length === 0 && ${property("gap")} === ""`);
     assert.deepEqual(await shown.value(`[${fixture}.page.edits, ${property("accent")}]`), [{}, "#2d72d2"]);
+    // A page declares a control while it is read, and another set when it is first told its values: what it said
+    // first is heard first, and its last declaration is the one that stays.
+    const twice = `<script>
+      const declare = tweaks => dispatchEvent(new CustomEvent("codealta:tweaks-register", { detail: { tweaks } }));
+      declare([{ id: "first", label: "First" }]);
+      addEventListener("codealta:tweaks", () => declare([{ id: "second", label: "Second" }]), { once: true });
+    </script><p>Page</p>`;
+    await shown.evaluate(`${fixture}.show(${JSON.stringify(helper)}, ${JSON.stringify(twice)})`);
+    await shown.until(`${fixture}.documents === 3 && ${fixture}.page.controls.length === 1 && ${fixture}.page.controls[0].id === "second"`);
+    await pause();
+    assert.deepEqual(await shown.value(`${fixture}.page.controls.map(tweak => tweak.id)`), ["second"]);
     assert.deepEqual(shown.errors, [], "The page threw nothing and wrote no error.");
   } finally {
     await shown.close();
   }
 });
 
-test("the elements and the areas the open comments are about are marked on the page, and nothing of the page finds the marks", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+test("the elements and the areas the open comments are about are marked on the page, and nothing of the page finds or hides the marks", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
   const shown = await openReviewPage(new URL("./artifactHelper.mount.tsx", import.meta.url), ready);
   const marks = `${drawn}.filter(box => box.className === "mark" && box.style.display !== "none")`;
   try {
-    const body = `<h1 id="title">Report</h1><p>One</p><p style="margin-top:40px">Two</p><div id="only">The only div</div><span id="hidden" style="display:none">Not drawn</span>`;
+    // (A page whose styles reach everything beside its body: what the helper draws is not one of those.)
+    const body = `<style>html > :not(body) { opacity: 0 !important; transform: translateX(10px); visibility: hidden; }</style>
+      <h1 id="title">Report</h1><p>One</p><p style="margin-top:40px">Two</p><div id="only">The only div</div><span id="hidden" style="display:none">Not drawn</span>`;
     await shown.evaluate(`${fixture}.show(${JSON.stringify(helper)}, ${JSON.stringify(body)})`);
     await shown.until(`${fixture}.documents === 1 && !!${inPage}.document.querySelector("#title")`);
     // Two elements with open threads, one that is not on this page and one the page does not draw: what has no place
@@ -97,9 +110,19 @@ test("the elements and the areas the open comments are about are marked on the p
       return { count: box.textContent, same: Math.abs(mark.left - element.left) < 1 && Math.abs(mark.top - element.top) < 1 && Math.abs(mark.width - element.width) < 1, pointer: box.style.pointerEvents };
     })`);
     assert.deepEqual(placed, [{ count: "2", same: true, pointer: "none" }, { count: "1", same: true, pointer: "none" }]);
+    const host = `${inPage}.getComputedStyle(${inPage}.document.querySelector("codealta-overlay"))`;
+    assert.deepEqual(await shown.value(`[${host}.opacity, ${host}.visibility, ${host}.transform]`), ["1", "visible", "none"], "The styles of the page do not hide what the helper draws.");
     // The page moves its element without scrolling: the mark is put back on it.
     await shown.evaluate(`${inPage}.document.querySelector("#title").style.marginTop = "60px"`);
     await shown.until(`Math.abs(${marks}[0].getBoundingClientRect().top - ${inPage}.document.querySelector("#title").getBoundingClientRect().top) < 1`);
+    // The frame around what the person points at is above the marks, also when the marks are drawn again meanwhile.
+    await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
+    const at = await shown.value<{ x: number; y: number }>(`(() => { const box = ${fixture}.frame.getBoundingClientRect(), title = ${inPage}.document.querySelector("#title").getBoundingClientRect(); return { x: box.left + title.left + 5, y: box.top + title.top + 5 }; })()`);
+    await shown.command("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y, button: "none", buttons: 0 });
+    await shown.until(`${drawn}.some(box => box.className !== "mark")`);
+    await shown.evaluate(`${fixture}.bridge.markThreads([{ selector: "#title", count: 2 }])`);
+    assert.deepEqual(await shown.value(`${drawn}.map(box => [box.className === "mark", box.style.zIndex])`), [[false, "1"], [true, "0"]]);
+    await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
     // The marks are no elements of the page: a thread about the only div, then about a span the page no longer has,
     // marks the div, and nothing once the div is gone. No selector of the page finds what the helper draws.
     await shown.evaluate(`${fixture}.bridge.markThreads([{ selector: "div", count: 1 }, { selector: "span", count: 1 }])`);
@@ -122,64 +145,108 @@ test("the elements and the areas the open comments are about are marked on the p
   }
 });
 
-test("the person points at an element with a click, and at an area with a press and a drag, which the page gets nothing of", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+test("the person points at an element with a click, and at an area with a press and a drag, which the page gets nothing of", { skip: !browserExecutable, timeout: testLimit(120_000) }, async t => {
   const shown = await openReviewPage(new URL("./artifactHelper.mount.tsx", import.meta.url), ready);
   try {
+    // A page that counts what it hears of the pointer.
     const body = `<h1 id="title">Report</h1><p>One</p><div style="height:2000px"></div>
-      <script>window.clicks = 0; document.addEventListener("click", () => { clicks++; });</script>`;
+      <script>window.heard = { pointerdown: 0, pointerup: 0, mousedown: 0, mouseup: 0, click: 0 }; for (const type of Object.keys(heard)) document.addEventListener(type, () => { heard[type]++; });</script>`;
     await shown.evaluate(`${fixture}.show(${JSON.stringify(helper)}, ${JSON.stringify(body)})`);
     await shown.until(`${fixture}.documents === 1 && !!${inPage}.document.querySelector("#title")`);
     const at = await shown.value<{ x: number; y: number }>(`(() => { const box = ${fixture}.frame.getBoundingClientRect(); return { x: box.left + ${fixture}.frame.clientLeft, y: box.top + ${fixture}.frame.clientTop }; })()`);
     const mouse = (type: string, x: number, y: number, buttons: number) => shown.command("Input.dispatchMouseEvent", { type, x: at.x + x, y: at.y + y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
     const frameBox = boxOf(`${drawn}[0]`);
+    const heard = () => shown.value<Record<string, number>>(`${inPage}.heard`);
+    const nothing = { pointerdown: 0, pointerup: 0, mousedown: 0, mouseup: 0, click: 0 };
+    const title = await shown.value<{ x: number; y: number }>(`(() => { const box = ${inPage}.document.querySelector("#title").getBoundingClientRect(); return { x: box.left + 5, y: box.top + 5 }; })()`);
+    const click = async (x: number, y: number) => { await mouse("mouseMoved", x, y, 0); await mouse("mousePressed", x, y, 1); await mouse("mouseReleased", x, y, 0); };
 
-    // A press, a drag and a release: what was drawn is the area, in the pixels of the page; the page hears no click.
+    // A press, a drag and a release: what was drawn is the area, in the pixels of the page; the page hears nothing
+    // of it, not the press, not the release, not a click.
     await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
     await mouse("mouseMoved", 30, 20, 0);
     await mouse("mousePressed", 30, 20, 1);
     await mouse("mouseMoved", 80, 45, 1);
+    // (Once it draws, the pointer is followed wherever it goes.)
+    assert.equal(await shown.value(`${inPage}.document.documentElement.hasPointerCapture(1)`), true);
     await mouse("mouseMoved", 150, 70, 1);
     await mouse("mouseReleased", 150, 70, 0);
     await shown.until(`${fixture}.picks.length === 1`);
     assert.deepEqual(await shown.value(`${fixture}.picks[0]`), { page: "srcdoc", selector: "", tag: "", text: "", rect: { x: 30, y: 20, width: 120, height: 50 } });
-    assert.equal(await shown.value(`${inPage}.clicks`), 0, "The page heard no click.");
+    assert.deepEqual(await heard(), nothing);
     // What was drawn stays shown until the window ends the mode, and follows the page when it scrolls.
     assert.deepEqual(await shown.value(frameBox), [30, 20, 120, 50]);
     await shown.evaluate(`${inPage}.scrollTo(0, 10)`);
     await shown.until(`Math.round(${drawn}[0].getBoundingClientRect().top) === 10`);
     await shown.evaluate(`${inPage}.scrollTo(0, 0); ${fixture}.bridge.pickMode(false)`);
     await shown.until(`!${inPage}.document.querySelector("codealta-overlay")`);
+    // The page has its clicks again at once: a click right after the area is the page's.
+    await click(title.x, title.y);
+    await shown.until(`${inPage}.heard.click === 1`);
+    assert.deepEqual(await heard(), { pointerdown: 1, pointerup: 1, mousedown: 1, mouseup: 1, click: 1 });
+    await shown.evaluate(`Object.assign(${inPage}.heard, ${JSON.stringify(nothing)})`);
 
-    // The page scrolls while the person draws: where they pressed stays where it was in the page.
+    // The page scrolls while the person draws, and they let go without moving again: where they pressed stays where
+    // it was in the page, and where they let go ends the area.
     await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
     await mouse("mouseMoved", 30, 20, 0);
     await mouse("mousePressed", 30, 20, 1);
     await mouse("mouseMoved", 90, 40, 1);
     await shown.evaluate(`${inPage}.scrollTo(0, 100)`);
     await shown.until(`${inPage}.scrollY === 100`);
-    await mouse("mouseMoved", 150, 70, 1);
-    await mouse("mouseReleased", 150, 70, 0);
+    await mouse("mouseReleased", 90, 40, 0);
     await shown.until(`${fixture}.picks.length === 2`);
-    assert.deepEqual(await shown.value(`${fixture}.picks[1].rect`), { x: 30, y: 20, width: 120, height: 150 });
+    assert.deepEqual(await shown.value(`${fixture}.picks[1].rect`), { x: 30, y: 20, width: 60, height: 120 });
     await shown.evaluate(`${inPage}.scrollTo(0, 0); ${fixture}.bridge.pickMode(false)`);
 
-    // The person lets go outside the frame of the page. Where the release reaches the page (the pointer is followed
-    // once it draws), the area is what they drew; where it does not, as in a browser that is driven, the press drew
-    // nothing: once the pointer is back without a button, nothing stays drawn. Either way the page heard no click.
+    // The window ends the mode while the button is down (the person pressed Escape, or the tab went away): the
+    // release of that press, and the click that follows it, are not the page's either.
+    await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
+    await mouse("mouseMoved", title.x, title.y, 0);
+    await mouse("mousePressed", title.x, title.y, 1);
+    await mouse("mouseMoved", title.x + 60, title.y + 30, 1);
+    await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
+    await shown.until(`!${inPage}.document.querySelector("codealta-overlay")`);
+    await mouse("mouseReleased", title.x + 60, title.y + 30, 0);
+    await pause();
+    assert.deepEqual([await heard(), await shown.value(`${fixture}.picks.length`)], [nothing, 2]);
+    // The next press is the page's.
+    await click(title.x, title.y);
+    await shown.until(`${inPage}.heard.click === 1`);
+    await shown.evaluate(`Object.assign(${inPage}.heard, ${JSON.stringify(nothing)})`);
+
+    // The person lets go outside the frame of the page. Where the release reaches the page, the area is what they
+    // drew, up to where they let go. Where it does not (a browser that is driven may not deliver it), the press drew
+    // nothing: once the pointer is back without a button, nothing of the area stays and the pointer is let go, and
+    // the next press draws its own area. The test says which of the two it saw.
     await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
     await mouse("mouseMoved", 500, 300, 0);
     await mouse("mousePressed", 500, 300, 1);
     await mouse("mouseMoved", 560, 340, 1);
-    await shown.until(`${drawn}.length === 1`);
+    await shown.until(`${drawn}.length === 1 && Math.round(${drawn}[0].getBoundingClientRect().width) === 60`);
+    assert.equal(await shown.value(`${inPage}.document.documentElement.hasPointerCapture(1)`), true);
     await mouse("mouseMoved", 640, 380, 1);
     await mouse("mouseReleased", 640, 380, 0);
-    await mouse("mouseMoved", 300, 200, 0);
-    await mouse("mouseMoved", 302, 202, 0);
-    // (What is drawn then is no longer the area: nothing, or the frame around the element under the pointer.)
-    await shown.until(`${fixture}.picks.length === 3 || ${drawn}.length === 0 || ![60, 140].includes(Math.round(${drawn}[0].getBoundingClientRect().width))`);
-    const outside = await shown.value<{ rect: object } | null>(`${fixture}.picks[2] ?? null`);
-    if (outside) assert.deepEqual(outside.rect, { x: 500, y: 300, width: 140, height: 80 });
-    assert.equal(await shown.value(`${inPage}.clicks`), 0);
+    await pause();
+    const reached = await shown.value<boolean>(`${fixture}.picks.length === 3`);
+    t.diagnostic(reached ? "The release outside the frame reached the page." : "The release outside the frame did not reach the page.");
+    if (reached) assert.deepEqual(await shown.value(`${fixture}.picks[2].rect`), { x: 500, y: 300, width: 140, height: 80 });
+    else {
+      await mouse("mouseMoved", 300, 200, 0);
+      await mouse("mouseMoved", 302, 202, 0);
+      // (What is drawn then is the frame around the element under the pointer, not the area.)
+      await shown.until(`${drawn}.length === 0 || ![60, 140].includes(Math.round(${drawn}[0].getBoundingClientRect().width))`);
+      assert.equal(await shown.value(`${inPage}.document.documentElement.hasPointerCapture(1)`), false, "The pointer is let go.");
+      assert.equal(await shown.value(`${fixture}.picks.length`), 2, "Nothing was chosen.");
+      // Nothing of that press is left: the next one draws its own area, from where it starts.
+      await mouse("mousePressed", 302, 202, 1);
+      await mouse("mouseMoved", 340, 230, 1);
+      await mouse("mouseMoved", 362, 242, 1);
+      await mouse("mouseReleased", 362, 242, 0);
+      await shown.until(`${fixture}.picks.length === 3`);
+      assert.deepEqual(await shown.value(`${fixture}.picks[2].rect`), { x: 302, y: 202, width: 60, height: 40 });
+    }
+    assert.deepEqual(await heard(), nothing);
     await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
     await shown.until(`!${inPage}.document.querySelector("codealta-overlay")`);
     const picked = await shown.value<number>(`${fixture}.picks.length`);
@@ -187,20 +254,21 @@ test("the person points at an element with a click, and at an area with a press 
     // A press that comes back to where it started drew nothing: no area, and the click that follows chooses the
     // element under the pointer, as any click does.
     await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
-    const title = await shown.value<{ x: number; y: number }>(`(() => { const box = ${inPage}.document.querySelector("#title").getBoundingClientRect(); return { x: box.left + 5, y: box.top + 5 }; })()`);
     await mouse("mouseMoved", title.x, title.y, 0);
     await mouse("mousePressed", title.x, title.y, 1);
     await mouse("mouseMoved", title.x + 60, title.y + 30, 1);
     await mouse("mouseMoved", title.x + 2, title.y + 1, 1);
     await mouse("mouseReleased", title.x + 2, title.y + 1, 0);
     await shown.until(`${fixture}.picks.length === ${picked + 1}`);
-    assert.deepEqual(await shown.value(`[${fixture}.picks.at(-1).selector, ${fixture}.picks.at(-1).tag, ${inPage}.clicks]`), ["#title", "h1", 0]);
+    assert.deepEqual(await shown.value(`[${fixture}.picks.at(-1).selector, ${fixture}.picks.at(-1).tag]`), ["#title", "h1"]);
+    assert.deepEqual(await heard(), nothing);
+    // The window asks again without having ended the mode: what was chosen before is no longer shown.
+    await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
+    assert.equal(await shown.value(`${drawn}.length`), 0);
     await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
     // Once the window ended the mode, the page has its clicks again.
-    await mouse("mouseMoved", title.x, title.y, 0);
-    await mouse("mousePressed", title.x, title.y, 1);
-    await mouse("mouseReleased", title.x, title.y, 0);
-    await shown.until(`${inPage}.clicks === 1`);
+    await click(title.x, title.y);
+    await shown.until(`${inPage}.heard.click === 1`);
     assert.equal(await shown.value(`${fixture}.picks.length`), picked + 1, "No pick without the mode.");
     assert.deepEqual(shown.errors, [], "The page threw nothing and wrote no error.");
   } finally {

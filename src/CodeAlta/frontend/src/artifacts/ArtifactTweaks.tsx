@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Button, HTMLSelect, InputGroup, Slider, Switch } from "@blueprintjs/core";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
@@ -107,6 +108,9 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
   onSave: () => void;
 }) {
   const { t } = useShellLanguage();
+  // The inputs of this panel are named for it: another artifact's panel in the same window may have a tweak of the
+  // same id, and a label acts on the input of its own panel.
+  const panel = useId();
   // What a save writes is of the manifest; a control of the page is tried, and reset with the others.
   const changed = changedTweaks(tweaks.filter(tweak => !tweak.fromPage), values).length, tried = changedTweaks(tweaks, values).length;
   return <aside className="artifact-comments artifact-tweaks" aria-label={t("Tweaks")}>
@@ -116,12 +120,14 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
       {tweaks.map(tweak => {
         const value = tweakValue(values, tweak.id) ?? "";
         const number = Number(value);
-        const id = `artifact-tweak-${tweak.id}`;
+        const id = `${panel}-tweak-${tweak.id}`;
         return <div key={tweak.id} className="artifact-tweak" data-kind={tweak.kind} data-from-page={tweak.fromPage || undefined}>
           {/* (The words of a page are kept to themselves: they do not reorder the words of the window beside them.) */}
           <label htmlFor={id}><bdi>{tweak.label}</bdi>{tweak.fromPage && <small> · {t("from the page, not saved")}</small>}</label>
           {tweak.kind === "boolean" ? <Switch id={id} checked={value === "true"} onChange={event => onChange(tweak.id, String(event.currentTarget.checked))} />
-            : tweak.kind === "select" ? <HTMLSelect id={id} fill value={value} onChange={event => onChange(tweak.id, event.currentTarget.value)}>
+            : tweak.kind === "select" ? <HTMLSelect id={id} fill value={tweak.options.includes(value) ? value : ""} onChange={event => { if (event.currentTarget.value) onChange(tweak.id, event.currentTarget.value); }}>
+              {/* (A list that has no value yet says so: its first choice is not shown as if it were chosen.) */}
+              {!tweak.options.includes(value) && <option value="">—</option>}
               {tweak.options.map(option => <option key={option} value={option}>{option}</option>)}
             </HTMLSelect>
             : tweak.kind === "color" ? <span className="artifact-tweak-color">

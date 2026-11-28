@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ArtifactViewTweak } from "./artifactHost";
-import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues } from "./artifactPageTweaks";
+import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues, pageViewChanged } from "./artifactPageTweaks";
 import { carriedTweaks, changedTweaks, startingTweaks } from "./ArtifactTweaks";
 
 const manifest: ArtifactViewTweak[] = [{ id: "accent", label: "Accent", kind: "color", value: "#2d72d2", options: [] }];
@@ -36,8 +36,9 @@ test("what the person set for a control of the page is kept apart from what the 
   assert.deepEqual(pageTweakValues(again), { gap: "16" });
   assert.deepEqual(again.edits, { gap: "16" }, "What was set for a control that is gone is gone with it.");
   assert.deepEqual(pageTweakValues(pageDeclared(pageDocumentStarted(pageReset(state), "index.html"), manifest, [{ ...gap, value: "12" }], false)), { gap: "12" });
-  // A value the control no longer allows gives way to the start.
-  assert.deepEqual(pageTweakValues(pageDeclared(pageDocumentStarted(state, "index.html"), manifest, [{ ...gap, max: 12 }], false)), { gap: "8" });
+  // A value the control no longer allows gives way to the start, in the page and in the panel: both show the same.
+  const narrowed = pageDeclared(pageDocumentStarted(state, "index.html"), manifest, [{ ...gap, max: 12 }, { ...mode, kind: "boolean", value: "true", options: [] }], false);
+  assert.deepEqual([pageTweakValues(narrowed), pagePanelValues(narrowed), narrowed.edits], [{ gap: "8", mode: "true" }, { gap: "8", mode: "true" }, {}]);
 
   // Another document that declares a control of the same id starts it as it says; a page that takes its controls
   // back takes what was set for them too.
@@ -64,6 +65,12 @@ test("a page changes the values of its own controls, and none of the manifest", 
   const echoed = pageSaid(said.state, { gap: "12" });
   assert.deepEqual([echoed.state === said.state, echoed.answer], [true, false]);
   assert.deepEqual(pageSaid(state, { gap: "8" }), { state, answer: false }, "The value it starts with is no change.");
+  // What the person was typing in the panel and did not finish gives way to what they set in the page, also when
+  // that is the value the page has already.
+  const typing = pageEdited(state, "gap", "1");
+  assert.deepEqual([pagePanelValues(typing).gap, pageTweakValues(typing).gap], ["1", "8"]);
+  const set = pageSaid(typing, { gap: "8" });
+  assert.deepEqual([pagePanelValues(set.state).gap, set.answer], ["8", false]);
 });
 
 test("a document the person does not see yet changes nothing that shows, and is taken when it is shown", () => {
@@ -71,7 +78,7 @@ test("a document the person does not see yet changes nothing that shows, and is 
   // The page that follows a change of the files starts behind the one before, and declares other controls.
   let state = pageDocumentStarted(shown, "index.html", true);
   state = pageDeclared(state, manifest, [note], true);
-  assert.deepEqual([state.controls.map(tweak => tweak.id), state.edits, state.staged?.controls.map(tweak => tweak.id)], [["gap"], { gap: "16" }, ["note"]]);
+  assert.deepEqual([state.controls.map(tweak => tweak.id), state.edits, state.staged?.declared?.map(tweak => tweak.id)], [["gap"], { gap: "16" }, ["note"]]);
   // It breaks and is never shown: the one before keeps its controls and what was set. It is shown: its controls are taken.
   assert.deepEqual(pageTweakValues(state), { gap: "16" });
   const taken = pageShown(state, manifest);
@@ -80,6 +87,36 @@ test("a document the person does not see yet changes nothing that shows, and is 
   assert.deepEqual(pageTweakValues(pageShown(pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [gap], true), manifest)), { gap: "16" });
   assert.deepEqual(pageShown(pageDocumentStarted(shown, "index.html", true), manifest).controls, []);
   assert.equal(pageShown(shown, manifest), shown);
+  // A page that said nothing yet took nothing back: what was set stays for when it declares. One that declared none
+  // did take its controls back, and what was set for them with it.
+  const silent = pageShown(pageDocumentStarted(shown, "index.html", true), manifest);
+  assert.deepEqual(pageTweakValues(pageDeclared(silent, manifest, [gap], false)), { gap: "16" });
+  const withdrawn = pageShown(pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [], true), manifest);
+  assert.deepEqual([withdrawn.edits, pageTweakValues(pageDeclared(withdrawn, manifest, [gap], false))], [{}, { gap: "8" }]);
+  // A document of another path that waited does not get what was set in the one before.
+  assert.deepEqual(pageTweakValues(pageShown(pageDeclared(pageDocumentStarted(shown, "pages/two.html", true), manifest, [gap], true), manifest)), { gap: "8" });
+});
+
+test("the controls of a page go with its view, and one the manifest takes is the manifest's", () => {
+  const shown = pageEdited(pageDeclared(started, manifest, [gap, note], false), "gap", "16");
+  // The view is replaced and nothing is kept in front (the person reloaded it, or it could not be read): no control
+  // of the page before stays, also when the page that follows never starts. What was set waits for the same document.
+  const gone = pageViewChanged(shown, manifest, false);
+  assert.deepEqual([gone.controls, gone.edits, gone.path], [[], { gap: "16" }, "index.html"]);
+  assert.deepEqual(pageTweakValues(pageDeclared(pageDocumentStarted(gone, "index.html"), manifest, [gap], false)), { gap: "16" });
+  // The page before is kept in front while the next one starts: its controls stay, but what waited behind it was
+  // of a view that is gone.
+  const staged = pageDeclared(pageDocumentStarted(shown, "index.html", true), manifest, [mode], true);
+  const kept = pageViewChanged(staged, manifest, true);
+  assert.deepEqual([kept.controls.map(tweak => tweak.id), kept.staged, kept.edits], [["gap", "note"], null, { gap: "16" }]);
+  assert.equal(pageShown(kept, manifest), kept, "Nothing of the view that is gone is taken.");
+  // The manifest has `gap` by now: it is no control of a page any more, and what was set for it as one is nothing
+  // of the manifest's tweak.
+  const taken = pageViewChanged(shown, [...manifest, { ...gap, fromPage: undefined, value: "4" }], true);
+  assert.deepEqual([taken.controls.map(tweak => tweak.id), taken.edits], [["note"], {}]);
+  assert.equal(pageViewChanged(pageDeclared(started, manifest, [gap], false), manifest, true).controls.length, 1);
+  assert.equal(pageViewChanged(noPageTweaks, manifest, false), noPageTweaks);
+
 });
 
 test("the values of the manifest are carried as they were before a page had controls: what a page declared is none of them", () => {

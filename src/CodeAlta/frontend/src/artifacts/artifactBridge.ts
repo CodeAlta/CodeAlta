@@ -26,8 +26,9 @@ export const maximumSelection = 32;
 export const selectionInterval = 100;
 /** The most controls a page declares while it runs, and the most values it says at once. */
 export const maximumPageTweaks = 32, maximumTweakValues = 64;
-/** A page declares its controls, and says the values the person set with them, once in this time at most each, in milliseconds. */
+/** A page declares its controls and says the values the person set with them once in this time at most, in milliseconds; and the most steps that wait meanwhile. */
 export const tweaksInterval = 100;
+const maximumTweakSteps = 8;
 /** The longest label of a control, the most options of a list, the longest option and the longest value. */
 const tweakLabelLimit = 80, tweakOptionsLimit = 32, tweakOptionLimit = 100, tweakValueLimit = 500;
 
@@ -286,19 +287,30 @@ export class ArtifactBridge {
     this.port?.postMessage({ jsonrpc: "2.0", id, result });
   }
 
+  // What waits is the steps a page took, in their order: values said one after the other are one step (the latest of
+  // each id, and no more ids than a page says at once), and controls declared again replace the declaration before,
+  // unless one of the two takes the controls back, which is a step of its own. So what the window hears is what the
+  // page did, whatever the time between its messages. More steps than a page has reasons for leave the oldest out.
   private tweaksSaid(said: { declared: ArtifactViewTweak[] | null; values: Record<string, string> }): void {
-    this.pace("tweaks", tweaksInterval, said, heard => {
-      let given = heard.declared ? this.host.onTweaksRegistered?.(heard.declared) ?? null : null;
-      if (Object.keys(heard.values).length > 0) given = this.host.onTweaksChanged?.(heard.values) ?? given;
+    this.pace<{ declared: ArtifactViewTweak[] | null; values: Record<string, string> }[]>("tweaks", tweaksInterval, [said], steps => {
+      let given: Readonly<Record<string, string>> | null = null;
+      for (const step of steps) {
+        if (step.declared) given = this.host.onTweaksRegistered?.(step.declared) ?? given;
+        else if (Object.keys(step.values).length > 0) given = this.host.onTweaksChanged?.(step.values) ?? given;
+      }
       if (given) this.applyTweaks(given);
-    }, (waiting, next) => {
-      if (next.declared) return next;
-      // No more ids wait than a page says at once: one that waits takes its latest value, and a new one waits while
-      // there is room.
-      let count = Object.keys(waiting.values).length;
-      for (const id of Object.keys(next.values)) {
-        if (!Object.hasOwn(waiting.values, id)) { if (count >= maximumTweakValues) continue; count++; }
-        waiting.values[id] = next.values[id];
+    }, (waiting, [next]) => {
+      const last = waiting.at(-1)!;
+      if (!next.declared && !last.declared) {
+        let count = Object.keys(last.values).length;
+        for (const id of Object.keys(next.values)) {
+          if (!Object.hasOwn(last.values, id)) { if (count >= maximumTweakValues) continue; count++; }
+          last.values[id] = next.values[id];
+        }
+      } else if (next.declared && last.declared && next.declared.length > 0 && last.declared.length > 0) waiting[waiting.length - 1] = next;
+      else {
+        if (waiting.length >= maximumTweakSteps) waiting.shift();
+        waiting.push(next);
       }
       return waiting;
     });

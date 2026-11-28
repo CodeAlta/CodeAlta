@@ -16,8 +16,11 @@ export type ArtifactPageTweaks = Readonly<{
   path: string | null;
   /** What the person set, by the id of each control: only that, never a value a page starts with. */
   edits: ArtifactTweakValues;
-  /** A document the person does not see yet (the page before is kept in front), and what it declared: taken when it is shown. */
-  staged: Readonly<{ path: string; controls: readonly ArtifactViewTweak[] }> | null;
+  /**
+   * A document the person does not see yet (the page before is kept in front), and what it declared, taken when it is
+   * shown: null while it declared nothing, which is not the same as having declared none.
+   */
+  staged: Readonly<{ path: string; declared: readonly ArtifactViewTweak[] | null }> | null;
 }>;
 
 /** No control of a page. */
@@ -28,7 +31,21 @@ export const noPageTweaks: ArtifactPageTweaks = Object.freeze({ controls: [], pa
  * other. A document the person does not see yet (`unseen`) changes nothing that shows: it waits (`pageShown`).
  */
 export function pageDocumentStarted(state: ArtifactPageTweaks, path: string, unseen = false): ArtifactPageTweaks {
-  return unseen ? { ...state, staged: { path, controls: [] } } : { controls: [], path, edits: state.path === path ? state.edits : {}, staged: null };
+  return unseen ? { ...state, staged: { path, declared: null } } : { controls: [], path, edits: state.path === path ? state.edits : {}, staged: null };
+}
+
+/**
+ * The view of the tab changed: the frame of the document before is gone, or is kept in front (`kept`) while another
+ * one starts behind it. What waited is of a view that is gone. Without a page in front there is no control until a
+ * document declares some; what the person set stays for the same document. A control the manifest has by now is the
+ * manifest's, and what was set for it as a control of a page is nothing of it.
+ */
+export function pageViewChanged(state: ArtifactPageTweaks, manifest: readonly ArtifactViewTweak[], kept: boolean): ArtifactPageTweaks {
+  const own = (id: string) => !manifest.some(known => known.id === id);
+  const controls = kept ? state.controls.filter(tweak => own(tweak.id)) : [];
+  const edits = Object.fromEntries(Object.entries(state.edits).filter(([id]) => own(id)));
+  const same = !state.staged && controls.length === state.controls.length && Object.keys(edits).length === Object.keys(state.edits).length;
+  return same ? state : { controls, path: state.path, edits, staged: null };
 }
 
 /**
@@ -40,10 +57,12 @@ export function pageDocumentStarted(state: ArtifactPageTweaks, path: string, uns
 export function pageDeclared(state: ArtifactPageTweaks, manifest: readonly ArtifactViewTweak[], declared: readonly ArtifactViewTweak[], unseen: boolean): ArtifactPageTweaks {
   const controls = declared.filter(tweak => !manifest.some(known => known.id === tweak.id))
     .map(tweak => typeof tweak.value === "string" && !allowedTweak(tweak, tweak.value) ? { ...tweak, value: null } : tweak);
-  if (unseen) return { ...state, staged: { path: state.staged?.path ?? state.path ?? "", controls } };
+  if (unseen) return { ...state, staged: { path: state.staged?.path ?? state.path ?? "", declared: controls } };
   if (controls.length === 0) return state.controls.length === 0 && Object.keys(state.edits).length === 0 && !state.staged ? state : { ...state, controls: [], edits: {}, staged: null };
-  // What was set for a control that is gone is gone with it.
-  const edits = Object.fromEntries(controls.map(tweak => [tweak.id, tweakValue(state.edits, tweak.id)] as const).filter((entry): entry is readonly [string, string] => entry[1] !== undefined));
+  // What was set for a control that is gone is gone with it, and so is what the control declared now does not allow:
+  // the panel shows what the page is given.
+  const edits = Object.fromEntries(controls.map(tweak => [tweak.id, tweakValue(state.edits, tweak.id), tweak] as const)
+    .filter((entry): entry is readonly [string, string, ArtifactViewTweak] => entry[1] !== undefined && allowedTweak(entry[2], entry[1])).map(([id, value]) => [id, value]));
   return { ...state, controls, edits, staged: null };
 }
 
@@ -51,8 +70,9 @@ export function pageDeclared(state: ArtifactPageTweaks, manifest: readonly Artif
 export function pageShown(state: ArtifactPageTweaks, manifest: readonly ArtifactViewTweak[]): ArtifactPageTweaks {
   if (!state.staged) return state;
   const started = pageDocumentStarted({ ...state, staged: null }, state.staged.path);
-  // (A document that declared nothing took nothing back: what was set for it stays for when it declares.)
-  return state.staged.controls.length === 0 ? started : pageDeclared(started, manifest, state.staged.controls, false);
+  // (A document that declared nothing yet took nothing back: what was set for it stays for when it declares. One
+  // that declared none did.)
+  return state.staged.declared === null ? started : pageDeclared(started, manifest, state.staged.declared, false);
 }
 
 /** The values the page is given for its own controls: what the person set where the control allows it, else what the page starts with. */
@@ -96,14 +116,18 @@ export function pageReset(state: ArtifactPageTweaks): ArtifactPageTweaks {
 export function pageSaid(state: ArtifactPageTweaks, said: ArtifactTweakValues): Readonly<{ state: ArtifactPageTweaks; answer: boolean }> {
   const before = pageTweakValues(state);
   const edits: Record<string, string> = { ...state.edits };
-  let changed = false, refused = false;
+  let changed = false, refused = false, typed = false;
   for (const tweak of state.controls) {
     const value = tweakValue(said, tweak.id);
     if (value === undefined) continue;
     if (!allowedTweak(tweak, value)) { refused = true; continue; }
-    if (tweakValue(before, tweak.id) === value) continue;
+    if (tweakValue(before, tweak.id) === value) {
+      // The page has that value already. What the person was typing in the panel and did not finish gives way to it.
+      if (tweakValue(edits, tweak.id) !== undefined && tweakValue(edits, tweak.id) !== value) { edits[tweak.id] = value; typed = true; }
+      continue;
+    }
     edits[tweak.id] = value;
     changed = true;
   }
-  return { state: changed ? { ...state, edits } : state, answer: changed || refused };
+  return { state: changed || typed ? { ...state, edits } : state, answer: changed || refused };
 }
