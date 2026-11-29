@@ -45,7 +45,7 @@ The permissions and the sandbox are those of the machine, never less than it giv
 
 In a project in a git repository, the session works in a worktree of its own on the machine, on a new `alta/` branch that starts from the commit its checkout is on: two sessions of the machine never change the same files, and the checkout of the project there stays as it is. A session started by an agent of another computer, or by a run of an automation, gets one too. A project that is not a git repository is worked in where it is.
 
-The machine removes a worktree once its session is archived, deleted or idle for 7 days, unless something in it is not committed. Its branch stays when it holds commits that no other branch has: no work is lost. Give that session a prompt again and it works in a new worktree, from that branch. The **Projects** section of the page of the machine says how many worktrees its sessions work in and what they take on its disk.
+The machine removes a worktree only when every session that uses it is archived, deleted or idle for 7 days, and none is working or waiting for an answer. Uncommitted changes keep the worktree, but files that git ignores do not. Its branch stays when it holds commits that no other branch has. Give that session a prompt again and it works in a new worktree, from that branch. The **Projects** section of the page of the machine says how many worktrees its sessions work in and what they take on its disk.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-fleet-run-on.webp" alt="The prompt of a new session with the Run on menu open: This machine, and Workstation with 1 of 1 at work, 1 queued" loading="lazy">

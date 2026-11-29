@@ -579,6 +579,25 @@ public sealed class ServiceManager(ServiceEnvironment environment)
             plan.Platform == ServicePlatform.Linux ? null : env.AutoLoginUser());
     }
 
+    /// <summary>Reads the service lines of <c>status</c> without letting a failed service query change the exit code.</summary>
+    /// <param name="product">The product whose status is reported.</param>
+    /// <param name="query">Reads the service, or returns null if the OS has no known service manager.</param>
+    /// <returns>The service description, or one diagnostic line when it cannot be read.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static IReadOnlyList<string> DescribeStatus(UpdateProduct product, Func<ServiceFacts?> query)
+    {
+        ArgumentNullException.ThrowIfNull(product);
+        ArgumentNullException.ThrowIfNull(query);
+        try
+        {
+            return query() is { } facts ? Describe(facts) : [$"Service: {product.AssemblyName} install does not know the service manager of this OS."];
+        }
+        catch (Exception exception)
+        {
+            return ["Service: " + FirstLine(exception.Message)];
+        }
+    }
+
     /// <summary>
     /// Answers "Will it still run after a restart or a logout?" for a person: what the service is, then one line for a
     /// restart of the machine and one for a logout of the user.
@@ -715,9 +734,14 @@ public sealed class ServiceManager(ServiceEnvironment environment)
     {
         ArgumentNullException.ThrowIfNull(userPlan);
         var product = userPlan.Spec.Product;
-        var user = Environment.UserName;
         if (Environment.Platform != ServicePlatform.Windows)
-            return QuerySystemService(product, userPlan.Spec.Name, user) is { Installed: true } system ? system : Query(userPlan);
+        {
+            // install --system needs a named account. A container UID need not have a passwd entry.
+            var user = Environment.UserName;
+            return !string.IsNullOrWhiteSpace(user) && QuerySystemService(product, userPlan.Spec.Name, user) is { Installed: true } system
+                ? system : Query(userPlan);
+        }
+
         // On Windows a service of this name may run another data root (one of its own account under %ProgramData%): it is this
         // one's only when it runs this data root, or none, which is the profile of its account.
         if (QueryWindowsService(product, userPlan.Spec.Name, runsWith, allowNoDataRoot: true) is { Installed: true } named) return named;

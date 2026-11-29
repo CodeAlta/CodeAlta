@@ -139,6 +139,7 @@ public sealed partial class FleetNodeService
     private async Task<SessionViewDescriptor> RequireWorktreeAsync(SessionViewDescriptor session, bool isolate)
     {
         if (session.ProjectRef is not { } projectId || session.WorktreeDirectory is { Length: > 0 } folder && Directory.Exists(folder)
+            && (File.Exists(Path.Combine(folder, ".git")) || !_worktreeCleanup.IsDamagedFolder(session.SessionId, folder))
             || !isolate && string.IsNullOrEmpty(session.WorktreeDirectory)) return session;
         var project = await _host.ProjectCatalog.GetByIdAsync(projectId).ConfigureAwait(false);
         if (project is null || project.Archived || !Directory.Exists(project.ProjectPath))
