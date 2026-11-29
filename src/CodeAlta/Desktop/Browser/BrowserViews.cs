@@ -192,4 +192,11 @@ internal interface IBrowserViews
     /// <summary>Ends the browser data of a session that is gone, once its views are ended. It is called on the thread of the windows.</summary>
     /// <param name="sessionId">The session.</param>
     ValueTask ReleaseSessionAsync(string sessionId);
+
+    /// <summary>
+    /// Removes the browser data of the sessions that are gone, which no view uses: what was held by a browser process
+    /// when its session was deleted, and what sessions deleted while the application did not run kept.
+    /// </summary>
+    /// <param name="sessions">The identifiers of the sessions that are there.</param>
+    void Sweep(IEnumerable<string> sessions);
 }

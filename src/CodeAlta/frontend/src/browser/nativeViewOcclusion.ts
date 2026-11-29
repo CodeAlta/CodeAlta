@@ -47,6 +47,34 @@ export const overlaySelectors: readonly string[] = Object.freeze([
 /** The attributes that say an overlay opened or closed without an element being added or removed. */
 export const overlayAttributes: readonly string[] = Object.freeze(["open", "class", "role", "aria-modal", "hidden"]);
 
+/** What a change of the document has to say: what it touched, and its added and removed nodes. */
+export type DocumentChange = Readonly<{ type: string; target: Node; addedNodes: ArrayLike<Node>; removedNodes: ArrayLike<Node> }>;
+
+const coverSelector = [modalSelector, ...overlaySelectors].join(", ");
+// Whether a node is, or holds, an element of an overlay or a modal dialog.
+const holdsCover = (node: Node) => node.nodeType === 1 && ((node as Element).matches(coverSelector) || !!(node as Element).querySelector(coverSelector));
+
+/**
+ * Whether changes of the document may have opened or closed an overlay: an element of one was added or removed, or an
+ * attribute changed on one, on what was one when last searched (`known`), or on the parent of one (`[open] > div`).
+ * The text that streams into a timeline, and the classes of its rows, change nothing of what covers a view.
+ */
+export function changesCover(changes: Iterable<DocumentChange>, known: ReadonlySet<Element>): boolean {
+  for (const change of changes) {
+    if (change.type === "attributes") {
+      const target = change.target as Element;
+      if (target.nodeType !== 1) continue;
+      if (known.has(target) || target.matches(coverSelector) || Array.from(target.children).some(child => known.has(child) || child.matches(coverSelector))) return true;
+      continue;
+    }
+
+    for (const node of Array.from(change.addedNodes)) if (holdsCover(node)) return true;
+    for (const node of Array.from(change.removedNodes)) if (holdsCover(node)) return true;
+  }
+
+  return false;
+}
+
 /** Whether two rectangles share some area. One without area shares none. */
 export function intersects(a: PageRect, b: PageRect): boolean {
   return a.right > a.left && a.bottom > a.top && b.right > b.left && b.bottom > b.top
@@ -99,8 +127,9 @@ export type NativeViewOcclusion = ReturnType<typeof createNativeViewOcclusion>;
 
 /**
  * Watches a document for what has to appear above a native view. The document is watched only while someone
- * listens. It is searched again when an element was added or removed, or one of `overlayAttributes` changed,
- * since the last search: a page with long timelines holds tens of thousands of elements. The boxes of what
+ * listens. It is searched again when an element of an overlay was added or removed, or one of `overlayAttributes`
+ * changed on one (`changesCover`), since the last search: a page with long timelines holds tens of thousands of
+ * elements, and changes while a session streams. The boxes of what
  * was found are measured at each question, since an overlay moves without the document changing.
  */
 export function createNativeViewOcclusion(root: Document = document, frames: Readonly<{ request: (run: () => void) => number; cancel: (frame: number) => void }> = {
@@ -108,8 +137,8 @@ export function createNativeViewOcclusion(root: Document = document, frames: Rea
   const listeners = new Set<() => void>();
   let changes: MutationObserver | null = null;
   let frame: number | null = null;
-  // What the last search found; null when the document changed since.
-  let found: { modal: boolean; overlays: readonly Element[] } | null = null;
+  // What the last search found, and its elements; null when the document changed since.
+  let found: { modal: boolean; overlays: readonly Element[]; elements: ReadonlySet<Element> } | null = null;
   // The parts of the window that show a native view, by who shows it, and where the toasters were last put.
   const parts = new Map<object, PageRect>();
   let insets: Readonly<{ left: number; right: number }> | null = null;
@@ -132,18 +161,24 @@ export function createNativeViewOcclusion(root: Document = document, frames: Rea
     }
   }
 
-  function changed() {
+  function changed(records: MutationRecord[]) {
+    // A toaster that appears later is put where the insets say.
+    if (insets && records.some(record => record.addedNodes.length > 0)) applyToasts();
+    if (found && !changesCover(records, found.elements)) return;
     found = null;
-    if (insets) applyToasts();
     // Many changes of one frame are one check.
     frame ??= frames.request(() => { frame = null; for (const listener of [...listeners]) listener(); });
   }
 
   function search() {
     // Changes made in this very task have not reached the observer yet: they are taken here.
-    if (changes && changes.takeRecords().length > 0) found = null;
+    if (changes && found && changesCover(changes.takeRecords(), found.elements)) found = null;
     // Without an observer nothing says when to look again: every question searches.
-    if (!found || !changes) found = { modal: !!root.querySelector(modalSelector), overlays: Array.from(root.querySelectorAll(overlaySelectors.join(", "))) };
+    if (!found || !changes) {
+      const modal = root.querySelector(modalSelector);
+      const overlays = Array.from(root.querySelectorAll(overlaySelectors.join(", ")));
+      found = { modal: !!modal, overlays, elements: new Set(modal ? [modal, ...overlays] : overlays) };
+    }
     return found;
   }
 

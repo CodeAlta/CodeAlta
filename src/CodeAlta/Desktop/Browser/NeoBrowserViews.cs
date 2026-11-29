@@ -97,7 +97,18 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(openPage);
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_environments.TryGetValue(sessionId, out var creating)) _environments[sessionId] = creating = CreateEnvironmentAsync(sessionId);
-        var environment = await creating;
+        NeoEnvironment environment;
+        try
+        {
+            environment = await creating;
+        }
+        catch
+        {
+            // An environment that could not be created is created again by the next view, not failed for good.
+            if (_environments.TryGetValue(sessionId, out var cached) && ReferenceEquals(cached, creating)) _environments.Remove(sessionId);
+            throw;
+        }
+
         ObjectDisposedException.ThrowIf(_disposed || _window.IsClosed, this);
         var view = await environment.CreateWebViewAsync(NeoAstraHost.BoundedInWindow(_window), new NeoAstraOptions
         {
@@ -138,6 +149,33 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // A browser process that still holds a file: the folder stays, and holds nothing anyone reads.
+        }
+    }
+
+    /// <inheritdoc />
+    public void Sweep(IEnumerable<string> sessions)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        var kept = sessions.Concat(_environments.Keys).Select(FolderOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (!Directory.Exists(_userDataRoot)) return;
+            foreach (var folder in Directory.EnumerateDirectories(_userDataRoot))
+            {
+                if (kept.Contains(folder) || Directory.GetLastWriteTimeUtc(folder) > DateTime.UtcNow - BrowserSweep.Grace) continue;
+                try
+                {
+                    Directory.Delete(folder, recursive: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // A browser process that still holds a file: the next start sweeps again.
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The next start sweeps again.
         }
     }
 
@@ -221,6 +259,8 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         private long _placing;
         private NeoWindow? _followed;
         private TaskCompletionSource<NeoScriptDialogDecision>? _dialogAnswer;
+        // The address of the document the last navigation that completed left the view with.
+        private string? _documentAddress;
         private bool _disposed;
 
         internal NeoBrowserView(NeoBrowserViews owner, string sessionId, View view, BrowserScriptWorld? agentWorld, BrowserScriptWorld? toolbarWorld, Action<Uri> openPage)
@@ -233,13 +273,9 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
             view.NavigationRequested = request =>
             {
                 var allowed = (!request.IsMainFrame || BrowserAddress.IsAllowed(request.Uri)) && !BrowserAddress.IsReserved(request.Uri, owner._reservedPorts());
-                if (allowed && request.IsMainFrame)
-                {
-                    Navigations++;
-                    AgentWorld?.AbandonCalls();
-                    ToolbarWorld?.AbandonCalls();
-                }
-
+                // Counted from its start, so that a wait after a click knows one began; a download that leaves the
+                // document as it was counts too, and loads nothing.
+                if (allowed && request.IsMainFrame) Navigations++;
                 return ValueTask.FromResult(allowed ? NeoNavigationDecision.Allow : NeoNavigationDecision.Cancel);
             };
             // A new window is a new page of the same session.
@@ -263,9 +299,19 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
                 // A native library without key chords: the page gets every key.
             }
 
-            view.NavigationCompleted += (_, _) =>
+            view.NavigationCompleted += (_, completed) =>
             {
+                // The calls of the scripts of the document that was left get no answer; a navigation that left it as it
+                // was (a download, a refused one) keeps them, such as the click that started it.
                 Refresh();
+                var left = _documentAddress;
+                _documentAddress = State.Address;
+                if (completed.IsSuccess || State.Address != left)
+                {
+                    AgentWorld?.AbandonCalls();
+                    ToolbarWorld?.AbandonCalls();
+                }
+
                 Loaded?.Invoke();
             };
             view.ScriptDialogRequested = OnDialogAsync;

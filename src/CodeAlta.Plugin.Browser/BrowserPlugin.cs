@@ -184,8 +184,9 @@ public sealed class BrowserPlugin : PluginBase
     }
 
     /// <summary>
-    /// Takes the tools back from a session, and closes its tabs. The annotations that wait for its next prompt stay with the
-    /// session: that prompt carries them, or its next browser takes them over.
+    /// Takes the tools back from a session, and closes the browser they started. The tabs of the browser built into the
+    /// window stay: they are the user's, and only closing them closes them. The annotations that wait for its next prompt
+    /// stay with the session: that prompt carries them, or its next browser takes them over.
     /// </summary>
     /// <returns>Whether the session had them.</returns>
     public async Task<bool> DeactivateAsync(string sessionId)
@@ -220,12 +221,12 @@ public sealed class BrowserPlugin : PluginBase
         return true;
     }
 
-    // A browser a session no longer has: its tabs close, and its start page answers no more.
+    // A browser a session no longer has: the tabs of a browser it started close, and its start page answers no more. The
+    // tabs of the built-in browser stay, since they are the user's: the tools taken back by the window, a sandbox that
+    // changed, or another choice of browser leaves them as they are.
     private async Task RetireAsync(BrowserAgentSession session)
     {
         if (session.StartPage is { } start) _files.RemovePage(start);
-        // The tabs of the built-in browser close too: ending the session alone leaves them, since they are the user's.
-        await session.CloseTabsAsync().ConfigureAwait(false);
         await session.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -334,7 +335,7 @@ public sealed class BrowserPlugin : PluginBase
         var now = _host.Sandbox is { } read ? await read(session.SessionId, cancellationToken).ConfigureAwait(false) : null;
         if (BrowserSandbox.SameReach(session.Sandbox, now)) return null;
         await DeactivateAsync(session.SessionId).ConfigureAwait(false);
-        return "The sandbox of this session changed since it turned the browser tools on, so its browser was closed. Run `alta browser activate` again.";
+        return "The sandbox of this session changed since it turned the browser tools on, so its browser tools were turned off. Run `alta browser activate` again.";
     }
 
     // -------------------------------------------------------------------------------------------------------------
@@ -860,7 +861,9 @@ public sealed class BrowserPlugin : PluginBase
 
         if (choice.Browser.Engine == BrowserEngine.Safari) return new Activation(null, choice, sandbox, null, null, false);
         // The built-in browser has one kind of profile: a private one of the session, which keeps nothing.
-        var target = new BrowserTarget(choice.Browser, choice.Browser.Engine == BrowserEngine.Embedded ? BrowserProfileSpec.Isolated : profile, headless || !_host.HasUser);
+        // The built-in browser has its tabs in the window, never without them: asked headless, it is the same browser.
+        var embedded = choice.Browser.Engine == BrowserEngine.Embedded;
+        var target = new BrowserTarget(choice.Browser, embedded ? BrowserProfileSpec.Isolated : profile, !embedded && (headless || !_host.HasUser));
         var existing = SessionOf(sessionId);
         BrowserAgentSession session;
         if (existing is not null && existing.Target == target && BrowserSandbox.SameReach(existing.Sandbox, sandbox))
@@ -908,7 +911,7 @@ public sealed class BrowserPlugin : PluginBase
         // The UI tools of the window have the same names: the window takes them back.
         _host.Activated?.Invoke(sessionId);
         // What an agent does in the browser built into the window is seen where it happens: its tab beside the session.
-        if (choice.Browser.Engine == BrowserEngine.Embedded) _host.ShowEmbedded?.Invoke(sessionId);
+        if (embedded) _host.ShowEmbedded?.Invoke(sessionId);
         return new Activation(session, choice, sandbox, null, null, false);
     }
 
@@ -1066,7 +1069,7 @@ public sealed class BrowserPlugin : PluginBase
 
     private Command CreateDeactivateCommand(PluginAltaCommandContext context)
     {
-        var command = Node("deactivate", "Give the browser tools back and close the tabs of this session: the next runs do not carry the tools.");
+        var command = Node("deactivate", "Give the browser tools back and close the browser they started: the next runs do not carry the tools. The tabs of the built-in browser stay, as they are the user's.");
         command.Add(async (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(context.SourceSessionId)) return Fail(context, "browser.noSession", "A session gives its own tools back, and no session calls this command.");

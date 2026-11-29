@@ -223,6 +223,67 @@ public sealed class DesktopBrowsersTests
     }
 
     [TestMethod]
+    public async Task ThePageAnAgentDrives_SeesTheDialogOfItsTab_AndIsClosedOnceItsSessionIsGone()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        var pageId = (await browsers.OpenAsync(Session, "a.example")).PageId!;
+        await using var page = new CodeAlta.Desktop.Browser.Embedded.EmbeddedPage(browsers, Session, pageId);
+        Assert.IsFalse(page.IsClosed);
+        Assert.IsNull(page.Dialog);
+
+        // A page that waits in a dialog runs no script: the agent learns of it from the state of the tab.
+        views.Of(pageId).Ask(new BrowserDialog("confirm", "Leave?", null));
+        Assert.AreEqual(new CodeAlta.Browser.Drivers.PageDialog("confirm", "Leave?", null), page.Dialog);
+        views.Of(pageId).AnswerDialog(true, null);
+        Assert.IsNull(page.Dialog);
+
+        await browsers.ForgetAsync(Session);
+        Assert.IsTrue(page.IsClosed, "a session deleted with its browser has no tab");
+    }
+
+    [TestMethod]
+    public async Task TheSweep_RemovesWhatSessionsThatAreGoneKept_ButNotOfABrowserOpenNow()
+    {
+        var views = new FakeViews();
+        var store = new MemoryStore();
+        store.Save("gone", new BrowserSessionRecord([new BrowserPageRecord("p1", "https://a.example/", "A")], "p1"));
+        store.Save("kept", new BrowserSessionRecord([new BrowserPageRecord("p2", "https://b.example/", "B")], "p2"));
+        await using var browsers = new DesktopBrowsers(views, store);
+        await browsers.OpenAsync(Session, "c.example");
+
+        await browsers.SweepAsync(["kept"]);
+
+        CollectionAssert.AreEqual(new[] { "gone" }, store.Deleted.ToArray());
+        CollectionAssert.AreEquivalent(new[] { "kept", Session }, views.Swept, "the data of a browser open now is kept");
+    }
+
+    [TestMethod]
+    public void TheFileStoreSweep_RemovesTheFoldersOfSessionsThatAreGone_OnceADayOld()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-browser-sweep-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new BrowserFileStore(root);
+            var record = new BrowserSessionRecord([new BrowserPageRecord("p1", "https://a.example/", "A")], "p1");
+            foreach (var sessionId in new[] { "gone", "kept", "new" }) store.Save(sessionId, record);
+            var old = DateTime.UtcNow - TimeSpan.FromDays(2);
+            Directory.SetLastWriteTimeUtc(store.Folder("gone")!, old);
+            Directory.SetLastWriteTimeUtc(store.Folder("kept")!, old);
+
+            store.Sweep(sessionId => sessionId == "kept");
+
+            Assert.IsFalse(Directory.Exists(store.Folder("gone")), "a session that is gone");
+            Assert.IsTrue(Directory.Exists(store.Folder("kept")), "a session that is there");
+            Assert.IsTrue(Directory.Exists(store.Folder("new")), "a folder of today may be of a session being created");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task ClosingTheBrowserTabInFront_PutsTheOneBesideItInFront()
     {
         var views = new FakeViews();
@@ -405,6 +466,10 @@ public sealed class DesktopBrowsersTests
             lock (_gate) Released.Add(sessionId);
             return ValueTask.CompletedTask;
         }
+
+        public List<string> Swept { get; } = [];
+
+        public void Sweep(IEnumerable<string> sessions) => Swept.AddRange(sessions.Order(StringComparer.Ordinal));
     }
 
     private sealed class FakeView(string pageId, Action<Uri> openPage) : IBrowserView
@@ -497,6 +562,13 @@ public sealed class DesktopBrowsersTests
                 _records.Remove(sessionId);
                 Deleted.Add(sessionId);
             }
+        }
+
+        public void Sweep(Func<string, bool> kept)
+        {
+            string[] gone;
+            lock (_records) gone = [.. _records.Keys.Where(sessionId => !kept(sessionId))];
+            foreach (var sessionId in gone) Delete(sessionId);
         }
     }
 }

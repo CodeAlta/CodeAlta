@@ -890,7 +890,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // A session whose background job runs is at work too: exiting ends the command.
             shell.RunningSessions = host.RuntimeService.CountSessionsAtWork;
             // A session that is deleted takes its browser tabs with it.
-            host.RuntimeService.SessionDeleted += sessionId => _ = sessionBrowsers.ForgetAsync(sessionId);
+            host.RuntimeService.SessionDeleted += sessionId =>
+            {
+                browserHost.ReleaseTools(sessionId);
+                _ = sessionBrowsers.ForgetAsync(sessionId);
+            };
+            // What the browsers of sessions that are gone kept, deleted while CodeAlta did not run or by their retention.
+            _ = SweepBrowsersAsync(host.AgentSessionCatalog, sessionBrowsers);
             sessionTaskbarProgress = DesktopWindowsTaskbarProgress.StartIfAvailable(window, chrome.Services.WindowPolish, host.RuntimeService);
             // A question a session asked, a command to review, a form to fill, a conversation open elsewhere.
             // A send of the fleet a budget holds until its owner continues it waits for a person too.
@@ -1840,6 +1846,21 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             .FirstOrDefault(session => string.Equals(session.SessionId, sessionId, StringComparison.Ordinal)) is { } session
             ? !string.IsNullOrWhiteSpace(session.WorktreePath) && Directory.Exists(session.WorktreePath) ? session.WorktreePath : session.WorkspacePath
             : null;
+
+    // Removes the browser data of the sessions the catalog no longer has. A catalog that cannot be read sweeps nothing.
+    private static async Task SweepBrowsersAsync(CodeAlta.Agent.IAgentSessionCatalog catalog, Browser.DesktopBrowsers browsers)
+    {
+        try
+        {
+            var sessions = new List<string>();
+            await foreach (var session in catalog.ListSessionsAsync().ConfigureAwait(false)) sessions.Add(session.SessionId);
+            await browsers.SweepAsync(sessions).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogManager.GetLogger("CodeAlta.Desktop").Warn(exception, "The browser data of deleted sessions could not be swept.");
+        }
+    }
 
     private async Task CloseOwnedHostWhenRequestedAsync(Task closeRequested, Task<CodeAltaHost> creation, DesktopClosing closing, Func<Task> closeImports)
     {

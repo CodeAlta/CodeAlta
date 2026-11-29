@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createNativeViewOcclusion, crossed, intersects, leastToastWidth, modalSelector, narrowToastWidth, overlayAttributes, overlaySelectors, toastInsetProperties, toasterSelector, toastInsets, type PageRect } from "./nativeViewOcclusion";
+import { changesCover, createNativeViewOcclusion, crossed, intersects, leastToastWidth, modalSelector, narrowToastWidth, overlayAttributes, overlaySelectors, toastInsetProperties, toasterSelector, toastInsets, type PageRect } from "./nativeViewOcclusion";
 
 const rect = (left: number, top: number, width: number, height: number): PageRect => ({ left, top, right: left + width, bottom: top + height });
 
@@ -96,6 +96,30 @@ test("the overlays of the window are named once, and each name is a selector", (
     assert.ok(overlaySelectors.includes(expected), expected);
   assert.ok(modalSelector.includes("dialog[open]") && modalSelector.includes('[aria-modal="true"]'));
   for (const attribute of ["open", "class", "aria-modal"]) assert.ok(overlayAttributes.includes(attribute), attribute);
+});
+
+test("only a change of an overlay searches the document again, not the text and rows of a streaming timeline", () => {
+  // An element that is one of the selectors it is given, holding the given children.
+  const element = (is: string | null, children: Element[] = []) => ({
+    nodeType: 1, children,
+    matches: (selector: string) => !!is && selector.split(", ").includes(is),
+    querySelector: (selector: string) => children.find(child => child.matches(selector)) ?? null,
+  }) as unknown as Element;
+  const text = { nodeType: 3 } as unknown as Node;
+  const none: Node[] = [];
+  const added = (...nodes: Node[]) => ({ type: "childList", target: element(null), addedNodes: nodes, removedNodes: none });
+  const attribute = (target: Element) => ({ type: "attributes", target, addedNodes: none, removedNodes: none });
+  const known = new Set<Element>();
+
+  assert.equal(changesCover([added(text), added(element(null, [element(null)]))], known), false, "a streamed paragraph");
+  assert.equal(changesCover([attribute(element(null))], known), false, "the class of a timeline row");
+  assert.equal(changesCover([added(element(null, [element(".bp6-popover")]))], known), true, "a popover in what was added");
+  assert.equal(changesCover([{ type: "childList", target: element(null), addedNodes: none, removedNodes: [element(".bp6-toast")] }], known), true, "a toast that went");
+  assert.equal(changesCover([attribute(element(".session-actions-menu"))], known), true, "a menu that changed");
+  // A Blueprint overlay that closes takes the class of its container away: its content no longer matches.
+  const content = element(null);
+  known.add(content);
+  assert.equal(changesCover([attribute(element(null, [content]))], known), true, "the container of what was an overlay");
 });
 
 test("a native view is covered by a modal dialog anywhere, and by an overlay that crosses it", () => {

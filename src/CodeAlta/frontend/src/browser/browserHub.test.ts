@@ -59,6 +59,28 @@ test("the host is told where this window shows a browser once for each change, a
   assert.deepEqual(host.places.slice(-2).map(place => [place.sessionId, place.visible]), [["s2", true], ["s2", false]], "No view stays where nothing draws its frame.");
 });
 
+test("a place told while the host changes reaches the new host", async () => {
+  const places: BrowserPlaceRequest[] = [];
+  const pending: { answer: (() => void) | null } = { answer: null };
+  const api = {
+    ...fakeHost().api,
+    place: (request: BrowserPlaceRequest) => {
+      places.push(request);
+      // The first host answers once the second one started.
+      if (request.expectedEpoch === "epoch-1") return new Promise<BrowserReply>(resolve => { pending.answer = () => resolve(ok); });
+      return Promise.resolve(ok);
+    },
+  } as unknown as BrowserApi;
+  const hub = createBrowserHub(api, { set: () => 0, clear: () => { } });
+  hub.connect("epoch-1");
+  hub.place("s1", { x: 10, y: 20, width: 300, height: 200 });
+  await tick();
+  hub.connect("epoch-2");
+  pending.answer?.();
+  await tick();
+  assert.deepEqual(places.map(place => [place.expectedEpoch, place.visible]), [["epoch-1", true], ["epoch-2", true]]);
+});
+
 test("a dialog of a page is news, and its answer goes to the host with the page that asked", async () => {
   const page = (dialog: BrowserPageItem["dialog"]): BrowserPageItem => ({ id: "a", address: "https://example.com/", title: "", loading: false, canGoBack: false, canGoForward: false, live: true, dialog });
   const session = (dialog: BrowserPageItem["dialog"]) => ({ sessionId: "s1", pages: [page(dialog)], activePageId: "a", window: "main" });

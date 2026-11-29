@@ -112,7 +112,8 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
         try {
           status = (await api.place(place ? { expectedEpoch: host, sessionId: id, visible: true, ...place.box, parked: place.parked } : hidden(host, id), { timeoutMilliseconds: callMilliseconds })).status;
         } catch { status = "failed"; }
-        if (epoch !== host) break;
+        // A host of another epoch started meanwhile: the place is told to it, as nothing told it yet.
+        if (epoch !== host) continue;
         if (status === "ok") continue;
         // The host did not take the place, and where it shows the browser is not known: it is asked to hide it.
         if (place) void api.place(hidden(host, id)).catch(() => { /* The host is gone, and its views with it. */ });

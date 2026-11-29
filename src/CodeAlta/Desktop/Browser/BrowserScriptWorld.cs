@@ -57,7 +57,9 @@ internal sealed class BrowserScriptWorld : IAsyncDisposable
         """;
 
     private readonly ConcurrentDictionary<long, TaskCompletionSource<BrowserWorldAnswer>> _calls = new();
-    private NeoUserScript? _script;
+    // What posts a message to the documents of the world, and what removes the world from them.
+    private Func<string, CancellationToken, ValueTask>? _post;
+    private IAsyncDisposable? _script;
     private Action<string>? _message;
     private string? _unheard;
     private long _sequence;
@@ -65,6 +67,14 @@ internal sealed class BrowserScriptWorld : IAsyncDisposable
 
     private BrowserScriptWorld()
     {
+    }
+
+    /// <summary>A world whose messages go through <paramref name="post"/>, and come with <see cref="Receive"/>: for tests.</summary>
+    /// <param name="post">Posts a message to the documents of the world.</param>
+    internal static BrowserScriptWorld Over(Func<string, CancellationToken, ValueTask> post)
+    {
+        ArgumentNullException.ThrowIfNull(post);
+        return new BrowserScriptWorld { _post = post };
     }
 
     /// <summary>Opens a world in the documents a view loads from now on.</summary>
@@ -80,7 +90,7 @@ internal sealed class BrowserScriptWorld : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(script);
         var world = new BrowserScriptWorld();
-        world._script = await view.AddScriptAsync(script + Dispatcher, new NeoScriptOptions
+        var added = await view.AddScriptAsync(script + Dispatcher, new NeoScriptOptions
         {
             IsolatedWorld = true,
             WorldName = name,
@@ -88,6 +98,8 @@ internal sealed class BrowserScriptWorld : IAsyncDisposable
             MainFrameOnly = true,
             MessageHandler = (_, message) => world.Receive(message.Message),
         }, cancellationToken);
+        world._script = added;
+        world._post = async (message, token) => await added.PostMessageAsync(message, token);
         return world;
     }
 
@@ -122,13 +134,13 @@ internal sealed class BrowserScriptWorld : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(argumentsJson);
-        ObjectDisposedException.ThrowIf(_disposed || _script is null, this);
+        ObjectDisposedException.ThrowIf(_disposed || _post is null, this);
         var id = Interlocked.Increment(ref _sequence);
         var answer = new TaskCompletionSource<BrowserWorldAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
         _calls[id] = answer;
         try
         {
-            await _script.PostMessageAsync($$"""{"id":{{id}},"name":{{JsonSerializer.Serialize(name)}},"args":{{argumentsJson}}}""", cancellationToken);
+            await _post($$"""{"id":{{id}},"name":{{JsonSerializer.Serialize(name)}},"args":{{argumentsJson}}}""", cancellationToken);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(timeout);
             try
@@ -163,7 +175,9 @@ internal sealed class BrowserScriptWorld : IAsyncDisposable
         if (_script is { } script) await script.DisposeAsync();
     }
 
-    private void Receive(string text)
+    /// <summary>Takes a message a document of the world posted: the answer to a call, or a word of its script.</summary>
+    /// <param name="text">The message.</param>
+    internal void Receive(string text)
     {
         if (_disposed || text.Length > MaximumMessageLength) return;
         if (TryAnswer(text)) return;

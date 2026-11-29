@@ -38,7 +38,10 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
     private readonly Timer _logClock;
     private long _navigations;
     private long _logged;
-    private PageDialog? _dialog;
+    // The navigations of the views the tab had before the one it has now, which counts from zero again.
+    private long _earlierNavigations;
+    private IBrowserViewDriver? _counted;
+    private int _reading;
     private bool _disposed;
 
     /// <summary>Creates the page of a browser tab of a session.</summary>
@@ -63,7 +66,10 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
     public string Title => Info?.Title ?? string.Empty;
 
     /// <inheritdoc />
-    public bool IsClosed => _disposed || (_browsers.Peek(_sessionId) is { } session && session.Pages.All(page => page.Id != PageId));
+    public bool IsClosed => _disposed || !Open;
+
+    // Whether the session still has the tab: a session that is gone, deleted with its browser, has none.
+    private bool Open => _browsers.Peek(_sessionId) is { } session && session.Pages.Any(page => page.Id == PageId);
 
     /// <inheritdoc />
     public BrowserFrame MainFrame { get; } = new("main");
@@ -72,7 +78,7 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
     public PageLog Log { get; } = new();
 
     /// <inheritdoc />
-    public PageDialog? Dialog => _dialog;
+    public PageDialog? Dialog => Info?.Dialog is { } dialog ? new(dialog.Kind, dialog.Message, dialog.DefaultText) : null;
 
     /// <inheritdoc />
     public long Navigations => Interlocked.Read(ref _navigations);
@@ -130,7 +136,7 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
         {
             while (true)
             {
-                var (navigations, loading) = await DriveAsync(driver => Task.FromResult((driver.Navigations, driver.View.IsLoading))).ConfigureAwait(false);
+                var (navigations, loading) = await DriveAsync(driver => Task.FromResult((Count(driver), driver.View.IsLoading))).ConfigureAwait(false);
                 Interlocked.Exchange(ref _navigations, navigations);
                 if (navigations > before && !loading) return;
                 await Task.Delay(50, limit.Token).ConfigureAwait(false);
@@ -144,9 +150,21 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
 
     private async Task<long> ReadNavigationsAsync()
     {
-        var navigations = await DriveAsync(driver => Task.FromResult(driver.Navigations)).ConfigureAwait(false);
+        var navigations = await DriveAsync(driver => Task.FromResult(Count(driver))).ConfigureAwait(false);
         Interlocked.Exchange(ref _navigations, navigations);
         return navigations;
+    }
+
+    // The navigations of the tab, through every view it had: a view created again counts from zero. On the view thread.
+    private long Count(IBrowserViewDriver driver)
+    {
+        if (!ReferenceEquals(driver, _counted))
+        {
+            if (_counted is not null) _earlierNavigations = Interlocked.Read(ref _navigations);
+            _counted = driver;
+        }
+
+        return _earlierNavigations + driver.Navigations;
     }
 
     // ---- Scripts -------------------------------------------------------------------------------------------------------
@@ -186,7 +204,9 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
         }
 
         var key = JsonSerializer.Serialize("codealta.evaluate." + token);
-        var call = isFunction ? $"({source})(...args)" : $"(0, eval)({JsonSerializer.Serialize(source)})";
+        // The source is part of the script that runs, never given to eval, which the security policy of a page may forbid.
+        // A script is taken as one expression, whose promise is awaited; one of several statements runs as it is below.
+        var call = isFunction ? $"({source})(...args)" : $"(\n{source}\n)";
         var start = $$"""
             (function () {
               const key = Symbol.for({{key}});
@@ -219,7 +239,19 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
             })()
             """;
         var read = $$"""(function () { const key = Symbol.for({{key}}); const result = window[key]; if (!result) return null; delete window[key]; return JSON.stringify(result); })()""";
-        await DriveAsync(driver => Evaluate(driver, start, cancellationToken)).ConfigureAwait(false);
+        string? ran;
+        try
+        {
+            ran = await DriveAsync(driver => Evaluate(driver, start, cancellationToken)).ConfigureAwait(false);
+        }
+        catch (BrowserToolException) when (!isFunction)
+        {
+            ran = null;
+        }
+
+        // A script that is no expression does not parse in the one above, which then runs nothing: it runs alone, and its
+        // last value is the answer, a promise of it not awaited.
+        if (!isFunction && ran != "true") return await DriveAsync(driver => Evaluate(driver, source, cancellationToken)).ConfigureAwait(false) ?? "null";
         var started = DateTime.UtcNow;
         while (true)
         {
@@ -322,7 +354,6 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
     public async Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken)
     {
         var answered = await DriveAsync(driver => Task.FromResult(driver.AnswerDialog(accept, promptText))).ConfigureAwait(false);
-        _dialog = null;
         if (!answered) throw new BrowserToolException("no-dialog", "The page has no dialog open.");
     }
 
@@ -419,20 +450,26 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
 
     private const string LogRead = "(function () { const log = window[Symbol.for('codealta.log')]; if (!log) return null; const taken = { console: log.console.splice(0), network: log.network.splice(0) }; return JSON.stringify(taken); })()";
 
+    /// <summary>How long a round of reading the log may wait for the page: a page that hangs, such as one with a dialog open, answers no script.</summary>
+    internal static readonly TimeSpan LogReadTimeout = TimeSpan.FromSeconds(2);
+
     private async Task ReadLogAsync()
     {
         if (_disposed) return;
-        // A tab that was closed has nothing more to say.
-        if (_browsers.Peek(_sessionId) is { } shown && shown.Pages.All(page => page.Id != PageId))
+        // A tab that was closed, or whose session is gone, has nothing more to say.
+        if (!Open)
         {
             await DisposeAsync().ConfigureAwait(false);
             return;
         }
 
+        // A round that still waits for the page is not joined by another one.
+        if (Interlocked.Exchange(ref _reading, 1) != 0) return;
+        using var limit = new CancellationTokenSource(LogReadTimeout);
         try
         {
             // Only a tab that has its view now: reading its log neither brings a view back nor counts as a use.
-            var (text, navigations, dialog) = await DriveLiveAsync(async driver =>
+            var (text, navigations) = await DriveLiveAsync(async driver =>
             {
                 if (driver.Once(LogKey))
                 {
@@ -440,7 +477,7 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
                     {
                         // WebView2 takes a script of the page's world for every frame only: the script keeps to the top one.
                         await driver.View.AddScriptAsync(LogScript, new NeoScriptOptions { MainFrameOnly = false }).ConfigureAwait(true);
-                        await Evaluate(driver, LogScript, CancellationToken.None).ConfigureAwait(true);
+                        await Evaluate(driver, LogScript, limit.Token).ConfigureAwait(true);
                     }
                     catch
                     {
@@ -449,13 +486,14 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
                     }
                 }
 
-                return (await Evaluate(driver, LogRead, CancellationToken.None).ConfigureAwait(true), driver.Navigations, driver.Dialog);
+                // A page with a dialog open runs no script until the dialog is answered.
+                var navigations = Count(driver);
+                return (driver.Dialog is null ? await Evaluate(driver, LogRead, limit.Token).ConfigureAwait(true) : null, navigations);
             }).ConfigureAwait(false);
             if (text is null && navigations < 0) return;
-            _dialog = dialog is null ? null : Of(dialog);
             var before = Interlocked.Exchange(ref _logged, navigations);
             for (var started = before; started < navigations; started++) Log.StartNavigation();
-            Interlocked.Exchange(ref _navigations, Math.Max(Navigations, navigations));
+            Interlocked.Exchange(ref _navigations, navigations);
             if (text is null || JsonSerializer.Deserialize<string>(text) is not { } json) return;
             using var document = JsonDocument.Parse(json);
             foreach (var message in document.RootElement.GetProperty("console").EnumerateArray())
@@ -483,23 +521,27 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // A page that is going away, or a document without the log yet: the next round reads it.
+            // A page that is going away, that did not answer in time, or a document without the log yet: the next round reads it.
+        }
+        finally
+        {
+            Volatile.Write(ref _reading, 0);
         }
     }
 
     // ---- Helpers -------------------------------------------------------------------------------------------------------
 
     // Runs work on the view the tab has now, if it has one; default when it has none.
-    private async Task<(string? Text, long Navigations, NeoScriptDialogRequest? Dialog)> DriveLiveAsync(Func<IBrowserViewDriver, Task<(string?, long, NeoScriptDialogRequest?)>> body)
+    private async Task<(string? Text, long Navigations)> DriveLiveAsync(Func<IBrowserViewDriver, Task<(string?, long)>> body)
     {
         try
         {
             return await _browsers.OnViewThreadAsync(async () =>
-                await _browsers.LiveDriverAsync(_sessionId, PageId).ConfigureAwait(true) is { } driver ? await body(driver).ConfigureAwait(true) : (null, -1, null)).ConfigureAwait(false);
+                await _browsers.LiveDriverAsync(_sessionId, PageId).ConfigureAwait(true) is { } driver ? await body(driver).ConfigureAwait(true) : (null, -1)).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
-            return (null, -1, null);
+            return (null, -1);
         }
     }
 

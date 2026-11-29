@@ -134,7 +134,14 @@ internal sealed class FakeAnnotatablePage(string url) : IBrowserPage, IAnnotatab
         return Task.CompletedTask;
     }
 
-    public Task CloseAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    /// <summary>How many times the tab was closed.</summary>
+    public int Closed { get; private set; }
+
+    public Task CloseAsync(CancellationToken cancellationToken)
+    {
+        Closed++;
+        return Task.CompletedTask;
+    }
 
     private sealed class Registration : IAsyncDisposable
     {

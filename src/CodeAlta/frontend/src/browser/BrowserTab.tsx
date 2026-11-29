@@ -4,7 +4,7 @@ import type { BrowserPageItem } from "#neoastra";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import { boxOf, samePlace, type BrowserHub, type BrowserPlace, type BrowserStill } from "./browserHub";
+import { boxOf, samePlace, type BrowserBox, type BrowserHub, type BrowserPlace, type BrowserStill } from "./browserHub";
 import { BrowserDialog } from "./BrowserDialog";
 import type { NativeViewOcclusion } from "./nativeViewOcclusion";
 
@@ -19,6 +19,15 @@ export function browserNotice(status: string): MessageKey | null {
     case "sandboxed": return "A sandboxed session cannot use the built-in browser. Use Chrome, Edge or Firefox.";
     default: return "The browser is not available right now.";
   }
+}
+
+/**
+ * Where the view of the browser tab in front goes, for the box of its placeholder: there, parked when something of the
+ * window covers it (it keeps drawing out of sight, for the pictures shown in its place), or hidden when its page waits
+ * in its own JavaScript dialog, which may draw nothing: its last picture stays.
+ */
+export function browserPlace(box: BrowserBox | null, covered: boolean, waits: boolean): BrowserPlace | null {
+  return box && !(covered && waits) ? { box, parked: covered } : null;
 }
 
 /** How often the picture shown in the place of a covered browser tab is taken again, in milliseconds. */
@@ -93,9 +102,7 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
         const page = frontPage.current;
         if (covered && page) void hub.capture(sessionId, page).then(picture => { if (picture && frontPage.current === page) setStill({ page, ...picture }); });
       }
-      // Under something of the window the view is parked: it keeps drawing out of sight, for the pictures shown in its
-      // place. A page that waits in its own JavaScript dialog may draw nothing, and is hidden with its last picture.
-      const place = box && !(covered && waits) ? { box, parked: covered } : null;
+      const place = browserPlace(box, covered, waits);
       if (placed !== undefined && samePlace(placed, place)) return;
       placed = place;
       hub.place(sessionId, place?.box ?? null, place?.parked ?? false);
@@ -108,6 +115,8 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
       unsubscribe();
       occlusion.reserve(placeholder, null);
       hub.place(sessionId, null);
+      // Nothing looks any more: no picture of a cover stays, nor the clock that takes them.
+      setCovered(false);
     };
   }, [hub, occlusion, sessionId, visible, supported]);
 

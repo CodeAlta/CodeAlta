@@ -30,6 +30,13 @@ internal interface IBrowserStore
     /// <summary>Removes everything kept for the browser of a session.</summary>
     /// <param name="sessionId">The session.</param>
     void Delete(string sessionId);
+
+    /// <summary>
+    /// Removes what is kept for the sessions that are gone: deleted while the application did not run, removed by the
+    /// retention of sessions, or left by a file that was held when they were deleted.
+    /// </summary>
+    /// <param name="kept">Whether a session, by its identifier, is still there.</param>
+    void Sweep(Func<string, bool> kept);
 }
 
 /// <summary>
@@ -109,6 +116,34 @@ internal sealed class BrowserFileStore(string root) : IBrowserStore
             // What stays is read again, or replaced, when the session next opens its browser.
         }
     }
+
+    /// <inheritdoc />
+    public void Sweep(Func<string, bool> kept)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        try
+        {
+            if (!Directory.Exists(_root)) return;
+            foreach (var folder in Directory.EnumerateDirectories(_root))
+            {
+                var sessionId = Path.GetFileName(folder);
+                // A folder written in the last day may be of a session that is being created now.
+                if (Folder(sessionId) is null || kept(sessionId) || Directory.GetLastWriteTimeUtc(folder) > DateTime.UtcNow - BrowserSweep.Grace) continue;
+                Delete(sessionId);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The next start sweeps again.
+        }
+    }
+}
+
+/// <summary>What the sweep of the browser data of sessions that are gone keeps.</summary>
+internal static class BrowserSweep
+{
+    /// <summary>How long a folder that no session names is kept after it was last written: its session may be new.</summary>
+    internal static readonly TimeSpan Grace = TimeSpan.FromDays(1);
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

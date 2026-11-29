@@ -224,6 +224,24 @@ public sealed class BrowserPluginTests
         await page.ReadyAsync();
     }
 
+    [TestMethod]
+    public async Task TheBuiltInBrowser_IsNeverHeadless_AndItsTabsStayWhenTheToolsAreTakenBack()
+    {
+        using var folder = new TempFolder();
+        var page = new FakeAnnotatablePage("https://example.com/");
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, UserBrowserHeadless = true, StartTimeout = BrowserStart };
+        host.Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedConnection(new EmbeddedContext([page])));
+        host.EmbeddedShown = _ => true;
+        await using var plugin = await StartAsync(host, new BrowserSettings());
+
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, BrowserPluginHost.EmbeddedId, null, CancellationToken.None));
+        Assert.IsFalse(plugin.SessionOf("s1")!.Target.Headless, "asked headless, the built-in browser is the same one, with its tabs in the window");
+
+        // The window gives the session its UI tools, which have the same names: the user's tabs stay open.
+        Assert.IsTrue(await plugin.DeactivateAsync("s1"));
+        Assert.AreEqual(0, page.Closed, "the tabs of the built-in browser are the user's");
+    }
+
     private static readonly InstalledBrowser EmbeddedBrowser = new(BrowserPluginHost.EmbeddedId, "CodeAlta (built-in)", BrowserEngine.Embedded, string.Empty, null, null, []);
 
     private sealed class EmbeddedConnection(IBrowserContext context) : IBrowserConnection

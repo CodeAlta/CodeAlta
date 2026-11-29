@@ -285,7 +285,7 @@ import { createDiskUsageHub } from "./diskUsage/diskUsageHub";
 import "./diskUsage/diskUsage.css";
 import { useStorageMaintenance } from "./storage/useStorageMaintenance";
 import { browser as browserApi, diskUsage as diskUsageApi, storage } from "#neoastra";
-import { BrowserTab } from "./browser/BrowserTab";
+import { BrowserTab, browserNotice } from "./browser/BrowserTab";
 import { OpenBrowserContext } from "./browser/openBrowser";
 import { keyOfChord, setBrowserShortcuts, shortcutChords } from "./browser/browserShortcuts";
 import { createBrowserHub } from "./browser/browserHub";
@@ -3518,7 +3518,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The built-in browser beside a session; an address opens in a new tab of it.
   const [openBuiltInBrowser] = useState(() => (browserSessionId: string, address: string | null = null) => {
     showBrowser.current(browserSessionId);
-    if (address) void browserHub.open(browserSessionId, address);
+    if (!address) return;
+    // The tab of the browser may not be shown yet: what kept the page from opening is told as a toast.
+    const told = (status: string) => {
+      const notice = browserNotice(status);
+      if (notice) showToast({ intent: "warning", icon: "warning-sign", timeout: 12_000, message: translate(shownLocale.current, notice) });
+    };
+    void browserHub.open(browserSessionId, address).then(reply => told(reply.status), () => told("failed"));
   });
   const pasteInTerminalLatest = useRef(pasteInTerminal); pasteInTerminalLatest.current = pasteInTerminal;
   const [pasteSessionTerminal] = useState(() => (commands: string, scope: MarkdownLinkScope) => void pasteInTerminalLatest.current(commands, scope));

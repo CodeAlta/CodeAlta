@@ -452,6 +452,31 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Removes the browser data of the sessions that are gone: deleted while the application did not run, removed by the
+    /// retention of sessions, or held by a browser process when they were deleted. A session whose browser is open now
+    /// keeps its data whatever the list says.
+    /// </summary>
+    /// <param name="sessions">The identifiers of the sessions that are there.</param>
+    internal async Task SweepAsync(IReadOnlyCollection<string> sessions)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        try
+        {
+            await _views.RunAsync(() =>
+            {
+                var kept = sessions.Concat(_sessions.Keys).ToHashSet(StringComparer.Ordinal);
+                _views.Sweep(kept);
+                _store?.Sweep(kept.Contains);
+                return Task.FromResult(true);
+            }).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The application is ending: the next start sweeps.
+        }
+    }
+
     /// <summary>Ends every view, and waits for what is still being kept.</summary>
     public async ValueTask DisposeAsync()
     {
