@@ -54,7 +54,7 @@ public static class SandboxWorker
         private readonly SandboxWorkerChannel _channel;
         private readonly ConcurrentDictionary<long, CancellationTokenSource> _calls = new();
         private readonly ConcurrentDictionary<long, TaskCompletionSource<SandboxWorkerMessage>> _waiting = new();
-        private readonly ConcurrentDictionary<long, Process> _processes = new();
+        private readonly ConcurrentDictionary<long, ManagedProcess> _processes = new();
         private readonly ConcurrentBag<Task> _running = [];
         private Dictionary<string, AgentToolDefinition>? _tools;
         private long _nextRequest;
@@ -86,7 +86,7 @@ public static class SandboxWorker
                         _running.Add(Task.Run(() => RunProcessAsync(message), CancellationToken.None));
                         break;
                     case SandboxWorkerMessageTypes.Kill:
-                        if (_processes.TryGetValue(message.Id, out var process)) Kill(process);
+                        if (_processes.TryGetValue(message.Id, out var process)) process.Kill();
                         break;
                 }
             }
@@ -95,7 +95,7 @@ public static class SandboxWorker
         public async ValueTask DisposeAsync()
         {
             foreach (var call in _calls.Values) await call.CancelAsync().ConfigureAwait(false);
-            foreach (var process in _processes.Values) Kill(process);
+            foreach (var process in _processes.Values) process.Kill();
             foreach (var waiter in _waiting.Values) waiter.TrySetCanceled();
             try
             {
@@ -223,14 +223,15 @@ public static class SandboxWorker
         // A background command of the session: what it writes goes to CodeAlta as it comes, then its exit code.
         private async Task RunProcessAsync(SandboxWorkerMessage message)
         {
-            Process? process = null;
+            ManagedProcess? managed = null;
             try
             {
                 var startInfo = AgentBuiltInToolFactory.CreateShellStartInfo(message.Command ?? string.Empty, message.Folder ?? Environment.CurrentDirectory);
                 startInfo.RedirectStandardInput = true;
-                process = Process.Start(startInfo) ?? throw new InvalidOperationException("The shell did not start.");
+                var process = Process.Start(startInfo) ?? throw new InvalidOperationException("The shell did not start.");
+                managed = new ManagedProcess(process);
                 process.StandardInput.Close();
-                _processes[message.Id] = process;
+                _processes[message.Id] = managed;
                 await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Started, Id = message.Id, ProcessId = process.Id }, CancellationToken.None).ConfigureAwait(false);
                 await Task.WhenAll(Pump(process.StandardOutput), Pump(process.StandardError)).ConfigureAwait(false);
                 await process.WaitForExitAsync().ConfigureAwait(false);
@@ -243,7 +244,7 @@ public static class SandboxWorker
             finally
             {
                 _processes.TryRemove(message.Id, out _);
-                process?.Dispose();
+                managed?.Dispose();
             }
 
             async Task Pump(StreamReader reader)
@@ -257,15 +258,35 @@ public static class SandboxWorker
             }
         }
 
-        private static void Kill(Process process)
+        private sealed class ManagedProcess(Process process) : IDisposable
         {
-            try
+            private readonly Lock _gate = new();
+            private bool _disposed;
+
+            public void Kill()
             {
-                process.Kill(entireProcessTree: true);
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    try
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                    catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
+                    {
+                        // Already gone, or a child in the process tree exited during termination.
+                    }
+                }
             }
-            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+
+            public void Dispose()
             {
-                // Already gone.
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _disposed = true;
+                    process.Dispose();
+                }
             }
         }
     }
