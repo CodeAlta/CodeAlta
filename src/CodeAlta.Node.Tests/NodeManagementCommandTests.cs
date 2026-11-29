@@ -64,6 +64,20 @@ public sealed class NodeManagementCommandTests
     }
 
     [TestMethod]
+    public async Task Status_ReportsAFailedServiceQueryWithoutChangingTheNodeExitCode()
+    {
+        using var root = new NodeTestRoot();
+        using var machine = new FakeServiceMachine(ServicePlatform.Windows)
+        {
+            CommandRan = static _ => throw new InvalidOperationException("Cannot query the service."),
+        };
+        var (code, output, error) = await RunAsync(machine, ["status", "--data-root", root.DataRoot]);
+        Assert.AreEqual(NodeExitCodes.Failure, code);
+        StringAssert.EndsWith(output, "Service: Cannot query the service.\n");
+        Assert.AreEqual("", error);
+    }
+
+    [TestMethod]
     public async Task Install_Again_NamesOnlyAnInstanceThatStillHoldsTheProfile()
     {
         using var root = new NodeTestRoot();

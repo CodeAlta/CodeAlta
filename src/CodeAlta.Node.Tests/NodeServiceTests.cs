@@ -485,6 +485,23 @@ public sealed class NodeServiceTests
         Assert.IsFalse(ServiceManager.IsTaskEnabled("not xml"));
     }
 
+    [TestMethod]
+    [DataRow(ServicePlatform.Linux)]
+    [DataRow(ServicePlatform.MacOS)]
+    public void QueryInstalled_UsesTheUserPlanWhenTheUidHasNoName(ServicePlatform platform)
+    {
+        using var machine = new FakeServiceMachine(platform) { UserName = "" };
+        var manager = new ServiceManager(machine.Environment);
+        var plan = manager.Plan(Request(machine));
+        Assert.AreEqual(manager.Query(plan), manager.QueryInstalled(plan));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.DefinitionPath)!);
+        File.WriteAllText(plan.DefinitionPath, plan.Definition);
+        var found = manager.QueryInstalled(plan);
+        Assert.IsTrue(found.Installed);
+        Assert.AreEqual(ServiceScope.User, found.Scope);
+    }
+
     // The node of a Windows service of its own account runs a profile under %ProgramData% but keeps the default name: its page
     // finds it by the profile its command line names, and a service of another profile is not taken for it.
     [TestMethod]

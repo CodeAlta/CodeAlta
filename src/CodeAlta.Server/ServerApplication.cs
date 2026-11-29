@@ -683,26 +683,17 @@ public sealed partial class ServerApplication
     // Whether the service of the data root is installed, and whether the server will start again after a restart.
     private async Task WriteServiceAsync(DataRootOptions options, ServerPaths paths)
     {
-        if ((ServiceEnvironment ?? Fleet.Update.Service.ServiceEnvironment.Current)() is not { } environment)
+        var lines = ServiceManager.DescribeStatus(UpdateProduct.Server, () =>
         {
-            await _output.WriteLineAsync("Service: altaserver install does not know the service manager of this OS.").ConfigureAwait(false);
-            return;
-        }
-
-        var manager = new ServiceManager(environment);
-        try
-        {
+            if ((ServiceEnvironment ?? Fleet.Update.Service.ServiceEnvironment.Current)() is not { } environment) return null;
+            var manager = new ServiceManager(environment);
             var executable = (ServiceExecutable ?? LocateExecutable)() ?? new ServiceExecutable(ServiceExecutableKind.Executable, UpdateProduct.Server.AssemblyName, []);
             var plan = manager.Plan(ServiceRequestOf(new InstallOptions { DataRoot = options.DataRoot }, paths, ServiceScope.User, executable));
             // The system service of install --system first: the one a server started at boot runs under.
             // A Windows service of its own account keeps the default name and runs a data root under %ProgramData%: this one, when it names it.
-            foreach (var line in ServiceManager.Describe(manager.QueryInstalled(plan, ServiceDefinition.ServiceName(UpdateProduct.Server, paths.DataRoot, true, developer: false),
-                paths.DataRoot))) await _output.WriteLineAsync(line).ConfigureAwait(false);
-        }
-        catch (ServiceException exception)
-        {
-            await _output.WriteLineAsync("Service: " + exception.Message).ConfigureAwait(false);
-        }
+            return manager.QueryInstalled(plan, ServiceDefinition.ServiceName(UpdateProduct.Server, paths.DataRoot, true, developer: false), paths.DataRoot);
+        });
+        foreach (var line in lines) await _output.WriteLineAsync(line).ConfigureAwait(false);
     }
 
     private async Task<int> WriteStatusAsync(ServerPaths paths)

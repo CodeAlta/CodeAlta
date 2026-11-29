@@ -265,25 +265,15 @@ internal sealed class NodeServiceCommands(TextWriter output, TextWriter error, F
         }
 
         await new NodeServerCommands(output, error).WriteStatusAsync(control.Catalog, control.Status.IsHeld).ConfigureAwait(false);
-        if (environment() is { } env)
+        var lines = ServiceManager.DescribeStatus(UpdateProduct.Node, () =>
         {
+            if (environment() is not { } env) return null;
             var manager = new ServiceManager(env);
-            try
-            {
-                var plan = manager.Plan(Request(profile, options, new NodeRunOptions(), ServiceScope.User, null, executable() ?? new ServiceExecutable(ServiceExecutableKind.Executable, "altanode", [])));
-                // The system service of install --system first, as the page of the machine reads it.
-                foreach (var line in ServiceManager.Describe(manager.QueryInstalled(plan, ServiceDefinition.ServiceName(UpdateProduct.Node, profile.StateRoot, true, profile.IsDeveloper),
-                    profile.GlobalRoot))) await output.WriteLineAsync(line).ConfigureAwait(false);
-            }
-            catch (ServiceException exception)
-            {
-                await output.WriteLineAsync("Service: " + exception.Message).ConfigureAwait(false);
-            }
-        }
-        else
-        {
-            await output.WriteLineAsync("Service: altanode install does not know the service manager of this OS.").ConfigureAwait(false);
-        }
+            var plan = manager.Plan(Request(profile, options, new NodeRunOptions(), ServiceScope.User, null, executable() ?? new ServiceExecutable(ServiceExecutableKind.Executable, "altanode", [])));
+            // The system service of install --system first, as the page of the machine reads it.
+            return manager.QueryInstalled(plan, ServiceDefinition.ServiceName(UpdateProduct.Node, profile.StateRoot, true, profile.IsDeveloper), profile.GlobalRoot);
+        });
+        foreach (var line in lines) await output.WriteLineAsync(line).ConfigureAwait(false);
 
         return control.Status.IsHeld ? NodeExitCodes.Success : NodeExitCodes.Failure;
     }

@@ -181,6 +181,28 @@ public sealed class ServerServiceTests
     }
 
     [TestMethod]
+    public async Task Status_OfARunningServerWithoutAPasswdEntry_StillReportsServiceFailures()
+    {
+        using var machine = new FakeServiceMachine(ServicePlatform.Linux) { UserName = "" };
+        var root = Path.Combine(machine.Root, "data");
+        await using var server = await CoordinatorServer.StartAsync(new CoordinatorServerOptions
+        {
+            DataRoot = root, Urls = ["http://127.0.0.1:0"], ConfigureLogging = static _ => { },
+        }, TestContext.CancellationToken);
+        var app = Application(machine, "/app/altaserver", out var output, out _);
+        Assert.AreEqual(ServerExitCodes.Success, await app.RunAsync(["status", "--data-root", root]));
+        StringAssert.Contains(output.ToString(), "Service: not installed (altaserver install sets it up).");
+
+        output.GetStringBuilder().Clear();
+        var unreadable = new ServerApplication(output, TextWriter.Null)
+        {
+            ServiceEnvironment = static () => throw new IOException("Cannot read the service environment.\nMore details."),
+        };
+        Assert.AreEqual(ServerExitCodes.Success, await unreadable.RunAsync(["status", "--data-root", root]));
+        StringAssert.EndsWith(output.ToString(), "Service: Cannot read the service environment." + Environment.NewLine);
+    }
+
+    [TestMethod]
     public async Task Status_ChecksTheHealthOfAServerThatListensOnEveryNetwork()
     {
         // A server set up for the local network listens on 0.0.0.0, the address its state gives, which no client can connect
