@@ -123,6 +123,19 @@ public sealed class OwnedSessionWorkspaceTests
     });
 
     [TestMethod]
+    public async Task CompletedFailedRead_IsAlreadyRemovedBeforeImmediateDisposal()
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            await using var reads = new OwnedSessionWorkspace(
+                static _ => Task.FromResult<IReadOnlyList<ProjectDescriptor>>([]),
+                static _ => AsyncEnumerable.Empty<AgentSessionMetadata>(),
+                static (_, _, _) => Task.FromException<AgentSessionHistoryPage>(new InvalidDataException("boom")));
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => reads.ReadHistoryPageAsync("missing", null, CancellationToken.None));
+        }
+    }
+
+    [TestMethod]
     public Task History_RetainsActualReadThroughWaiterCancellation() => RunAsync(async f =>
     {
         var caller = f.CreateCaller();
