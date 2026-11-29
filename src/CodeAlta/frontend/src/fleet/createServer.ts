@@ -24,7 +24,7 @@ export function serverStepTitle(step: string): MessageKey {
 /** What a failure of a server setup asks the person to do; `{host}` names the machine and `{port}` the port of the server. */
 export function serverSetupProblem(code: string): MessageKey {
   switch (code) {
-    case "dotnet_missing": return "The machine has no .NET 10 SDK to install CodeAlta Server: install it there (dotnet.microsoft.com/download), then try again.";
+    case "dotnet_missing": return "The machine has no .NET 11 SDK to install CodeAlta Server: install it there (dotnet.microsoft.com/download), then try again.";
     case "tool_install_failed": return "dotnet could not install CodeAlta Server.";
     case "packages_missing": return "The folder has no CodeAlta Server package.";
     case "server_start_failed": return "CodeAlta Server did not start: another program may use its port; choose another one under Advanced.";

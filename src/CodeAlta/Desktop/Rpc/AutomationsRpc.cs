@@ -560,7 +560,11 @@ internal sealed class AutomationsService
         };
 
     // A bound as the page shows it, as a decimal: one beyond what a decimal holds (7.9e28) is none a person writes for an argument.
-    private static decimal? Decimal(double? value) => value is { } number && double.IsFinite(number) && Math.Abs(number) < 7.9e27 ? (decimal)number : null;
+    private static decimal? Decimal(double? value)
+        => value is { } number && double.IsFinite(number) && Math.Abs(number) < 7.9e27
+            && decimal.TryParse(number.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
 
     // What the page gives back of the tools an autonomy describes, for those it still allows.
     private static IReadOnlyList<AutomationAllowedTool> Tools(AutomationAutonomyItem autonomy)

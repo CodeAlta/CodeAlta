@@ -5,7 +5,7 @@
        hands over to the selected version. It references the protocol and the core only, so that the server, which never
        references the agent runtime, uses it as nodes do (ArchitectureGuardrailTests). -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>

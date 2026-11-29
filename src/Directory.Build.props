@@ -8,6 +8,7 @@
     <NeutralLanguage>en-US</NeutralLanguage>
     <Authors>Alexandre Mutel</Authors>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
   <!-- Every test project takes its time limits from TestTime: longer on CI, in one place (TestSupport/TestTime.cs),
        and knows from TestLinks whether this process can create symbolic links. -->

@@ -55,7 +55,7 @@ public sealed record AgentModelPrice(decimal Input, decimal Output, decimal? Cac
         decimal? value = raw switch
         {
             decimal number => number,
-            double number when double.IsFinite(number) => (decimal)number,
+            double number when double.IsFinite(number) && decimal.TryParse(number.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
             long number => number,
             int number => number,
             JsonElement { ValueKind: JsonValueKind.Number } element when element.TryGetDecimal(out var number) => number,
