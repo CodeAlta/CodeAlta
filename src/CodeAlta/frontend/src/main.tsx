@@ -3516,15 +3516,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const createTerminalLatest = useRef(createTerminal); createTerminalLatest.current = createTerminal;
   const [openSessionTerminal] = useState(() => (terminalProjectId: string | null, terminalSessionId: string | null) => void createTerminalLatest.current(terminalProjectId, terminalSessionId));
   // The built-in browser beside a session; an address opens in a new tab of it.
+  const openBrowserOfSession = useRef((_sessionId: string) => {});
   const [openBuiltInBrowser] = useState(() => (browserSessionId: string, address: string | null = null) => {
     showBrowser.current(browserSessionId);
-    if (!address) return;
+    // Opened without an address, it opens the start page of the session through the browser plugin, when there is one:
+    // the browser is then the one of the session, which its agent takes, and its pages have the toolbar.
+    if (!address) { openBrowserOfSession.current(browserSessionId); return; }
     // The tab of the browser may not be shown yet: what kept the page from opening is told as a toast.
     const told = (status: string) => {
       const notice = browserNotice(status);
       if (notice) showToast({ intent: "warning", icon: "warning-sign", timeout: 12_000, message: translate(shownLocale.current, notice) });
     };
-    void browserHub.open(browserSessionId, address).then(reply => told(reply.status), () => told("failed"));
+    // Once the page is open, the browser plugin takes the browser as the one of the session: its pages get the toolbar.
+    void browserHub.open(browserSessionId, address).then(reply => {
+      told(reply.status);
+      if (reply.status === "ok") openBrowserOfSession.current(browserSessionId);
+    }, () => told("failed"));
   });
   const pasteInTerminalLatest = useRef(pasteInTerminal); pasteInTerminalLatest.current = pasteInTerminal;
   const [pasteSessionTerminal] = useState(() => (commands: string, scope: MarkdownLinkScope) => void pasteInTerminalLatest.current(commands, scope));
@@ -4018,6 +4025,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   // The command of the browser plugin that opens the browser of a session for the user, with the CodeAlta toolbar on its pages.
   const browserOpenCommand = findPluginCommand(pluginContributed.commands, "browser-open", null);
+  // The browser plugin takes the built-in browser of a session as the one the user opened: every page gets the toolbar.
+  const openSessionBrowserTools = (sessionId: string) => {
+    if (!browserOpenCommand) return;
+    const shown = snapshot?.sessions.find(session => session.id === sessionId);
+    runPluginCommand(browserOpenCommand.id, { sessionId, projectId: shown?.projectId ?? null, argument: "codealta" });
+  };
+  openBrowserOfSession.current = openSessionBrowserTools;
   const pluginKeys = useMemo(() => pluginKeymap(pluginContributed.commands), [pluginContributed]);
   // The shortcuts of this window while its built-in browser holds the keyboard: the host takes their chords from the page
   // of the browser and gives them back here, where they are pressed again as keys of this page.
@@ -6932,11 +6946,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   const shown = snapshot?.sessions.find(session => session.id === tab.sessionId);
                   if (shown) selectProject(shown.projectId, shown.id);
                 }}
-                onShowToolbar={browserOpenCommand && tab.sessionId ? () => {
-                  // The browser plugin takes the built-in browser of the session as the one the user opened: every page gets the toolbar.
-                  const shown = snapshot?.sessions.find(session => session.id === tab.sessionId);
-                  runPluginCommand(browserOpenCommand.id, { sessionId: tab.sessionId, projectId: shown?.projectId ?? null, argument: "codealta" });
-                } : undefined} />
+                sessionBeside={tabView.open.some(open => open.sessionId === tab.sessionId)} />
               : isTerminalTab(tab)
               ? <TerminalPanel key={fileTabKey(tab)} workspace={terminalWorkspace} id={tab.terminalId ?? ""} terminal={terminalList.find(terminal => terminal.id === tab.terminalId)}
                 visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} look={terminalLook} onLook={changeTerminalLook}

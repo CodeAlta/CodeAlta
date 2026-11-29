@@ -49,7 +49,7 @@ CodeAlta Desktop has a browser of its own, on the web engine CodeAlta itself run
 
 To open it:
 
-- Click the globe button under the prompt, beside the terminal button.
+- Click the globe button under the prompt, beside the terminal button. With no tab open, it opens on the start page of the session, and the browser is the one of the session: its agent works there, and its pages have the toolbar.
 - Or right-click a web link in the timeline, such as the address of a dev server the agent started, and choose **Open in the built-in browser**.
 - Or, when the session already browses, click the arrow beside its **Browser** item under the prompt and choose **CodeAlta (built-in)**.
 
@@ -59,7 +59,7 @@ Each session has one built-in browser, with tabs like any browser: **+** opens a
 
 In the window of its session, the browser shows and hides with the session as you switch sessions. In another window it stays as it is: the globe button under the prompt brings it to the front, and the speech-bubble button beside the address brings the session back.
 
-The agent of the session works in the same tabs, so you see what it does as it does it. You can ask an agent for it too: `alta browser activate --browser codealta`. The CodeAlta toolbar for [annotations](#annotate-the-pages-of-your-project) works there as in Chrome: the pencil button beside the address shows it on every page, in the tabs you opened yourself too. When a page shows an alert, a confirmation or a question, the tab shows it over the page until you or the agent answer. While a page of the browser has the keyboard, the shortcuts of CodeAlta still work, such as `Ctrl+P` for the search; finding in the page (`Ctrl+F`, `F3`) and every other key stay the page's.
+The agent of the session works in the same tabs, so you see what it does as it does it. You can ask an agent for it too: `alta browser activate --browser codealta`. The CodeAlta toolbar for [annotations](#annotate-the-pages-of-your-project) works there as in Chrome: it is on every page, in the tabs you opened yourself too. When a page shows an alert, a confirmation or a question, the tab shows it over the page until you or the agent answer. While a page of the browser has the keyboard, the shortcuts of CodeAlta still work, such as `Ctrl+P` for the search; finding in the page (`Ctrl+F`, `F3`) and every other key stay the page's.
 
 The built-in browser is an addition. It never replaces Chrome, Edge, Firefox or Safari, and the automatic choice never picks it. It has limits:
 

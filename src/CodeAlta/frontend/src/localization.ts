@@ -3196,7 +3196,6 @@ export const messages = dictionary({
   "New tab": ["Nueva pestaña", "Nouvel onglet", "Neuer Tab", "新しいタブ", "新标签页"],
   "Forward": ["Adelante", "Suivant", "Vorwärts", "進む", "前进"],
   "More ways to open {name}": ["Más formas de abrir {name}", "Autres façons d’ouvrir {name}", "Weitere Wege, {name} zu öffnen", "{name} を開くほかの方法", "打开 {name} 的其他方式"],
-  "Show the CodeAlta toolbar on the pages of this browser": ["Mostrar la barra de CodeAlta en las páginas de este navegador", "Afficher la barre de CodeAlta sur les pages de ce navigateur", "CodeAlta-Toolbar auf den Seiten dieses Browsers einblenden", "このブラウザーのページに CodeAlta ツールバーを表示", "在此浏览器的页面上显示 CodeAlta 工具栏"],
   "Open the built-in browser beside this session": ["Abrir el navegador integrado junto a esta sesión", "Ouvrir le navigateur intégré à côté de cette session", "Integrierten Browser neben dieser Sitzung öffnen", "このセッションの横に内蔵ブラウザーを開く", "在此会话旁打开内置浏览器"],
   "Open in the built-in browser": ["Abrir en el navegador integrado", "Ouvrir dans le navigateur intégré", "Im integrierten Browser öffnen", "内蔵ブラウザーで開く", "在内置浏览器中打开"],
   "Show the session “{title}”": ["Mostrar la sesión «{title}»", "Afficher la session « {title} »", "Sitzung „{title}“ anzeigen", "セッション「{title}」を表示", "显示会话“{title}”"],

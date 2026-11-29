@@ -49,12 +49,12 @@ export const pageLabel = (page: BrowserPageItem, empty: string) => page.title ||
  * again twice a second. A JavaScript dialog of the page in front is drawn over its last picture until it is answered,
  * with the view hidden.
  */
-export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, sessionTitle, onShowSession, onShowToolbar }: {
+export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, sessionTitle, onShowSession, sessionBeside }: {
   hub: BrowserHub; occlusion: NativeViewOcclusion; sessionId: string; visible: boolean; onActivate?: () => void;
   /** The title of the session of the browser, and what brings that session to the front, in its window. */
   sessionTitle?: string; onShowSession?: () => void;
-  /** Gives every page of the browser the CodeAlta toolbar, through the browser plugin; absent without that plugin. */
-  onShowToolbar?: () => void;
+  /** Whether the session has its tab in this window: the browser comes and goes with it, and there is nothing to bring back. */
+  sessionBeside?: boolean;
 }) {
   const { t } = useShellLanguage();
   const session = useSyncExternalStore(hub.subscribe, () => hub.session(sessionId));
@@ -224,10 +224,8 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
           onFocus={event => event.currentTarget.select()} />
         {/* Icons with the tooltips of the system: those are drawn above the browser, where an overlay of the page would
             hide it behind a picture. */}
-        {onShowToolbar && <Button minimal small className="browser-annotate" icon={<AppIcon name="edit" size={16} />}
-          title={t("Show the CodeAlta toolbar on the pages of this browser")} aria-label={t("Show the CodeAlta toolbar on the pages of this browser")} onClick={onShowToolbar} />}
         {onShowSession && <Button minimal small className="browser-session" icon={<AppIcon name="chat" size={16} />}
-          title={sessionLabel} aria-label={sessionLabel} onClick={onShowSession} />}
+          title={sessionLabel} aria-label={sessionLabel} disabled={sessionBeside} onClick={onShowSession} />}
       </div>
       {notice && <div className="browser-notice" role="status">{t(notice)}</div>}
       <div ref={placeholder} className="browser-place">
