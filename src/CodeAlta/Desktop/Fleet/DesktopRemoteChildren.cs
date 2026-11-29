@@ -575,6 +575,7 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
         => result.Status is "accepted" or "replay" ? new(accepted, null, null, machine) { RunId = result.RunId }
             // The machine runs as many sessions as its owner lets it: the prompt waits for a seat, and is sent then.
             : result.Status == FleetSeatStatuses.Queued ? new("queued", null, null, machine)
+            : result.Status == FleetBudgetCommandStatuses.Held ? new("held", null, null, machine)
             : new("refused", result.Status, $"The session did not take the prompt ({result.Status}).", machine);
 
     private static string Code(string code) => code switch

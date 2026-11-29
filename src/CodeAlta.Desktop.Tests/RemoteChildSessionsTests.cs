@@ -726,6 +726,121 @@ public sealed class RemoteChildSessionsTests
         StringAssert.Contains(exception.Error.Message, "bypasses permissions");
     }
 
+    // Signed agent sends route through node budget admission just as queued prompts do: a refusing budget stops
+    // an idle remote `--queue-if-busy` send with `budget_reached` before the provider is called.
+    [TestMethod]
+    public async Task ASignedRemoteSend_ToAnIdleSession_IsRefusedByNodeBudget()
+    {
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token, admitBudget: (_, _, _)
+            => Task.FromResult(new CodeAlta.Fleet.Server.FleetBudgetAdmission("Monthly budget reached.", [])));
+        var parent = await two.CreateParentAsync(token);
+        two.Node.Service.AgentSessions.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        var created = await two.Children.CreateAsync(Request(parent.SessionId, "") with { Prompt = null }, token);
+        Assert.AreEqual("created", created.Status, created.Message);
+        var childId = created.SessionId!;
+        await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId), "the machine to list the child", token);
+
+        var result = await two.Children.SendAsync(new RemoteMessageRequest(parent.SessionId, childId, "Over budget.", "send")
+        {
+            SpaceId = "default",
+            Floor = await two.Desktop.RuntimeService.GetFleetFloorAsync(parent.SessionId, token),
+            QueueIfBusy = true,
+        }, token);
+
+        Assert.AreEqual(("refused", FleetBudgetCommandStatuses.Reached), (result.Status, result.Code), result.Message);
+        Assert.AreEqual(0, two.Node.Provider.Prompts.Count, "the refused prompt never reached the provider");
+    }
+
+    // When a queued turn is running directly on the node runtime (without an owned send), a remote `--queue-if-busy`
+    // sees the session as busy and queues cleanly after it instead of colliding.
+    [TestMethod]
+    public async Task ARemoteQueueIfBusy_WhileAQueuedTurnRuns_QueuesCleanlyAfterIt()
+    {
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token);
+        var parent = await two.CreateParentAsync(token);
+        two.Node.Service.AgentSessions.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        _ = RecordPrompts(two.ParentProvider, 2);
+        var created = await two.Children.CreateAsync(Request(parent.SessionId, "") with { Prompt = null }, token);
+        Assert.AreEqual("created", created.Status, created.Message);
+        var childId = created.SessionId!;
+        await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId), "the machine to list the child", token);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        two.Node.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(release.Task, "First queued done.", entered));
+        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Second done.")));
+
+        try
+        {
+            var nodeSession = (await two.Node.Host.RuntimeService.ResolveOwnedSessionAsync(childId, token))!;
+            await two.Node.Host.RuntimeService.QueuePromptAsync(nodeSession, "First queued turn.", "queue", submittedBy: null, token);
+            await entered.Task.WithinAsync(Patience, token);
+
+            var sent = await two.Children.SendAsync(new RemoteMessageRequest(parent.SessionId, childId, "Second via queue-if-busy.", "send")
+            {
+                SpaceId = "default",
+                Floor = await two.Desktop.RuntimeService.GetFleetFloorAsync(parent.SessionId, token),
+                QueueIfBusy = true,
+            }, token);
+
+            Assert.AreEqual("queued", sent.Status, sent.Message);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        await WaitForAsync(() => two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Second via queue-if-busy.", StringComparison.Ordinal)),
+            "the queued remote prompt to run after the queued turn", token);
+    }
+
+    // Explicit `sessions.queue` against a locally created detached session on a node at its seat limit still goes
+    // through seat admission and waits for a seat before starting its turn.
+    [TestMethod]
+    public async Task ASignedRemoteQueue_ToALocallyCreatedDetachedSessionAtSeatLimit_WaitsForASeat()
+    {
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token);
+        two.Node.Service.AgentSessions.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        var client = await two.Machine.WaitOnlineAsync(token);
+        await client.SetLimitsAsync(1, token);
+
+        var local = await two.Node.Host.Commands.CreateDraftSessionAsync(null,
+            two.Node.Host.ModelProviderRegistry.ListProviders().Single(static provider => provider.IsEnabled), "Local peer");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        two.Node.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(release.Task, "Occupant done.", entered));
+        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Local peer done.")));
+
+        try
+        {
+            await client.CreateSessionAsync(new FleetCreateSessionParams(Prompt: "Take the only seat."), cancellationToken: token);
+            await entered.Task.WithinAsync(Patience, token);
+
+            var queueParams = new FleetQueueParams(local.SessionId, "Queued to local peer.")
+            {
+                Agent = FleetAgentSigning.Sign(two.Fleet.DeviceKey, new FleetAgentRequest(FleetAgentRequest.CurrentVersion, FleetAgentRequestKinds.Queue,
+                    two.Node.NodeIdentity.DeviceId, "", "", DateTimeOffset.UtcNow, "", "parent-x", "desktop-pc", "default", local.SessionId, null,
+                    FleetAgentRequestDocuments.HashText("Queued to local peer."), null, new FleetAgentFloor(SessionPermissionModes.Bypass, null, null))),
+            };
+            var queued = await client.QueueAsync(queueParams, Guid.NewGuid().ToString("N"), token);
+            Assert.AreEqual("queued", queued.Status);
+
+            await WaitForAsync(() => two.Node.Service.Seats.Snapshot().Queue.Any(item => string.Equals(item.SessionId, local.SessionId, StringComparison.OrdinalIgnoreCase)),
+                "the queued prompt to wait in the machine seat queue", token);
+            Assert.AreEqual(1, two.Node.Provider.Prompts.Count, "must not bypass the machine seat limit");
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        await WaitForAsync(() => two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Queued to local peer.", StringComparison.Ordinal)),
+            "the queued prompt to run once the seat is free", token);
+    }
+
     private static FleetSandboxConfinement Workspace => FleetSandboxFloors.ToWire(SandboxConfinement.Of(SandboxProfiles.Resolve(SandboxProfiles.Workspace, [])));
 
     private static RemoteChildRequest Request(string parentId, string prompt)
@@ -785,9 +900,10 @@ public sealed class RemoteChildSessionsTests
         public required SessionHostRegistry Registry { get; init; }
 
         // Without startDeliveries, the test takes the deliveries itself (DeliverOnceAsync).
-        public static async Task<TwoHosts> StartAsync(CancellationToken cancellationToken, bool startDeliveries = true)
+        public static async Task<TwoHosts> StartAsync(CancellationToken cancellationToken, bool startDeliveries = true,
+            Func<FleetNodeBudgetRun, Action, CancellationToken, Task<CodeAlta.Fleet.Server.FleetBudgetAdmission>>? admitBudget = null)
         {
-            var node = await FleetNodeFixture.StartAsync(cancellationToken);
+            var node = await FleetNodeFixture.StartAsync(cancellationToken, null, admitBudget);
             var root = Path.Combine(node.Root, "desktop");
             var global = Path.Combine(root, "global");
             var home = Path.Combine(root, "home");

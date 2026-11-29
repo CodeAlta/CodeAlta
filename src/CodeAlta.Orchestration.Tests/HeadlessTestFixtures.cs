@@ -196,7 +196,8 @@ internal sealed class HeadlessTestRoot : IAsyncDisposable
     internal async Task<CodeAltaHost> CreateHostAsync(ScriptedTurnProvider provider, bool readOnlyGlobalState = false, bool separateStateRoot = false,
         string? scratchpadRoot = null, string? currentProject = null, bool fullTrust = false, bool headlessInstructions = false,
         CodeAltaConfigOptions? config = null, bool listsSkills = true, string? sessionLeaseOwner = null, bool followExternalSessions = false,
-        bool enableOwnedAsks = false, bool sessionPermissionModes = false, bool inheritPermissionMode = false, ISandboxBackend? sandboxBackend = null)
+        bool enableOwnedAsks = false, bool sessionPermissionModes = false, bool inheritPermissionMode = false, ISandboxBackend? sandboxBackend = null,
+        bool runsQueuesOfDetachedSessions = true)
     {
         var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
         {
@@ -222,6 +223,7 @@ internal sealed class HeadlessTestRoot : IAsyncDisposable
             SessionPermissionModes = sessionPermissionModes,
             InheritPermissionModePolicy = inheritPermissionMode ? static () => true : null,
             SandboxBackend = sandboxBackend,
+            RunsQueuesOfDetachedSessions = runsQueuesOfDetachedSessions,
             ConfigureModelProviders = provider.Register,
         }, CancellationToken.None);
         _hosts.Add(host);

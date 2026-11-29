@@ -887,16 +887,14 @@ public sealed class SessionFallbackTests
         internal async Task<SessionViewLocalState> ChildStateAsync()
             => (await Journal.ReadLatestStateAsync(Child.SessionId, Child.CreatedAt, CancellationToken.None))!;
 
-        // What the parent was told: the notifications that wait in its queue, and the turns it ran with them. A notification
-        // leaves the state queued before its turn starts, so none is counted twice.
+        // What the parent was told: read from a single source of truth (ParentProvider.Texts) so an item transitioning
+        // from queued to running is never counted twice and full prompt text is preserved after journal compaction.
         internal async Task<IReadOnlyList<string>> WaitForParentAsync(Func<IReadOnlyList<string>, bool> condition)
         {
             var deadline = DateTimeOffset.UtcNow + Timeout;
             while (true)
             {
-                var waiting = (await Journal.ReadLatestStateAsync(Parent.SessionId, Parent.CreatedAt, CancellationToken.None))?.QueuedPrompts
-                    .Where(static prompt => prompt.Kind == "parent-notify" && prompt.State == "queued").Select(static prompt => prompt.Prompt) ?? [];
-                string[] prompts = [.. ParentProvider.Texts, .. waiting];
+                string[] prompts = [.. ParentProvider.Texts];
                 if (condition(prompts)) return prompts;
                 if (DateTimeOffset.UtcNow >= deadline) Assert.Fail("The parent was not told: " + string.Join("\n", prompts));
                 await Task.Delay(20);

@@ -39,10 +39,58 @@ public sealed partial class SessionRuntimeService
     // Set by the owner.
     internal Func<string, Task?>? CancelOwnedSend { get; set; }
 
+    // Whether the owner currently has an admitted send for a session (including while preparing, before RunAsync).
+    internal Func<string, bool>? OwnedSendActive { get; set; }
+
     // Attaches a session that is not attached with what it runs with, as a send would, without sending anything, so that
-    // what waits in its queue runs. Set by the owner, unless its host ends with its command; without it, the queue of a
-    // session that is not attached waits for its next prompt.
-    internal Func<string, Task>? AttachForQueue { get; set; }
+    // what waits in its queue runs. Returns true when an attachment was ensured. Set by the owner, unless its host ends
+    // with its command; without it, the queue of a session that is not attached waits for its next prompt.
+    internal Func<string, Task<bool>>? AttachForQueue { get; set; }
+
+    // Session-scoped claims held from enqueue until TryMarkNextQueuedPromptSubmittingAsync either claims QueueDrainInProgress
+    // or declines, so WhenSettledAsync and AdmitSend never observe a premature idle gap while detached attachment launches.
+    private readonly Dictionary<string, int> _pendingQueueDrains = new(StringComparer.OrdinalIgnoreCase);
+
+    // Sessions whose queue drain was deferred while an owned send was active; resumed once the owned send releases.
+    private readonly ConcurrentDictionary<string, byte> _deferredQueueDrains = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void MarkQueueDrainDeferred(string sessionId) => _deferredQueueDrains[sessionId] = 0;
+
+    internal void ClearDeferredQueueDrain(string sessionId) => _deferredQueueDrains.TryRemove(sessionId, out _);
+
+    internal void OnOwnedSendReleased(string sessionId)
+    {
+        if (_deferredQueueDrains.TryRemove(sessionId, out _)) ScheduleQueueDrain(sessionId);
+    }
+
+    internal void BeginQueueDrainClaim(string sessionId)
+    {
+        lock (_identityGate) _pendingQueueDrains[sessionId] = _pendingQueueDrains.GetValueOrDefault(sessionId) + 1;
+    }
+
+    internal void EndQueueDrainClaim(string sessionId)
+    {
+        lock (_identityGate)
+        {
+            if (_pendingQueueDrains.TryGetValue(sessionId, out var count) && count > 1) _pendingQueueDrains[sessionId] = count - 1;
+            else _pendingQueueDrains.Remove(sessionId);
+        }
+
+        PulseSettlement();
+    }
+
+    internal bool HasPendingQueueDrain(string sessionId)
+    {
+        lock (_identityGate) return _pendingQueueDrains.ContainsKey(sessionId);
+    }
+
+    internal void ScheduleQueueDrain(string sessionId)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(sessionId)) return;
+        var abortSequence = CaptureAbortSequence();
+        BeginQueueDrainClaim(sessionId);
+        _ = _forwarding.RunAsync(() => TryDrainQueuedPromptWithClaimAsync(sessionId, abortSequence), external: false);
+    }
 
     // Tells what waits for sessions to settle that something changed: it looks at them again.
     internal void PulseSettlement() => _settlement.Pulse();
@@ -237,6 +285,23 @@ public sealed partial class SessionRuntimeService
         }
     }
 
+    // Whether a queued drain started at an abort sequence is blocked by an abort of its session or any ancestor in its
+    // lineage (including a detached child whose parent was aborted while the child was attaching).
+    private bool IsQueueBlockedByAbort(SessionViewDescriptor session, long admittedSequence)
+    {
+        lock (_abortGate)
+        {
+            if (_abortHolds.ContainsKey(session.SessionId)) return true;
+            if (_abortSequence != admittedSequence && AbortedSince(session, admittedSequence))
+            {
+                _abortHolds.TryAdd(session.SessionId, "Aborted by ancestor.");
+                return true;
+            }
+
+            return false;
+        }
+    }
+
     private bool AbortedSince(SessionViewDescriptor session, long admittedSequence)
     {
         var lineage = new Stack<string?>([session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId]);
@@ -337,7 +402,7 @@ public sealed partial class SessionRuntimeService
         if (Jobs.HasUnsettled(sessionId)) return (true, Jobs.WhenSessionSettledAsync(sessionId));
         lock (_identityGate)
         {
-            if (_retentionWork.ContainsKey(sessionId)) return (true, null);
+            if (_retentionWork.ContainsKey(sessionId) || _pendingQueueDrains.ContainsKey(sessionId)) return (true, null);
         }
 
         if (_forwarding.HasSessionWork(sessionId) || OwnedWork?.Invoke(sessionId) == true) return (true, null);
