@@ -10,15 +10,14 @@ using XenoAtom.Logging;
 namespace CodeAlta.Fleet.NodeApi;
 
 /// <summary>
-/// Removes the worktrees of the sessions of a node that are no longer used (<c>doc/fleet/node.md</c>, "Workspaces"): a
-/// headless node runs no CodeAlta Desktop to remove them, and every session started there has one of its own.
+/// Removes the worktrees no session of a node uses any more (<c>doc/fleet/node.md</c>, "Workspaces").
 /// </summary>
 /// <remarks>
 /// <para>
-/// A pass, once a while after the node starts and then every <see cref="Interval"/>, removes the worktree of a session that is
-/// archived, deleted, or idle for <see cref="IdleTime"/>, when it is on an <c>alta/</c> branch, the session neither works nor
-/// waits for a person, and nothing in it is uncommitted. Its branch goes with it only when all its commits are in another
-/// branch: no work is lost. A session whose worktree was removed gets a new one, from the branch that kept its commits, when
+/// A pass, once a while after the node starts and then every <see cref="Interval"/>, removes a clean worktree on an
+/// <c>alta/</c> branch when every session that records it is archived, deleted, or idle for <see cref="IdleTime"/>, and none
+/// works or waits for a person. Its branch goes with it only when all its commits are in another
+/// branch. A session whose worktree was removed gets a new one, from the branch that kept its commits, when
 /// it is given a prompt again (<see cref="KeptBranch"/>).
 /// </para>
 /// <para>
@@ -60,10 +59,15 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
     /// <param name="time">The clock; null for the system's.</param>
     /// <exception cref="ArgumentNullException"><paramref name="host"/> is null.</exception>
     public FleetSessionWorktreeCleanup(CodeAltaHost host, TimeProvider? time = null)
+        : this(host, time, null)
+    {
+    }
+
+    internal FleetSessionWorktreeCleanup(CodeAltaHost host, TimeProvider? time, GitRunner? run)
     {
         ArgumentNullException.ThrowIfNull(host);
         _host = host;
-        _git = new GitWorktreeService(host.CatalogOptions, new CodeAltaConfigStore(host.CatalogOptions));
+        _git = new GitWorktreeService(host.CatalogOptions, new CodeAltaConfigStore(host.CatalogOptions), run);
         _time = time ?? TimeProvider.System;
         _path = Path.Combine(host.CatalogOptions.FleetRoot, FileName);
     }
@@ -81,8 +85,15 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
     /// <param name="sessionId">The session.</param>
     /// <returns>The branch; null when none was kept, or no pass removed its worktree.</returns>
     public string? KeptBranch(string sessionId)
+        => LastRemoval(sessionId)?.Branch;
+
+    // A failed git removal can leave the working folder in place without the checkout that made it usable.
+    internal bool IsDamagedFolder(string sessionId, string folder)
+        => LastRemoval(sessionId)?.DamagedRoot is { } root && GitWorktreeService.IsWithin(folder, root) && !File.Exists(Path.Combine(root, ".git"));
+
+    private FleetRemovedSessionWorktree? LastRemoval(string sessionId)
     {
-        lock (_gate) return Read().Removed.LastOrDefault(removed => string.Equals(removed.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))?.Branch;
+        lock (_gate) return Read().Removed.LastOrDefault(removed => string.Equals(removed.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Forgets the removed worktree of a session that works in a new one.</summary>
@@ -129,48 +140,70 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
         var now = _time.GetUtcNow();
         var known = ReadLocked();
         var movedAway = _host.RuntimeService.Relinquishments.ListRelinquished();
-        var sessions = snapshot.Sessions.Where(session => !movedAway.Contains(session.SessionId)
-            && session.WorktreePath is { Length: > 0 } && session.WorkspacePath is { Length: > 0 }).ToArray();
+        var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        // As in the desktop guard, a session records a folder, which may be below the checkout root.
+        var owners = snapshot.Sessions.Where(session => !movedAway.Contains(session.SessionId))
+            .ToLookup(static session => GitWorktreeService.FindCheckoutRoot(session.WorktreePath ?? session.WorkspacePath), paths);
         var listed = snapshot.Sessions.Select(static session => session.SessionId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var atWork = await _host.Commands.ReadSessionsAtWorkAsync([.. sessions.Select(static session => session.SessionId)]).ConfigureAwait(false);
+        var entries = new List<FleetSessionWorktreeEntry>();
+        foreach (var checkout in owners)
+        {
+            if (checkout.Key is not { } root) continue;
+            foreach (var session in checkout)
+            {
+                if (session.WorktreePath is not { Length: > 0 } folder || session.WorkspacePath is not { Length: > 0 } project) continue;
+                // If a worktree disappears inside another checkout, never nominate that enclosing checkout instead.
+                folder = Path.TrimEndingDirectorySeparator(folder);
+                if (!paths.Equals(folder, root) && !paths.Equals(folder, GitWorktreeService.ResolveSessionCheckout(project, folder).Folder)) continue;
+                entries.Add(new FleetSessionWorktreeEntry(session.SessionId, project, root));
+            }
+        }
+        entries.AddRange(known.Worktrees.Where(entry => !listed.Contains(entry.SessionId)));
+        var groups = entries.ToLookup(static entry => entry.Root, paths);
+        var ownerIds = groups.SelectMany(group => owners[group.Key]).Select(static session => session.SessionId);
+        var atWork = await _host.Commands.ReadSessionsAtWorkAsync([.. ownerIds]).ConfigureAwait(false);
         var waiting = (await _host.ListSessionsWaitingForPersonAsync().ConfigureAwait(false)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var checkouts = new Dictionary<string, IReadOnlyList<GitWorktree>?>(StringComparer.OrdinalIgnoreCase);
+        var checkouts = new Dictionary<string, IReadOnlyList<GitWorktree>?>(paths);
         var kept = new List<FleetSessionWorktreeEntry>();
         var removed = new List<FleetRemovedSessionWorktree>();
-        foreach (var session in sessions)
+        var goneCount = 0;
+        foreach (var group in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var project = session.WorkspacePath!;
+            var project = group.First().ProjectPath;
             if (!checkouts.TryGetValue(project, out var worktrees))
                 checkouts[project] = worktrees = await _git.ListAsync(project, cancellationToken).ConfigureAwait(false);
-            // Only a worktree made for a session (an alta/ branch), never the checkout of the project or a branch of a person.
-            if (worktrees is null || GitWorktreeService.Find(worktrees, session.WorktreePath!) is not { Main: false, Missing: false, Branch: { } branch } worktree
-                || !branch.StartsWith(GitWorktreeService.BranchPrefix, StringComparison.Ordinal)) continue;
-            var unused = session.ViewState?.Archived == true || now - session.UpdatedAt >= IdleTime;
-            if (unused && !atWork.Contains(session.SessionId) && !waiting.Contains(session.SessionId)
-                && await RemoveAsync(project, worktree.Path, session.SessionId, cancellationToken).ConfigureAwait(false) is { } gone)
+            if (worktrees is null)
             {
-                removed.Add(gone with { RemovedAt = now });
+                // Retry remembered paths: a deleted session cannot nominate its worktree again.
+                kept.AddRange(group.Where(entry => !listed.Contains(entry.SessionId) && Directory.Exists(entry.Root)));
+                continue;
+            }
+            // Only a worktree made for a session (an alta/ branch), never the checkout of the project or a branch of a person.
+            if (worktrees.FirstOrDefault(tree => paths.Equals(tree.Path, group.Key)) is not { Main: false, Missing: false, Branch: { } branch } worktree
+                || !branch.StartsWith(GitWorktreeService.BranchPrefix, StringComparison.Ordinal)
+                || paths.Equals(worktree.Path, GitWorktreeService.FindCheckoutRoot(project))) continue;
+
+            var sessions = owners[group.Key];
+            if (sessions.All(session => (session.ViewState?.Archived == true || now - session.UpdatedAt >= IdleTime)
+                    && !atWork.Contains(session.SessionId) && !waiting.Contains(session.SessionId))
+                && await RemoveAsync(project, worktree, cancellationToken).ConfigureAwait(false) is { } gone)
+            {
+                goneCount++;
+                foreach (var session in sessions)
+                    removed.Add(new FleetRemovedSessionWorktree(session.SessionId, gone.BranchKept, now, gone.DamagedRoot));
                 continue;
             }
 
-            kept.Add(new FleetSessionWorktreeEntry(session.SessionId, project, worktree.Path));
+            kept.AddRange(group);
         }
 
-        // The worktree of a session that is no longer listed: it was deleted.
-        foreach (var entry in known.Worktrees.Where(entry => !listed.Contains(entry.SessionId) && !kept.Any(other => SamePath(other.Root, entry.Root))))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!Directory.Exists(entry.Root)) continue;
-            if (await RemoveAsync(entry.ProjectPath, entry.Root, entry.SessionId, cancellationToken).ConfigureAwait(false) is null) kept.Add(entry);
-        }
-
-        var usage = new FleetWorktreeUsage(kept.Count, kept.Sum(static entry => Measure(entry.Root)), removed.Count, (int)IdleTime.TotalDays, now);
+        var roots = kept.Select(static entry => entry.Root).Distinct(paths).ToArray();
+        var usage = new FleetWorktreeUsage(roots.Length, roots.Sum(Measure), goneCount, (int)IdleTime.TotalDays, now);
         lock (_gate)
         {
-            // A session that came back meanwhile (Forget) is not remembered again; the deleted ones are not remembered at all.
             var state = Read();
-            var remembered = state.Removed.Concat(removed.Where(gone => listed.Contains(gone.SessionId))).TakeLast(MaxRemembered).ToArray();
+            var remembered = state.Removed.Concat(removed).TakeLast(MaxRemembered).ToArray();
             Write(new FleetSessionWorktreeState(kept, remembered));
         }
 
@@ -178,9 +211,10 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
         return usage;
     }
 
-    // Removes a worktree and the branch whose commits are all elsewhere; null when it stays (changes not committed, git refused).
-    private async Task<FleetRemovedSessionWorktree?> RemoveAsync(string project, string root, string sessionId, CancellationToken cancellationToken)
+    // Null when the checkout remains. A failed removal can still take the checkout away without deleting its branch.
+    private async Task<(string? BranchKept, string? DamagedRoot)?> RemoveAsync(string project, GitWorktree worktree, CancellationToken cancellationToken)
     {
+        var root = worktree.Path;
         GitWorktreeOutcome outcome;
         try
         {
@@ -188,19 +222,28 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            if (LogManager.IsInitialized) _logger.Warn($"The worktree {root} of the session {sessionId} could not be removed: {exception.Message}");
-            return null;
+            outcome = new("failed", exception.Message);
         }
 
         if (!outcome.Succeeded)
         {
-            if (outcome.Status != "dirty" && LogManager.IsInitialized) _logger.Warn($"The worktree {root} of the session {sessionId} stays ({outcome.Status}): {outcome.Message ?? "git said nothing"}");
+            if (outcome.Status == "dirty") return null;
+            var folderRemains = Directory.Exists(root);
+            var message = outcome.Message ?? "git said nothing";
+            if (!folderRemains || !File.Exists(Path.Combine(root, ".git")))
+            {
+                var status = folderRemains ? "damaged (folder remains without .git)" : "removed (folder is gone)";
+                if (LogManager.IsInitialized) _logger.Warn($"The worktree {root} was {status} despite git's failure ({outcome.Status}): {message}");
+                return (worktree.Branch, folderRemains ? root : null);
+            }
+
+            if (LogManager.IsInitialized) _logger.Warn($"Git could not remove the worktree {root} ({outcome.Status}); its .git file remains: {message}");
             return null;
         }
 
         if (LogManager.IsInitialized)
-            _logger.Info($"The worktree {root} of the session {sessionId} was removed" + (outcome.BranchKept is { } branch ? $"; the branch {branch} keeps its commits." : "."));
-        return new FleetRemovedSessionWorktree(sessionId, outcome.BranchKept, default);
+            _logger.Info($"The worktree {root} was removed" + (outcome.BranchKept is { } branch ? $"; the branch {branch} keeps its commits." : "."));
+        return (outcome.BranchKept, null);
     }
 
     private async Task LoopAsync()
@@ -243,11 +286,6 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
             return 0;
         }
     }
-
-    private static bool SamePath(string first, string second)
-        => string.Equals(Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private FleetSessionWorktreeState ReadLocked()
     {
@@ -313,7 +351,8 @@ internal sealed record FleetSessionWorktreeEntry(string SessionId, string Projec
 /// <param name="SessionId">The session.</param>
 /// <param name="Branch">The branch that kept its commits; null when it was deleted with it.</param>
 /// <param name="RemovedAt">When it was removed.</param>
-internal sealed record FleetRemovedSessionWorktree(string SessionId, string? Branch, DateTimeOffset RemovedAt);
+/// <param name="DamagedRoot">The folder left without its checkout by a partial removal; null for a complete removal.</param>
+internal sealed record FleetRemovedSessionWorktree(string SessionId, string? Branch, DateTimeOffset RemovedAt, string? DamagedRoot = null);
 
 /// <summary>What the cleanup keeps between passes.</summary>
 /// <param name="Worktrees">The worktrees of sessions the last pass saw.</param>

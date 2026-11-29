@@ -101,6 +101,83 @@ public sealed class NodeSessionWorktreeTests
     }
 
     [TestMethod]
+    public async Task ASharedWorktree_StaysWhileOneSessionWorks_ThenGoesOnceForBothSessions()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await MoveFixture.StartAsync(token);
+        await using var client = await fixture.ConnectAsync(DevicePermissions.View | DevicePermissions.Drive | DevicePermissions.Start, token);
+        var host = fixture.Node.Host;
+        var parent = await client.CreateSessionAsync(new FleetCreateSessionParams(fixture.NodeProjectId, Title: "Parent"), cancellationToken: token);
+        var folder = (await host.RuntimeService.TryGetRecoverableSessionAsync(parent.SessionId, token))!.WorktreeDirectory!;
+        var child = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, fixture.NodeProvider.Descriptor, "Child", worktreeDirectory: folder);
+        var branch = await GitAsync(folder, "rev-parse", "--abbrev-ref", "HEAD");
+        await GitAsync(folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Shared work");
+
+        var gate = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        fixture.NodeProvider.Turns.Enqueue(ScriptedNodeProvider.WaitThenReply(gate.Task, "Done.", started));
+        await using var cleanup = new FleetSessionWorktreeCleanup(host, new Later(TimeSpan.FromDays(8)));
+        try
+        {
+            Assert.AreEqual("accepted", (await client.SendAsync(parent.SessionId, "Start.", cancellationToken: token)).Status);
+            await started.Task.WithinAsync(TestTime.Seconds(60), token);
+            var busy = (await cleanup.RunOnceAsync(token))!;
+            Assert.IsTrue(File.Exists(Path.Combine(folder, ".git")), "an idle child must not remove a checkout from under a running turn");
+            Assert.AreEqual((1, 0), (busy.Count, busy.Removed));
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+
+        await fixture.WaitIdleOnNodeAsync(client, parent.SessionId, token);
+        var idle = (await cleanup.RunOnceAsync(token))!;
+        Assert.AreEqual((0, 1), (idle.Count, idle.Removed));
+        Assert.IsFalse(Directory.Exists(folder));
+        Assert.AreEqual(branch, cleanup.KeptBranch(parent.SessionId));
+        Assert.AreEqual(branch, cleanup.KeptBranch(child.SessionId), "both sessions can resume from the shared commit");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AFailedRemoval_RecordsWhatRemains_AndResumesFromTheBranch(bool folderRemains)
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await MoveFixture.StartAsync(token);
+        await using var client = await fixture.ConnectAsync(DevicePermissions.View | DevicePermissions.Drive | DevicePermissions.Start, token);
+        var host = fixture.Node.Host;
+        var created = await client.CreateSessionAsync(new FleetCreateSessionParams(fixture.NodeProjectId), cancellationToken: token);
+        var folder = (await host.RuntimeService.TryGetRecoverableSessionAsync(created.SessionId, token))!.WorktreeDirectory!;
+        var branch = await GitAsync(folder, "rev-parse", "--abbrev-ref", "HEAD");
+        await GitAsync(folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Before removal");
+        var commit = await GitAsync(folder, "rev-parse", "HEAD");
+        var removes = 0;
+        async Task<GitRun> RunAsync(string cwd, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            var result = await GitWorktreeService.RunGitAsync(cwd, args, timeout, cancellationToken);
+            if (args is not ["worktree", "remove", ..]) return result;
+            Assert.IsTrue(result.Succeeded, result.Error);
+            removes++;
+            if (folderRemains) Directory.CreateDirectory(folder);
+            return new(1, "", "failed at the end of removal");
+        }
+
+        await using var cleanup = new FleetSessionWorktreeCleanup(host, new Later(TimeSpan.FromDays(8)), RunAsync);
+        var usage = (await cleanup.RunOnceAsync(token))!;
+        Assert.AreEqual((0, 1), (usage.Count, usage.Removed));
+        Assert.AreEqual(branch, cleanup.KeptBranch(created.SessionId));
+        Assert.AreEqual(folderRemains, cleanup.IsDamagedFolder(created.SessionId, folder));
+        Assert.AreEqual(1, removes);
+
+        Assert.AreEqual("accepted", (await client.SendAsync(created.SessionId, "Resume.", cancellationToken: token)).Status);
+        await fixture.WaitIdleOnNodeAsync(client, created.SessionId, token);
+        Assert.AreNotEqual(folder, fixture.NodeProvider.LastWorkingDirectory, "a leftover folder is not a checkout to resume in");
+        Assert.AreEqual(commit, await GitAsync(fixture.NodeProvider.LastWorkingDirectory!, "rev-parse", "HEAD"));
+        Assert.AreEqual(folderRemains, Directory.Exists(folder), "cleanup does not delete the leftovers");
+    }
+
+    [TestMethod]
     public async Task TheWorktreeOfADeletedSession_Goes_AtTheNextPass()
     {
         var token = TestContext.CancellationToken;
@@ -111,11 +188,17 @@ public sealed class NodeSessionWorktreeTests
         var session = (await runtime.TryGetRecoverableSessionAsync(created.SessionId, token))!;
         var cleanup = fixture.Fleet.Service.WorktreeCleanup;
 
-        Assert.AreEqual((1, 0), (await cleanup.RunOnceAsync(token)) is { } seen ? (seen.Count, seen.Removed) : default, "a session in use keeps its worktree");
+        var other = await fixture.Node.Host.Commands.CreateDraftSessionAsync(fixture.Node.Host.CurrentProject, fixture.NodeProvider.Descriptor,
+            "Other", worktreeDirectory: session.WorktreeDirectory);
+        Assert.AreEqual((1, 0), (await cleanup.RunOnceAsync(token)) is { } seen ? (seen.Count, seen.Removed) : default, "a shared worktree is counted once");
         Assert.IsTrue(await runtime.DeleteSessionAsync(session, token));
-        Assert.IsTrue(Directory.Exists(session.WorktreeDirectory), "the deletion leaves it");
+        var inUse = (await cleanup.RunOnceAsync(token))!;
+        Assert.AreEqual((1, 0), (inUse.Count, inUse.Removed));
+        Assert.IsTrue(Directory.Exists(session.WorktreeDirectory), "a deleted session cannot remove a listed session's checkout");
 
-        Assert.AreEqual(0, (await cleanup.RunOnceAsync(token))!.Count);
+        Assert.IsTrue(await runtime.DeleteSessionAsync(other, token));
+        var unused = (await cleanup.RunOnceAsync(token))!;
+        Assert.AreEqual((0, 1), (unused.Count, unused.Removed));
         Assert.IsFalse(Directory.Exists(session.WorktreeDirectory));
     }
 
