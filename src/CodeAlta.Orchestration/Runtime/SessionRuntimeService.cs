@@ -191,6 +191,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// </summary>
     public bool Headless { get; init; }
 
+    internal bool HasInteractiveUser { get; init; }
+
     /// <summary>
     /// Gets or initializes whether no session of this runtime reviews its changes before commit, whatever the setting or
     /// its own choice, while their prompt says nothing of a headless run: a host that offers no review to a user who works
@@ -489,7 +491,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // The mode a session runs in before what no mode means on this host: its own, else the one its provider is
     // configured with, else the default of the policy of the organization; each under that policy.
     private string? ModeOrDefaults(string? own, string? providerKey)
-        => Governed(NormalizeOptionalText(own), providerKey) ?? ConfiguredPermissionMode(providerKey) ?? Governed(_managedPolicies.Current.DefaultPermissionMode, providerKey);
+        => Governed(NormalizeOptionalText(own), providerKey) ?? ConfiguredPermissionMode(providerKey) ?? ManagedDefault(providerKey);
+
+    private string? ManagedDefault(string? providerKey)
+    {
+        var policy = _managedPolicies.Current;
+        if (policy.DefaultPermissionMode is not { } mode) return null;
+        var offered = OfferedPermissionModes(providerKey);
+        return offered.Contains(mode, StringComparer.Ordinal) ? policy.Narrow(mode, offered) : Runtime.SessionPermissionModes.Ask;
+    }
 
     // The mode a provider is given for a session: its own; without one, a mode the provider is configured with that the
     // policy refuses is replaced by the widest one it allows, since the provider would otherwise start in it.
@@ -499,6 +509,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var policy = _managedPolicies.Current;
         var configured = RawConfiguredPermissionMode(providerKey);
         if (policy.Refuses(configured)) return Governed(configured, providerKey);
+        // Unlike a CLI reading its own settings, Copilot SDK receives its configured mode from the embedding host.
+        if (configured is not null && SelectionProviderOf(providerKey)?.ProviderType == "copilot-sdk") return configured;
+        if (configured is null && ManagedDefault(providerKey) is { } managed) return managed;
         // A provider with modes of its own (Claude Code) that is given none starts in the one of its own settings, which
         // the policy may refuse: under a policy that turns modes off, it is given the mode the host runs the session in.
         if (configured is null && (policy.BypassPermissionsDisabled || policy.AssistedPermissionsDisabled)
@@ -2415,6 +2428,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             FastMode = AgentSessionOptions.Of(session.Options).FastMode,
             // Nobody reads the reasoning of a headless run: its summaries are not asked for.
             OmitReasoningSummaries = Headless,
+            HasInteractiveUser = HasInteractiveUser && !Headless && !await ComesFromAutomationAsync(session, cancellationToken).ConfigureAwait(false),
             PermissionMode = ProviderPermissionMode(permissionMode, options.ProviderKey ?? session.ResolvedProviderKey),
             Streaming = true,
             WorkingDirectory = options.WorkingDirectory,
@@ -2441,7 +2455,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ToolInterceptor = toolInterceptor,
             ProviderBoundary = providerBoundary,
             // Where its built-in tools run: in the worker of its sandbox while it is sandboxed, read at each call.
-            BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots),
+            BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots, worktree ?? options.WorkingDirectory, processEnvironment),
             OnPermissionRequest = options.OnPermissionRequest,
             OnUserInputRequest = options.OnUserInputRequest,
             OnConversationHeld = AskWhenConversationHeld ? ConversationHolds.Handler : null,

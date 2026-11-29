@@ -823,6 +823,32 @@ public sealed class SessionSandboxTests
     }
 
     [TestMethod]
+    public async Task CopilotSdk_ResolvesNativeSandboxGrantsAndTightensBypass()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend, registry =>
+            registry.RegisterOrReplace(new ModelProviderDescriptor(new ModelProviderId("sdk"), "Copilot SDK", "copilot-sdk"), () => throw new InvalidOperationException("Not started.")));
+        await f.CreateSessionAsync("s");
+        f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n");
+        var cwd = f.Project.ProjectPath;
+        var router = f.Runtime.CreateSandboxToolRouter("s", "sdk", [cwd], cwd);
+        Assert.IsNull(await router.RefuseRunAsync(true, default));
+        var host = (CodeAlta.Agent.Runtime.IAgentSandboxProcessHost)router.ProcessHost!;
+        var spec = host.SandboxSpecification!;
+        Assert.Contains(cwd, spec.ReadWritePaths);
+        Assert.Contains(Path.Combine(cwd, ".alta", "plugins"), spec.DeniedPaths);
+        Assert.IsTrue(spec.AllowOutboundNetwork);
+        Assert.IsNotEmpty(spec.AllowedHosts!);
+        Assert.IsFalse(spec.AllowLocalNetwork);
+        Assert.IsTrue(spec.AllowBypass);
+        f.Runtime.ManagedPolicies.Set("test", new ManagedPolicy { RunOutsideSandboxDisallowed = true });
+        Assert.IsFalse(host.SandboxSpecification!.AllowBypass, "A decision in the current turn already sees the tighter policy.");
+        Assert.IsNull(await router.RefuseRunAsync(true, default));
+        Assert.AreNotEqual(host.Key, router.ProcessHost!.Key, "The next run reconstructs the native sandbox.");
+        Assert.IsEmpty(backend.Starts);
+    }
+
+    [TestMethod]
     public async Task ClaudeCode_StartsItsProcessInTheSandbox_WithItsAccountAndTheHostsOfAnthropicOnly()
     {
         var backend = new InProcessBackend();

@@ -801,6 +801,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 SessionPermissionModes = options.SessionPermissionModes || options.FullTrust,
                 FullTrust = options.FullTrust,
                 Headless = options.HeadlessInstructions,
+                HasInteractiveUser = options.HasInteractiveUi && !options.IsHeadless,
                 WithoutReviews = options.WithoutReviews,
                 InheritPermissionMode = options.InheritPermissionModePolicy,
                 ShowsPromptSuggestions = options.ShowsPromptSuggestions,

@@ -94,12 +94,7 @@ internal sealed class CopilotSdkTurnExecutor :
     }
 
     public Task<bool> SetRunningPermissionModeAsync(string sessionId, string? permissionMode, CancellationToken cancellationToken)
-    {
-        // CodeAlta answers the approval requests of Copilot: the mode applies to the next one at once, and to the policy
-        // of the next turn.
-        GetSession(sessionId).SetPermissionMode(permissionMode);
-        return Task.FromResult(true);
-    }
+        => GetSession(sessionId).SetPermissionModeAsync(permissionMode, cancellationToken);
 
     public string? GetInstructionsChannel(string sessionId) => CopilotSdkSession.InstructionsChannel;
 

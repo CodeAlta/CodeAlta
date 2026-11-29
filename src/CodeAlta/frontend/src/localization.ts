@@ -1951,6 +1951,13 @@ export const messages = dictionary({
     "CLI がセッションを開始するモード。モードが自分で決めないことはここで確認されます。",
     "CLI 启动会话时使用的模式。模式自身无法决定的内容会在此询问。"],
   "Accept edits": ["Aceptar ediciones", "Accepter les modifications", "Änderungen annehmen", "編集を許可", "接受编辑"],
+  "Assisted Permissions": ["Permisos asistidos", "Autorisations assistées", "Assistierte Berechtigungen", "アシスト付き権限", "辅助权限"],
+  "Copilot reviews actions; asks when unsure.": [
+    "Copilot revisa las acciones y pregunta en caso de duda.",
+    "Copilot examine les actions et demande en cas de doute.",
+    "Copilot prüft Aktionen und fragt im Zweifel nach.",
+    "Copilot が操作を確認し、判断できない場合に尋ねます。",
+    "Copilot 审查操作，不确定时会询问。"],
   "Don't ask": ["No preguntar", "Ne pas demander", "Nicht fragen", "確認しない", "不询问"],
   "Bypass permissions": ["Omitir permisos", "Contourner les permissions", "Berechtigungen umgehen", "権限をバイパス", "绕过权限"],
   "Always ask before making changes.": [

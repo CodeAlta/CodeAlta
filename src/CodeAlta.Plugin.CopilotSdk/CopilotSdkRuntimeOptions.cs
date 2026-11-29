@@ -34,7 +34,7 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
                 ? GitHubTokenProviderResult.FromToken(new() { AccessToken = token, ExpiresIn = 8 * 60 * 60 }) : GitHubTokenProviderResult.Cancel(),
     };
 
-    public async Task<ICopilotSdkClient> StartAsync(string cwd, CancellationToken ct, AgentProcessEnvironment? environment = null)
+    public async Task<ICopilotSdkClient> StartAsync(string cwd, CancellationToken ct, AgentProcessEnvironment? environment = null, IReadOnlyDictionary<string, string>? sandboxEnvironment = null)
     {
         if (CopilotSdkSettings.Validate(provider) is { Count: > 0 } problems) throw new InvalidOperationException(string.Join(" ", problems));
         var path = Settings.Command is { } command ? CopilotSdkSettings.Expand(command) : (await installer.EnsureInstalledAsync(null, ct).ConfigureAwait(false)).Executable;
@@ -47,26 +47,33 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
         {
             Mode = CopilotClientMode.CodingAgent,
             GitHub = new() { Token = token, UseLoggedInUser = local },
-            Runtime = RuntimeConnection.ForSpawnedStdio(path, environment: ChildEnvironment(environment), workingDirectory: cwd, baseDirectory: home),
+            Runtime = RuntimeConnection.ForSpawnedStdio(path, environment: ChildEnvironment(environment, sandboxEnvironment), workingDirectory: cwd, baseDirectory: home),
         }, ct).ConfigureAwait(false);
     }
 
-    internal Dictionary<string, string> ChildEnvironment(AgentProcessEnvironment? environment = null)
+    internal Dictionary<string, string> ChildEnvironment(AgentProcessEnvironment? environment = null, IReadOnlyDictionary<string, string>? sandboxEnvironment = null)
     {
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var overrides = new Dictionary<string, string?>(comparer);
         OpenTelemetryEnvironment.HideFromAgent(overrides);
         var result = new Dictionary<string, string>(comparer);
-        foreach (DictionaryEntry pair in Environment.GetEnvironmentVariables())
+        if (sandboxEnvironment is not null)
         {
-            var name = (string)pair.Key;
-            if (name.StartsWith("CLAUDE", StringComparison.OrdinalIgnoreCase) || name.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase)
-                || name is "OPENAI_API_KEY" or "ANTHROPIC_API_KEY" or "COPILOT_API_URL" or "COPILOT_DEBUG_GITHUB_API_URL" || overrides.ContainsKey(name)) continue;
-            result[name] = (string)pair.Value!;
+            foreach (var (key, value) in sandboxEnvironment) result[key] = value;
         }
-        foreach (var (key, value) in Settings.Environment) result[key] = value;
-        if (environment is not null)
-            foreach (var (key, value) in environment.Variables) result[key] = value;
+        else
+        {
+            foreach (DictionaryEntry pair in Environment.GetEnvironmentVariables())
+            {
+                var name = (string)pair.Key;
+                if (name.StartsWith("CLAUDE", StringComparison.OrdinalIgnoreCase) || name.StartsWith("CODEX_", StringComparison.OrdinalIgnoreCase)
+                    || name is "OPENAI_API_KEY" or "ANTHROPIC_API_KEY" or "COPILOT_API_URL" or "COPILOT_DEBUG_GITHUB_API_URL" || overrides.ContainsKey(name)) continue;
+                result[name] = (string)pair.Value!;
+            }
+            foreach (var (key, value) in Settings.Environment) result[key] = value;
+            if (environment is not null)
+                foreach (var (key, value) in environment.Variables) result[key] = value;
+        }
         // The SDK, not a second credential from the ambient or configured environment, selects the account.
         foreach (var reserved in (string[])["COPILOT_CLI_PATH", "COPILOT_SDK_AUTH_TOKEN", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) result.Remove(reserved);
         if (Settings.AuthSource == CopilotSdkSettings.TokenEnv) result.Remove(Settings.TokenVariable);

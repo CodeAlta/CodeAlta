@@ -11,6 +11,53 @@ public sealed class CopilotManagedPolicySourceTests
     private const string Platform = "test-platform";
 
     [TestMethod]
+    public async Task PluginSection_ResolvesAndKeepsThePolicyOfTheSdkAccount()
+    {
+        using var root = new TempRoot();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        File.WriteAllText(options.ConfigPath, """
+            [providers.work]
+            type = "copilot-sdk"
+            auth_source = "github-token-env"
+            github_token_env = "TEST_TOKEN"
+            env = { TEST_TOKEN = "sdk-test-token" }
+            """);
+        var store = new CodeAltaConfigStore(options);
+        var state = new ManagedPolicyState();
+        await using var source = Source(root, state, CopilotManagedPolicySource.ConfiguredProviders(store), installed: true, (_, _, tokens, _) =>
+        {
+            CollectionAssert.AreEqual(new[] { "sdk-test-token" }, tokens.ToArray());
+            return Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new() { DefaultMode = "assisted" }]);
+        });
+        Assert.AreEqual("ready", (await source.RefreshAsync(default)).State);
+        Assert.AreEqual("work", state.Current.Account);
+        var offline = new ManagedPolicyState();
+        await using var restored = CopilotManagedPolicySource.StartOffline(offline, root.Path, store);
+        Assert.AreEqual("assisted", offline.Current.DefaultPermissionMode);
+    }
+
+    [TestMethod]
+    public async Task UnsupportedSdkAccountRoute_KeepsItsPolicyAndDoesNotForwardItsToken()
+    {
+        using var root = new TempRoot();
+        var state = new ManagedPolicyState();
+        var account = new CodeAltaProviderDocument { ProviderKey = "enterprise", ProviderType = "copilot-sdk",
+            AuthSource = CopilotDirectAuthSources.GitHubTokenEnvironment, GitHubTokenEnv = "SDK_TOKEN", Env = new() { ["SDK_TOKEN"] = "enterprise-test" } };
+        var calls = 0;
+        await using var source = Source(root, state, [account], installed: true, (_, _, tokens, _) =>
+        {
+            if (calls++ == 0) CollectionAssert.AreEqual(new[] { "enterprise-test" }, tokens.ToArray());
+            else Assert.IsEmpty(tokens, "A token for a different origin must not be looked up on github.com.");
+            return Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new() { AssistedPermissionsDisabled = calls == 1 }]);
+        });
+        Assert.AreEqual("ready", (await source.RefreshAsync(default)).State);
+        account.GitHubEnterpriseUrl = "https://enterprise.example";
+        Assert.AreEqual("failed", (await source.RefreshAsync(default)).State);
+        Assert.IsTrue(state.Current.AssistedPermissionsDisabled);
+        Assert.AreEqual(2, calls);
+    }
+
+    [TestMethod]
     public async Task WithoutACopilotProvider_NothingIsDownloadedNorRead()
     {
         using var root = new TempRoot();
@@ -252,7 +299,8 @@ public sealed class CopilotManagedPolicySourceTests
     {
         var at = DateTimeOffset.Parse("2026-11-11T10:00:00Z");
         Assert.AreEqual("default", CopilotManagedPolicySource.Map(new CopilotManagedSettings { DefaultMode = "manual" }, "copilot", at).DefaultPermissionMode);
-        Assert.AreEqual("default", CopilotManagedPolicySource.Map(new CopilotManagedSettings { DefaultMode = "assisted" }, "copilot", at).DefaultPermissionMode);
+        Assert.AreEqual("assisted", CopilotManagedPolicySource.Map(new CopilotManagedSettings { DefaultMode = "assisted" }, "copilot", at).DefaultPermissionMode);
+        Assert.AreEqual("default", CopilotManagedPolicySource.Map(new CopilotManagedSettings { DefaultMode = "assisted", AssistedPermissionsDisabled = true }, "copilot", at).DefaultPermissionMode);
         Assert.AreEqual("bypassPermissions", CopilotManagedPolicySource.Map(new CopilotManagedSettings { DefaultMode = "allow-all" }, "copilot", at).DefaultPermissionMode);
         Assert.IsNull(CopilotManagedPolicySource.Map(new CopilotManagedSettings { DefaultMode = "allow-all", BypassPermissionsDisabled = true }, "copilot", at).DefaultPermissionMode,
             "a default the policy itself refuses is not given");

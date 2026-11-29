@@ -1907,6 +1907,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentCompactionOutcome outcome;
         try
         {
+            // A cold provider compaction can create a native session before its first send. Resolve the sandbox
+            // for this operation, rather than using a missing (or stale) process host from a previous run.
+            if (_turnExecutor is IAgentProviderToolHost && _options.BuiltInToolRouter is { } router
+                && await router.RefuseRunAsync(true, cancellationToken).ConfigureAwait(false) is { } refusal)
+                throw new InvalidOperationException(refusal);
             var request = CreateTurnRequest(
                 new AgentRunId($"provider-compaction:{Guid.CreateVersion7()}"),
                 instructionBundle.SystemMessage,
@@ -2590,11 +2595,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     {
         // What the host says the prompt is; else what its identity says: a turn the provider started by itself, or the
         // answer to a question. A prompt with neither is one the user typed.
+        var interactive = _options.HasInteractiveUser && !providerInitiated && sourceSessionId is null
+            && provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview;
         provenance = AgentPromptProvenance.Normalize(provenance)
             ?? (providerInitiated ? AgentPromptProvenance.Provider : !string.IsNullOrWhiteSpace(askId) ? AgentPromptProvenance.UserAnswer : null);
         var message = new AgentConversationMessage(
             AgentConversationRole.User,
-            MapInputItems(input.Items));
+            MapInputItems(input.Items)) { IsInteractiveUserInput = interactive };
         _conversation.Add(message);
 
         var rawEvent = new AgentRawEvent(

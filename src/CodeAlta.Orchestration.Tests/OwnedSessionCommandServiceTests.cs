@@ -995,6 +995,32 @@ public sealed class OwnedSessionCommandServiceTests
     }, sessionPermissionModes: true);
 
     [TestMethod]
+    [DataRow("copilot-sdk", "assisted")]
+    [DataRow("copilot", "default")]
+    [DataRow("openai-responses", "default")]
+    [DataRow("anthropic", "default")]
+    [DataRow("codex-cli", "default")]
+    [DataRow("claude-code", "default")]
+    public Task ManagedPolicy_AssistedDefaultRequiresProviderSupport(string type, string expected) => Fixture.RunAsync(async f =>
+    {
+        var descriptor = f.Provider.Descriptor with { ProviderType = type, PermissionModes = type switch
+        {
+            "copilot-sdk" => ["default", "acceptEdits", "assisted", "bypassPermissions"],
+            "claude-code" => ["default", "acceptEdits", "auto", "bypassPermissions"],
+            _ => [],
+        } };
+        f.Host.ModelProviderRegistry.RegisterOrReplace(descriptor, f.Provider.CreateRuntime);
+        f.Host.RuntimeService.ManagedPolicies.Set("organization", new ManagedPolicy { DefaultPermissionMode = "assisted" });
+        var choices = f.Host.Commands.GetNewSessionPermissionModes(descriptor.ProviderId.Value);
+        Assert.AreEqual(expected, choices.DefaultMode);
+        Assert.AreEqual(type == "copilot-sdk", choices.Modes.Contains("assisted"));
+        f.Provider.ReleaseAll();
+        var send = f.Accept(f.AdmitSend(new OwnedTextSendRequest("attach", f.SessionId, "input")));
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(send.Completion)).Outcome);
+        Assert.AreEqual(expected, f.Provider.Options!.PermissionMode);
+    }, sessionPermissionModes: true);
+
+    [TestMethod]
     public Task ManagedPolicy_GivesAnExplicitMode_ToAProviderWithModesOfItsOwn_ThatWouldStartInItsOwnSettings() => Fixture.RunAsync(async f =>
     {
         // Claude Code given no mode starts in the one of its own settings, which may be Bypass.

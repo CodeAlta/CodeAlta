@@ -5,6 +5,9 @@ namespace CodeAlta.Agent;
 /// </summary>
 public class AgentSessionCreateOptions
 {
+    /// <summary>Gets whether this host can send prompts typed by a person. Automated sends still carry no human authority.</summary>
+    public bool HasInteractiveUser { get; init; }
+
     /// <summary>
     /// Gets or initializes the canonical CodeAlta session identifier requested for this session.
     /// </summary>

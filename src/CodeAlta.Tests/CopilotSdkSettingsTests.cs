@@ -15,7 +15,7 @@ public sealed class CopilotSdkSettingsTests
         var contribution = new CopilotSdkPlugin().GetModelProviders().Single();
         Assert.AreEqual(("copilot-sdk", "Copilot SDK", "Copilot"), (contribution.ProviderType, contribution.DisplayName, contribution.Tag));
         Assert.IsNull(contribution.CheckValid());
-        CollectionAssert.AreEqual(new[] { "default", "acceptEdits", "bypassPermissions" }, contribution.PermissionModes.ToArray());
+        CollectionAssert.AreEqual(new[] { "default", "acceptEdits", "assisted", "bypassPermissions" }, contribution.PermissionModes.ToArray());
         var settings = new CopilotSdkSettings(Provider());
         Assert.AreEqual("github-device-flow", settings.AuthSource);
         Assert.AreEqual("GITHUB_TOKEN", settings.TokenVariable);

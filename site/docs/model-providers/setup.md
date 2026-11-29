@@ -216,9 +216,9 @@ An enterprise can set a policy for its Copilot users, on GitHub or on the comput
 
 | The policy sets | In CodeAlta |
 | --- | --- |
-| `permissions.disableBypassPermissionsMode` | No session runs in **Bypass permissions**: the mode is not offered, a session in it goes to **Accept edits** (or **Auto** for Claude Code), and a session an agent creates asks too. |
-| `permissions.disableAssistedPermissionsMode` | The **Auto** mode of Claude Code is turned off too. |
-| `permissions.defaultMode` | The mode of a new session that has none. |
+| `permissions.disableBypassPermissionsMode` | No session runs in **Bypass permissions**. A session in it switches to the widest permitted mode its provider offers. |
+| `permissions.disableAssistedPermissionsMode` | Neither Copilot SDK's **Assisted Permissions** nor Claude Code's **Auto** is offered. |
+| `permissions.defaultMode` | The mode of a new session that has none. If the default is **Assisted Permissions**, Copilot SDK reviews actions and asks you when unsure; providers without that mode use **Ask first**. |
 | `sandbox.enabled` | Every session runs in the [sandbox](../sessions/sandbox.md), in `workspace` when nothing else sandboxes it. With `failIfUnavailable`, a computer where the sandbox cannot run runs no command. |
 | `sandbox.allowBypass` set to `false` | No command runs outside the sandbox. |
 | `forceRemoteSettingsRefresh` | After a start, no session runs until the policy is read again. |

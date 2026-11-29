@@ -18,6 +18,7 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
     private volatile AgentProviderRunContext? _run;
     private volatile AgentTurnRequest? _request;
     private volatile string? _mode;
+    private bool _interactive;
     private volatile IReadOnlyDictionary<string, AgentToolDefinition> _tools = FrozenDictionary<string, AgentToolDefinition>.Empty;
     private ICopilotSdkClient? _client;
     private ICopilotSdkSession? _session;
@@ -41,7 +42,7 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            CheckHost(request);
+            var sandbox = SandboxOf(request);
             var previous = CopilotSdkProviderState.Read(request.State.ProviderState);
             // The journal may have left earlier messages unread. Use its verified counts when this is
             // the very session they belong to; reconstruct the history only for a new session or a branch.
@@ -54,15 +55,16 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
             var users = (earlier?.Users ?? 0) + conversation.Count(m => m.Role == AgentConversationRole.User);
             var assistants = (earlier?.Assistants ?? 0) + conversation.Count(m => m.Role == AgentConversationRole.Assistant);
             var prior = HarnessHistory.WithoutTrailingUserMessages(conversation);
+            var interactive = !standalone && conversation.LastOrDefault(m => m.Role == AgentConversationRole.User)?.IsInteractiveUserInput == true;
             if (_session is not null && (request.State.ProviderBranch is not null || users < _users || assistants < _assistants ||
                 _request?.WorkingDirectory != request.WorkingDirectory || !Equals(_request?.Environment, request.Environment) ||
+                _request?.ProcessHost?.Key != request.ProcessHost?.Key || (_turn is null && interactive != _interactive) ||
                 (_turn is not null && _request?.RunId != request.RunId)))
             {
                 await AbortAsync().ConfigureAwait(false);
                 await CloseAsync().ConfigureAwait(false);
             }
             _request = request;
-            SetPermissionMode(request.PermissionMode);
             var exposed = CopilotSdkToolBridge.Exposed(standalone ? [] : request.Tools);
             var toolsChanged = exposed.Count != _tools.Count || exposed.Any(pair => !_tools.TryGetValue(pair.Key, out var old) || old.Spec != pair.Value.Spec);
             _tools = exposed;
@@ -77,10 +79,11 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
                 _instructions = null;
                 _instructionsHash = resume?.Instructions ?? hash;
                 if (resume is null) preamble = HarnessHistory.CreatePreviousConversation(prior);
-                await OpenAsync(request, resume?.SessionId, instructions, ct).ConfigureAwait(false);
+                await OpenAsync(request, resume?.SessionId, instructions, sandbox, interactive, ct).ConfigureAwait(false);
             }
             else
             {
+                await SetPermissionModeAsync(request.PermissionMode, ct, onlyIfChanged: true).ConfigureAwait(false);
                 if (toolsChanged) await _session.SetToolsAsync(CopilotSdkToolBridge.Wrap(_tools, InvokeAsync), ct).ConfigureAwait(false);
                 await SwitchModelAsync(request, ct).ConfigureAwait(false);
             }
@@ -131,18 +134,36 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         finally { _gate.Release(); }
     }
 
-    private static void CheckHost(AgentTurnRequest request)
+    private static AgentSandboxSpecification? SandboxOf(AgentTurnRequest request) => request.ProcessHost switch
     {
-        // ForSpawnedStdio starts a local process; it cannot use an IAgentProcessHost's sandbox transport.
-        if (request.ProcessHost is not null) throw new NotSupportedException("The Copilot SDK provider cannot run in a CodeAlta process sandbox.");
-    }
+        null => null,
+        IAgentSandboxProcessHost { SandboxSpecification: { } specification } => specification,
+        _ => throw new NotSupportedException("The Copilot SDK provider requires a resolved native sandbox policy from the process host."),
+    };
+
+    private static SandboxConfig SandboxConfigOf(AgentSandboxSpecification spec) => new()
+    {
+        Enabled = true, AddCurrentWorkingDirectory = spec.ReadWritePaths.Count == 0, AllowTempStorage = false,
+        AllowBypass = spec.AllowBypass, AllowDevToolAccess = spec.AllowDevToolAccess, SandboxMcpServers = true, SandboxExtensions = true, SandboxLspServers = true,
+        UserPolicy = new()
+        {
+            Filesystem = new() { ReadwritePaths = [.. spec.ReadWritePaths], ReadonlyPaths = [.. spec.ReadOnlyPaths], DeniedPaths = [.. spec.DeniedPaths] },
+            Network = new()
+            {
+                AllowOutbound = spec.AllowOutboundNetwork, AllowLocalNetwork = spec.AllowLocalNetwork,
+                AllowedHosts = spec.AllowedHosts is null ? null : [.. spec.AllowedHosts.Union(["api.githubcopilot.com", "*.githubcopilot.com", "api.github.com", "github.com"], StringComparer.OrdinalIgnoreCase)],
+                // The SDK's local toggle covers loopback, not private or link-local destinations.
+                BlockedHosts = spec.AllowLocalNetwork ? null : ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3", "::/128", "::1/128", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8"],
+            },
+        },
+    };
 
     private Task<AgentToolResult> InvokeAsync(ToolInvocation call, CancellationToken ct) => _turn?.InvokeAsync(call, ct) ?? Task.FromResult(HarnessToolCallBridge.Failure("No active Copilot turn."));
 
-    private async Task OpenAsync(AgentTurnRequest request, string? resumeId, string instructions, CancellationToken ct)
+    private async Task OpenAsync(AgentTurnRequest request, string? resumeId, string instructions, AgentSandboxSpecification? sandbox, bool interactive, CancellationToken ct)
     {
-        var cwd = request.WorkingDirectory ?? Directory.CreateDirectory(options.ProbeDirectory).FullName;
-        _client = await options.StartAsync(cwd, ct, request.Environment).ConfigureAwait(false);
+        var cwd = sandbox?.WorkingDirectory ?? request.WorkingDirectory ?? Directory.CreateDirectory(options.ProbeDirectory).FullName;
+        _client = await options.StartAsync(cwd, ct, request.Environment, sandbox?.Environment).ConfigureAwait(false);
         SessionOptionsBase config = resumeId is null ? new CreateSessionOptions() : new ResumeSessionOptions { ContinuePendingWork = false };
         var selection = ModelOptionsOf(request);
         config.Model = _model = request.ModelId;
@@ -153,7 +174,10 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         config.Instructions.SkipCustomInstructions = true;
         config.Events.Streaming = true;
         config.Permissions.OnRequest = DecideAsync;
+        config.Permissions.Mode = MapSdkPermissionMode(request.PermissionMode);
+        if (sandbox is not null) config.Permissions.Sandbox = SandboxConfigOf(sandbox);
         config.GitHub = options.SessionGitHub(_lifetime.Token);
+        config.GitHub.InteractiveUser = _interactive = interactive;
         (_fusionTier, _autoTier) = (selection.FusionTier, selection.AutoTier);
         if (_fusionTier is not null || _autoTier is not null)
             config.GitHub.Capi = new() { FusionTier = _fusionTier, AutoTier = _autoTier };
@@ -163,7 +187,13 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         config.Tools.Definitions = CopilotSdkToolBridge.Wrap(_tools, InvokeAsync);
         config.Tools.ExcludedTools = [.. NativeExclusions().Select(name => "builtin:" + name)];
         if (standalone) { config.Tools.AvailableTools = []; config.Tools.ExcludedTools = null; }
-        _session = await _client.OpenAsync(config, resumeId, ct).ConfigureAwait(false);
+        await _modeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _session = await _client.OpenAsync(config, resumeId, ct).ConfigureAwait(false);
+            ApplyMode(request.PermissionMode, _session.PermissionModeResult);
+        }
+        finally { _modeGate.Release(); }
         // An omitted tier on resume restores the thread's last committed tier, not the provider default.
         if (resumeId is not null && selection.ResetAutoTier) await _session.SetAutoTierAsync(null, ct).ConfigureAwait(false);
     }
@@ -220,7 +250,7 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
 
     internal static string NormalizeName(string name) => name switch { "bash" or "powershell" => "shell_command", "view" => "read_file", "create" => "write_file", "edit" => "replace_in_file", _ => HarnessToolCallBridge.SanitizeName(name) };
 
-    private MessageOptions Prompt(IEnumerable<AgentConversationMessage> messages, string? preamble, bool steer)
+    private MessageOptions Prompt(IReadOnlyList<AgentConversationMessage> messages, string? preamble, bool steer)
     {
         List<string> texts = [];
         List<Attachment> attachments = [];
@@ -236,6 +266,9 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         }
         var prompt = string.Join("\n\n", texts);
         var message = new MessageOptions { Prompt = preamble is null ? prompt : preamble + "\n\n" + prompt, DisplayPrompt = preamble is null ? null : prompt, Attachments = attachments.Count == 0 ? null : attachments, Mode = steer ? "immediate" : null };
+        // A replay, instruction update, background prompt or mixed batch must never mint authority as a human message.
+        message.Source = preamble is not null || messages.Count == 0 ? MessageSource.System
+            : !standalone && messages.All(m => m.IsInteractiveUserInput) ? MessageSource.User : MessageSource.Automation(_request!.RunId.Value);
         // HydraFusion rejects structured response formats before admission, including on a steering message.
         if (CopilotSdkModels.IsFusion(_model)) message.ResponseSchema = null;
         return message;
@@ -243,13 +276,14 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
 
     public async Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
     {
-        CheckHost(request);
+        var sandbox = SandboxOf(request);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
         var ct = stop.Token;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (_turn is not null) return new(false, "The Copilot turn is still active.");
+            if (_session is not null && _request?.ProcessHost?.Key != request.ProcessHost?.Key) await CloseAsync().ConfigureAwait(false);
             if (_session is null)
             {
                 if (CopilotSdkProviderState.Read(request.State.ProviderState) is not { } state || request.State.ProviderBranch is not null) return new(true, "Copilot has no context to compact.");
@@ -258,16 +292,25 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
                 _assistants = state.Assistants;
                 _instructionsHash = state.Instructions;
                 _tools = CopilotSdkToolBridge.Exposed(request.Tools);
-                await OpenAsync(request, state.SessionId, Instructions(request), ct).ConfigureAwait(false);
+                await OpenAsync(request, state.SessionId, Instructions(request), sandbox, false, ct).ConfigureAwait(false);
             }
             var compacted = await _session!.CompactAsync(request.CompactionInstructions, ct).ConfigureAwait(false);
             return new(compacted.Success, compacted.Success ? $"Compacted Copilot context ({compacted.TokensRemoved} tokens removed)." : "Copilot did not compact its context.");
         }
-        catch (RemoteRpcException ex) { throw RpcFailure(ex); }
+        catch (Exception ex)
+        {
+            await CloseAsync().ConfigureAwait(false);
+            if (ex is RemoteRpcException rpc) throw RpcFailure(rpc);
+            throw;
+        }
         finally { _gate.Release(); }
     }
 
-    private static AgentProviderFailureException RpcFailure(RemoteRpcException ex) => new($"Copilot RPC failed (code {ex.ErrorCode}).", new(AgentFailureKind.Other));
+    private static AgentProviderFailureException RpcFailure(RemoteRpcException ex) => new(
+        ex.ErrorData is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty("code", out var code)
+            && code.ValueKind == JsonValueKind.String && code.ValueEquals("managed_sandbox_policy_conflict")
+            ? "Copilot refused the session sandbox because it conflicts with your organization's managed sandbox policy."
+            : $"Copilot RPC failed (code {ex.ErrorCode}).", new(AgentFailureKind.Other));
 
     private async Task AbortAsync()
     {
@@ -279,19 +322,23 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
 
     private async Task CloseAsync()
     {
+        // A live setMode RPC may be running outside the turn gate. Finish it before disposing its transport.
+        ICopilotSdkSession? closing;
+        await _modeGate.WaitAsync().ConfigureAwait(false);
+        try { closing = _session; _session = null; }
+        finally { _modeGate.Release(); }
         try
         {
             if (_turn is not null) { await _turn.DisposeAsync().ConfigureAwait(false); _turn = null; }
-            if (_session is not null)
+            if (closing is not null)
             {
-                var id = _session.Id;
-                await _session.DisposeAsync().ConfigureAwait(false);
+                var id = closing.Id;
+                await closing.DisposeAsync().ConfigureAwait(false);
                 if (standalone && _client is not null) await _client.DeleteAsync(id, CancellationToken.None).ConfigureAwait(false);
             }
         }
         finally
         {
-            _session = null;
             if (_client is not null) { await _client.DisposeAsync().ConfigureAwait(false); _client = null; }
         }
     }

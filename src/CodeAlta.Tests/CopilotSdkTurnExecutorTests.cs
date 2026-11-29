@@ -21,7 +21,7 @@ public sealed class CopilotSdkTurnExecutorTests
         await using var f = new Fixture();
         var probe = await f.Runtime.ProbeAsync();
         Assert.AreEqual(ModelProviderAvailability.Ready, probe.Availability);
-        CollectionAssert.AreEquivalent(new[] { "images", "codealta-tools", "system-prompt", "resume", "copilot-fusion" }, probe.Capabilities.Select(c => c.Id).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "images", "codealta-tools", "system-prompt", "resume", "sandbox", "copilot-fusion" }, probe.Capabilities.Select(c => c.Id).ToArray());
         Assert.IsFalse(probe.Capabilities.Single(c => c.Id == "copilot-fusion").Supported);
         Assert.AreEqual("model", probe.Models.Single().Id);
         Assert.IsInstanceOfType<SpawnedStdioRuntimeConnection>(f.Fake.Options!.Runtime);
@@ -289,11 +289,175 @@ public sealed class CopilotSdkTurnExecutorTests
     }
 
     [TestMethod]
+    [DataRow("default", "manual")]
+    [DataRow("acceptEdits", "manual")]
+    [DataRow("assisted", "assisted")]
+    [DataRow("bypassPermissions", "allow-all")]
+    public async Task PermissionMode_IsAppliedOnCreateResumeAndLiveChange(string mode, string sdk)
+    {
+        await using var f = new Fixture();
+        f.Request = f.Request with { PermissionMode = mode };
+        await f.NextAsync();
+        Assert.AreEqual(sdk, f.Fake.Config!.Permissions.Mode?.Value);
+        await f.Executor.DisposeProviderSessionAsync("session");
+        f.Request = f.Request with { Conversation = [.. f.Request.Conversation, User("again")] };
+        await f.NextAsync();
+        Assert.IsInstanceOfType<ResumeSessionOptions>(f.Fake.Config);
+        Assert.AreEqual(sdk, f.Fake.Config.Permissions.Mode?.Value);
+        Assert.IsTrue(await f.Executor.SetRunningPermissionModeAsync("session", "assisted", f.Timeout));
+        Assert.AreEqual(PermissionMode.Assisted, f.Fake.ModeChanges.Single());
+    }
+
+    [TestMethod]
+    public async Task ManagedPolicyRefusal_OnOpenAndLiveChange_IsNeverAHostApproval()
+    {
+        await using var f = new Fixture();
+        var asked = 0;
+        f.Executor.AttachRun(new("session", f.Request.RunId, (p, _) =>
+        {
+            Assert.IsTrue(p.RequiresUserDecision);
+            asked++;
+            return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); // Not human.
+        }, null));
+        f.Request = f.Request with { PermissionMode = "bypassPermissions" };
+        f.Fake.ModeResult = new() { Mode = PermissionMode.Manual, Success = false, Reason = "managed_policy" };
+        f.Fake.Script = async (_, ct) =>
+        {
+            var decide = f.Fake.Config!.Permissions.OnRequest!;
+            var read = new PermissionRequestRead { Intention = "read notes", Path = "notes" };
+            Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await decide(read, new()));
+            Assert.IsFalse(await f.Executor.SetRunningPermissionModeAsync("session", "assisted", ct));
+            Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await decide(read, new()));
+        };
+        await f.NextAsync();
+        await f.NextAsync();
+        Assert.AreEqual(4, asked);
+    }
+
+    [TestMethod]
+    public async Task RefusedNarrowing_CannotStartInARestoredWiderMode()
+    {
+        await using var f = new Fixture();
+        f.Request = f.Request with { PermissionMode = "assisted" };
+        f.Fake.ModeResult = new() { Mode = PermissionMode.AllowAll, Success = false, Reason = "managed_policy" };
+        await Assert.ThrowsExactlyAsync<AgentProviderFailureException>(() => f.NextAsync());
+        Assert.IsEmpty(f.Fake.Messages);
+    }
+
+    [TestMethod]
+    public async Task PermissionAssessments_ExplainManualReview_EvenWhenBypassWasRequested()
+    {
+        await using var f = new Fixture();
+        f.Request = f.Request with { PermissionMode = "bypassPermissions" };
+        var reviews = new List<string?>();
+        f.Executor.AttachRun(new("session", f.Request.RunId, (p, _) =>
+        {
+            Assert.IsTrue(p.RequiresUserDecision);
+            reviews.Add(((AgentGenericPermissionRequest)p).ReviewDescription);
+            return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)); // A policy, not a user.
+        }, null));
+        f.Fake.Script = async (_, _) =>
+        {
+            foreach (var assessment in new AssistedApprovalAssessment[]
+            {
+                new AssistedApprovalAssessmentCompleted { Recommendation = new("deny"), Rationale = "The target is unrelated." },
+                new AssistedApprovalAssessmentExcluded { Reason = "credential-exposure" },
+                new AssistedApprovalAssessmentFailed { Reason = "timeout" },
+            })
+            {
+                var decision = await f.Fake.Config!.Permissions.OnRequest!(new PermissionRequestRead { Path = "notes", Intention = "read" }, new() { AssistedApprovalAssessment = assessment });
+                Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(decision);
+            }
+            f.Fake.Emit(new PermissionCompletedEvent { Data = new() { DecisionSource = PermissionDecisionSource.AssistedApproval, RequestId = "p1", Result = new PermissionResultApproved() } });
+            f.Fake.Emit(new PermissionCompletedEvent { Data = new() { DecisionSource = PermissionDecisionSource.HumanResponse, RequestId = "p2", Result = new PermissionResultApproved() } });
+            f.Fake.Emit(new SessionManagedSettingsEnforcedEvent { Data = new() { Message = "Bypass is disabled.", Action = new("bypass_permissions_blocked"), Setting = "permissions.disableBypassPermissionsMode", FailClosed = false } });
+        };
+        await f.NextAsync();
+        StringAssert.Contains(reviews[0], "The target is unrelated.");
+        StringAssert.Contains(reviews[1], "credential-exposure");
+        StringAssert.Contains(reviews[2], "review failed: timeout");
+        Assert.AreEqual("Copilot Assisted Permissions: approved (p1).", f.Updates.Single(u => u.Kind == AgentSessionUpdateKind.Info).Message);
+        StringAssert.Contains(f.Updates.Single(u => u.Kind == AgentSessionUpdateKind.Warning).Message, "Bypass is disabled.");
+    }
+
+    [TestMethod]
+    public async Task Provenance_OnlyLiveHumanInputCarriesUserAuthority()
+    {
+        await using var f = new Fixture();
+        f.Request = f.Request with { Conversation = [User("human") with { IsInteractiveUserInput = true }] };
+        await f.NextAsync();
+        Assert.IsTrue(f.Fake.Config!.GitHub.InteractiveUser);
+        Assert.AreEqual(MessageSource.User, f.Fake.Messages[^1].Source);
+        f.Request = f.Request with { Conversation = [.. f.Request.Conversation, User("automation")] };
+        await f.NextAsync();
+        Assert.IsFalse(f.Fake.Config.GitHub.InteractiveUser);
+        Assert.AreEqual(MessageSource.Automation("run"), f.Fake.Messages[^1].Source);
+    }
+
+    [TestMethod]
+    public async Task Sandbox_MapsResolvedGrantsAndReopensOnKeyChanges()
+    {
+        await using var f = new Fixture();
+        var spec = new AgentSandboxSpecification(["work"], ["read"], ["deny"], true, ["example.test", "GITHUB.COM"], false, false, false);
+        f.Request = f.Request with { ProcessHost = new NativeHost("hosts", spec) };
+        await f.NextAsync();
+        var sandbox = f.Fake.Config!.Permissions.Sandbox!;
+        Assert.IsTrue(sandbox.Enabled);
+        Assert.IsTrue(sandbox.SandboxMcpServers);
+        Assert.IsFalse(sandbox.AllowBypass);
+        Assert.IsFalse(sandbox.AllowDevToolAccess);
+        Assert.IsFalse(sandbox.AddCurrentWorkingDirectory);
+        Assert.IsFalse(sandbox.AllowTempStorage);
+        var fs = sandbox.UserPolicy!.Filesystem!;
+        CollectionAssert.AreEqual(new[] { "work" }, fs.ReadwritePaths!.ToArray());
+        CollectionAssert.AreEqual(new[] { "read" }, fs.ReadonlyPaths!.ToArray());
+        CollectionAssert.AreEqual(new[] { "deny" }, fs.DeniedPaths!.ToArray());
+        var network = sandbox.UserPolicy.Network!;
+        Assert.IsTrue(network.AllowOutbound);
+        Assert.IsFalse(network.AllowLocalNetwork);
+        CollectionAssert.AreEquivalent(new[] { "example.test", "github.com", "api.github.com", "api.githubcopilot.com", "*.githubcopilot.com" },
+            network.AllowedHosts!.Select(h => h.ToLowerInvariant()).ToArray());
+        f.Request = f.Request with { ProcessHost = new NativeHost("strict", spec with { AllowOutboundNetwork = false, AllowedHosts = null }) };
+        await f.NextAsync();
+        Assert.IsInstanceOfType<ResumeSessionOptions>(f.Fake.Config);
+        var restricted = f.Fake.Config.Permissions.Sandbox!.UserPolicy!.Network!;
+        Assert.IsFalse(restricted.AllowOutbound);
+        Assert.IsNull(restricted.AllowedHosts);
+        foreach (var unavailable in new Host[] { new Host("unsupported"), new NativeHost("unresolved", null) })
+        {
+            f.Request = f.Request with { ProcessHost = unavailable };
+            await Assert.ThrowsExactlyAsync<NotSupportedException>(() => f.NextAsync());
+        }
+    }
+
+    [TestMethod]
+    public async Task ManagedSandboxConflict_IsReportedWithoutRemoteErrorData()
+    {
+        await using var f = new Fixture();
+        f.Fake.OpenError = new RemoteRpcException("private detail", -32602, Json("""{"code":"managed_sandbox_policy_conflict","secret":"private detail"}"""));
+        var failure = await Assert.ThrowsExactlyAsync<AgentProviderFailureException>(() => f.NextAsync());
+        StringAssert.Contains(failure.Message, "managed sandbox policy");
+        Assert.DoesNotContain("private detail", failure.ToString());
+        Assert.IsEmpty(f.Fake.Messages);
+    }
+
+    private class Host(string key) : IAgentProcessHost
+    {
+        public string Key => key;
+        public Task<IAgentHostedProcess> StartAsync(AgentProcessLaunch launch, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private sealed class NativeHost(string key, AgentSandboxSpecification? spec) : Host(key), IAgentSandboxProcessHost
+    {
+        public AgentSandboxSpecification? SandboxSpecification => spec;
+    }
+
+    [TestMethod]
     public async Task PermissionModes_RespectManagedApprovalAndHumanProvenance_AndObserveHooks()
     {
         await using var f = new Fixture();
         var interceptor = new Interceptor();
-        f.Request = f.Request with { ToolInterceptor = interceptor };
+        f.Request = f.Request with { ToolInterceptor = interceptor, WriteGuard = new([f.Request.WorkingDirectory!], [], [], null) };
         var asked = new List<AgentPermissionRequest>();
         f.Executor.AttachRun(new("session", f.Request.RunId, (p, _) => { asked.Add(p); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce) { Source = AgentPermissionDecisionSource.User }); }, null));
         f.Fake.Script = async (_, ct) =>
@@ -306,6 +470,8 @@ public sealed class CopilotSdkTurnExecutorTests
             {
                 await f.Executor.SetRunningPermissionModeAsync("session", mode, ct);
                 Assert.IsInstanceOfType<PermissionDecisionApproveOnce>(await decide(permission, new()));
+                var protectedFile = new PermissionRequestWrite { CanOfferSessionApproval = false, Diff = "+text", FileName = ".git/config", Intention = "change config" };
+                Assert.IsInstanceOfType<PermissionDecisionReject>(await decide(protectedFile, new()));
             }
             Assert.HasCount(1, asked);
             var shell = new PermissionRequestShell { Commands = [], FullCommandText = "echo hello", HasWriteFileRedirection = false, CanOfferSessionApproval = false, Intention = "print", PossiblePaths = [], PossibleUrls = [] };
@@ -460,6 +626,16 @@ public sealed class CopilotSdkTurnExecutorTests
         public bool ClientDisposed { get; private set; }
         public bool Aborted { get; private set; }
         public string Id => "sdk";
+        public PermissionsSetModeResult? ModeResult { get; set; }
+        public RemoteRpcException? OpenError { get; set; }
+        public PermissionsSetModeResult? PermissionModeResult => ModeResult ?? new() { Success = true, Mode = Config!.Permissions.Mode!.Value };
+        public List<PermissionMode> ModeChanges { get; } = [];
+        public Task<PermissionsSetModeResult> SetPermissionModeAsync(PermissionMode mode, CancellationToken ct)
+        {
+            ModeChanges.Add(mode);
+            return Task.FromResult(ModeResult ?? new PermissionsSetModeResult { Success = true, Mode = mode });
+        }
+        public Task<PermissionsCapabilities> GetPermissionCapabilitiesAsync(CancellationToken ct) => Task.FromResult(new PermissionsCapabilities { AssistedApproval = true, BypassPermissions = true });
         public string? DeletedId { get; private set; }
         public List<MessageOptions> Messages { get; } = [];
         public ModelList Models { get; set; } = new() { Models = [new() { Id = "model" }] };
@@ -473,7 +649,7 @@ public sealed class CopilotSdkTurnExecutorTests
         public Task<ICopilotSdkClient> StartAsync(CopilotClientOptions options, CancellationToken ct) { Options = options; return Task.FromResult<ICopilotSdkClient>(this); }
         public Task<GetAuthStatusResponse> AuthAsync(CancellationToken ct) => Task.FromResult(new GetAuthStatusResponse { IsAuthenticated = SignedIn });
         public Task<ModelList> ModelsAsync(CancellationToken ct) => Task.FromResult(Models);
-        public Task<ICopilotSdkSession> OpenAsync(SessionOptionsBase options, string? resumeId, CancellationToken ct) { Config = options; ResumeId = resumeId; return Task.FromResult<ICopilotSdkSession>(this); }
+        public Task<ICopilotSdkSession> OpenAsync(SessionOptionsBase options, string? resumeId, CancellationToken ct) { if (OpenError is not null) throw OpenError; Config = options; ResumeId = resumeId; return Task.FromResult<ICopilotSdkSession>(this); }
         public Task DeleteAsync(string id, CancellationToken ct) { DeletedId = id; return Task.CompletedTask; }
         public IDisposable Subscribe(Action<SessionEvent> receive) { _receive = receive; return new Subscription(() => _receive = null); }
         private sealed class Subscription(Action release) : IDisposable { public void Dispose() => release(); }

@@ -21,6 +21,9 @@ internal interface ICopilotSdkClient : IAsyncDisposable
 internal interface ICopilotSdkSession : IAsyncDisposable
 {
     string Id { get; }
+    PermissionsSetModeResult? PermissionModeResult { get; }
+    Task<PermissionsSetModeResult> SetPermissionModeAsync(PermissionMode mode, CancellationToken ct);
+    Task<PermissionsCapabilities> GetPermissionCapabilitiesAsync(CancellationToken ct);
     IDisposable Subscribe(Action<SessionEvent> receive);
     Task SendAndWaitAsync(MessageOptions message, CancellationToken ct);
     Task SendAsync(MessageOptions message, CancellationToken ct);
@@ -63,6 +66,9 @@ internal sealed class CopilotSdkClientFactory : ICopilotSdkClientFactory
     private sealed class Session(CopilotSession session) : ICopilotSdkSession
     {
         public string Id => session.SessionId;
+        public PermissionsSetModeResult? PermissionModeResult => session.PermissionModeResult;
+        public Task<PermissionsSetModeResult> SetPermissionModeAsync(PermissionMode mode, CancellationToken ct) => session.Rpc.Permissions.SetModeAsync(mode, cancellationToken: ct);
+        public Task<PermissionsCapabilities> GetPermissionCapabilitiesAsync(CancellationToken ct) => session.Rpc.Permissions.GetCapabilitiesAsync(ct);
         public IDisposable Subscribe(Action<SessionEvent> receive) => session.On(receive);
         public Task SendAndWaitAsync(MessageOptions message, CancellationToken ct) => session.SendAndWaitAsync(message, Timeout.InfiniteTimeSpan, ct);
         public Task SendAsync(MessageOptions message, CancellationToken ct) => session.SendAsync(message, ct);

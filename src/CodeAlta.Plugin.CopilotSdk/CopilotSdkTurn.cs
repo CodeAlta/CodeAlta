@@ -137,6 +137,10 @@ internal sealed class CopilotSdkTurn : IAsyncDisposable
                 case AssistantMessageEvent { Data: var d }: await Append(d.MessageId, d.Content, false, true); break;
                 case AssistantReasoningEvent { Data: var d }: await Append(d.ReasoningId, d.Content, true, true); break;
                 case AgentMessagePart.ToolCall call: parts.Add(call); ids.Add(null); return Response();
+                case PermissionCompletedEvent { Data: var completed } when completed.DecisionSource == PermissionDecisionSource.AssistedApproval:
+                    await Notify($"Copilot Assisted Permissions: {completed.Result.Kind} ({completed.ToolCallId ?? completed.RequestId}).", AgentSessionUpdateKind.Info); break;
+                case SessionManagedSettingsEnforcedEvent { Data: var enforced }:
+                    await Notify($"Copilot organization policy: {enforced.Message}", AgentSessionUpdateKind.Warning); break;
                 case SessionFusionResolvedEvent { Data: var route }:
                     var critics = route.Critics is { Length: > 0 } team ? $"; critics: {string.Join(", ", team.Select(c => c.Model))}" : "";
                     await Notify($"Copilot Fusion primary: {route.PrimaryModel}{critics}.", AgentSessionUpdateKind.Info); break;

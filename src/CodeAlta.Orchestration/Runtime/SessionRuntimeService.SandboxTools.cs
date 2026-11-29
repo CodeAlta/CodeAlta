@@ -285,8 +285,9 @@ public sealed partial class SessionRuntimeService
             : null;
 
     // The router of the built-in tools of a session, which reads its sandbox at each call.
-    internal IAgentBuiltInToolRouter CreateSandboxToolRouter(string sessionId, string providerId, IReadOnlyList<string> projectRoots)
-        => new SandboxToolRouter(this, sessionId, providerId, projectRoots, token => GetSessionSandboxAsync(sessionId, token));
+    internal IAgentBuiltInToolRouter CreateSandboxToolRouter(string sessionId, string providerId, IReadOnlyList<string> projectRoots,
+        string? workingDirectory = null, AgentProcessEnvironment? environment = null)
+        => new SandboxToolRouter(this, sessionId, providerId, projectRoots, token => GetSessionSandboxAsync(sessionId, token), workingDirectory, environment);
 
     /// <summary>
     /// Gets the built-in tools of a script that runs with no session (a script of an automation without a model), in the
@@ -495,13 +496,17 @@ public sealed partial class SessionRuntimeService
     // Starts the process of an agent that runs its own tools in the sandbox of its session.
     // variables: the variables of the profile with the values it sets, which only the key reads.
     private sealed class AgentProcessHost(SessionRuntimeService runtime, string sessionId, string providerId, ResolvedSandboxProfile profile, IReadOnlyList<string> projectRoots,
-        IReadOnlyList<string> variables) : IAgentProcessHost
+        IReadOnlyList<string> variables, AgentSandboxSpecification? specification = null) : IAgentSandboxProcessHost
     {
+        public AgentSandboxSpecification? SandboxSpecification => specification is { AllowBypass: true } && runtime.ManagedPolicies.Current.RunOutsideSandboxDisallowed
+            ? specification with { AllowBypass = false } : specification;
+
         // What the container of the process is made of: another profile is another process, and so is another value of a
         // variable it sets (a secret that changed), which the process keeps from its start. The key is a hash: it holds no value.
         public string Key { get; } = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\u001F',
             [profile.Name, profile.Network.ToString(), profile.Outside.ToString(), .. profile.Hosts, "|", .. profile.Write, "|", .. profile.Read, "|", .. profile.Deny, "|",
-             .. profile.LocalPorts.Select(static port => port.ToString(System.Globalization.CultureInfo.InvariantCulture)), "|", .. variables, "|", .. profile.McpServers]))), 0, 8);
+             .. profile.LocalPorts.Select(static port => port.ToString(System.Globalization.CultureInfo.InvariantCulture)), "|", .. variables, "|", .. profile.McpServers, "|",
+             .. specification?.ReadWritePaths ?? [], "|", .. specification?.ReadOnlyPaths ?? [], "|", .. specification?.DeniedPaths ?? [], "|", specification?.AllowBypass.ToString()]))), 0, 8);
 
         public async Task<IAgentHostedProcess> StartAsync(AgentProcessLaunch launch, CancellationToken cancellationToken)
         {
@@ -540,7 +545,7 @@ public sealed partial class SessionRuntimeService
     /// here, with the network of the sandbox.
     /// </summary>
     private sealed class SandboxToolRouter(SessionRuntimeService runtime, string sessionId, string providerId, IReadOnlyList<string> projectRoots,
-        Func<CancellationToken, Task<SessionSandbox>> sandboxOf) : IAgentBuiltInToolRouter
+        Func<CancellationToken, Task<SessionSandbox>> sandboxOf, string? workingDirectory = null, AgentProcessEnvironment? environment = null) : IAgentBuiltInToolRouter
     {
         private const string WebGet = "webget";
         private const string ShellCommand = "shell_command";
@@ -579,13 +584,35 @@ public sealed partial class SessionRuntimeService
             if (!providerRunsItsOwnTools) return runtime.GetSandboxAvailability().Refusal(profile.Network);
             // A provider that runs its own tools runs them in its own process: that process starts in the sandbox, or
             // the run does not start.
-            if (!SandboxedProviders.StartsInSandbox(runtime.ProviderTypeOf(providerId)))
+            var type = runtime.ProviderTypeOf(providerId);
+            var native = SandboxedProviders.HasNativeSandbox(type);
+            if (!native && !SandboxedProviders.StartsInSandbox(type))
                 return $"This session is sandboxed (profile '{profile.Name}'), and its provider runs its own tools in a process the sandbox cannot start. " +
                        "Choose another provider, or turn the sandbox off for this session.";
             // The agent reaches the service of its vendor even with a profile without network.
             if (runtime.GetSandboxAvailability().Refusal(profile.Network == SandboxNetwork.Off ? SandboxNetwork.Hosts : profile.Network) is { } refusal) return refusal;
-            var (withValues, _) = await runtime.SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
-            Volatile.Write(ref _processHost, new AgentProcessHost(runtime, sessionId, providerId, profile, projectRoots, withValues.Env));
+            if (native)
+            {
+                if (workingDirectory is null) return "Cannot resolve the sandbox folders of this session.";
+                var start = await runtime.SandboxStartOfAsync(sessionId, providerId, profile, workingDirectory,
+                    projectRoots, environment, commandGuard: false, cancellationToken).ConfigureAwait(false);
+                if (start.VariableProblem is { } problem) return problem;
+                var policy = runtime.SandboxWorkers.PolicyOf(start);
+                policy.PrepareFolders();
+                var existing = policy.Protected.Where(Path.Exists).ToHashSet(StringComparer.Ordinal);
+                // A port exception is not a grant of the entire local network: keep it closed on a native sandbox.
+                var spec = new AgentSandboxSpecification(policy.ReadWrite, [.. policy.ReadOnly, .. existing], [.. policy.Denied, .. policy.Protected.Where(path => !existing.Contains(path))],
+                    policy.Network != SandboxNetwork.Off, policy.Network == SandboxNetwork.Hosts ? policy.Hosts : null, AllowLocalNetwork: false,
+                    AllowBypass: policy.Outside == SandboxOutside.Ask && !runtime.ManagedPolicies.Current.RunOutsideSandboxDisallowed, AllowDevToolAccess: false)
+                    { Environment = policy.Environment, WorkingDirectory = policy.WorkingDirectory };
+                Volatile.Write(ref _processHost, new AgentProcessHost(runtime, sessionId, providerId, profile, projectRoots,
+                    [.. policy.Environment.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => pair.Key + "=" + pair.Value)], spec));
+            }
+            else
+            {
+                var (withValues, _) = await runtime.SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
+                Volatile.Write(ref _processHost, new AgentProcessHost(runtime, sessionId, providerId, profile, projectRoots, withValues.Env));
+            }
             return null;
         }
 

@@ -85,6 +85,7 @@ internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntim
                 new("system-prompt", "System prompt", true, "The instructions of CodeAlta are added to the developer instructions of Copilot."),
                 new("codealta-tools", "CodeAlta tools", true, "Copilot calls the tools of CodeAlta through its SDK."),
                 new("images", "Images", true, "Pictures of a prompt are given to Copilot."),
+                new("sandbox", "Sandbox", true, "Copilot applies the session's sandbox to its native tools."),
                 new("resume", "Resume", true, "A session goes on in the same Copilot thread after a restart."),
                 new("copilot-fusion", "Copilot Fusion", inspection.Models.Any(m => CopilotSdkModels.IsFusion(m.Id)), "Copilot can route a turn through multiple models."),
             ],

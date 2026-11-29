@@ -500,7 +500,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
               {original && original.type === form.type && (hasSubscriptionUsage(form.type) || mayHaveSubscriptionUsage(form.type))
                 && <ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} whenSupported={mayHaveSubscriptionUsage(form.type)} />}
               {/* The organization of a Copilot account can set a policy that every session follows. */}
-              {original && original.type === form.type && form.type === "copilot" && <ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} />}
+              {original && original.type === form.type && (form.type === "copilot" || form.type === "copilot-sdk") && <ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} />}
               <FormSection icon="newSession" title={t("New sessions")}>
                 <FormGroup label={t("Default model")} labelFor="provider-model">
                   <div className="provider-model-field">

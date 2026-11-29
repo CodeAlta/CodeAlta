@@ -4168,6 +4168,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         ["acceptEdits"] = ("Accept edits", "Accept file edits; ask before commands."),
         ["plan"] = ("Plan", "Claude Code plans and changes nothing."),
         ["auto"] = ("Auto", "Claude Code handles permission decisions."),
+        ["assisted"] = ("Assisted Permissions", "Copilot reviews actions; asks when unsure."),
         ["dontAsk"] = ("Don't ask", "Never ask; refuse what is not already allowed."),
         ["bypassPermissions"] = ("Bypass permissions", "Accept all permissions."),
     }.ToFrozenDictionary(StringComparer.Ordinal);

@@ -9,6 +9,24 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class HeadlessTrustTests
 {
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task CopilotPermissionMode_OnlyInteractiveUserInputCanCarryHumanAuthority(bool interactive)
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true, interactive: interactive);
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Input origin");
+        foreach (var origin in new[] { null, AgentPromptProvenance.Automation, AgentPromptProvenance.AgentSession, AgentPromptProvenance.BackgroundJob })
+        {
+            await host.RuntimeService.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text("run"), Provenance = origin });
+            var prompt = provider.Requests.Last().Conversation.Last(m => m.Role == AgentConversationRole.User);
+            Assert.AreEqual(interactive && origin is null, prompt.IsInteractiveUserInput);
+        }
+    }
+
+    [TestMethod]
     public async Task HeadlessInstructions_EndEverySystemPromptWithTheSameParagraph_AndNoSessionReviewsBeforeCommit()
     {
         await using var root = new HeadlessTestRoot();
