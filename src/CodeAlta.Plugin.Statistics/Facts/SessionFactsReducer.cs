@@ -1740,6 +1740,11 @@ internal static class CostUnits
         }
 
         var trimmed = unit.Trim();
+        if (trimmed.Equals(Usd, StringComparison.OrdinalIgnoreCase))
+        {
+            return Usd;
+        }
+
         return trimmed.Equals(Credits, StringComparison.OrdinalIgnoreCase) ? Credits : trimmed;
     }
 }

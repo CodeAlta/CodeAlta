@@ -492,8 +492,9 @@ public sealed class SessionFactsReducerTests
         b.ModelChanged(T0, "r1", "copilot", "gpt-x", "Low")
             .Usage(T0.AddSeconds(1), "r1", model: "gpt-x", input: 100, output: 10, cost: 2.5, costUnit: "AI credits")
             .Usage(T0.AddSeconds(2), "r1", model: "gpt-x", input: 100, output: 10, cost: 2.5, costUnit: "AI credits", duration: 50)
-            .Usage(T0.AddSeconds(3), "r1", model: "gpt-x", input: 100, output: 10, cost: 1.0)
-            .Idle(T0.AddSeconds(4), "r1");
+            .Usage(T0.AddSeconds(3), "r1", model: "gpt-x", input: 100, output: 10, cost: 0.4)
+            .Usage(T0.AddSeconds(4), "r1", model: "gpt-x", input: 100, output: 10, cost: 0.6, costUnit: " USD ")
+            .Idle(T0.AddSeconds(5), "r1");
 
         var batch = Reduce(b);
 

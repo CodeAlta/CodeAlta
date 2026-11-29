@@ -567,7 +567,10 @@ public sealed partial class StatisticsPlugin : PluginBase
                     MessageCounts.SystemPrompt++;
                     break;
                 case AgentSessionUpdateEvent update:
-                    _providerUsage.Add(update.Usage?.LastOperation, update.Kind == AgentSessionUpdateKind.UsageUpdated);
+                    if (update.Kind == AgentSessionUpdateKind.UsageUpdated)
+                    {
+                        _providerUsage.Add(update.Usage?.LastOperation);
+                    }
 
                     _compactions.Add(update);
 
@@ -1376,23 +1379,16 @@ public sealed partial class StatisticsPlugin : PluginBase
         private long? _reasoningTokens;
         private double? _durationMs;
         private readonly Dictionary<string, double> _costs = new(StringComparer.Ordinal);
-        private AgentOperationUsageSnapshot? _last;
+        private double? _lastCost;
+        private double? _lastCostDuration;
 
-        public void Add(AgentOperationUsageSnapshot? usage, bool isRequestReport)
+        public void Add(AgentOperationUsageSnapshot? usage)
         {
             if (usage is null || !HasUsageData(usage))
             {
                 return;
             }
 
-            // A UsageUpdated event reports a request, so equal cost-only operations are distinct requests. Other
-            // session updates carry the state of the last request: an equal idle or compaction snapshot is repeated usage.
-            if (!isRequestReport && usage == _last)
-            {
-                return;
-            }
-
-            _last = usage;
             _operationCount++;
             // The input of an operation holds what the cache read and wrote.
             var input = AgentInputTokenUsage.From(usage);
@@ -1403,11 +1399,25 @@ public sealed partial class StatisticsPlugin : PluginBase
             Add(ref _cacheReadTokens, usage.CacheReadTokens);
             Add(ref _cacheWriteTokens, usage.CacheWriteTokens);
             Add(ref _reasoningTokens, usage.ReasoningTokens);
-            Add(ref _durationMs, usage.DurationMs);
-            if (usage.Cost is { } cost && double.IsFinite(cost) && cost >= 0)
+            // A provider that reports the cost and the duration of a whole turn repeats them: the same pair twice in a
+            // turn is one. A cost without a duration is the cost of its request (e.g. Copilot AI credits), so equal
+            // requests add up.
+            var repeatedTurnCost = usage.Cost is not null && usage.DurationMs is not null &&
+                                   _lastCost == usage.Cost && _lastCostDuration == usage.DurationMs;
+            if (!repeatedTurnCost)
             {
-                var unit = Facts.CostUnits.Of(usage.CostUnit);
-                _costs[unit] = _costs.GetValueOrDefault(unit) + cost;
+                Add(ref _durationMs, usage.DurationMs);
+                if (usage.Cost is { } cost && double.IsFinite(cost) && cost >= 0)
+                {
+                    var unit = Facts.CostUnits.Of(usage.CostUnit);
+                    _costs[unit] = _costs.GetValueOrDefault(unit) + cost;
+                }
+            }
+
+            if (usage.Cost is not null)
+            {
+                _lastCost = usage.Cost;
+                _lastCostDuration = usage.DurationMs;
             }
         }
 
