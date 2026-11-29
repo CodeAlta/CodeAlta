@@ -3108,15 +3108,25 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             .WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    // A prompt queued for a session that is attached and has nothing in flight is sent at once, as one the host queues
-    // is; any other waits for the turn that runs to end. Nobody waits here for the turn it starts.
+    // A prompt queued for an idle session (attached or detached) is sent at once, as one the host queues is;
+    // any other waits for the turn that runs to end. Nobody waits here for the turn it starts.
     private async Task<SessionViewQueuedPrompt> QueueThenDrainAsync(SessionViewDescriptor session, string prompt, string kind,
         AltaActorProvenance? submittedBy, IReadOnlyList<SessionViewQueuedPromptImage>? images)
     {
         var item = await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None).ConfigureAwait(false);
-        _ = _forwarding.RunAsync(() => TryDrainNextQueuedPromptAsync(session.SessionId), external: false);
+        ScheduleQueueDrain(session.SessionId);
         return item;
     }
+
+    internal bool IsSessionBusyForSend(string sessionId)
+        => HasPendingQueueDrain(sessionId)
+            || (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated
+                && (entry.QueueDrainInProgress || (entry.HasActiveRun && entry.ActiveRunFromQueue)));
+
+    internal async Task<bool> HasPendingQueuedPromptsAsync(SessionViewDescriptor session)
+        => await GetActorForWork(session.SessionId).QueryAsync(async token =>
+            (await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, token).ConfigureAwait(false))?.HasPendingQueuedPrompts() == true,
+            CancellationToken.None).ConfigureAwait(false);
 
     // The images and files of a queued prompt are saved with the attachments of the session: the drain sends them with its text.
     private async Task<SessionViewQueuedPrompt> QueuePromptOwnedBodyAsync(SessionViewDescriptor session, string prompt, string kind,
@@ -5250,46 +5260,108 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         => @event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle }
             or AgentErrorEvent;
 
-    private async Task TryDrainNextQueuedPromptAsync(string sessionId, SessionActor? existingActor = null)
+    private async Task TryDrainQueuedPromptWithClaimAsync(string sessionId, long abortSequence)
+    {
+        var claimHeld = true;
+        try
+        {
+            await TryDrainNextQueuedPromptAsync(
+                sessionId,
+                existingActor: null,
+                abortSequence: abortSequence,
+                releaseClaim: () =>
+                {
+                    if (!claimHeld) return;
+                    claimHeld = false;
+                    EndQueueDrainClaim(sessionId);
+                }).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (claimHeld)
+            {
+                EndQueueDrainClaim(sessionId);
+            }
+        }
+    }
+
+    private async Task TryDrainNextQueuedPromptAsync(string sessionId, SessionActor? existingActor = null, long? abortSequence = null, Action? releaseClaim = null)
     {
         if (_disposed || string.IsNullOrWhiteSpace(sessionId))
         {
+            releaseClaim?.Invoke();
             return;
         }
 
-        var work = await TryMarkNextQueuedPromptSubmittingAsync(sessionId, existingActor).ConfigureAwait(false);
+        var drainAbortSequence = abortSequence ?? CaptureAbortSequence();
+        QueuedPromptDrainWork? work;
+        try
+        {
+            work = await TryMarkNextQueuedPromptSubmittingAsync(sessionId, drainAbortSequence, existingActor).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Once TryMarkNextQueuedPromptSubmittingAsync returns, either QueueDrainInProgress owns settlement
+            // (work != null) or the drain declined (work == null).
+            releaseClaim?.Invoke();
+        }
+
         if (work is null)
         {
             return;
         }
 
-        // The gate admits the prompt now that its turn would start (it may wait: the item stays submitting, so no other
-        // drain takes it); one it refuses fails without reaching the model, and the next one is tried.
-        if (QueuedRunGate is { } gate && await AdmitQueuedAsync(gate, sessionId, work).ConfigureAwait(false) is { } refused)
-        {
-            try { await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, refused, DateTimeOffset.UtcNow).ConfigureAwait(false); }
-            finally { work.Use.Dispose(); }
-            await TryDrainNextQueuedPromptAsync(sessionId, existingActor).ConfigureAwait(false);
-            return;
-        }
-
-        // The run of a queued prompt (the result of a child session or of a background job) can ask, like a send.
-        var askExecution = CreateRunAskExecution(sessionId, work.Entry.Attachment.Cancellation.Token);
+        // Keep work.Use owned across every pre-run admission check, gate wait, and run execution so any
+        // exception (including shutdown) always releases the handle use instead of stalling attachment retirement.
         try
         {
-            await RestoreArchivedForRunAsync(sessionId, work.Entry.CreatedAt).ConfigureAwait(false);
-            var runStartedAt = DateTimeOffset.UtcNow;
-            var sendOptions = new AgentSendOptions
+            // Enforce the same admission guards as an explicit send before reaching any gate or provider:
+            // managed-policy send refusal and provider-in-space membership.
+            string? admissionRefusal = ManagedPolicies.Current.SendRefusal;
+            if (admissionRefusal is null)
             {
-                Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
-                Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
-            };
-            if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
-            sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
-            var runId = await _agentHub.RunAsync(work.SessionHandleId, sendOptions, work.Entry.Attachment.Cancellation.Token)
-                .ConfigureAwait(false);
-            WorkFolderNoted(sessionId, workFolderNoted);
-            await MarkQueuedPromptSubmittedAsync(work.Entry, work.Prompt.QueueItemId, runId, runStartedAt, DateTimeOffset.UtcNow).ConfigureAwait(false);
+                var space = await ResolveSpaceIdAsync(work.Entry.SpaceId, work.Entry.ProjectId, CancellationToken.None).ConfigureAwait(false);
+                if (!IsProviderInSpace(work.Entry.ProviderKey, space))
+                {
+                    admissionRefusal = $"The session's provider is outside its space ({ProviderOutsideSpace}).";
+                }
+            }
+
+            if (admissionRefusal is not null)
+            {
+                await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, admissionRefusal, DateTimeOffset.UtcNow).ConfigureAwait(false);
+            }
+            else if (QueuedRunGate is { } gate && await AdmitQueuedAsync(gate, sessionId, work).ConfigureAwait(false) is { } refused)
+            {
+                // The gate admits the prompt now that its turn would start (it may wait: the item stays submitting, so no other
+                // drain takes it); one it refuses fails without reaching the model, and the next one is tried.
+                await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, refused, DateTimeOffset.UtcNow).ConfigureAwait(false);
+            }
+            else
+            {
+                // The run of a queued prompt (the result of a child session or of a background job) can ask, like a send.
+                var askExecution = CreateRunAskExecution(sessionId, work.Entry.Attachment.Cancellation.Token);
+                try
+                {
+                    await RestoreArchivedForRunAsync(sessionId, work.Entry.CreatedAt).ConfigureAwait(false);
+                    var runStartedAt = DateTimeOffset.UtcNow;
+                    var sendOptions = new AgentSendOptions
+                    {
+                        Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
+                        Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
+                    };
+                    if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
+                    sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
+                    var runId = await _agentHub.RunAsync(work.SessionHandleId, sendOptions, work.Entry.Attachment.Cancellation.Token)
+                        .ConfigureAwait(false);
+                    WorkFolderNoted(sessionId, workFolderNoted);
+                    await MarkQueuedPromptSubmittedAsync(work.Entry, work.Prompt.QueueItemId, runId, runStartedAt, DateTimeOffset.UtcNow).ConfigureAwait(false);
+                }
+                finally
+                {
+                    askExecution?.Close();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -5304,34 +5376,43 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
         finally
         {
-            askExecution?.Close();
             work.Use.Dispose();
         }
 
         // A fast run can publish Idle before RunAsync returns and before the submitting item is
         // marked submitted. Probe the queue again after clearing QueueDrainInProgress so later
         // queued prompts are not left waiting for a terminal event that already happened.
-        await TryDrainNextQueuedPromptAsync(sessionId, existingActor).ConfigureAwait(false);
+        await TryDrainNextQueuedPromptAsync(sessionId, existingActor, drainAbortSequence).ConfigureAwait(false);
     }
 
     private async Task<QueuedPromptDrainWork?> TryMarkNextQueuedPromptSubmittingAsync(string sessionId,
+        long drainAbortSequence,
         SessionActor? existingActor = null)
     {
         var actor = existingActor ?? GetActorForWork(sessionId);
+        var attached = false;
         while (!_disposed)
         {
         Task? transition = null;
+        var detached = false;
         var work = await actor.QueryAsync(
                 async actorCancellationToken =>
                 {
                     if (_transitions.TryGetValue(sessionId, out transition)) return null;
-                    if (!_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated || entry.HasActiveRun || entry.QueueDrainInProgress)
+                    if (!_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated)
+                    {
+                        // Not attached (a session nobody shows is detached once idle): attached below, unless its queue is held.
+                        detached = !_abortHolds.ContainsKey(sessionId) && !HeldForWorkFolderSwitch(sessionId);
+                        return null;
+                    }
+
+                    if (entry.HasActiveRun || entry.QueueDrainInProgress)
                     {
                         return null;
                     }
 
-                    // An aborted tree starts nothing by itself: its queue waits for a prompt sent to the session again.
-                    if (_abortHolds.ContainsKey(sessionId)) return null;
+                    // An aborted tree (including a parent aborted while this detached child was attaching) starts nothing by itself.
+                    if (IsQueueBlockedByAbort(entry.ToDescriptor(), drainAbortSequence)) return null;
                     // Nor does a session about to change folder: what waits runs in the new folder, after the change.
                     if (HeldForWorkFolderSwitch(sessionId)) return null;
 
@@ -5351,6 +5432,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         }
 
                         return null;
+                    }
+
+                    // Defer only when a queued prompt actually waits while an owned send is active; an empty queue never arms a retry.
+                    if (OwnedSendActive?.Invoke(sessionId) == true)
+                    {
+                        MarkQueueDrainDeferred(sessionId);
+                        if (OwnedSendActive.Invoke(sessionId)) return null;
+                        ClearDeferredQueueDrain(sessionId);
                     }
 
                     var sessionHandleId = entry.SessionHandleId;
@@ -5393,7 +5482,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 },
                 CancellationToken.None)
             .ConfigureAwait(false);
-        if (transition is null) return work;
+        if (transition is null)
+        {
+            // What waits for an idle session that is not attached is sent now, not with its next prompt: it is attached once.
+            if (!detached || attached || !await AttachForQueueAsync(sessionId, drainAbortSequence).ConfigureAwait(false)) return work;
+            attached = true;
+            continue;
+        }
+
         try { await transition.ConfigureAwait(false); }
         catch (ObjectDisposedException failure) when (_forwarding.IsClosed
             && failure.ObjectName == typeof(SessionRuntimeService).FullName)
@@ -5405,6 +5501,36 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // Re-read durable queue state after transition; never reuse the earlier state/item.
         }
         return null;
+    }
+
+    // Attaches a session that is not attached when prompts wait in its queue (AttachForQueue). False when nothing was
+    // attached: no owner attaches, nothing waits, an ancestor was aborted, or the session cannot be attached now.
+    private async Task<bool> AttachForQueueAsync(string sessionId, long drainAbortSequence)
+    {
+        if (AttachForQueue is not { } attach) return false;
+        try
+        {
+            if (await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } session) return false;
+            if (IsQueueBlockedByAbort(session, drainAbortSequence)) return false;
+            if (!await HasPendingQueuedPromptsAsync(session).ConfigureAwait(false)) return false;
+            if (OwnedSendActive?.Invoke(sessionId) == true)
+            {
+                MarkQueueDrainDeferred(sessionId);
+                if (OwnedSendActive.Invoke(sessionId)) return false;
+                ClearDeferredQueueDrain(sessionId);
+            }
+            // The owner reads the session again once nothing else can change where it works.
+            if (!await attach(sessionId).ConfigureAwait(false)) return false;
+            return !IsQueueBlockedByAbort(session, drainAbortSequence);
+        }
+        catch (Exception exception) when (!OwnedProviderEventForwarding.HasRetention(exception)
+            && exception is ObjectDisposedException or OperationCanceledException or InvalidOperationException
+                or IOException or ArgumentException or KeyNotFoundException or NotSupportedException)
+        {
+            // Another process holds the session, its provider is gone, or the runtime closes: the queue drains when the
+            // session is given a prompt, which attaches it again.
+            return false;
+        }
     }
 
     private async Task MarkQueuedPromptSubmittedAsync(
@@ -5428,7 +5554,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 entry =>
                 {
                     entry.CompleteQueueDrain();
-                    entry.MarkActiveRunIfStillInFlight(runId, runStartedAt);
+                    entry.MarkActiveRunIfStillInFlight(runId, runStartedAt, fromQueue: true);
                 })
             .ConfigureAwait(false);
 
@@ -6742,6 +6868,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         public bool QueueDrainInProgress { get; private set; }
 
+        public bool ActiveRunFromQueue { get; private set; }
+
         private ParentFinalNotificationCandidate? _lastParentFinalCandidate;
 
         private string? _lastParentIdleRunId;
@@ -6833,6 +6961,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 if (ActiveRunId is null) ForgetPromptSuggestion();
                 ActiveRunId = runId;
                 LastRunId = runId;
+                if (QueueDrainInProgress) ActiveRunFromQueue = true;
             }
 
             if (@event is AgentErrorEvent) LastRunFailed = true;
@@ -6858,6 +6987,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             if (@event is AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle or AgentSessionUpdateKind.Shutdown })
             {
                 ActiveRunId = null;
+                ActiveRunFromQueue = false;
                 LastTerminalEventAt = @event.Timestamp;
             }
 
@@ -7013,7 +7143,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 or AgentContentDeltaEvent { Kind: AgentContentKind.ToolOutput }
                 or AgentContentCompletedEvent { Kind: AgentContentKind.ToolOutput });
 
-        public bool MarkActiveRunIfStillInFlight(AgentRunId runId, DateTimeOffset runStartedAt)
+        public bool MarkActiveRunIfStillInFlight(AgentRunId runId, DateTimeOffset runStartedAt, bool fromQueue = false)
         {
             if (LastTerminalEventAt >= runStartedAt)
             {
@@ -7022,6 +7152,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
             ActiveRunId = runId;
             LastRunId = runId;
+            ActiveRunFromQueue = fromQueue;
             return true;
         }
 
@@ -7029,6 +7160,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         {
             var activeRunId = ActiveRunId;
             ActiveRunId = null;
+            ActiveRunFromQueue = false;
             LastTerminalEventAt = DateTimeOffset.UtcNow;
             return activeRunId;
         }

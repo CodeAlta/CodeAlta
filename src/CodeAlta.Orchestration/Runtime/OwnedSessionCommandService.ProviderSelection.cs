@@ -77,11 +77,7 @@ public sealed partial class OwnedSessionCommandService
         lock (_gate)
         {
             if (_closed || _retained) return "closed";
-            if (Reserved(sessionId) || Asks.List(sessionId).Head is not null) return SessionRuntimeService.CatchUpBusy;
-            if (_deleteWork is not null || _active.ContainsKey(sessionId) || _steering.Contains(sessionId)
-                || _compacting.Contains(sessionId) || _abortingRuns.Contains(sessionId)
-                || _remoteControlling.ContainsKey(sessionId)
-                || _operations.Values.Any(operation => !operation.Released && operation.SessionId == sessionId)) return SessionRuntimeService.CatchUpBusy;
+            if (Reserved(sessionId) || IsSessionHeld(sessionId) || Asks.List(sessionId).Head is not null) return SessionRuntimeService.CatchUpBusy;
         }
 
         try { return await _runtime.CatchUpExternalTurnsAsync(sessionId).ConfigureAwait(false); }
@@ -99,39 +95,22 @@ public sealed partial class OwnedSessionCommandService
     internal Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey, Catalog.SessionViewProviderCarryOver? carryOver)
     {
         ArgumentNullException.ThrowIfNull(expected);
-        TaskCompletionSource<string> completion;
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult("closed");
             if (Asks.List(expected.SessionId).Head is not null) return Task.FromResult("interaction_pending");
-            if (_deleteWork is not null || _active.ContainsKey(expected.SessionId) || _steering.Contains(expected.SessionId)
-                || _compacting.Contains(expected.SessionId) || _abortingRuns.Contains(expected.SessionId)
-                || _remoteControlling.ContainsKey(expected.SessionId)
-                || _operations.Values.Any(operation => !operation.Released && operation.SessionId == expected.SessionId)) return Task.FromResult("busy");
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = completion.Task;
-            _ = SelectProviderOwnedAsync(expected, providerKey, carryOver, completion);
+            if (IsSessionHeld(expected.SessionId)) return Task.FromResult("busy");
+            return ReserveCatalogWork(
+                () => _runtime.SelectOwnedProviderAsync(expected, providerKey, carryOver),
+                exception =>
+                {
+                    // The status says only that the outcome is not known: the log keeps why.
+                    ProviderSelectionLog.Warn(exception, $"The provider of session {expected.SessionId} was not switched to {providerKey}");
+                    return "selection_unconfirmed";
+                });
         }
-        return completion.Task;
     }
 
     // Under _gate: whether a send, a steer or another command of the session still holds it.
-    private bool IsSessionHeld(string sessionId)
-        => _deleteWork is not null || _active.ContainsKey(sessionId) || _steering.Contains(sessionId)
-           || _compacting.Contains(sessionId) || _abortingRuns.Contains(sessionId)
-           || _remoteControlling.ContainsKey(sessionId)
-           || _operations.Values.Any(operation => !operation.Released && operation.SessionId == sessionId);
-
-    private async Task SelectProviderOwnedAsync(OwnedProviderSelectionContext expected, string target,
-        Catalog.SessionViewProviderCarryOver? carryOver, TaskCompletionSource<string> completion)
-    {
-        try { completion.TrySetResult(await _runtime.SelectOwnedProviderAsync(expected, target, carryOver).ConfigureAwait(false)); }
-        catch (Exception exception)
-        {
-            // The status says only that the outcome is not known: the log keeps why.
-            ProviderSelectionLog.Warn(exception, $"The provider of session {expected.SessionId} was not switched to {target}");
-            completion.TrySetResult("selection_unconfirmed");
-        }
-        finally { lock (_gate) { if (ReferenceEquals(_deleteWork, completion.Task)) _deleteWork = null; } }
-    }
+    private bool IsSessionHeld(string sessionId) => _deleteWork is not null || IsOwnerBusy(sessionId);
 }

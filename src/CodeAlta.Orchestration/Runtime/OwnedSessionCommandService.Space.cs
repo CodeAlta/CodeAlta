@@ -82,35 +82,16 @@ public sealed partial class OwnedSessionCommandService
 
     // Holds the catalog-mutation reservation while the move runs. The caller holds the gate.
     private Task<OwnedSessionSpaceMoveResult> Reserve(Func<Task<OwnedSessionSpaceMoveResult>> move)
-    {
-        var completion = new TaskCompletionSource<OwnedSessionSpaceMoveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reservation = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _deleteWork = reservation.Task;
-        _ = RunSpaceMoveAsync(move, completion, reservation);
-        return completion.Task;
-    }
+        => ReserveCatalogWork(
+            move,
+            static _ => OwnedSessionSpaceMoveResult.Refused("move_unconfirmed"),
+            static result => result.Status,
+            afterRelease: ReconnectSpaceMovedRemoteControl);
 
-    private async Task RunSpaceMoveAsync(Func<Task<OwnedSessionSpaceMoveResult>> move, TaskCompletionSource<OwnedSessionSpaceMoveResult> completion,
-        TaskCompletionSource<string> reservation)
+    // A session that was controlled remotely is attached again, in its new space, with its remote control on.
+    private void ReconnectSpaceMovedRemoteControl(OwnedSessionSpaceMoveResult result)
     {
-        try
-        {
-            completion.TrySetResult(await move().ConfigureAwait(false));
-        }
-        catch (Exception)
-        {
-            // Some journals may already have been rewritten. The caller must inspect, never retry automatically.
-            completion.TrySetResult(OwnedSessionSpaceMoveResult.Refused("move_unconfirmed"));
-        }
-        finally
-        {
-            lock (_gate) { if (ReferenceEquals(_deleteWork, reservation.Task)) _deleteWork = null; }
-            reservation.TrySetResult(completion.Task.IsCompletedSuccessfully ? completion.Task.Result.Status : "move_unconfirmed");
-        }
-
-        // A session that was controlled remotely is attached again, in its new space, with its remote control on.
-        if (completion.Task.IsCompletedSuccessfully)
-            foreach (var moved in completion.Task.Result.Moved)
-                if (_runtime.RemoteControlWanted(moved)) _ = ReconnectRemoteControlAsync(moved);
+        foreach (var moved in result.Moved)
+            if (_runtime.RemoteControlWanted(moved)) _ = ReconnectRemoteControlAsync(moved);
     }
 }

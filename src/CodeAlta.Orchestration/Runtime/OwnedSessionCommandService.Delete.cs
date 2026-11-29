@@ -23,28 +23,11 @@ public sealed partial class OwnedSessionCommandService
             // deletion only when it is of a session of the project, which the runtime asks about once it has read
             // them from disk: the sessions of the other projects go on.
             if (_deleteWork is not null) return Task.FromResult("busy");
-            var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = completion.Task;
-            _ = DeleteCatalogProjectOwnedAsync(projectId, projectPath, confirmedName, expectedArchived, completion);
-            return completion.Task;
+            // A failure after removal starts can leave some sessions deleted; the caller must inspect, never retry automatically.
+            return ReserveCatalogWork(
+                () => _runtime.DeleteOwnedCatalogProjectAsync(projectId, projectPath, confirmedName, expectedArchived, OwnerBusyOrAsking),
+                static _ => "delete_unconfirmed");
         }
-    }
-
-    private async Task DeleteCatalogProjectOwnedAsync(string projectId, string projectPath, string confirmedName,
-        bool expectedArchived, TaskCompletionSource<string> completion)
-    {
-        string status;
-        try
-        {
-            status = await _runtime.DeleteOwnedCatalogProjectAsync(projectId, projectPath, confirmedName, expectedArchived,
-                sessionId => { lock (_gate) return IsOwnerBusy(sessionId) || Asks.List(sessionId).Head is not null; })
-                .ConfigureAwait(false);
-        }
-        catch (Exception) { status = "delete_unconfirmed"; }
-        // The deletion is free again before its answer is given: who reads the answer can delete again at once (a project
-        // refused for its name, then confirmed with the right one) and is not told that a deletion goes on.
-        lock (_gate) { if (ReferenceEquals(_deleteWork, completion.Task)) _deleteWork = null; }
-        completion.TrySetResult(status);
     }
 
     /// <summary>Reserves one exact-session journal deletion. Caller cancellation is owned by the waiting bridge only.</summary>
@@ -65,20 +48,15 @@ public sealed partial class OwnedSessionCommandService
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(confirmedTitle);
-        TaskCompletionSource<string> completion;
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult("closed");
-            if (_deleteWork is not null) return Task.FromResult("busy");
-            if (_active.ContainsKey(sessionId) || _steering.Contains(sessionId) || _compacting.Contains(sessionId)
-                || _abortingRuns.Contains(sessionId) || _remoteControlling.ContainsKey(sessionId)
-                || _operations.Values.Any(operation => !operation.Released && string.Equals(operation.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)))
-                return Task.FromResult("busy");
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = completion.Task;
-            _ = DeleteCatalogSessionOwnedAsync(sessionId, projectId, workspacePath, confirmedTitle, completion);
+            if (_deleteWork is not null || IsOwnerBusy(sessionId)) return Task.FromResult("busy");
+            // The exact journal may already have been removed on failure; the caller must inspect, never retry automatically.
+            return ReserveCatalogWork(
+                () => _runtime.DeleteOwnedCatalogSessionAsync(sessionId, projectId, workspacePath, confirmedTitle),
+                static _ => "delete_unconfirmed");
         }
-        return completion.Task;
     }
 
     /// <summary>
@@ -103,33 +81,17 @@ public sealed partial class OwnedSessionCommandService
         ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(confirmedTitle);
         ArgumentNullException.ThrowIfNull(expectedDescendants);
+        var descendants = expectedDescendants.ToArray();
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult(OwnedSessionTreeDeletion.Refused("closed"));
             if (_deleteWork is not null) return Task.FromResult(OwnedSessionTreeDeletion.Refused("busy"));
-            var completion = new TaskCompletionSource<OwnedSessionTreeDeletion>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var reservation = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = reservation.Task;
-            _ = DeleteCatalogSessionTreeOwnedAsync(sessionId, projectId, workspacePath, confirmedTitle, [.. expectedDescendants], completion, reservation);
-            return completion.Task;
+            // Some journals may already have been removed on failure; the caller must inspect, never retry automatically.
+            return ReserveCatalogWork(
+                () => _runtime.DeleteOwnedCatalogSessionTreeAsync(sessionId, projectId, workspacePath, confirmedTitle, descendants, OwnerBusyOrAsking),
+                static _ => OwnedSessionTreeDeletion.Refused("delete_unconfirmed"),
+                static deletion => deletion.Status);
         }
-    }
-
-    private async Task DeleteCatalogSessionTreeOwnedAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle,
-        string[] expectedDescendants, TaskCompletionSource<OwnedSessionTreeDeletion> completion, TaskCompletionSource<string> reservation)
-    {
-        OwnedSessionTreeDeletion deletion;
-        try
-        {
-            deletion = await _runtime.DeleteOwnedCatalogSessionTreeAsync(sessionId, projectId, workspacePath, confirmedTitle, expectedDescendants,
-                OwnerBusyOrAsking).ConfigureAwait(false);
-        }
-        // Some journals may already have been removed. The caller must inspect, never retry automatically.
-        catch (Exception) { deletion = OwnedSessionTreeDeletion.Refused("delete_unconfirmed"); }
-        // Free again before the answer, as a deletion of a project.
-        lock (_gate) { if (ReferenceEquals(_deleteWork, reservation.Task)) _deleteWork = null; }
-        completion.TrySetResult(deletion);
-        reservation.TrySetResult(deletion.Status);
     }
 
     /// <summary>Tells which of these sessions something goes on in: a run, a queue, a question, a job, background work.</summary>
@@ -142,21 +104,41 @@ public sealed partial class OwnedSessionCommandService
         return _runtime.ReadSessionsAtWorkAsync(sessionIds, OwnerBusyOrAsking);
     }
 
-    private async Task DeleteCatalogSessionOwnedAsync(string sessionId, string? projectId, string workspacePath,
-        string confirmedTitle, TaskCompletionSource<string> completion)
+    // Called under _gate. Reserves _deleteWork until work settles, clears the reservation under _gate first,
+    // and then completes the reservation and caller task so immediate follow-up mutations never observe "busy".
+    private Task<string> ReserveCatalogWork(Func<Task<string>> work, Func<Exception, string> onFailure, string? retiringSessionId = null)
+        => ReserveCatalogWork<string>(work, onFailure, static status => status, beforeReleaseUnderGate: null, afterRelease: null, retiringSessionId: retiringSessionId);
+
+    private Task<TResult> ReserveCatalogWork<TResult>(Func<Task<TResult>> work, Func<Exception, TResult> onFailure, Func<TResult, string> statusOf,
+        Action<TResult>? beforeReleaseUnderGate = null, Action<TResult>? afterRelease = null, string? retiringSessionId = null)
     {
-        string status;
-        try
+        var completion = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reservation = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _deleteWork = reservation.Task;
+        _retiringSessionId = retiringSessionId;
+        _ = RunReservedCatalogWorkAsync(work, onFailure, statusOf, beforeReleaseUnderGate, afterRelease, completion, reservation);
+        return completion.Task;
+    }
+
+    private async Task RunReservedCatalogWorkAsync<TResult>(Func<Task<TResult>> work, Func<Exception, TResult> onFailure, Func<TResult, string> statusOf,
+        Action<TResult>? beforeReleaseUnderGate, Action<TResult>? afterRelease, TaskCompletionSource<TResult> completion, TaskCompletionSource<string> reservation)
+    {
+        TResult result;
+        try { result = await work().ConfigureAwait(false); }
+        catch (Exception exception) { result = onFailure(exception); }
+
+        lock (_gate)
         {
-            status = await _runtime.DeleteOwnedCatalogSessionAsync(sessionId, projectId, workspacePath, confirmedTitle).ConfigureAwait(false);
+            beforeReleaseUnderGate?.Invoke(result);
+            if (ReferenceEquals(_deleteWork, reservation.Task))
+            {
+                _deleteWork = null;
+                _retiringSessionId = null;
+            }
         }
-        catch (Exception)
-        {
-            // The exact journal may already have been removed. The caller must inspect, never retry automatically.
-            status = "delete_unconfirmed";
-        }
-        // Free again before the answer, as a deletion of a project.
-        lock (_gate) { if (ReferenceEquals(_deleteWork, completion.Task)) _deleteWork = null; }
-        completion.TrySetResult(status);
+
+        reservation.TrySetResult(statusOf(result));
+        completion.TrySetResult(result);
+        afterRelease?.Invoke(result);
     }
 }

@@ -134,3 +134,42 @@ test("a provider that lists hundreds of models offers all of them", { skip: !edg
     await page.until(`document.querySelector('#provider-model').value === 'first-listed-422'`, "a model listed after the 128th");
   }, { entry: "../providerModels.mount.tsx", fixture: "modelsFixture", rpcFixture: "../demo-api.ts" });
 });
+
+test("switching provider models shows only the new model's sizes, does not borrow for unlisted IDs, and lets users clear an inapplicable saved size", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const options = `Array.from(document.querySelectorAll('#provider-context-size option')).map(o => o.value)`;
+    await page.until(`document.querySelector('[data-provider-key="sized"]')`, "sized provider");
+    await page.click('[data-provider-key="sized"]');
+    await page.until(`document.querySelector('#provider-context-size')?.value === '1000000'`, "initial 1M selection");
+    assert.deepEqual(await page.evaluate(options), ["", "200000", "1000000"]);
+
+    // Switch to a model with different (and unordered/duplicate) sizes: shows Default, sorted unique options, and Clear saved size.
+    await page.click('[aria-label="Choose a model"]');
+    await page.until(`document.querySelector('[data-model-id="sized-gpt"]')`, "GPT model");
+    await page.click('[data-model-id="sized-gpt"]');
+    await page.until(`document.querySelector('#provider-context-size')?.value === ''`, "fallback to Default");
+    assert.deepEqual(await page.evaluate(options), ["", "272000", "1100000"]);
+    await page.until(`document.querySelector('.provider-context-size-saved')?.textContent.includes('1M')`, "clear-saved notice on GPT");
+
+    // Unlisted custom ID: must NOT borrow sized-opus's [200k, 1M]; only shows the saved 1M for clearing.
+    await page.until(`!document.querySelector('.provider-model-picker')`, "closed picker");
+    await page.click('#provider-model');
+    await page.key('End', 35);
+    await page.type('-unlisted');
+    await page.until(`document.querySelector('#provider-model').value === 'sized-gpt-unlisted'`, "unlisted model ID");
+    assert.deepEqual(await page.evaluate(options), ["", "1000000"]);
+
+    // Switch to a model with no selectable sizes: menu disappears, Clear saved size stays available and saves contextSize: null.
+    await page.click('[aria-label="Choose a model"]');
+    await page.until(`document.querySelector('[data-model-id="sized-plain"]')`, "Plain model");
+    await page.click('[data-model-id="sized-plain"]');
+    await page.until(`!document.querySelector('#provider-context-size')`, "menu hidden for model with no sizes");
+    await page.until(`document.querySelector('.provider-context-size-saved button')`, "Clear saved size button");
+    await page.click('.provider-context-size-saved button');
+    await page.until(`!document.querySelector('.provider-context-size-saved')`, "cleared saved notice");
+    await page.clickText('.provider-settings-footer button', 'Save and apply');
+    await page.until(`modelsFixture.saved.length === 1`, "saved provider");
+    assert.equal(await page.evaluate(`modelsFixture.saved[0].provider.model`), 'sized-plain');
+    assert.equal(await page.evaluate(`modelsFixture.saved[0].provider.contextSize`), null);
+  }, { entry: "../providerModels.mount.tsx", fixture: "modelsFixture", rpcFixture: "../demo-api.ts" });
+});

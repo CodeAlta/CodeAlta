@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
 
@@ -12,8 +13,9 @@ public sealed partial class OwnedSessionCommandService
     // The changes of folder that wait for their session to end what it does, by session; under _gate.
     private readonly Dictionary<string, ScheduledWorkFolderSwitch> _scheduledSwitches = new(StringComparer.OrdinalIgnoreCase);
 
-    // The sessions being attached again after a change of their folder, for their queue; under _gate. A change of folder
-    // waits for it (IsOwnerBusy): the attachment is made with what the session records once it is marked here.
+    // The sessions being attached for what waits in their queue (after a change of their folder, or once detached); under
+    // _gate. A change of folder waits for it (IsOwnerBusy): the attachment is made with what the session records once it
+    // is marked here.
     private readonly HashSet<string> _attachingForQueue = new(StringComparer.OrdinalIgnoreCase);
 
     // The sessions whose queue is being run again after a change of their folder, with how many times; under _gate. The
@@ -99,9 +101,6 @@ public sealed partial class OwnedSessionCommandService
     private Task<OwnedSessionWorkFolderResult> SwitchWorkFolderNowAsync(string sessionId, string projectId, string workspacePath, string? folder,
         ScheduledWorkFolderSwitch? scheduled)
     {
-        TaskCompletionSource<OwnedSessionWorkFolderResult> completion;
-        // The reservation others wait on, ended with the status of the change.
-        TaskCompletionSource<string> reservation;
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult(OwnedSessionWorkFolderResult.Refused("closed"));
@@ -110,52 +109,32 @@ public sealed partial class OwnedSessionCommandService
                 return Task.FromResult(OwnedSessionWorkFolderResult.Refused("closed"));
             if (_deleteWork is not null || IsOwnerBusy(sessionId)) return Task.FromResult(OwnedSessionWorkFolderResult.Refused("busy"));
             if (Asks.List(sessionId).Head is not null) return Task.FromResult(OwnedSessionWorkFolderResult.Refused("interaction_pending"));
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            reservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = reservation.Task;
-            _ = SwitchWorkFolderOwnedAsync(sessionId, projectId, workspacePath, folder, scheduled, completion, reservation);
+            var resume = false;
+            // The summary may already have been written on failure; the caller must inspect, never retry automatically.
+            return ReserveCatalogWork(
+                () => _runtime.SwitchOwnedSessionWorkFolderAsync(sessionId, projectId, workspacePath, folder, OwnerBusyOrAsking),
+                static _ => OwnedSessionWorkFolderResult.Refused("switch_unconfirmed"),
+                static result => result.Status,
+                beforeReleaseUnderGate: result =>
+                {
+                    // What waits in its queue runs in the new folder; a change that waited runs it itself, once it released the queue.
+                    resume = result.Status == "ok" && scheduled is null;
+                    // A change made now replaces one that waited, before the reservation lets that one run; the queue that one
+                    // held is this change's to run.
+                    if (scheduled is null && result.Status is "ok" or "unchanged" && _scheduledSwitches.Remove(sessionId, out var replaced))
+                    {
+                        replaced.Stop.Cancel();
+                        _runtime.ReleaseWorkFolderHold(sessionId, replaced);
+                        resume = true;
+                    }
+
+                    if (resume) BeginQueueResume(sessionId);
+                },
+                afterRelease: result =>
+                {
+                    if (resume) _ = ResumeQueueAsync(sessionId, reconnect: result.Status == "ok");
+                });
         }
-
-        return completion.Task;
-    }
-
-    private async Task SwitchWorkFolderOwnedAsync(string sessionId, string projectId, string workspacePath, string? folder,
-        ScheduledWorkFolderSwitch? scheduled, TaskCompletionSource<OwnedSessionWorkFolderResult> completion, TaskCompletionSource<string> reservation)
-    {
-        OwnedSessionWorkFolderResult result;
-        try
-        {
-            result = await _runtime.SwitchOwnedSessionWorkFolderAsync(sessionId, projectId, workspacePath, folder,
-                member => { lock (_gate) return IsOwnerBusy(member) || Asks.List(member).Head is not null; }).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // The summary may already have been written. The caller must inspect, never retry automatically.
-            result = OwnedSessionWorkFolderResult.Refused("switch_unconfirmed");
-        }
-
-        // What waits in its queue runs in the new folder; a change that waited runs it itself, once it released the queue.
-        var resume = result.Status == "ok" && scheduled is null;
-        var replacedHold = false;
-        lock (_gate)
-        {
-            // A change made now replaces one that waited, before the reservation lets that one run; the queue that one
-            // held is this change's to run.
-            if (scheduled is null && result.Status is "ok" or "unchanged" && _scheduledSwitches.Remove(sessionId, out var replaced))
-            {
-                replaced.Stop.Cancel();
-                _runtime.ReleaseWorkFolderHold(sessionId, replaced);
-                replacedHold = true;
-            }
-
-            resume |= replacedHold;
-            if (resume) BeginQueueResume(sessionId);
-            if (ReferenceEquals(_deleteWork, reservation.Task)) _deleteWork = null;
-        }
-
-        reservation.TrySetResult(result.Status);
-        completion.TrySetResult(result);
-        if (resume) await ResumeQueueAsync(sessionId, reconnect: result.Status == "ok").ConfigureAwait(false);
     }
 
     // Counts a run of the queue of a session again as work of the owner. The caller holds the gate.
@@ -171,7 +150,7 @@ public sealed partial class OwnedSessionCommandService
             lock (_gate) { if (_closed || _retained) return; }
             if (reconnect && _runtime.RemoteControlWanted(sessionId)) await ReconnectRemoteControlAsync(sessionId).ConfigureAwait(false);
             lock (_gate) { if (_closed || _retained) return; }
-            await _runtime.ResumeQueueAfterWorkFolderSwitchAsync(sessionId, AttachAsync).ConfigureAwait(false);
+            await _runtime.ResumeQueueAfterWorkFolderSwitchAsync(sessionId).ConfigureAwait(false);
         }
         finally
         {
@@ -185,27 +164,53 @@ public sealed partial class OwnedSessionCommandService
         }
     }
 
-    // Attaches a session with what it runs with, as a send does, without sending anything. Marked for the time it takes,
-    // so that no change of its folder runs meanwhile; the session is read once marked.
-    private async Task AttachAsync(string sessionId)
+    // Attaches a session with what it runs with, as a send does, without sending anything, for what waits in its queue
+    // (SessionRuntimeService.AttachForQueue). Marked for the time it takes, so that no change of its folder runs
+    // meanwhile; the session is read once marked. Waits outside _gate if an unrelated catalog mutation holds the global
+    // reservation, then revalidates the session and its pending queue.
+    private async Task<bool> AttachAsync(string sessionId)
     {
-        lock (_gate)
+        while (true)
         {
-            if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService));
-            // A change of sessions under way, or a send of the session, attaches it itself.
-            if (Reserved(sessionId) || IsOwnerBusy(sessionId)) return;
-            _attachingForQueue.Add(sessionId);
-        }
+            Task? waitForReservation = null;
+            lock (_gate)
+            {
+                if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService));
+                if (Reserved(sessionId) && _deleteWork is { } reservation)
+                {
+                    waitForReservation = reservation;
+                }
+                else
+                {
+                    // A send or other work of this very session attaches/drains it itself.
+                    if (IsOwnerBusy(sessionId))
+                    {
+                        if (_active.ContainsKey(sessionId)) _runtime.MarkQueueDrainDeferred(sessionId);
+                        return false;
+                    }
+                    _attachingForQueue.Add(sessionId);
+                }
+            }
 
-        try
-        {
-            if (await _runtime.ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } session)
+            if (waitForReservation is not null)
+            {
+                try { await waitForReservation.ConfigureAwait(false); }
+                catch { /* Reservation settled; revalidate below. */ }
+                continue;
+            }
+
+            try
+            {
+                if (await _runtime.ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } session) return false;
+                if (!await _runtime.HasPendingQueuedPromptsAsync(session).ConfigureAwait(false)) return false;
                 await AttachResolvedAsync(session).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_gate) _attachingForQueue.Remove(sessionId);
-            _runtime.PulseSettlement();
+                return true;
+            }
+            finally
+            {
+                lock (_gate) _attachingForQueue.Remove(sessionId);
+                _runtime.PulseSettlement();
+            }
         }
     }
 
@@ -215,8 +220,12 @@ public sealed partial class OwnedSessionCommandService
             : await _projects.GetByIdAsync(session.ProjectRef, CancellationToken.None).ConfigureAwait(false);
         var (modelId, effort) = await CompleteModelAsync(session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort, observedOnly: false).ConfigureAwait(false);
         var policy = SessionExecutionPolicy.CaptureSession(session, project, _catalog.GlobalRoot, default, modelId, effort, session.AgentPromptId);
+        // Match normal sends: resolve the space tool filter and fresh session options so the reattached session gets the same tools.
+        var spaces = SessionTools is null ? null : await _runtime.GetSpaceFilterAsync(session.SpaceId, project, CancellationToken.None).ConfigureAwait(false);
+        session.Options = AgentSessionOptions.Stored(await _runtime.GetSessionOptionsAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false));
         var options = SessionExecutionPolicy.BuildOptions(
-            policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId, session.Options),
+            policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId,
+                session.Options, spaces),
             _runtime.Permissions.OwnedDefaultPermissionHandler,
             _runtime.Permissions.OwnedDefaultUserInputHandler);
         if (Plugins is not null)

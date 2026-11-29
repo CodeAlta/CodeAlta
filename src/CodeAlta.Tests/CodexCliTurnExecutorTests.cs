@@ -175,6 +175,7 @@ public sealed class CodexCliTurnExecutorTests
         var usage = updates.Last(static update => update.Kind == AgentSessionUpdateKind.UsageUpdated).Usage!;
         Assert.AreEqual(150, usage.Window!.CurrentTokens);
         Assert.AreEqual(400000, usage.Window.TokenLimit);
+        Assert.IsNull(usage.LastOperation, "Live context notifications are window-only so turn statistics do not double-count the completed response.");
         Assert.AreEqual(3, CodexCliProviderState.Read(fixture.State)!.Assistants, "each message up to a tool call is one");
     }
 

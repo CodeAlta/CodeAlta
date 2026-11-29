@@ -55,6 +55,8 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
         }
         finally
         {
+            // The parent is attached for what it is told, and its turn ends at once.
+            f.Provider.ReleaseSend.TrySetResult();
             plugin.Release.TrySetResult();
             await f.Wait(original);
             observerProperty.SetValue(f.Runtime, prior);
@@ -90,6 +92,8 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
         f.Session.ParentSessionId = parent.SessionId;
         await f.Persist(f.Session);
         await f.Wait(f.Runtime.EnsureCoordinatorSessionAsync(f.Session, f.Options));
+        // The detached parent is attached when notified, so its turn must be allowed to finish.
+        f.Provider.ReleaseSend.TrySetResult();
         var publications = 0;
         var post = ParentEventPoster(f, _ =>
         {
@@ -237,7 +241,12 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
             Assert.AreEqual(0, f.Provider.Steers);
             Assert.AreEqual(0, (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts.Count);
         }
-        finally { release.TrySetResult(); }
+        finally
+        {
+            // The detached parent is attached when notified, so its turn must be allowed to finish.
+            f.Provider.ReleaseSend.TrySetResult();
+            release.TrySetResult();
+        }
         await f.Wait(actorHold);
         await f.Wait(original);
         Assert.AreEqual(1, (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts.Count);

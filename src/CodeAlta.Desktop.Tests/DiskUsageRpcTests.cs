@@ -1588,9 +1588,12 @@ public sealed class DiskUsageRpcTests
         }
 
         // What the service runs, with nothing of the machine's or the user's configuration deciding the outcome.
+        // Disable optional index locks, matching production GitCheckoutReads, so read-only git status never refreshes .git/index mid-scan.
         public async Task<GitRun> RunAsync(string folder, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
         {
-            using var process = Process.Start(Start(folder, arguments))!;
+            var start = Start(folder, arguments);
+            start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+            using var process = Process.Start(start)!;
             var error = process.StandardError.ReadToEndAsync(cancellationToken);
             var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);

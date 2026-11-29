@@ -10,41 +10,15 @@ public sealed partial class OwnedSessionCommandService
         DateTimeOffset cutoff, SessionRetentionProtection protection, ISessionStatisticsRetirementArchive? archive,
         SessionRetentionPass? pass, CancellationToken cancellationToken)
     {
-        TaskCompletionSource<string> completion;
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult("closed");
-            if (_deleteWork is not null || _active.ContainsKey(candidate.SessionId) || _steering.Contains(candidate.SessionId)
-                || _compacting.Contains(candidate.SessionId) || _abortingRuns.Contains(candidate.SessionId)
-                || _remoteControlling.ContainsKey(candidate.SessionId)
-                || _operations.Values.Any(operation => !operation.Released && string.Equals(operation.SessionId, candidate.SessionId, StringComparison.OrdinalIgnoreCase))
-                || Asks.List(candidate.SessionId).Head is not null)
+            if (IsSessionHeld(candidate.SessionId) || Asks.List(candidate.SessionId).Head is not null)
                 return Task.FromResult("busy");
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = completion.Task;
-            _retiringSessionId = candidate.SessionId;
-            _ = RetireCatalogSessionOwnedAsync(candidate, cutoff, protection, archive, pass, cancellationToken, completion);
-        }
-        return completion.Task;
-    }
-
-    private async Task RetireCatalogSessionOwnedAsync(AgentSessionMetadata candidate,
-        DateTimeOffset cutoff, SessionRetentionProtection protection, ISessionStatisticsRetirementArchive? archive,
-        SessionRetentionPass? pass, CancellationToken cancellationToken, TaskCompletionSource<string> completion)
-    {
-        try
-        {
-            completion.TrySetResult(await _runtime.RetireOwnedCatalogSessionAsync(candidate, cutoff, protection, archive,
-                pass, cancellationToken).ConfigureAwait(false));
-        }
-        catch (OperationCanceledException) { completion.TrySetResult("canceled"); }
-        catch (Exception) { completion.TrySetResult("retirement_unconfirmed"); }
-        finally
-        {
-            lock (_gate)
-            {
-                if (ReferenceEquals(_deleteWork, completion.Task)) { _deleteWork = null; _retiringSessionId = null; }
-            }
+            return ReserveCatalogWork(
+                () => _runtime.RetireOwnedCatalogSessionAsync(candidate, cutoff, protection, archive, pass, cancellationToken),
+                static exception => exception is OperationCanceledException ? "canceled" : "retirement_unconfirmed",
+                retiringSessionId: candidate.SessionId);
         }
     }
 

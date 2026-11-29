@@ -53,7 +53,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
         IStartupScratchpadCleanup? startupScratchpadCleanup,
         SessionRetentionProtection retentionProtection,
         bool followExternalSessions,
-        CodeAlta.Credentials.IUserPresenceVerifier? userPresence)
+        CodeAlta.Credentials.IUserPresenceVerifier? userPresence,
+        bool runsQueuesOfDetachedSessions)
     {
         CatalogOptions = catalogOptions;
         StartupScratchpadCleanup = startupScratchpadCleanup;
@@ -118,7 +119,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
         ApplicationDatabase = applicationDatabase;
         ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog) { GlobalArtifactsRoot = Path.Combine(catalogOptions.GlobalRoot, "artifacts") };
         CurrentProject = currentProject;
-        Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput)
+        Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput,
+            runsQueuesOfDetachedSessions)
         {
             SelectionModels = async (provider, token) =>
             {
@@ -863,7 +865,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 startupScratchpadCleanup,
                 retentionProtection,
                 options.FollowExternalSessions,
-                options.UserPresenceVerifier);
+                options.UserPresenceVerifier,
+                options.RunsQueuesOfDetachedSessions);
             // The markers written while no instance ran are read at once, beside the start of the frontend.
             host.ExternalSessions?.Start();
             // The policies of the organization kept from the last start apply before the first session attaches.
