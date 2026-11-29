@@ -32,20 +32,22 @@ public sealed partial class OwnedSessionCommandService
         DateTimeOffset cutoff, SessionRetentionProtection protection, ISessionStatisticsRetirementArchive? archive,
         SessionRetentionPass? pass, CancellationToken cancellationToken, TaskCompletionSource<string> completion)
     {
+        string result;
         try
         {
-            completion.TrySetResult(await _runtime.RetireOwnedCatalogSessionAsync(candidate, cutoff, protection, archive,
-                pass, cancellationToken).ConfigureAwait(false));
+            result = await _runtime.RetireOwnedCatalogSessionAsync(candidate, cutoff, protection, archive,
+                pass, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) { completion.TrySetResult("canceled"); }
-        catch (Exception) { completion.TrySetResult("retirement_unconfirmed"); }
-        finally
+        catch (OperationCanceledException) { result = "canceled"; }
+        catch (Exception) { result = "retirement_unconfirmed"; }
+
+        // Free the reservation before completing the task so the next session in the same pass never sees "busy".
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                if (ReferenceEquals(_deleteWork, completion.Task)) { _deleteWork = null; _retiringSessionId = null; }
-            }
+            if (ReferenceEquals(_deleteWork, completion.Task)) { _deleteWork = null; _retiringSessionId = null; }
         }
+
+        completion.TrySetResult(result);
     }
 
     // Called under the gate. A deletion or a provider change holds every session; a retirement holds only its own.
