@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Catalog.Tests" />
+    <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Orchestration" />
   </ItemGroup>
 

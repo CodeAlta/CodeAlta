@@ -430,13 +430,16 @@ public sealed partial class CodeAltaConfigStore
         }
     }
 
+    // Test seam invoked when LockGlobalConfig contends on an already-held lock before blocking.
+    internal Action? OnGlobalConfigLockContended { get; init; }
+
     /// <summary>
     /// Holds the lock of the global configuration file until the result is disposed: the store's own writes wait
     /// for it, in this process and in the others. A caller reads, checks and saves the file under it, on one thread.
     /// </summary>
     /// <returns>The held lock.</returns>
     /// <exception cref="IOException">Another writer has held the lock for too long.</exception>
-    public IDisposable LockGlobalConfig() => ConfigFileLock.Acquire(_options.ConfigPath);
+    public IDisposable LockGlobalConfig() => ConfigFileLock.Acquire(_options.ConfigPath, OnGlobalConfigLockContended);
 
     /// <summary>
     /// Holds the lock of a configuration file of CodeAlta, the user's or a project's, until the result is disposed: the

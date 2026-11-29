@@ -1464,29 +1464,28 @@ type = "fake-agent"
     {
         await using var fixture = new Fixture(ProvidersConfig);
         var root = Path.GetDirectoryName(fixture.ConfigPath)!;
-        var competing = new GlobalConfigService(new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = root }), fixture.Registry, root, Epoch);
+        var waitingOnLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var competing = new GlobalConfigService(new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = root })
+        {
+            OnGlobalConfigLockContended = () => waitingOnLock.TrySetResult(),
+        }, fixture.Registry, root, Epoch);
         var revision = fixture.Service.Providers(new(Epoch)).Revision;
         var edit = new GlobalConfigProviderEdit("local", "openai-chat", true, "First edit", "model-a", null, "http://127.0.0.1:9999/v1", null, null, false);
-        var threadStarted = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<GlobalConfigSaveResponse> second;
         GlobalConfigSaveResponse first;
-        bool waitingForLock;
         // The competing editor has its own in-process gate. Make it reach the file lock before the first editor
         // writes: if the revision check happens before taking that lock, both editors accept the old revision.
         using (fixture.Store.LockGlobalConfig())
         {
             second = Task.Factory.StartNew(() =>
-            {
-                threadStarted.SetResult(Thread.CurrentThread);
-                return competing.SaveProvider(new(Epoch, revision, "local", edit with { DisplayName = "Second edit" }, false, false));
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var writer = threadStarted.Task.WithinAsync(TestTime.Seconds(5)).GetAwaiter().GetResult();
-            waitingForLock = SpinWait.SpinUntil(() => (writer.ThreadState & ThreadState.WaitSleepJoin) != 0, TestTime.Seconds(5));
+                competing.SaveProvider(new(Epoch, revision, "local", edit with { DisplayName = "Second edit" }, false, false)),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            // Wait synchronously on the same thread that owns the mutex so it stays held until the competing editor contends on it.
+            waitingOnLock.Task.WithinAsync(TestTime.Seconds(5)).GetAwaiter().GetResult();
             first = fixture.Service.SaveProvider(new(Epoch, revision, "local", edit, false, false));
         }
 
         var refused = await second.WithinAsync(TestTime.Seconds(10));
-        Assert.IsTrue(waitingForLock, "The second editor reached the file lock before the first saved.");
         Assert.AreEqual(("ok", "conflict"), (first.Status, refused.Status));
         StringAssert.Contains(File.ReadAllText(fixture.ConfigPath), "display_name = \"First edit\"");
         Assert.AreEqual(first.Revision, competing.Read(new(Epoch)).Revision);
