@@ -202,6 +202,15 @@ function keymap(mac: boolean) {
   return { single, chords };
 }
 const keymaps = Object.freeze({ other: keymap(false), mac: keymap(true) });
+
+/**
+ * The single-stroke gestures of the commands of a platform that apply in a text field too, and the prefix of the two-stroke
+ * ones, as gestures are compared: what the window takes wherever the keyboard is, such as in a page of the built-in browser.
+ */
+export function commandGestures(mac = isMacPlatform()): string[] {
+  const single = [...(mac ? keymaps.mac : keymaps.other).single].filter(([pressed, command]) => appliesAt(command, pressed, "text"));
+  return [...single.map(([pressed]) => pressed), chordPrefix];
+}
 // Whether a pressed gesture of a command applies where the keyboard is.
 const appliesAt = (command: CommandDefinition, pressed: string, focus: CommandFocus) => !command.outsideText || focus === "none" || !!command.textKeys?.some(gesture => normalize(gesture) === pressed);
 

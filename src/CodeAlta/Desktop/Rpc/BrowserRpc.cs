@@ -18,6 +18,10 @@ internal sealed class BrowserService
 {
     /// <summary>The largest picture of a page that is given to the page of the application, in bytes.</summary>
     internal const int MaximumCaptureBytes = 8 * 1024 * 1024;
+    /// <summary>The most shortcuts a window gives its browser.</summary>
+    internal const int MaximumShortcuts = 512;
+    /// <summary>The longest key chord that is taken, in UTF-16 units.</summary>
+    internal const int MaximumChordLength = 64;
 
     private readonly DesktopBrowsers? _browsers;
     private readonly string? _epoch;
@@ -168,6 +172,25 @@ internal sealed class BrowserService
         return new("ok", $"data:{capture.MediaType};base64,{Convert.ToBase64String(capture.Data.Span)}", capture.Width, capture.Height);
     }
 
+    /// <summary>
+    /// Says which key chords, as NeoAstra writes them (<c>Ctrl+Shift+P</c>), are the shortcuts of this window: while the
+    /// page of its browser holds the keyboard, the browser takes them from it, and the window is told each one with a
+    /// <c>browser-shortcut</c> notice of the shell, to press it again as a key of its own. No chord forgets the window.
+    /// </summary>
+    /// <param name="request">The chords.</param>
+    /// <param name="context">The call, which names the window.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
+    [NeoRpcMethod("shortcuts")]
+    public BrowserReply Shortcuts(BrowserShortcutsRequest request, NeoRpcContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused);
+        if (string.IsNullOrWhiteSpace(context.ViewLabel) || request.Chords is not { Length: <= MaximumShortcuts } chords
+            || chords.Any(static chord => chord is not { Length: > 0 and <= MaximumChordLength })) return new("invalid");
+        _browsers!.SetShortcuts(context.ViewLabel, chords);
+        return new("ok");
+    }
+
     private string? Refuse(string? expectedEpoch)
         => _browsers is null ? "unavailable" : string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal) ? null : "stale_epoch";
 
@@ -225,6 +248,11 @@ internal sealed record BrowserCommandRequest(string? ExpectedEpoch, string? Sess
 /// <param name="Accept">Whether the dialog is accepted, or dismissed.</param>
 /// <param name="Text">The text of a prompt that is accepted.</param>
 internal sealed record BrowserDialogRequest(string? ExpectedEpoch, string? SessionId, string? PageId, bool Accept, string? Text);
+
+/// <summary>The shortcuts of the window that calls, which its browser takes from its page.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page read.</param>
+/// <param name="Chords">The key chords, as NeoAstra writes them: at most <see cref="BrowserRpc.MaximumShortcuts"/>.</param>
+internal sealed record BrowserShortcutsRequest(string? ExpectedEpoch, string[]? Chords);
 
 /// <summary>Where the window that calls shows the browser of a session.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page read.</param>

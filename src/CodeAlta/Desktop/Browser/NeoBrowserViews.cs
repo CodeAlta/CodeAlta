@@ -186,6 +186,9 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
     // The page view of the main window, where a view is parked when the window that showed it closes.
     private View? MainPage() => PageOf(Windows.DesktopWindows.MainLabel);
 
+    /// <inheritdoc />
+    public void FocusWindow(string window) => PageOf(window)?.Focus();
+
     // The page view of a window of the application, by the label of that view.
     private View? PageOf(string label) => _application.TryGetView(label, out var view) && view is { Window.IsClosed: false } ? view : null;
 
@@ -247,6 +250,19 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
             };
             view.PermissionRequested = static _ => ValueTask.FromResult(NeoPermissionDecision.DenyOnce);
             view.DownloadRequested = static _ => ValueTask.FromResult(NeoDownloadDecision.Cancel);
+            // The shortcuts of CodeAlta reach CodeAlta while the page holds the keyboard; every other key is the page's.
+            try
+            {
+                view.KeyChordPressed += (_, chord) =>
+                {
+                    if (ChordTaken?.Invoke(chord.Chord) == true) chord.Handled = true;
+                };
+            }
+            catch (NotSupportedException)
+            {
+                // A native library without key chords: the page gets every key.
+            }
+
             view.NavigationCompleted += (_, _) =>
             {
                 Refresh();
@@ -256,6 +272,8 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         }
 
         public string SessionId { get; }
+
+        public Func<string, bool>? ChordTaken { get; set; }
 
         public BrowserViewState State { get; private set; }
 

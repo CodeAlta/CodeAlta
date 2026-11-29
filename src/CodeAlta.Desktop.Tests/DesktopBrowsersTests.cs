@@ -176,6 +176,53 @@ public sealed class DesktopBrowsersTests
     }
 
     [TestMethod]
+    public async Task AShortcutOfTheWindow_IsTakenFromThePage_AndGivesTheKeyboardBack()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        var page = (await browsers.OpenAsync(Session, "a.example")).PageId!;
+        var taken = new List<string>();
+        browsers.ShortcutTaken = (window, chord) => taken.Add($"{window} {chord}");
+        browsers.SetShortcuts(Main, ["Ctrl+P", "Ctrl+G"]);
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main))).Status);
+        var view = views.Of(page);
+
+        Assert.IsTrue(view.ChordTaken!("Ctrl+P"), "a shortcut of the window");
+        Assert.IsFalse(view.ChordTaken!("Meta+C"), "the page copies");
+        CollectionAssert.AreEqual(new[] { $"{Main} Ctrl+P" }, taken);
+        CollectionAssert.AreEqual(new[] { Main }, views.Focused, "the keyboard goes back to the page of the window");
+
+        // Covered by something of the window, the view is parked and holds no keyboard: it takes nothing.
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main) with { Parked = true })).Status);
+        Assert.IsFalse(view.ChordTaken!("Ctrl+G"));
+        // Shown in another window, it takes the shortcuts of that window, none here.
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Second, Place(Second))).Status);
+        Assert.IsFalse(view.ChordTaken!("Ctrl+P"));
+        browsers.SetShortcuts(Main, []);
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main))).Status);
+        Assert.IsFalse(view.ChordTaken!("Ctrl+P"), "no shortcuts, none taken");
+    }
+
+    [TestMethod]
+    public async Task AViewCoveredOrHidden_GivesTheKeyboardBackToTheWindow()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        await browsers.OpenAsync(Session, "a.example");
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main))).Status);
+        Assert.AreEqual(0, views.Focused.Count, "a view shown keeps where the keyboard is");
+
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main) with { Parked = true })).Status);
+        CollectionAssert.AreEqual(new[] { Main }, views.Focused, "covered, it gives the keyboard back");
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main) with { Parked = true })).Status);
+        Assert.AreEqual(1, views.Focused.Count, "still covered: nothing to give back");
+
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main))).Status);
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, null)).Status);
+        CollectionAssert.AreEqual(new[] { Main, Main }, views.Focused, "hidden, it gives the keyboard back");
+    }
+
+    [TestMethod]
     public async Task ClosingTheBrowserTabInFront_PutsTheOneBesideItInFront()
     {
         var views = new FakeViews();
@@ -342,6 +389,10 @@ public sealed class DesktopBrowsersTests
 
         public List<string> Released { get; } = [];
 
+        public List<string> Focused { get; } = [];
+
+        public void FocusWindow(string window) => Focused.Add(window);
+
         public ValueTask<IBrowserView> CreateAsync(string sessionId, string pageId, Action<Uri> openPage, CancellationToken cancellationToken)
         {
             var view = new FakeView(pageId, openPage) { SessionId = sessionId };
@@ -411,6 +462,8 @@ public sealed class DesktopBrowsersTests
         public void Place(BrowserPlacement? placement) => Placement = placement;
 
         public void Focus() { }
+
+        public Func<string, bool>? ChordTaken { get; set; }
 
         public ValueTask<BrowserCapture?> CaptureAsync(CancellationToken cancellationToken) => ValueTask.FromResult<BrowserCapture?>(null);
 

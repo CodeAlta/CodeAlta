@@ -139,6 +139,13 @@ internal interface IBrowserView : IAsyncDisposable
     /// <summary>Gives the view the keyboard, when it is shown.</summary>
     void Focus();
 
+    /// <summary>
+    /// Gets or sets who takes a key chord (a key with Ctrl, Alt or Meta, or a function key) before the page of the view
+    /// gets it, as NeoAstra writes it (<c>Ctrl+Shift+P</c>): true keeps its press and release from the page. Called on
+    /// the thread of the windows, while the view holds the keyboard.
+    /// </summary>
+    Func<string, bool>? ChordTaken { get; set; }
+
     /// <summary>Answers the JavaScript dialog the page has open: <see cref="BrowserViewState.Dialog"/>.</summary>
     /// <param name="accept">Whether the dialog is accepted, or dismissed.</param>
     /// <param name="text">The text of a prompt that is accepted.</param>
@@ -156,6 +163,10 @@ internal interface IBrowserViews
 {
     /// <summary>Gets whether this system can show a browser view inside a window of the application.</summary>
     bool IsSupported { get; }
+
+    /// <summary>Gives the keyboard to the page of a window, by the label of its view. Called on the thread of the windows.</summary>
+    /// <param name="window">The label of the view of the window.</param>
+    void FocusWindow(string window);
 
     /// <summary>Runs work on the thread of the windows; every continuation of it runs there too.</summary>
     /// <typeparam name="T">What the work returns.</typeparam>

@@ -287,6 +287,7 @@ import { useStorageMaintenance } from "./storage/useStorageMaintenance";
 import { browser as browserApi, diskUsage as diskUsageApi, storage } from "#neoastra";
 import { BrowserTab } from "./browser/BrowserTab";
 import { OpenBrowserContext } from "./browser/openBrowser";
+import { keyOfChord, setBrowserShortcuts, shortcutChords } from "./browser/browserShortcuts";
 import { createBrowserHub } from "./browser/browserHub";
 import { createNativeViewOcclusion } from "./browser/nativeViewOcclusion";
 import { machines as machinesApi } from "#neoastra";
@@ -406,7 +407,7 @@ import { HostReadsContext, PaneObservingContext, type HostReads } from "./hostRe
 import { askPluginComposer, noPluginContributions, pluginCommandAvailable, pluginContributions, pluginKeymap, PluginPaneContext, PluginUiContext, resolvePluginKey,
   findPluginCommand, type PluginComposerRequest, type PluginContributionsView, type PluginPane, type PluginUiValue, pluginsChangedEvent } from "./pluginUi";
 import { CommandHelp } from "./CommandHelp";
-import { commandDefinitions, commandKeys, resolveCommandKey, type CommandId } from "./commandRegistry";
+import { commandDefinitions, commandGestures, commandKeys, resolveCommandKey, type CommandId } from "./commandRegistry";
 import { composerCommandBlock, composerControlState, isComposerControlCommand, type ComposerControlCommand } from "./composerCommands";
 import { landingCanvasId, landingPluginKey, LandingShellContext } from "./landing/landingShell";
 import { hasStartupTabs, useLandingAtStartup, useLandingShell } from "./landing/landingWindow";
@@ -2603,6 +2604,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           else if (notice.kind === "show-session" && notice.sessionId) showHostSession.current(notice.sessionId);
           // The built-in browser of a session opened: its tab beside the session, or the window that holds it.
           else if (notice.kind === "show-browser" && notice.sessionId) showBrowser.current(notice.sessionId);
+          // The built-in browser took a shortcut of this window from its page: it is pressed here again.
+          else if (notice.kind === "browser-shortcut" && notice.chord) {
+            const key = keyOfChord(notice.chord);
+            if (key) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }));
+          }
           // The user chose another external editor, in this window or another one.
           else if (notice.kind === "external-editor") void externalOpener.reload();
           // The width changed: the user's setting, or the width of one session (an alta command, or a drag that released it).
@@ -4007,6 +4013,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The command of the browser plugin that opens the browser of a session for the user, with the CodeAlta toolbar on its pages.
   const browserOpenCommand = findPluginCommand(pluginContributed.commands, "browser-open", null);
   const pluginKeys = useMemo(() => pluginKeymap(pluginContributed.commands), [pluginContributed]);
+  // The shortcuts of this window while its built-in browser holds the keyboard: the host takes their chords from the page
+  // of the browser and gives them back here, where they are pressed again as keys of this page.
+  const browserChords = useMemo(() => shortcutChords([...commandGestures(), ...pluginKeys.single.keys()]), [pluginKeys]);
+  const browserChordsKey = browserChords.join(" ");
+  useEffect(() => {
+    if (!terminalEpoch || browserSupported !== true) return;
+    return setBrowserShortcuts(browserApi, terminalEpoch, browserChords);
+  }, [terminalEpoch, browserSupported, browserChordsKey]);
   const pluginShortcuts = useRef({ keys: pluginKeys, run: runPluginCommand });
   pluginShortcuts.current = { keys: pluginKeys, run: runPluginCommand };
   const pluginUiValue = useMemo<PluginUiValue>(() => ({

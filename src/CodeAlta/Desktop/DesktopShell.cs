@@ -62,6 +62,10 @@ internal sealed record DesktopShellEvent(string Kind, int RunningSessions, int B
     /// <summary>What went wrong with the dialog of a <c>dialog-problem</c> notice: <c>unavailable</c> or <c>failed</c>.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Problem { get; init; }
+
+    /// <summary>The key chord of a <c>browser-shortcut</c> notice, as NeoAstra writes it (<c>Ctrl+Shift+P</c>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Chord { get; init; }
 }
 
 /// <summary>What was dropped on a window from the file manager, for the page of that window.</summary>
@@ -298,6 +302,19 @@ internal sealed class DesktopShell
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         PublishTo(Windows.DesktopWindows.MainLabel, new DesktopShellEvent("show-browser", 0, SessionId: sessionId));
+    }
+
+    /// <summary>
+    /// Tells the pages of a window that its built-in browser took a key chord of their shortcuts from its page
+    /// (<c>browser-shortcut</c>): they press it again as a key of their own. The window has the keyboard back.
+    /// </summary>
+    /// <param name="label">The label of the view of the window.</param>
+    /// <param name="chord">The key chord, as NeoAstra writes it.</param>
+    internal void PressShortcut(string label, string chord)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(label);
+        ArgumentException.ThrowIfNullOrWhiteSpace(chord);
+        PublishTo(label, new DesktopShellEvent("browser-shortcut", 0) { Chord = chord });
     }
 
     private void ShowInMainPage(DesktopShellEvent notice)

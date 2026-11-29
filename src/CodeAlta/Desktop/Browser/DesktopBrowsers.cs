@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 
 namespace CodeAlta.Desktop.Browser;
 
@@ -90,6 +91,8 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
     private readonly IBrowserStore? _store;
     private readonly Dictionary<string, Task<Session>> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, BrowserSessionInfo> _published = new(StringComparer.Ordinal);
+    // The shortcuts of each window that its browser takes from its page, by the label of the view of the window.
+    private readonly ConcurrentDictionary<string, FrozenSet<string>> _shortcuts = new(StringComparer.Ordinal);
     private readonly Lock _savingGate = new();
     private Task _saving = Task.CompletedTask;
     private long _clock;
@@ -352,10 +355,48 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         return RunAsync(sessionId, async session =>
         {
             if (placement is null && session.Placement?.Window != window) return "ok";
+            var before = session.Placement;
             session.Placement = placement;
             await ApplyAsync(session);
+            // A view that is covered or hidden may still hold the keyboard: it goes back to the page of the window, where
+            // the user sees what they type.
+            if (before is { Parked: false } && placement is null or { Parked: true } && session.Active is not null)
+                _views.FocusWindow(before.Window);
             return "ok";
         });
+    }
+
+    /// <summary>
+    /// Gets or sets what tells a window a shortcut its browser took from its page: the label of the view of the window
+    /// and the key chord. Called on the thread of the windows, just before the window has the keyboard back.
+    /// </summary>
+    internal Action<string, string>? ShortcutTaken { get; set; }
+
+    /// <summary>
+    /// Says which key chords, as NeoAstra writes them, are shortcuts of a window: while the page of its browser holds the
+    /// keyboard, the browser takes them from it, gives the keyboard back to the window and tells
+    /// <see cref="ShortcutTaken"/>. No chord forgets the window.
+    /// </summary>
+    /// <param name="window">The label of the view of the window.</param>
+    /// <param name="chords">The chords of the shortcuts of the window.</param>
+    internal void SetShortcuts(string window, IEnumerable<string> chords)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(window);
+        ArgumentNullException.ThrowIfNull(chords);
+        var set = chords.ToFrozenSet(StringComparer.Ordinal);
+        if (set.Count == 0) _shortcuts.TryRemove(window, out _);
+        else _shortcuts[window] = set;
+    }
+
+    // On the thread of the windows, while the view of the page in front holds the keyboard. A parked view takes none.
+    private bool TakeChord(Session session, string chord)
+    {
+        if (session.Placement is not { Parked: false } placement || !_shortcuts.TryGetValue(placement.Window, out var chords)
+            || !chords.Contains(chord)) return false;
+        // Told before the window has the keyboard back, so that the window hears a prefix (Ctrl+G) before the key after it.
+        ShortcutTaken?.Invoke(placement.Window, chord);
+        _views.FocusWindow(placement.Window);
+        return true;
     }
 
     /// <summary>Takes a picture of what a page shows, also while it is hidden.</summary>
@@ -579,6 +620,7 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         }
 
         page.View = view;
+        view.ChordTaken = chord => TakeChord(page.Session, chord);
         page.Handler = () => Changed(page);
         view.Changed += page.Handler;
         // Whoever hears the toolbar of the page hears the one of its new view.
