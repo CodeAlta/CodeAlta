@@ -168,6 +168,30 @@ internal sealed class DesktopShell
     }
 
     /// <summary>
+    /// Lets the user choose one file of a kind with the dialog of the operating system. Choosing opens nothing: the
+    /// page decides what the file is for. One dialog is shown at a time.
+    /// </summary>
+    /// <param name="title">The title of the dialog.</param>
+    /// <param name="kind">The name of the kind of file, such as <c>Zip</c>.</param>
+    /// <param name="extension">Its extension, without a dot.</param>
+    /// <param name="initialDirectory">The folder shown first, when it exists.</param>
+    /// <param name="cancellationToken">Cancels the wait where the platform dialog can be canceled.</param>
+    /// <returns>The pick, whose path is the file; null while another dialog is open.</returns>
+    internal async Task<DesktopFolderPick?> PickFileAsync(string title, string kind, string extension, string? initialDirectory, CancellationToken cancellationToken)
+    {
+        if (Interlocked.CompareExchange(ref _pickingFolder, 1, 0) != 0) return null;
+        try
+        {
+            return await DesktopFolderPicker.PickFileAsync(DialogOwner?.Invoke() ?? _window, Dialogs, title, kind, extension, DesktopFolderPicker.ExistingDirectory(initialDirectory),
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _pickingFolder, 0);
+        }
+    }
+
+    /// <summary>
     /// Lets the user choose where to save a file with the dialog of the operating system: its full path, or null when they
     /// cancel, when another dialog is open or when this system has none. Choosing writes nothing.
     /// </summary>

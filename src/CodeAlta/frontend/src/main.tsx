@@ -171,7 +171,7 @@ import { sessionTime } from "./sessionTime";
 import { createProjectOpening } from "./projectOpening";
 import { spaceShowingProject, whenProjectKnown } from "./hostProjects";
 import { OpenProjectDialog } from "./OpenProjectDialog";
-import { pickFolder, sameFolder } from "./folderPicker";
+import { folderPickTimeoutMilliseconds, pickFolder, sameFolder } from "./folderPicker";
 import { attachEvent } from "./PromptImageAttachments";
 import { savedProjectSelection } from "./savedProjectSelection";
 import { createSessionCreation, createdSessionSelection, sessionCreationMessage, worktreeCreationMessage, type SessionTarget } from "./sessionCreation";
@@ -2227,6 +2227,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (project) showChangesLatest.current({ id: project.id, path: project.path });
     },
     openDocumentation: (page, anchor) => openDocumentationLatest.current(page, anchor),
+    // The dialogs of the system, as the window uses them itself: what is chosen is a path, and opens nothing.
+    pickFolder: async title => {
+      const pick = await pickFolder(desktopShell.pickFolder, title ?? "Select a folder", null);
+      return { status: pick.status, path: pick.status === "ok" ? pick.path : null };
+    },
+    pickFile: async request => {
+      const pick = await pickFolder(file => desktopShell.pickFile({ ...file, kind: request.kind, extension: request.extension }, { timeoutMilliseconds: folderPickTimeoutMilliseconds }),
+        request.title ?? "Select a file", null);
+      return { status: pick.status, path: pick.status === "ok" ? pick.path : null };
+    },
   }), [canvasHub]);
   useEffect(() => {
     if (!tabsReady) return;

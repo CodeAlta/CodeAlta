@@ -110,7 +110,7 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
     });
 
     await t.test("a copy somebody gave is installed from its zip, in a project, and shown", async () => {
-      await page.evaluate(`[...document.querySelectorAll(".artifact-catalog-types > header button")].find(button => button.textContent.includes("Install a copy")).click()`);
+      await page.evaluate(`[...document.querySelectorAll(".artifact-catalog-bar button")].find(button => button.textContent.includes("Install a copy")).click()`);
       const form = ".artifact-catalog-install";
       await page.until(`document.querySelector("${form}")`);
       const install = `document.querySelector('${form} button[type="submit"]')`;
@@ -149,7 +149,11 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       const store = (id: string) => `document.querySelector('.artifact-catalog-store[data-store="${id}"]')`;
       const places = (id: string) => `[...${store(id)}.querySelectorAll(".artifact-catalog-place")].map(place => [place.querySelector("span").textContent, !!place.querySelector("button")])`;
       const button = (id: string, label: string) => `[...${store(id)}.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === ${JSON.stringify(label)})`;
+      // The stores are a tab of their own, beside the artifacts.
+      assert.equal(await page.value(`document.querySelector(".artifact-catalog-stores")`), null);
+      await page.evaluate(`[...document.querySelectorAll('.artifact-catalog-bar [role="tab"]')].find(tab => tab.textContent === "Stores").click()`);
       await page.until(`${store("zip")} && ${store("acme-drive")}`);
+      assert.equal(await page.value(`document.querySelector(".artifact-catalog-list")`), null);
       assert.deepEqual(await page.value(places("zip")), [["/Users/me/Drive/Artifacts", true]]);
       assert.equal(await page.value(`${store("acme-drive")}.querySelector(".artifact-catalog-empty").textContent`), "Nobody is signed in to Acme on this computer.");
       assert.equal(await page.value(`!!${button("acme-drive", "Sign in")} && !${button("acme-drive", "Sign out")}`), true);
@@ -164,7 +168,7 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       assert.equal(await page.value(`${store("zip")}.querySelector(".artifact-catalog-store-description code").textContent`), "<name>.alta-artifact.zip");
 
       // A folder of this computer is named by its full path; what the command refuses is said, and the form stays.
-      await page.evaluate(`${button("zip", "Connect a folder")}.click()`);
+      await page.evaluate(`${button("zip", "Connect a folder…")}.click()`);
       const form = `.artifact-catalog-store[data-store="zip"] .artifact-catalog-draft`;
       await page.until(`document.querySelector('${form} input')`);
       await page.evaluate(type(`${form} input`, "Drive/Shared"));
@@ -187,7 +191,7 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       // A drive signs the person in, in a web browser: the catalog waits, and the person can end the wait.
       await page.evaluate(`${button("acme-drive", "Sign in")}.click()`);
       await page.until(`${store("acme-drive")}.querySelector(".artifact-catalog-store-waiting") && ${fixture}.browser`);
-      assert.equal(await page.value(`${button("zip", "Connect a folder")}.disabled`), true, "One change at a time.");
+      assert.equal(await page.value(`${button("zip", "Connect a folder…")}.disabled`), true, "One change at a time.");
       await page.evaluate(`${store("acme-drive")}.querySelector(".artifact-catalog-store-waiting button").click()`);
       await page.until(`${fixture}.abandoned && !${store("acme-drive")}.querySelector(".artifact-catalog-store-waiting")`);
       assert.equal(await page.value(`${store("acme-drive")}.querySelector(".artifact-catalog-problem")`), null, "Ending the wait is no failure.");
@@ -211,6 +215,32 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.evaluate(`${button("acme-drive", "Sign out")}.click()`);
       await page.until(`${places("acme-drive")}.length === 0 && !!${button("acme-drive", "Sign in")}`);
       assert.deepEqual(await page.value(calls("storeSignOut")), [{ store: "acme-drive" }]);
+    });
+
+    await t.test("with the dialogs of the system, a folder and a zip are chosen there and no path is written", async () => {
+      const store = (id: string) => `document.querySelector('.artifact-catalog-store[data-store="${id}"]')`;
+      // A folder: chosen, it is connected at once; a dialog the person closes changes nothing.
+      const connects = (await page.value<unknown[]>(calls("storeConnect"))).length;
+      await page.evaluate(`${fixture}.folderPick = { status: "canceled", path: null }; [...${store("zip")}.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === "Connect a folder…").click()`);
+      await page.until(`${calls("pickFolder")}.length === 1`);
+      await page.evaluate(`${fixture}.folderPick = { status: "ok", path: "/Users/me/Picked" }; [...${store("zip")}.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === "Connect a folder…").click()`);
+      await page.until(`${calls("storeConnect")}.length === ${connects + 1}`);
+      assert.deepEqual((await page.value<unknown[]>(calls("storeConnect"))).at(-1), { store: "zip", location: "/Users/me/Picked" });
+      assert.equal(await page.value(`document.querySelector(".artifact-catalog-store .artifact-catalog-draft")`), null, "No path is asked for.");
+
+      // A zip: the catalog shows the artifacts again with the file that was chosen, by its name, and installs it.
+      const installButton = `[...document.querySelectorAll(".artifact-catalog-bar button")].find(button => button.textContent.includes("Install a copy"))`;
+      const form = ".artifact-catalog-install";
+      await page.evaluate(`${fixture}.zipPick = { status: "ok", path: "/Users/me/Downloads/notes.zip" }; ${installButton}.click()`);
+      await page.until(`document.querySelector("${form} .artifact-catalog-chosen strong")?.textContent === "notes.zip"`);
+      assert.deepEqual(await page.value(`[!!document.querySelector("${form} input"), document.querySelector('${form} button[type="submit"]').disabled, !!document.querySelector("${form} .artifact-catalog-problem")]`),
+        [false, true, true], "A file that is no zip of an artifact is said, and not installed.");
+      await page.evaluate(`${fixture}.zipPick = { status: "ok", path: "/Users/me/Downloads/picked-deck.alta-artifact.zip" };
+        [...document.querySelectorAll("${form} button")].find(button => button.textContent.includes("Choose another")).click()`);
+      await page.until(`document.querySelector("${form} .artifact-catalog-chosen strong")?.textContent === "picked-deck.alta-artifact.zip" && !document.querySelector('${form} button[type="submit"]').disabled`);
+      await page.evaluate(`document.querySelector('${form} button[type="submit"]').click()`);
+      await page.until(`!document.querySelector("${form}") && ${calls("install")}.at(-1).zip === "/Users/me/Downloads/picked-deck.alta-artifact.zip"`);
+      await page.evaluate(`${fixture}.zipPick = null; ${fixture}.folderPick = null`);
     });
 
     await t.test("choosing a type beside the prompt writes the call of its skill, or the id of the type, and nothing of the name a plugin gives it", async () => {

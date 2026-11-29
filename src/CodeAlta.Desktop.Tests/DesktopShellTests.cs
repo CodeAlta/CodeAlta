@@ -293,6 +293,7 @@ public sealed class DesktopShellTests
     [TestMethod]
     public async Task FolderPick_WithoutAShell_IsUnavailable_AndItsTitleIsOneBoundedLine()
     {
+        Assert.AreEqual(new DesktopShellPickFolderResponse("unavailable", null), await new DesktopShellService().PickFileAsync(new("Choose a zip", "Zip", "zip", null), CancellationToken.None));
         var response = await new DesktopShellService().PickFolderAsync(new("Add a project folder", null), CancellationToken.None);
         Assert.AreEqual(new DesktopShellPickFolderResponse("unavailable", null), response);
         var wire = JsonSerializer.Serialize(response, DesktopJsonContext.Default.DesktopShellPickFolderResponse);

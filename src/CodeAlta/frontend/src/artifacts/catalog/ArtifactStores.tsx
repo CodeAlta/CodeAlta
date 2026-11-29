@@ -5,6 +5,9 @@ import { AppIcon } from "../../AppIcon";
 import { useShellLanguage } from "../../shellLanguage";
 import { isFullPath, problemOf, recordsOf, storesOf, type CatalogAnswer, type CatalogStore } from "./catalogModel";
 
+/** How asking the person for a folder or a file in the dialog of the system ended: its full path when `status` is `ok`. */
+export type CatalogPick = Readonly<{ status: "ok" | "canceled" | "busy" | "unavailable" | "failed"; path: string | null }>;
+
 /** What the stores of the catalog ask of the plugin: each is a command of `alta artifact`, run for the person. */
 export type CatalogStoresApi = Readonly<{
   stores(): Promise<CatalogAnswer>;
@@ -15,6 +18,8 @@ export type CatalogStoresApi = Readonly<{
   storeConnect(request: { store: string; location: string | null }, signal: AbortSignal): Promise<CatalogAnswer>;
   storeDisconnect(request: { store: string; location: string }): Promise<CatalogAnswer>;
   storeSignOut(store: string): Promise<CatalogAnswer>;
+  /** Asks the person for a folder with the dialog of the system; absent where the catalog has none, and the person then writes its path. */
+  pickFolder?(title: string): Promise<CatalogPick>;
 }>;
 
 // What a store says of itself is a sentence written for people and for agents: what it names between backquotes, a
@@ -88,13 +93,24 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
     void run({ store: store.id, kind: "disconnect", place }, () => api.storeDisconnect({ store: store.id, location: place }), t("The place could not be forgotten."));
   const signOut = (store: CatalogStore) => void run({ store: store.id, kind: "signOut" }, () => api.storeSignOut(store.id), t("The sign-out failed."));
   const doing = (store: CatalogStore, kind: Action["kind"]) => action?.store === store.id && action.kind === kind;
+  // A folder of this computer is chosen in the dialog of the system and connected at once; where there is no dialog, its path is written.
+  const [choosing, setChoosing] = useState(false);
+  const connectFolder = async (store: CatalogStore) => {
+    if (action || choosing) return;
+    setSaid(null);
+    if (!api.pickFolder) { setDraft({ store: store.id, folder: "" }); return; }
+    setChoosing(true);
+    let pick: CatalogPick;
+    try { pick = await api.pickFolder(t("Choose a folder for the artifacts")); } catch { pick = { status: "failed", path: null }; } finally { setChoosing(false); }
+    if (pick.status === "ok" && pick.path) connect(store, pick.path);
+    else if (pick.status === "unavailable" || pick.status === "failed") setDraft({ store: store.id, folder: "" });
+  };
 
   return <section className="artifact-catalog-stores" aria-label={t("Stores")}>
     <header>
-      <h2>{t("Stores")}</h2>
+      <p className="artifact-catalog-stores-about">{t("Where an artifact is kept as one file, to share it and to keep its revisions: a folder of this computer, or a drive. CodeAlta reaches only the places you connect.")}</p>
       <Button variant="minimal" icon={<AppIcon name="refresh" size={14} />} aria-label={t("Refresh")} title={t("Refresh")} onClick={() => setVersion(value => value + 1)} />
     </header>
-    <p className="artifact-catalog-stores-about">{t("Where an artifact is kept as one file, to share it and to keep its revisions: a folder of this computer, or a drive. CodeAlta reaches only the places you connect.")}</p>
     {problem && <p className="artifact-catalog-problem" role="alert">{t("The stores could not be read.")} <span>{problem}</span></p>}
     {stores === null ? <p className="artifact-catalog-empty" role="status" aria-label={t("Loading…")}><ActivitySpinner size={16} /></p> : <ul>
       {stores.map(store => <li key={store.id} className="artifact-catalog-store" data-store={store.id}>
@@ -104,7 +120,7 @@ export function ArtifactStores({ api, visible }: { api: CatalogStoresApi; visibl
           {store.account && <Tag minimal title={t("Signed in as {account}", { account: store.account })}>{store.account}</Tag>}
           <span className="artifact-catalog-store-actions">
             {store.local
-              ? <Button size="small" disabled={!!action} onClick={() => { setSaid(null); setDraft({ store: store.id, folder: "" }); }}>{t("Connect a folder")}</Button>
+              ? <Button size="small" disabled={!!action || choosing} onClick={() => void connectFolder(store)}>{t("Connect a folder…")}</Button>
               : store.canConnect && <Button size="small" disabled={!!action && !doing(store, "connect")} loading={doing(store, "connect")} onClick={() => connect(store, null)}>
                 {store.ready ? t("Connect a place") : t("Sign in")}
               </Button>}

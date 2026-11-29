@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, HTMLSelect, InputGroup, Tag } from "@blueprintjs/core";
+import { Button, HTMLSelect, InputGroup, Tab, Tabs, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
-import { ArtifactStores, type CatalogStoresApi } from "./ArtifactStores";
+import { ArtifactStores, type CatalogPick, type CatalogStoresApi } from "./ArtifactStores";
 import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, spacesOf, storesOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogSpace, type CatalogStore, type CatalogType } from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
@@ -20,7 +20,12 @@ export type CatalogApi = Readonly<{
   /** Installs the copy of an artifact somebody gave the person, from its zip, in a project. */
   install(request: { zip: string; projectId: string }): Promise<CatalogAnswer>;
   open(folder: string): Promise<CatalogAnswer>;
+  /** Asks the person for the zip of an artifact with the file dialog of the system; absent where the catalog has none, and the person then writes its path. */
+  pickZip?(title: string): Promise<CatalogPick>;
 }> & CatalogStoresApi;
+
+// The name of a file, of its full path.
+const fileNameOf = (path: string) => path.split(/[\\/]/u).at(-1) ?? path;
 
 /** How long the catalog waits after a key before it searches, in milliseconds. */
 export const catalogSearchMilliseconds = 250;
@@ -28,8 +33,9 @@ export const catalogSearchMilliseconds = 250;
 const allProjects = "";
 
 /**
- * The catalog of artifacts: a card per type to start a new one, then the artifacts of a project or of all of them,
- * found by their words and their type, then the stores an artifact can be kept in. A row opens the artifact in a tab.
+ * The catalog of artifacts, in two tabs. Artifacts: a card per type to start a new one, then the artifacts of a
+ * project or of all of them, found by their words and narrowed; a row opens the artifact in a tab. Stores: where an
+ * artifact can be kept as one file, and the places the person connected.
  */
 export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; visible: boolean; pluginKey?: string | null }) {
   const { t } = useShellLanguage();
@@ -57,7 +63,10 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [creating, setCreating] = useState(false);
   const [createProblem, setCreateProblem] = useState<string | null>(null);
   // The copy being installed from its zip: where the zip is, and the project it goes in.
-  const [copy, setCopy] = useState<Readonly<{ zip: string; projectId: string }> | null>(null);
+  // (`typed` when there is no file dialog to choose it with: the person writes its path.)
+  const [copy, setCopy] = useState<Readonly<{ zip: string; projectId: string; typed: boolean }> | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const [tab, setTab] = useState<"artifacts" | "stores">("artifacts");
   const [installing, setInstalling] = useState(false);
   const [installProblem, setInstallProblem] = useState<string | null>(null);
 
@@ -161,10 +170,18 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     }
   };
 
-  const startCopy = () => {
-    if (installing) return;
+  // The zip is chosen in the file dialog of the system; where there is none, its path is written.
+  const startCopy = async () => {
+    if (installing || choosing) return;
     setInstallProblem(null);
-    setCopy({ zip: "", projectId: holders.some(project => project.id === projectId) ? projectId! : holders.length === 1 ? holders[0].id : "" });
+    const inProject = copy?.projectId ?? (holders.some(project => project.id === projectId) ? projectId! : holders.length === 1 ? holders[0].id : "");
+    if (!api.pickZip) { setTab("artifacts"); setCopy({ zip: "", projectId: inProject, typed: true }); return; }
+    setChoosing(true);
+    let pick: CatalogPick;
+    try { pick = await api.pickZip(t("Choose the zip of an artifact")); } catch { pick = { status: "failed", path: null }; } finally { setChoosing(false); }
+    if (pick.status === "canceled" || pick.status === "busy") return;
+    setTab("artifacts");
+    setCopy(pick.status === "ok" && pick.path ? { zip: pick.path, projectId: inProject, typed: false } : { zip: "", projectId: inProject, typed: true });
   };
   const install = async () => {
     const zip = copy?.zip.trim() ?? "";
@@ -186,11 +203,39 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     }
   };
 
-  return <div className="artifact-catalog">
+  return <div className="artifact-catalog" data-tab={tab}>
+    <header className="artifact-catalog-bar">
+      <Tabs id="artifact-catalog-tabs" selectedTabId={tab} onChange={next => setTab(next === "stores" ? "stores" : "artifacts")}>
+        <Tab id="artifacts" title={t("Artifacts")} />
+        <Tab id="stores" title={t("Stores")} />
+      </Tabs>
+      <Button size="small" icon={<AppIcon name="download" size={14} />} loading={choosing} disabled={installing || holders.length === 0} onClick={() => void startCopy()}
+        title={t("Install the copy of an artifact somebody gave you, from its .alta-artifact.zip file")}>{t("Install a copy…")}</Button>
+    </header>
+    {tab === "stores" ? <ArtifactStores api={api} visible={visible} /> : <>
+    {copy && <form className="artifact-catalog-draft artifact-catalog-install" onSubmit={event => { event.preventDefault(); void install(); }}>
+      <p className="artifact-catalog-empty">{t("An artifact somebody gave you, as a .alta-artifact.zip file, is installed as a copy that came from outside: its page is shown, and what it carries waits for you to trust it.")}</p>
+      {copy.typed
+        ? <label>{t("Full path of the zip")}<InputGroup autoFocus className="artifact-catalog-zip" value={copy.zip} maxLength={1024} disabled={installing}
+          intent={copy.zip.trim() && !isArtifactZip(copy.zip.trim()) ? "danger" : "none"} aria-invalid={!!copy.zip.trim() && !isArtifactZip(copy.zip.trim())}
+          onValueChange={zip => setCopy({ ...copy, zip })} /></label>
+        : <div className="artifact-catalog-chosen" title={copy.zip}>
+          <AppIcon name="archive" size={16} />
+          <strong>{fileNameOf(copy.zip)}</strong>
+          <Button size="small" variant="minimal" disabled={installing || choosing} onClick={() => void startCopy()}>{t("Choose another…")}</Button>
+        </div>}
+      <label>{t("Project")}<HTMLSelect value={copyProject} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
+        {!copyProject && <option value="">{t("Choose a project")}</option>}
+        {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+      </HTMLSelect></label>
+      <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copyProject}>{t("Install")}</Button>
+      <Button variant="minimal" disabled={installing} onClick={() => setCopy(null)}>{t("Cancel")}</Button>
+      {!copy.typed && !isArtifactZip(copy.zip.trim()) && <p className="artifact-catalog-problem" role="alert">{t("This file is not the zip of an artifact: its name ends with .alta-artifact.zip.")}</p>}
+      {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
+    </form>}
     <section className="artifact-catalog-types" aria-label={t("New artifact")}>
       <header>
         <h2>{t("New artifact")}</h2>
-        <Button variant="minimal" size="small" icon={<AppIcon name="download" size={14} />} disabled={installing || holders.length === 0} onClick={startCopy}>{t("Install a copy…")}</Button>
       </header>
       <div className="artifact-catalog-cards">
         {types.map(card => <button key={card.id} type="button" className="artifact-catalog-card" data-active={draft?.type.id === card.id || undefined}
@@ -214,23 +259,9 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         <Button variant="minimal" disabled={creating} onClick={() => setDraft(null)}>{t("Cancel")}</Button>
         {createProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be created.")} <span>{createProblem}</span></p>}
       </form>}
-      {copy && <form className="artifact-catalog-draft artifact-catalog-install" onSubmit={event => { event.preventDefault(); void install(); }}>
-        <p className="artifact-catalog-empty">{t("An artifact somebody gave you, as a .alta-artifact.zip file, is installed as a copy that came from outside: its page is shown, and what it carries waits for you to trust it.")}</p>
-        <label>{t("Full path of the zip")}<InputGroup autoFocus className="artifact-catalog-zip" value={copy.zip} maxLength={1024} disabled={installing}
-          intent={copy.zip.trim() && !isArtifactZip(copy.zip.trim()) ? "danger" : "none"} aria-invalid={!!copy.zip.trim() && !isArtifactZip(copy.zip.trim())}
-          onValueChange={zip => setCopy({ ...copy, zip })} /></label>
-        <label>{t("Project")}<HTMLSelect value={copyProject} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
-          {!copyProject && <option value="">{t("Choose a project")}</option>}
-          {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </HTMLSelect></label>
-        <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copyProject}>{t("Install")}</Button>
-        <Button variant="minimal" disabled={installing} onClick={() => setCopy(null)}>{t("Cancel")}</Button>
-        {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
-      </form>}
     </section>
     <section className="artifact-catalog-list" aria-label={t("Artifacts")}>
       <header>
-        <h2>{t("Artifacts")}</h2>
         <InputGroup className="artifact-catalog-search" type="search" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} placeholder={t("Find an artifact")}
           aria-label={t("Find an artifact")} value={words} onValueChange={setWords} />
         <HTMLSelect aria-label={t("Project")} value={projectId ?? allProjects} onChange={event => setProjectId(event.currentTarget.value)}>
@@ -283,6 +314,6 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           </ul>
         </div>)}
     </section>
-    <ArtifactStores api={api} visible={visible} />
+    </>}
   </div>;
 }

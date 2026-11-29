@@ -53,7 +53,7 @@ A store keeps an artifact as one file where you already keep and share files. Co
 
 In CodeAlta Desktop, open **Artifacts** in the rail and go to **Stores**.
 
-- For a store of this computer, choose **Connect a folder** and give the full path of the folder.
+- For a store of this computer, choose **Connect a folder…** and choose the folder in the dialog of your system.
 - For a drive, choose **Sign in**. You sign in and, for Google Drive, choose a folder in your web browser while CodeAlta waits. **Connect a place** adds another folder of Google Drive later; Microsoft 365 has one place, the folder of CodeAlta.
 - The button beside a place forgets it. Nothing in the place is removed. The place a drive has of itself (the top of your Google Drive, the folder of CodeAlta in OneDrive) stays until you sign out.
 - **Sign out** signs you out of a drive on this computer and forgets its places.

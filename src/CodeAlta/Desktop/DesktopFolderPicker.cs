@@ -99,6 +99,59 @@ internal static class DesktopFolderPicker
         }
     }
 
+    /// <summary>Shows NeoAstra's file dialog for one file of a kind and reads its answer: one existing file, or why there is none.</summary>
+    /// <param name="window">The window the dialog belongs to; null for none.</param>
+    /// <param name="dialogs">NeoAstra's dialogs; null where there are none.</param>
+    /// <param name="title">The title of the dialog.</param>
+    /// <param name="kind">The name of the kind of file, such as <c>Zip</c>.</param>
+    /// <param name="extension">Its extension, without a dot.</param>
+    /// <param name="initial">The folder shown first; null for the one the system chooses.</param>
+    /// <param name="cancellationToken">Cancels the wait where the platform dialog can be canceled.</param>
+    /// <returns>The pick, whose path is the file; this method does not throw for a dialog that fails.</returns>
+    internal static async Task<DesktopFolderPick> PickFileAsync(NeoWindow? window, INeoDialogs? dialogs, string title, string kind, string extension, string? initial,
+        CancellationToken cancellationToken)
+    {
+        if (dialogs is null) return new(DesktopFolderPickStatus.Unavailable);
+        try
+        {
+            var result = await dialogs.OpenFilesAsync(new NeoFileDialogOptions
+            {
+                Owner = window, Title = title, InitialDirectory = initial, AllowMultiple = false,
+                Filters = [new NeoFileDialogFilter(kind, [extension])], Scope = new NeoFileScope(Roots(initial)),
+            }, cancellationToken).ConfigureAwait(false);
+            return result.Status switch
+            {
+                NeoDesktopStatus.Success when result.Value is [var path, ..] && ExistingFile(path) is { } file => new(DesktopFolderPickStatus.Ok, file),
+                NeoDesktopStatus.Canceled => new(DesktopFolderPickStatus.Canceled),
+                NeoDesktopStatus.Unsupported => new(DesktopFolderPickStatus.Unavailable),
+                _ => new(DesktopFolderPickStatus.Failed),
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            return new(DesktopFolderPickStatus.Canceled);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return new(DesktopFolderPickStatus.Failed);
+        }
+    }
+
+    // Keeps a path only when it names an existing file by its full path.
+    private static string? ExistingFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Length > 4096 || path.Contains('\0')) return null;
+        try
+        {
+            return Path.IsPathFullyQualified(path) && File.Exists(path) ? Path.GetFullPath(path) : null;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException
+            or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
     // The dialog may return any folder of the machine: the scope is every root, and the share of a first folder on the network.
     internal static IReadOnlyList<string> Roots(string? initial)
     {

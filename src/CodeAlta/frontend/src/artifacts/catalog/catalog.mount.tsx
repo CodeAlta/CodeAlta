@@ -59,6 +59,9 @@ const fixture = {
   abandoned: false,
   /** The projects that are no longer listed: somebody archived them. */
   gone: [] as string[],
+  /** What the dialogs of the system answer, when the window has them: the zip and the folder the person chooses there. */
+  zipPick: null as { status: string; path: string | null } | null,
+  folderPick: null as { status: string; path: string | null } | null,
 };
 (window as unknown as { catalogFixture: typeof fixture }).catalogFixture = fixture;
 
@@ -90,6 +93,9 @@ const api: CatalogApi = {
     return answer([{ type: "alta.artifact.unpacked", ...made }]);
   }),
   open: folder => call("open", { folder }, () => answer([{ type: "alta.artifact.opened", path: folder }])),
+  // (A window without dialogs has neither: the person then writes the path.)
+  get pickZip() { return fixture.zipPick ? (title: string) => call("pickZip", { title }, () => fixture.zipPick as never) : undefined; },
+  get pickFolder() { return fixture.folderPick ? (title: string) => call("pickFolder", { title }, () => fixture.folderPick as never) : undefined; },
   spaces: () => call("spaces", null, () => answer([{ type: "alta.space.item", id: "default", name: "Default" }, { type: "alta.space.item", id: "work", name: "Work" }])),
   stores: () => call("stores", null, () => answer([...stores, { type: "alta.artifact.stores.summary", count: stores.length }])),
   storeConnect: (request, signal) => {

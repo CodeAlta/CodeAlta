@@ -4,7 +4,7 @@ The `codealta` module is supplied by the running desktop application. Import it 
 
 ## All `codealta` exports
 
-Named runtime exports only; no default export. `interfaceVersion` is **1**, also available as `alta.versions.interface`.
+Named runtime exports only; no default export. `interfaceVersion` is **2**, also available as `alta.versions.interface`.
 
 <!-- exports: codealta -->
 | Use | Exports |
@@ -159,7 +159,7 @@ Use those values for custom styles/SVG/canvas. There is no `theme.colors` object
 
 ### Host methods
 
-Call these on `alta.host`, for example `alta.host.openFile("readme.md")`. All return void; an unavailable request does nothing. They are navigation/UI requests, not data-query APIs.
+Call these on `alta.host`, for example `alta.host.openFile("readme.md")`. All but the two picks return void; an unavailable request does nothing. They are navigation/UI requests, not data-query APIs.
 
 ```text
 openFile(path, { line?, column? }?)       — relative to the context project; lines are 1-based
@@ -173,6 +173,10 @@ runCommand(name)                       — command of this plugin
 setTitle(string | null)                 — null restores the declared title
 setStatus(string | null)                — null clears it
 setBadge(string | number | null)        — short tab badge
+pickFolder({ title? }?)                 — the system's folder dialog; Promise<{ status, path }> (interface 2)
+pickFile({ extension, kind?, title? })  — one file of a kind ("zip"); same answer (interface 2)
 ```
+
+A pick opens nothing: the script decides what the path is for. `status` is `ok` (with the full `path`), `canceled`, `busy` (another dialog is open), `unavailable` (no dialog here: ask for the path another way) or `failed`.
 
 Do not append the project name to the title: the window already labels project-scoped tabs with their project. Icons on C# contributions use Lucide names; Blueprint button `icon` props use Blueprint's names.

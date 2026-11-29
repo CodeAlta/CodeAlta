@@ -16,6 +16,8 @@ export default function Canvas() {
     return {
       context: () => call("context"), projects: () => call("projects"), types: projectId => call("types", { projectId }),
       list: request => call("list", request), spaces: () => call("spaces"), create: request => call("create", request), install: request => call("install", request), open: folder => call("open", { folder }),
+      // The dialogs of the system: what the person chooses there is a path, which the commands then take.
+      pickZip: title => alta.host.pickFile({ extension: "zip", kind: "Artifact", title }), pickFolder: title => alta.host.pickFolder({ title }),
       stores: () => call("stores"), storeDisconnect: request => call("store-disconnect", request), storeSignOut: store => call("store-signout", { store }),
       // A drive waits for the person in a web browser, longer than a call may last: the answer is the one item of a stream.
       storeConnect: async (request, signal) => {
