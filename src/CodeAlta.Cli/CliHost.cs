@@ -11,6 +11,7 @@ using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Jira;
 using CodeAlta.Plugin.Mcp;
@@ -356,6 +357,13 @@ internal sealed class CliHost : IAsyncDisposable
             Id = CodexCliPlugin.PluginId, DisplayName = "Codex CLI",
             Description = "Runs OpenAI's Codex app-server as a model provider.",
             PluginType = typeof(CodexCliPlugin), Factory = static () => new CodexCliPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        plugins.Add(new()
+        {
+            Id = CopilotSdkPlugin.PluginId, DisplayName = "Copilot SDK",
+            Description = "Runs the GitHub Copilot coding agent through its native SDK.",
+            PluginType = typeof(CopilotSdkPlugin), Factory = static () => new CopilotSdkPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         if (browser is not null)

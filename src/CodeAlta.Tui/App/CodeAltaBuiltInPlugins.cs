@@ -2,6 +2,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugin.Jira;
@@ -95,6 +96,16 @@ internal static class CodeAltaBuiltInPlugins
             EnabledByDefault = true,
             PluginType = typeof(CodexCliPlugin),
             Factory = static () => new CodexCliPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = CopilotSdkPlugin.PluginId,
+            DisplayName = "Copilot SDK",
+            Description = SR.T("Runs the GitHub Copilot coding agent through its native SDK."),
+            EnabledByDefault = true,
+            PluginType = typeof(CopilotSdkPlugin),
+            Factory = static () => new CopilotSdkPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         return registry;

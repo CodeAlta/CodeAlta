@@ -62,6 +62,7 @@
     <Project Path="CodeAlta.Plugin.Acp/CodeAlta.Plugin.Acp.csproj" />
     <Project Path="CodeAlta.Plugin.Browser/CodeAlta.Plugin.Browser.csproj" />
     <Project Path="CodeAlta.Plugin.CodexCli/CodeAlta.Plugin.CodexCli.csproj" />
+    <Project Path="CodeAlta.Plugin.CopilotSdk/CodeAlta.Plugin.CopilotSdk.csproj" />
     <Project Path="CodeAlta.Plugin.Git/CodeAlta.Plugin.Git.csproj" />
     <Project Path="CodeAlta.Plugin.Jira/CodeAlta.Plugin.Jira.csproj" />
     <Project Path="CodeAlta.Plugin.Mcp/CodeAlta.Plugin.Mcp.csproj" />

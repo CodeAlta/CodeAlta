@@ -5,6 +5,7 @@ using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugin.Mobile;
@@ -78,6 +79,13 @@ internal static class DesktopPlugins
             Id = CodexCliPlugin.PluginId, DisplayName = "Codex CLI",
             Description = "Runs OpenAI's Codex app-server as a model provider, signed in with Codex's own ChatGPT sign-in.",
             PluginType = typeof(CodexCliPlugin), Factory = static () => new CodexCliPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
+            Id = CopilotSdkPlugin.PluginId, DisplayName = "Copilot SDK",
+            Description = "Runs the GitHub Copilot coding agent through its native SDK.",
+            PluginType = typeof(CopilotSdkPlugin), Factory = static () => new CopilotSdkPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         },
     ];

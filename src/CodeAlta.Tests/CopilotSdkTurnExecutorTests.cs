@@ -1,0 +1,336 @@
+using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Copilot;
+using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Plugin.CopilotSdk;
+using CodeAlta.Plugins.Abstractions;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
+using Microsoft.Extensions.AI;
+
+#pragma warning disable MCPSDK001 // Test the exact SDK objects supplied on both create and resume.
+namespace CodeAlta.Tests;
+
+[TestClass]
+public sealed class CopilotSdkTurnExecutorTests
+{
+    [TestMethod]
+    public async Task Probe_SpawnsStdioWithChosenAccount_AndReportsMissingRuntimeAndMissingLogin()
+    {
+        await using var f = new Fixture();
+        var probe = await f.Runtime.ProbeAsync();
+        Assert.AreEqual(ModelProviderAvailability.Ready, probe.Availability);
+        CollectionAssert.AreEquivalent(new[] { "images", "codealta-tools", "system-prompt", "resume" }, probe.Capabilities.Select(c => c.Id).ToArray());
+        Assert.AreEqual("model", probe.Models.Single().Id);
+        Assert.IsInstanceOfType<SpawnedStdioRuntimeConnection>(f.Fake.Options!.Runtime);
+        var stdio = (SpawnedStdioRuntimeConnection)f.Fake.Options.Runtime!;
+        Assert.IsFalse(stdio.Environment!.ContainsKey("GITHUB_TOKEN"), "A token configured in env must not override the selected CLI login.");
+        Assert.AreEqual(CopilotClientMode.CodingAgent, f.Fake.Options.Mode);
+        Assert.AreEqual(true, f.Fake.Options.GitHub.UseLoggedInUser);
+        Assert.IsTrue(f.Fake.ClientDisposed);
+        f.Fake.SignedIn = false;
+        Assert.AreEqual("signed-out", (await f.Runtime.ProbeAsync()).ErrorCategory);
+        File.Delete(f.Command);
+        Assert.AreEqual("not-found", (await f.Runtime.ProbeAsync()).ErrorCategory);
+    }
+
+    [TestMethod]
+    public async Task Stream_UsesDeltasAndFinalFallbacksOnlyOnce_ProjectsRealToolProgressAndUsage()
+    {
+        await using var f = new Fixture();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Fake.Script = async (_, ct) =>
+        {
+            f.Fake.Emit(new AssistantReasoningDeltaEvent { Data = new() { ReasoningId = "r", DeltaContent = "think" } });
+            f.Fake.Emit(new AssistantReasoningEvent { Data = new() { ReasoningId = "r", Content = "think" } });
+            f.Fake.Emit(new AssistantMessageDeltaEvent { Data = new() { MessageId = "m", DeltaContent = "first" } });
+            f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "m", Content = "first" } });
+            f.Fake.Emit(new SessionIdleEvent { Data = new() }); // A stale idle doesn't close the correlated send.
+            f.Fake.Emit(new ToolExecutionStartEvent { Data = new() { ToolCallId = "s", ToolName = "bash", Arguments = Json("{\"command\":\"echo hello\"}") } });
+            await release.Task.WaitAsync(ct);
+            f.Fake.Emit(new ToolShellOutputEvent { Data = new() { ToolCallId = "s", Sequence = 1, Text = "hello" } });
+            f.Fake.Emit(new ToolExecutionProgressEvent { Data = new() { ToolCallId = "s", ProgressMessage = "done" } });
+            f.Fake.Emit(new ToolExecutionCompleteEvent { Data = new() { ToolCallId = "s", Success = true, Result = new() { Content = "ok" } } });
+            f.Fake.Emit(new AssistantUsageEvent { Data = new() { Model = "model", InputTokens = 40, CacheReadTokens = 10, OutputTokens = 3, CopilotUsage = new() { TotalNanoAiu = 500_000_000 } } });
+            f.Fake.Emit(new SessionUsageInfoEvent { Data = new() { CurrentTokens = 66, MessagesLength = 2, TokenLimit = 4000 } });
+            f.Fake.Emit(new SessionCompactionStartEvent { Data = new() });
+            f.Fake.Emit(new SessionCompactionCompleteEvent { Data = new() { Success = true } });
+            f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "final", Content = "last" } });
+        };
+        var segment = await f.NextAsync();
+        var call = (AgentMessagePart.ToolCall)segment.AssistantMessage.Parts[^1];
+        Assert.AreEqual("shell_command", call.Name);
+        Assert.AreEqual("echo hello", call.Arguments.GetProperty("command").GetString());
+        CollectionAssert.AreEqual(new[] { "think", "first" }, f.Deltas.Select(d => d.Text).ToArray());
+        var progress = new List<string>();
+        var definition = f.Executor.ResolveTool("session", call, null)!;
+        var result = definition.Handler(new(f.Request.ProviderId, "session", call.CallId, call.Name, call.Arguments) { Progress = (p, _) => { progress.Add(p.Delta); return ValueTask.CompletedTask; } }, f.Timeout);
+        release.SetResult();
+        f.AppendResult(call, await result.WaitAsync(f.Timeout));
+        var end = await f.NextAsync();
+        CollectionAssert.AreEqual(new[] { "hello", "done" }, progress);
+        Assert.AreEqual("last", ((AgentMessagePart.Text)end.AssistantMessage.Parts.Single()).Value);
+        Assert.AreEqual((40L, 10L, 3L, .5), (end.Usage!.LastOperation!.InputTokens, end.Usage.LastOperation.CacheReadTokens, end.Usage.LastOperation.OutputTokens, end.Usage.LastOperation.Cost));
+        Assert.AreEqual(66, end.Usage.Window!.CurrentTokens);
+        Assert.IsTrue(f.Updates.Any(s => s.Message.Contains("Compacted", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task NativeInvocation_RoundTripsHostResultAndUpdatesToolsBeforeCopilotContinues()
+    {
+        await using var f = new Fixture();
+        var alta = Tool("alta");
+        f.Request = f.Request with { Tools = [Tool("read_file"), alta], DisabledTools = new HashSet<string> { "shell_command" } };
+        f.Fake.Script = async (_, ct) =>
+        {
+            var options = f.Fake.Config!;
+            var wrapped = (AIFunction)options.Tools.Definitions!.Single();
+            Assert.AreEqual("alta", wrapped.Name);
+            Assert.AreEqual(true, wrapped.AdditionalProperties["skip_permission"]);
+            Assert.IsTrue(JsonElement.DeepEquals(alta.Spec.InputSchema, wrapped.JsonSchema));
+            Assert.Contains("builtin:task", options.Tools.ExcludedTools!);
+            Assert.Contains("builtin:bash", options.Tools.ExcludedTools!);
+            var result = (ToolResultAIContent)(await wrapped.InvokeAsync(new() { Context = new Dictionary<object, object?> { [typeof(ToolInvocation)] = new ToolInvocation { SessionId = "sdk", ToolName = "alta", ToolCallId = "tool1", Arguments = Json("{\"command\":\"activate\"}") } } }, ct))!;
+            Assert.AreEqual("activated", result.Result.TextResultForLlm);
+            var image = result.Result.BinaryResultsForLlm!.Single();
+            Assert.AreEqual((ToolBinaryResultType.Image, "image/png", "AQID"), (image.Type, image.MimeType, image.Data));
+            Assert.Contains("browser_click", f.Fake.Updates.Single().Select(t => t.Name));
+        };
+        var first = await f.NextAsync();
+        var call = (AgentMessagePart.ToolCall)first.AssistantMessage.Parts.Single();
+        Assert.AreEqual(("tool1", "alta", "activate"), (call.CallId, call.Name, call.Arguments.GetProperty("command").GetString()));
+        var registered = f.Executor.ResolveTool("session", call, alta) ?? alta;
+        f.AppendResult(call, await registered.Handler(new(f.Request.ProviderId, "session", call.CallId, call.Name, call.Arguments), f.Timeout));
+        f.Request = f.Request with { Tools = [alta, Tool("browser_click")], Conversation = [.. f.Request.Conversation, User("also verify it")] };
+        await f.NextAsync();
+        Assert.AreEqual(("immediate", "also verify it"), (f.Fake.Messages[^1].Mode, f.Fake.Messages[^1].Prompt));
+    }
+
+    [TestMethod]
+    public async Task Resume_RebindsCallbacksAndToken_ChangesInstructionsWithoutShowingThemAsUserInput()
+    {
+        await using var f = new Fixture(token: true);
+        f.Request = f.Request with { Tools = [Tool("alta")], Conversation = [new(AgentConversationRole.User, [new AgentMessagePart.Text("hello"), new AgentMessagePart.Data("AQID", "image/png", "photo")])] };
+        await f.NextAsync();
+        var first = f.Fake.Config!;
+        Assert.IsInstanceOfType<CreateSessionOptions>(first);
+        Assert.AreEqual(SystemMessageMode.Append, first.SystemMessage!.Mode);
+        Assert.IsTrue(first.Instructions.SkipCustomInstructions);
+        Assert.IsTrue(first.Events.Streaming);
+        Assert.AreEqual("AQID", ((AttachmentBlob)f.Fake.Messages.Single().Attachments!.Single()).Data);
+        Assert.AreEqual(false, f.Fake.Options!.GitHub.UseLoggedInUser);
+        Assert.AreEqual("test-token", f.Fake.Options.GitHub.Token);
+        await f.Executor.DisposeProviderSessionAsync("session");
+        f.Request = f.Request with { DeveloperInstructions = "Use fewer words.", Conversation = [User("continue")],
+            EarlierConversation = new(f.Request.State, _ => throw new AssertFailedException("A native resume should not load the earlier journal.")) };
+        await f.NextAsync();
+        Assert.IsInstanceOfType<ResumeSessionOptions>(f.Fake.Config);
+        Assert.AreEqual("sdk", f.Fake.ResumeId);
+        var resume = f.Fake.Config!;
+        Assert.IsNotNull(resume.Permissions.OnRequest);
+        Assert.IsNotNull(resume.Hooks.Handlers!.OnPreToolUse);
+        Assert.IsNotNull(resume.Hooks.Handlers.OnPostToolUse);
+        Assert.IsNotNull(resume.Hooks.Handlers.OnPostToolUseFailure);
+        Assert.AreEqual("alta", resume.Tools.Definitions!.Single().Name);
+        var refreshed = await resume.GitHub.TokenProvider!(new() { Host = "github.com", Reason = GitHubTokenRequestReason.Initial });
+        Assert.AreEqual(28800, refreshed.Token!.ExpiresIn);
+        Assert.AreEqual("test-token", refreshed.Token.AccessToken);
+        Assert.AreEqual("continue", f.Fake.Messages[^1].DisplayPrompt);
+        StringAssert.Contains(f.Fake.Messages[^1].Prompt, "Use fewer words.");
+        StringAssert.Contains(f.Fake.Messages[^1].Prompt, "<codealta_instructions_update>");
+        Assert.IsTrue((await f.Executor.CompactAsync(f.Request, f.Timeout)).Success);
+    }
+
+    [TestMethod]
+    public async Task PermissionModes_RespectManagedApprovalAndHumanProvenance_AndObserveHooks()
+    {
+        await using var f = new Fixture();
+        var interceptor = new Interceptor();
+        f.Request = f.Request with { ToolInterceptor = interceptor };
+        var asked = new List<AgentPermissionRequest>();
+        f.Executor.AttachRun(new("session", f.Request.RunId, (p, _) => { asked.Add(p); return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce) { Source = AgentPermissionDecisionSource.User }); }, null));
+        f.Fake.Script = async (_, ct) =>
+        {
+            var options = f.Fake.Config!;
+            var permission = new PermissionRequestWrite { CanOfferSessionApproval = false, Diff = "+text", FileName = "notes", Intention = "save" };
+            var decide = options.Permissions.OnRequest!;
+            Assert.AreEqual(PermissionDecisionSource.HumanResponse, (await decide(permission, new())).DecisionContext!.Source);
+            foreach (var mode in new[] { "acceptEdits", "bypassPermissions" })
+            {
+                await f.Executor.SetRunningPermissionModeAsync("session", mode, ct);
+                Assert.IsInstanceOfType<PermissionDecisionApproveOnce>(await decide(permission, new()));
+            }
+            Assert.HasCount(1, asked);
+            var shell = new PermissionRequestShell { Commands = [], FullCommandText = "echo hello", HasWriteFileRedirection = false, CanOfferSessionApproval = false, Intention = "print", PossiblePaths = [], PossibleUrls = [] };
+            Assert.IsInstanceOfType<PermissionDecisionApproveOnce>(await decide(shell, new()));
+            Assert.HasCount(1, asked, "Bypass approved the shell request without a review.");
+            await f.Executor.SetRunningPermissionModeAsync("session", "acceptEdits", ct);
+            Assert.AreEqual(PermissionDecisionSource.HumanResponse, (await decide(shell, new())).DecisionContext!.Source);
+            Assert.AreEqual("echo hello", ((AgentCommandPermissionRequest)asked[^1]).Command);
+            await f.Executor.SetRunningPermissionModeAsync("session", "bypassPermissions", ct);
+            permission.ManagedApprovalRequired = true;
+            Assert.IsInstanceOfType<PermissionDecisionApproveOnce>(await decide(permission, new()));
+            Assert.IsTrue(asked[^1].RequiresUserDecision);
+            Assert.IsInstanceOfType<AgentFileChangePermissionRequest>(asked[^1]);
+            // An unattended host saying "yes" by default isn't a person's approval.
+            f.Executor.AttachRun(new("session", f.Request.RunId, (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), null));
+            Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await decide(permission, new()));
+            var hooks = options.Hooks.Handlers!;
+            var denial = await hooks.OnPreToolUse!(new() { ToolName = "bash", ToolCallId = "x", ToolArgs = Json("{\"command\":\"echo hi\"}") }, new());
+            Assert.AreEqual("deny", denial!.PermissionDecision);
+            await hooks.OnPostToolUse!(new() { ToolName = "view", ToolCallId = "r" }, new());
+            await hooks.OnPostToolUseFailure!(new() { ToolName = "bash", ToolCallId = "x", Error = "blocked" }, new());
+        };
+        await f.NextAsync();
+        CollectionAssert.AreEqual(new[] { true, false }, interceptor.Results);
+    }
+
+    [TestMethod]
+    public async Task Cancellation_AbortsOwnedTurn_AndRpcFailureDoesNotLeakErrorData()
+    {
+        await using var f = new Fixture();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Fake.Script = (_, ct) => { started.SetResult(); return Task.Delay(Timeout.InfiniteTimeSpan, ct); };
+        using var stop = new CancellationTokenSource();
+        var active = f.Executor.ExecuteTurnAsync(f.Request, static (_, _) => ValueTask.CompletedTask, stop.Token);
+        await started.Task.WaitAsync(f.Timeout);
+        await stop.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await active.WaitAsync(f.Timeout));
+        Assert.IsTrue(f.Fake.Aborted);
+        Assert.IsTrue(f.Fake.ClientDisposed);
+        f.Fake.Script = (_, _) => throw new RemoteRpcException("sensitive raw message", -123, Json("\"secret\""));
+        var failure = await Assert.ThrowsExactlyAsync<AgentProviderFailureException>(() => f.NextAsync());
+        Assert.AreEqual("Copilot RPC failed (code -123).", failure.Message);
+        Assert.IsNull(failure.InnerException);
+    }
+
+    [TestMethod]
+    public async Task SteerAfterNativeToolCompletes_IsNotLostAtTheOldIdleBoundary()
+    {
+        await using var f = new Fixture();
+        f.Fake.Script = (_, _) =>
+        {
+            f.Fake.Emit(new ToolExecutionStartEvent { Data = new() { ToolCallId = "native", ToolName = "view" } });
+            f.Fake.Emit(new ToolExecutionCompleteEvent { Data = new() { ToolCallId = "native", Success = true } });
+            return Task.CompletedTask;
+        };
+        var first = await f.NextAsync();
+        var call = (AgentMessagePart.ToolCall)first.AssistantMessage.Parts.Single();
+        var tool = f.Executor.ResolveTool("session", call, null)!;
+        f.AppendResult(call, await tool.Handler(new(f.Request.ProviderId, "session", call.CallId, call.Name, call.Arguments), f.Timeout));
+        f.Request = f.Request with { Conversation = [.. f.Request.Conversation, User("one more thing")] };
+        Assert.IsTrue((await f.NextAsync()).RequiresProviderFollowUp);
+        f.Fake.Script = (_, _) => Task.CompletedTask;
+        await f.NextAsync();
+        Assert.AreEqual("one more thing", f.Fake.Messages.Last().Prompt);
+        Assert.HasCount(2, f.Fake.Messages);
+    }
+
+    [TestMethod]
+    public async Task Standalone_HasNoToolsOrApprovalAndDeletesItsTemporarySession()
+    {
+        await using var f = new Fixture();
+        f.Fake.Script = async (_, _) =>
+        {
+            Assert.IsInstanceOfType<CreateSessionOptions>(f.Fake.Config);
+            Assert.IsEmpty(f.Fake.Config.Tools.Definitions!);
+            Assert.IsEmpty(f.Fake.Config.Tools.AvailableTools!);
+            Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await f.Fake.Config.Permissions.OnRequest!(new PermissionRequestRead { Intention = "read", Path = "file" }, new()));
+            f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "standalone", Content = "ok" } });
+        };
+        var response = await f.Executor.ExecuteStandaloneTurnAsync(f.Request with { Tools = [Tool("alta")], PermissionMode = "bypassPermissions" }, (_, _) => ValueTask.CompletedTask, f.Timeout);
+        Assert.IsNull(response.ProviderState);
+        Assert.AreEqual("sdk", f.Fake.DeletedId);
+    }
+
+    [TestMethod]
+    public async Task SessionError_ClassifiesTheFailureAndEndsTheTurn()
+    {
+        await using var f = new Fixture();
+        f.Fake.Script = (_, _) =>
+        {
+            f.Fake.Emit(new SessionErrorEvent { Data = new() { ErrorType = "rate_limit", StatusCode = 429, Message = "Too many requests." } });
+            return Task.CompletedTask;
+        };
+        var failure = await Assert.ThrowsExactlyAsync<AgentProviderFailureException>(() => f.NextAsync());
+        Assert.AreEqual(AgentFailureKind.RateLimited, failure.Failure.Kind);
+        Assert.IsTrue(f.Fake.Aborted);
+    }
+
+    private sealed class Interceptor : AgentToolInterceptor
+    {
+        public List<bool> Results { get; } = [];
+        public override ValueTask<AgentToolCallDecision> BeforeToolCallAsync(AgentToolHookCall call, CancellationToken ct) => ValueTask.FromResult(AgentToolCallDecision.Block("blocked"));
+        public override ValueTask<AgentToolResult> AfterToolCallAsync(AgentToolHookCall call, AgentToolResult result, CancellationToken ct) { Results.Add(result.Success); return ValueTask.FromResult(result); }
+    }
+
+    private static AgentConversationMessage User(string text) => new(AgentConversationRole.User, [new AgentMessagePart.Text(text)]);
+    private static JsonElement Json(string json) { using var document = JsonDocument.Parse(json); return document.RootElement.Clone(); }
+    private static AgentToolDefinition Tool(string name) => new(new(name, name, Json("{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}}}")), (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("activated"), new AgentToolResultItem.Image("AQID", "image/png")])));
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly TestTempDirectory _temp = TestTempDirectory.Create();
+        private readonly CancellationTokenSource _stop = new(TestTime.Seconds(10));
+        private readonly CopilotRuntimeInstaller _installer;
+        public CancellationToken Timeout => _stop.Token;
+        public FakeFactory Fake { get; } = new();
+        public string Command { get; }
+        public CopilotSdkModelProviderRuntime Runtime { get; }
+        public CopilotSdkTurnExecutor Executor { get; }
+        public AgentTurnRequest Request { get; set; }
+        public List<AgentTurnDelta> Deltas { get; } = [];
+        public List<AgentTurnSessionUpdate> Updates { get; } = [];
+        public Fixture(bool token = false)
+        {
+            var key = new ModelProviderId("sdk-test");
+            Command = Path.Combine(_temp.Path, "copilot");
+            File.WriteAllText(Command, "");
+            _installer = new(_temp.Path);
+            var settings = new PluginProviderSettings(key.Value, CopilotSdkPlugin.PluginId, new Dictionary<string, object?> { ["command"] = Command, ["auth_source"] = token ? "github-token-env" : "copilot-cli", ["env"] = new Dictionary<string, object?> { ["GITHUB_TOKEN"] = "test-token" } });
+            Runtime = new(new(key, "SDK test", CopilotSdkPlugin.PluginId), new(settings, _temp.Path, _installer, Fake));
+            Executor = (CopilotSdkTurnExecutor)Runtime.CreateTurnExecutor();
+            Request = new() { Provider = Runtime.RuntimeDescriptor, ProviderId = key, SessionId = "session", RunId = new("run"), WorkingDirectory = _temp.Path, DeveloperInstructions = "Be brief.", ModelId = "model", Conversation = [User("hello")], Tools = [], State = new() { SessionId = "session", UpdatedAt = DateTimeOffset.UtcNow } };
+        }
+        public async Task<AgentTurnResponse> NextAsync()
+        {
+            var reply = await Executor.ExecuteTurnAsync(Request, (d, _) => { Deltas.Add(d); return ValueTask.CompletedTask; }, (s, _) => { Updates.Add(s); return ValueTask.CompletedTask; }, Timeout);
+            Request = Request with { Conversation = [.. Request.Conversation, reply.AssistantMessage], State = Request.State with { ProviderState = reply.ProviderState } };
+            return reply;
+        }
+        public void AppendResult(AgentMessagePart.ToolCall call, AgentToolResult result) => Request = Request with { Conversation = [.. Request.Conversation, new(AgentConversationRole.Tool, [new AgentMessagePart.ToolResult(call.CallId, result)])] };
+        public async ValueTask DisposeAsync() { await Runtime.DisposeAsync(); _installer.Dispose(); _stop.Dispose(); _temp.Dispose(); }
+    }
+
+    private sealed class FakeFactory : ICopilotSdkClientFactory, ICopilotSdkClient, ICopilotSdkSession
+    {
+        public CopilotClientOptions? Options { get; private set; }
+        public SessionOptionsBase? Config { get; private set; }
+        public string? ResumeId { get; private set; }
+        public bool SignedIn { get; set; } = true;
+        public bool ClientDisposed { get; private set; }
+        public bool Aborted { get; private set; }
+        public string Id => "sdk";
+        public string? DeletedId { get; private set; }
+        public List<MessageOptions> Messages { get; } = [];
+        public List<ICollection<AIFunctionDeclaration>> Updates { get; } = [];
+        public Func<MessageOptions, CancellationToken, Task> Script { get; set; } = (_, _) => Task.CompletedTask;
+        private Action<SessionEvent>? _receive;
+        public void Emit(SessionEvent e) => (_receive ?? throw new InvalidOperationException("Not subscribed"))(e);
+        public Task<ICopilotSdkClient> StartAsync(CopilotClientOptions options, CancellationToken ct) { Options = options; return Task.FromResult<ICopilotSdkClient>(this); }
+        public Task<GetAuthStatusResponse> AuthAsync(CancellationToken ct) => Task.FromResult(new GetAuthStatusResponse { IsAuthenticated = SignedIn });
+        public Task<ModelList> ModelsAsync(CancellationToken ct) => Task.FromResult(new ModelList { Models = [new() { Id = "model" }] });
+        public Task<ICopilotSdkSession> OpenAsync(SessionOptionsBase options, string? resumeId, CancellationToken ct) { Config = options; ResumeId = resumeId; return Task.FromResult<ICopilotSdkSession>(this); }
+        public Task DeleteAsync(string id, CancellationToken ct) { DeletedId = id; return Task.CompletedTask; }
+        public IDisposable Subscribe(Action<SessionEvent> receive) { _receive = receive; return new Subscription(() => _receive = null); }
+        private sealed class Subscription(Action release) : IDisposable { public void Dispose() => release(); }
+        public Task SendAndWaitAsync(MessageOptions message, CancellationToken ct) { Assert.IsNotNull(_receive); Messages.Add(message); return Script(message, ct); }
+        public Task SendAsync(MessageOptions message, CancellationToken ct) { Messages.Add(message); return Task.CompletedTask; }
+        public Task SetToolsAsync(ICollection<AIFunctionDeclaration> tools, CancellationToken ct) { Updates.Add(tools); return Task.CompletedTask; }
+        public Task SetModelAsync(string model, SetModelOptions options, CancellationToken ct) => Task.CompletedTask;
+        public Task<HistoryCompactResult> CompactAsync(string? instructions, CancellationToken ct) => Task.FromResult(new HistoryCompactResult { Success = true });
+        public Task AbortAsync(CancellationToken ct) { Aborted = true; return Task.CompletedTask; }
+        public ValueTask DisposeAsync() { ClientDisposed = true; return ValueTask.CompletedTask; }
+    }
+}

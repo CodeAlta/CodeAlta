@@ -1668,6 +1668,12 @@
   fr: "Exécute le serveur d'application Codex d'OpenAI comme fournisseur de modèles."
   ja: "OpenAI の Codex アプリサーバーをモデルプロバイダーとして実行します。"
   zh: "将 OpenAI 的 Codex 应用服务器作为模型提供方运行。"
+"Runs the GitHub Copilot coding agent through its native SDK.":
+  de: "Führt den Coding-Agenten von GitHub Copilot über sein natives SDK aus."
+  es: "Ejecuta el agente de programación de GitHub Copilot mediante su SDK nativo."
+  fr: "Exécute l’agent de développement de GitHub Copilot via son SDK natif."
+  ja: "ネイティブ SDK を通じて GitHub Copilot のコーディングエージェントを実行します。"
+  zh: "通过原生 SDK 运行 GitHub Copilot 编程代理。"
 "The issues of a Jira project, for the projects whose configuration names one.":
   de: "Die Vorgänge eines Jira-Projekts, für Projekte, deren Konfiguration eines nennt."
   es: "Las incidencias de un proyecto de Jira, para los proyectos cuya configuración indica uno."

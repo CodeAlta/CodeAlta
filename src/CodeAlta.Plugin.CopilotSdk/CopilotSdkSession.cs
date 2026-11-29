@@ -1,0 +1,272 @@
+using System.Collections.Frozen;
+using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Harness;
+using CodeAlta.Agent.Runtime;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
+
+namespace CodeAlta.Plugin.CopilotSdk;
+
+internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRuntimeOptions options, bool standalone = false) : IAsyncDisposable
+{
+    public const string InstructionsChannel = "copilot-sdk-instructions";
+    internal static JsonElement EmptyObject { get; } = JsonElement.Parse("{}");
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly HarnessToolCallBridge _bridge = new();
+    private volatile AgentProviderRunContext? _run;
+    private volatile AgentTurnRequest? _request;
+    private volatile string? _mode;
+    private volatile IReadOnlyDictionary<string, AgentToolDefinition> _tools = FrozenDictionary<string, AgentToolDefinition>.Empty;
+    private ICopilotSdkClient? _client;
+    private ICopilotSdkSession? _session;
+    private volatile CopilotSdkTurn? _turn;
+    private string? _instructions, _instructionsHash, _model, _effort;
+    private ContextTier? _contextTier;
+    private int _users, _assistants;
+    private int _disposed;
+
+    public void AttachRun(AgentProviderRunContext context) => _run = context;
+    public AgentToolDefinition? ResolveTool(AgentMessagePart.ToolCall call, AgentToolDefinition? registered)
+        => _bridge.Resolve(call, registered, "A tool run by GitHub Copilot.", AbortAsync);
+    public Task? WhenToolStarts(AgentMessagePart.ToolCall call) => _bridge.WhenStarted(call.CallId);
+
+    public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> update, Func<AgentTurnSessionUpdate, CancellationToken, ValueTask> status, CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
+        var ct = stop.Token;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            CheckHost(request);
+            var previous = CopilotSdkProviderState.Read(request.State.ProviderState);
+            // The journal may have left earlier messages unread. Use its verified counts when this is
+            // the very session they belong to; reconstruct the history only for a new session or a branch.
+            var earlier = !standalone && request.State.ProviderBranch is null && request.EarlierConversation is { Messages: null } prefix
+                ? CopilotSdkProviderState.Read(prefix.State.ProviderState) : null;
+            if (earlier is not null && (previous?.SessionId != earlier.SessionId || previous.Users < earlier.Users ||
+                previous.Assistants != earlier.Assistants + request.Conversation.Count(m => m.Role == AgentConversationRole.Assistant) ||
+                previous.Users > earlier.Users + HarnessHistory.WithoutTrailingUserMessages(request.Conversation).Count(m => m.Role == AgentConversationRole.User))) earlier = null;
+            var conversation = earlier is null ? await AgentEarlierConversation.GetWholeConversationAsync(request, ct).ConfigureAwait(false) : request.Conversation;
+            var users = (earlier?.Users ?? 0) + conversation.Count(m => m.Role == AgentConversationRole.User);
+            var assistants = (earlier?.Assistants ?? 0) + conversation.Count(m => m.Role == AgentConversationRole.Assistant);
+            var prior = HarnessHistory.WithoutTrailingUserMessages(conversation);
+            if (_session is not null && (request.State.ProviderBranch is not null || users < _users || assistants < _assistants ||
+                _request?.WorkingDirectory != request.WorkingDirectory || !Equals(_request?.Environment, request.Environment) ||
+                (_turn is not null && _request?.RunId != request.RunId)))
+            {
+                await AbortAsync().ConfigureAwait(false);
+                await CloseAsync().ConfigureAwait(false);
+            }
+            _request = request;
+            SetPermissionMode(request.PermissionMode);
+            var exposed = CopilotSdkToolBridge.Exposed(standalone ? [] : request.Tools);
+            var toolsChanged = exposed.Count != _tools.Count || exposed.Any(pair => !_tools.TryGetValue(pair.Key, out var old) || old.Spec != pair.Value.Spec);
+            _tools = exposed;
+            var instructions = Instructions(request);
+            var hash = HarnessInstructions.Hash(instructions);
+            string? preamble = null;
+            if (_session is null)
+            {
+                var priorUsers = (earlier?.Users ?? 0) + prior.Count(m => m.Role == AgentConversationRole.User);
+                var resume = !standalone && request.State.ProviderBranch is null && previous?.Assistants == assistants && previous.Users <= priorUsers ? previous : null;
+                _users = resume?.Users ?? priorUsers;
+                _instructions = null;
+                _instructionsHash = resume?.Instructions ?? hash;
+                if (resume is null) preamble = HarnessHistory.CreatePreviousConversation(prior);
+                await OpenAsync(request, resume?.SessionId, instructions, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                if (toolsChanged) await _session.SetToolsAsync(CopilotSdkToolBridge.Wrap(_tools, InvokeAsync), ct).ConfigureAwait(false);
+                var effort = request.ReasoningEffort?.ToString().ToLowerInvariant();
+                var tier = ContextTierOf(request);
+                if (request.ModelId is { } model && (_model != model || _effort != effort || _contextTier != tier))
+                    await _session.SetModelAsync(model, new() { ReasoningEffort = effort, ContextTier = tier }, ct).ConfigureAwait(false);
+                _contextTier = tier;
+                _model = request.ModelId;
+                _effort = effort;
+            }
+            if (hash != _instructionsHash) preamble = HarnessInstructions.CreateUpdate(_instructions, instructions, "your appended CodeAlta instructions");
+            var newMessages = conversation.Where(m => m.Role == AgentConversationRole.User).Skip(_users - (earlier?.Users ?? 0)).ToArray();
+            var sent = true;
+            if (_turn is null)
+            {
+                _bridge.ForgetCompleted();
+                _turn = new(_session!, _bridge, name => _tools.ContainsKey(name), standalone, _lifetime.Token);
+                _turn.Start(Prompt(newMessages, preamble, false));
+            }
+            else
+            {
+                if (newMessages.Length > 0 || preamble is not null)
+                {
+                    sent = _turn.CanInterject;
+                    if (sent) await _session!.SendAsync(Prompt(newMessages, preamble, true), ct).ConfigureAwait(false);
+                }
+                // Supply the actual result recorded by CodeAlta (including permission denials), only after
+                // refreshing the definitions: a tool activated by this call is visible on the next model step.
+                _turn.SupplyResults(conversation);
+            }
+            if (sent)
+            {
+                _users = users;
+                _instructions = instructions;
+                _instructionsHash = hash;
+            }
+            var response = await _turn.ReadAsync(update, status, ct).ConfigureAwait(false);
+            if (_turn.Finished)
+            {
+                await _turn.DisposeAsync().ConfigureAwait(false);
+                _turn = null;
+                if (!sent && newMessages.Length > 0) response = response with { RequiresProviderFollowUp = true };
+            }
+            _assistants = assistants + (response.AssistantMessage.Parts.Count > 0 || !response.RequiresProviderFollowUp ? 1 : 0);
+            return standalone ? response : response with { ProviderSessionId = _session!.Id, ProviderState = new CopilotSdkProviderState(CopilotSdkPlugin.PluginId, _session.Id, _users, _assistants, _instructionsHash).ToJson() };
+        }
+        catch (Exception ex)
+        {
+            await AbortAsync().ConfigureAwait(false);
+            await CloseAsync().ConfigureAwait(false);
+            if (ex is RemoteRpcException rpc) throw RpcFailure(rpc);
+            if (ex is CopilotSdkSignedOutException) throw new AgentProviderFailureException(ex.Message, new(AgentFailureKind.Auth));
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private static void CheckHost(AgentTurnRequest request)
+    {
+        // ForSpawnedStdio starts a local process; it cannot use an IAgentProcessHost's sandbox transport.
+        if (request.ProcessHost is not null) throw new NotSupportedException("The Copilot SDK provider cannot run in a CodeAlta process sandbox.");
+    }
+
+    private Task<AgentToolResult> InvokeAsync(ToolInvocation call, CancellationToken ct) => _turn?.InvokeAsync(call, ct) ?? Task.FromResult(HarnessToolCallBridge.Failure("No active Copilot turn."));
+
+    private async Task OpenAsync(AgentTurnRequest request, string? resumeId, string instructions, CancellationToken ct)
+    {
+        var cwd = request.WorkingDirectory ?? Directory.CreateDirectory(options.ProbeDirectory).FullName;
+        _client = await options.StartAsync(cwd, ct, request.Environment).ConfigureAwait(false);
+        SessionOptionsBase config = resumeId is null ? new CreateSessionOptions() : new ResumeSessionOptions { ContinuePendingWork = false };
+        config.Model = _model = request.ModelId;
+        config.Inference.ReasoningEffort = _effort = request.ReasoningEffort?.ToString().ToLowerInvariant();
+        config.Inference.ContextTier = _contextTier = ContextTierOf(request);
+        config.WorkingDirectory = cwd;
+        config.SystemMessage = new() { Mode = SystemMessageMode.Append, Content = instructions };
+        config.Instructions.SkipCustomInstructions = true;
+        config.Events.Streaming = true;
+        config.Permissions.OnRequest = DecideAsync;
+        config.GitHub = options.SessionGitHub(_lifetime.Token);
+        config.Hooks.Handlers = Hooks();
+        config.Hooks.EnableRepositoryHooks = false;
+        config.EnableConfigDiscovery = false;
+        config.Tools.Definitions = CopilotSdkToolBridge.Wrap(_tools, InvokeAsync);
+        config.Tools.ExcludedTools = [.. NativeExclusions().Select(name => "builtin:" + name)];
+        if (standalone) { config.Tools.AvailableTools = []; config.Tools.ExcludedTools = null; }
+        _session = await _client.OpenAsync(config, resumeId, ct).ConfigureAwait(false);
+    }
+
+    private static string Instructions(AgentTurnRequest request) => """
+        # CodeAlta
+        You are running in CodeAlta. Use your own file, search, and shell tools wherever the instructions below name CodeAlta's built-in tools (for example read_file, write_file, replace_in_file, grep, list_dir, or shell_command).
+        CodeAlta's other tools are called directly by name. When `alta` is available, `alta <command>` means a call to the `alta` tool with those arguments, never a shell command. Use it for CodeAlta operations, including session delegation.
+        """ + "\n\n" + AgentInstructionText.Compose(request);
+
+    private static ContextTier? ContextTierOf(AgentTurnRequest request) => request.ModelInfo?.ContextSizes is { Count: > 1 } sizes
+        ? request.ContextSize > sizes[0] ? ContextTier.LongContext : ContextTier.Default : null;
+
+    private IEnumerable<string> NativeExclusions()
+    {
+        if (_tools.ContainsKey("alta") || _request?.DisabledTools?.Contains("shell_command") == true)
+            foreach (var name in (string[])["task", "read_agent", "write_agent", "list_agents", "send_inbox"]) yield return name;
+        if (_request?.DisabledTools?.Contains("shell_command") == true)
+            foreach (var name in (string[])["bash", "powershell", "read_bash", "write_bash", "stop_bash", "read_powershell", "write_powershell", "stop_powershell"]) yield return name;
+    }
+
+    private bool IsExcluded(string name) => NativeExclusions().Contains(name, StringComparer.Ordinal) || _request?.DisabledTools?.Contains(NormalizeName(name)) == true || AgentToolPatterns.IsDisabled(name, _request?.DisabledToolPatterns)
+        || (_request?.DisabledTools?.Contains("shell_command") == true && !_tools.ContainsKey(name) && name is not ("view" or "grep" or "glob" or "edit" or "create"));
+
+    internal static string NormalizeName(string name) => name switch { "bash" or "powershell" => "shell_command", "view" => "read_file", "create" => "write_file", "edit" => "replace_in_file", _ => HarnessToolCallBridge.SanitizeName(name) };
+
+    private static MessageOptions Prompt(IEnumerable<AgentConversationMessage> messages, string? preamble, bool steer)
+    {
+        List<string> texts = [];
+        List<Attachment> attachments = [];
+        foreach (var part in messages.SelectMany(message => message.Parts))
+        {
+            switch (part)
+            {
+                case AgentMessagePart.Text text: texts.Add(text.Value); break;
+                case AgentMessagePart.Uri uri: texts.Add(uri.Value); break;
+                case AgentMessagePart.Data image when image.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase):
+                    attachments.Add(new AttachmentBlob { MimeType = image.MediaType, Data = image.Base64Data, DisplayName = image.Name }); break;
+            }
+        }
+        var prompt = string.Join("\n\n", texts);
+        return new() { Prompt = preamble is null ? prompt : preamble + "\n\n" + prompt, DisplayPrompt = preamble is null ? null : prompt, Attachments = attachments.Count == 0 ? null : attachments, Mode = steer ? "immediate" : null };
+    }
+
+    public async Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
+    {
+        CheckHost(request);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
+        var ct = stop.Token;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_turn is not null) return new(false, "The Copilot turn is still active.");
+            if (_session is null)
+            {
+                if (CopilotSdkProviderState.Read(request.State.ProviderState) is not { } state || request.State.ProviderBranch is not null) return new(true, "Copilot has no context to compact.");
+                _request = request;
+                _users = state.Users;
+                _assistants = state.Assistants;
+                _instructionsHash = state.Instructions;
+                _tools = CopilotSdkToolBridge.Exposed(request.Tools);
+                await OpenAsync(request, state.SessionId, Instructions(request), ct).ConfigureAwait(false);
+            }
+            var compacted = await _session!.CompactAsync(request.CompactionInstructions, ct).ConfigureAwait(false);
+            return new(compacted.Success, compacted.Success ? $"Compacted Copilot context ({compacted.TokensRemoved} tokens removed)." : "Copilot did not compact its context.");
+        }
+        catch (RemoteRpcException ex) { throw RpcFailure(ex); }
+        finally { _gate.Release(); }
+    }
+
+    private static AgentProviderFailureException RpcFailure(RemoteRpcException ex) => new($"Copilot RPC failed (code {ex.ErrorCode}).", new(AgentFailureKind.Other));
+
+    private async Task AbortAsync()
+    {
+        if (_session is null || _turn is null) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try { await _session.AbortAsync(timeout.Token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or RemoteRpcException or ObjectDisposedException) { }
+    }
+
+    private async Task CloseAsync()
+    {
+        try
+        {
+            if (_turn is not null) { await _turn.DisposeAsync().ConfigureAwait(false); _turn = null; }
+            if (_session is not null)
+            {
+                var id = _session.Id;
+                await _session.DisposeAsync().ConfigureAwait(false);
+                if (standalone && _client is not null) await _client.DeleteAsync(id, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _session = null;
+            if (_client is not null) { await _client.DisposeAsync().ConfigureAwait(false); _client = null; }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await _lifetime.CancelAsync().ConfigureAwait(false);
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try { await AbortAsync().ConfigureAwait(false); await CloseAsync().ConfigureAwait(false); }
+        finally { _gate.Release(); _lifetime.Dispose(); }
+    }
+}

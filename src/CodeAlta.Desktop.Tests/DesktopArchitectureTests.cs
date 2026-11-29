@@ -34,7 +34,7 @@ public sealed class DesktopArchitectureTests
                     or "CodeAlta.Plugin.ArtifactDrives"
                     // The pseudonymization of confidential sessions, a plugin of the window.
                     or "CodeAlta.Plugin.Pseudonymizer" or "CodeAlta.Pseudonymization"
-                    or "CodeAlta.Plugin.Mobile" or "CodeAlta.Plugin.Browser" or "CodeAlta.Plugin.Acp" or "CodeAlta.Acp" or "CodeAlta.Plugin.CodexCli" or "CodeAlta.CodexAppServer" or "CodeAlta.NativeEngines" or "CodeAlta.Search"
+                    or "CodeAlta.Plugin.Mobile" or "CodeAlta.Plugin.Browser" or "CodeAlta.Plugin.Acp" or "CodeAlta.Acp" or "CodeAlta.Plugin.CopilotSdk" or "CodeAlta.Plugin.CodexCli" or "CodeAlta.CodexAppServer" or "CodeAlta.NativeEngines" or "CodeAlta.Search"
                     // The desktop executable is also the sandbox worker of its sessions (--sandbox-worker).
                     or "CodeAlta.Sandbox"
                     // The automation engine, which CodeAlta Node runs too.

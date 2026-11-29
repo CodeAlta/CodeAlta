@@ -71,6 +71,7 @@
     <ProjectReference Include="..\CodeAlta.Plugin.ArtifactDrives\CodeAlta.Plugin.ArtifactDrives.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Browser\CodeAlta.Plugin.Browser.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.CodexCli\CodeAlta.Plugin.CodexCli.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.CopilotSdk\CodeAlta.Plugin.CopilotSdk.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Git\CodeAlta.Plugin.Git.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Jira\CodeAlta.Plugin.Jira.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Mcp\CodeAlta.Plugin.Mcp.csproj" />

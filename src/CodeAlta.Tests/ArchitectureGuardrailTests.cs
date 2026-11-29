@@ -50,6 +50,7 @@ public sealed class ArchitectureGuardrailTests
         "CodeAlta.Orchestration/Runtime/AgentHub.SideQuestion.cs",
         "CodeAlta.Plugin.Acp/AcpTurnExecutor.cs",
         "CodeAlta.Plugin.CodexCli/CodexCliTurnExecutor.cs",
+        "CodeAlta.Plugin.CopilotSdk/CopilotSdkTurnExecutor.cs",
     ];
 
     [TestMethod]
