@@ -89,7 +89,15 @@ public sealed partial class SessionRuntimeService
         if (_disposed || string.IsNullOrWhiteSpace(sessionId)) return;
         var abortSequence = CaptureAbortSequence();
         BeginQueueDrainClaim(sessionId);
-        _ = _forwarding.RunAsync(() => TryDrainQueuedPromptWithClaimAsync(sessionId, abortSequence), external: false);
+        try
+        {
+            _ = _forwarding.RunAsync(() => TryDrainQueuedPromptWithClaimAsync(sessionId, abortSequence), external: false);
+        }
+        catch
+        {
+            EndQueueDrainClaim(sessionId);
+            throw;
+        }
     }
 
     // Tells what waits for sessions to settle that something changed: it looks at them again.

@@ -5287,49 +5287,57 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             return;
         }
 
-        // Enforce the same admission guards as an explicit send before reaching any gate or provider:
-        // managed-policy send refusal and provider-in-space membership.
-        string? admissionRefusal = ManagedPolicies.Current.SendRefusal;
-        if (admissionRefusal is null && !await IsSessionProviderInSpaceAsync(sessionId).ConfigureAwait(false))
-        {
-            admissionRefusal = $"The session's provider is outside its space ({ProviderOutsideSpace}).";
-        }
-
-        if (admissionRefusal is not null)
-        {
-            try { await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, admissionRefusal, DateTimeOffset.UtcNow).ConfigureAwait(false); }
-            finally { work.Use.Dispose(); }
-            await TryDrainNextQueuedPromptAsync(sessionId, existingActor, drainAbortSequence).ConfigureAwait(false);
-            return;
-        }
-
-        // The gate admits the prompt now that its turn would start (it may wait: the item stays submitting, so no other
-        // drain takes it); one it refuses fails without reaching the model, and the next one is tried.
-        if (QueuedRunGate is { } gate && await AdmitQueuedAsync(gate, sessionId, work).ConfigureAwait(false) is { } refused)
-        {
-            try { await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, refused, DateTimeOffset.UtcNow).ConfigureAwait(false); }
-            finally { work.Use.Dispose(); }
-            await TryDrainNextQueuedPromptAsync(sessionId, existingActor, drainAbortSequence).ConfigureAwait(false);
-            return;
-        }
-
-        // The run of a queued prompt (the result of a child session or of a background job) can ask, like a send.
-        var askExecution = CreateRunAskExecution(sessionId, work.Entry.Attachment.Cancellation.Token);
+        // Keep work.Use owned across every pre-run admission check, gate wait, and run execution so any
+        // exception (including shutdown) always releases the handle use instead of stalling attachment retirement.
         try
         {
-            await RestoreArchivedForRunAsync(sessionId, work.Entry.CreatedAt).ConfigureAwait(false);
-            var runStartedAt = DateTimeOffset.UtcNow;
-            var sendOptions = new AgentSendOptions
+            // Enforce the same admission guards as an explicit send before reaching any gate or provider:
+            // managed-policy send refusal and provider-in-space membership.
+            string? admissionRefusal = ManagedPolicies.Current.SendRefusal;
+            if (admissionRefusal is null)
             {
-                Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
-                Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
-            };
-            if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
-            sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
-            var runId = await _agentHub.RunAsync(work.SessionHandleId, sendOptions, work.Entry.Attachment.Cancellation.Token)
-                .ConfigureAwait(false);
-            WorkFolderNoted(sessionId, workFolderNoted);
-            await MarkQueuedPromptSubmittedAsync(work.Entry, work.Prompt.QueueItemId, runId, runStartedAt, DateTimeOffset.UtcNow).ConfigureAwait(false);
+                var space = await ResolveSpaceIdAsync(work.Entry.SpaceId, work.Entry.ProjectId, CancellationToken.None).ConfigureAwait(false);
+                if (!IsProviderInSpace(work.Entry.ProviderKey, space))
+                {
+                    admissionRefusal = $"The session's provider is outside its space ({ProviderOutsideSpace}).";
+                }
+            }
+
+            if (admissionRefusal is not null)
+            {
+                await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, admissionRefusal, DateTimeOffset.UtcNow).ConfigureAwait(false);
+            }
+            else if (QueuedRunGate is { } gate && await AdmitQueuedAsync(gate, sessionId, work).ConfigureAwait(false) is { } refused)
+            {
+                // The gate admits the prompt now that its turn would start (it may wait: the item stays submitting, so no other
+                // drain takes it); one it refuses fails without reaching the model, and the next one is tried.
+                await MarkQueuedPromptFailedAsync(work.Entry, work.Prompt.QueueItemId, refused, DateTimeOffset.UtcNow).ConfigureAwait(false);
+            }
+            else
+            {
+                // The run of a queued prompt (the result of a child session or of a background job) can ask, like a send.
+                var askExecution = CreateRunAskExecution(sessionId, work.Entry.Attachment.Cancellation.Token);
+                try
+                {
+                    await RestoreArchivedForRunAsync(sessionId, work.Entry.CreatedAt).ConfigureAwait(false);
+                    var runStartedAt = DateTimeOffset.UtcNow;
+                    var sendOptions = new AgentSendOptions
+                    {
+                        Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
+                        Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
+                    };
+                    if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
+                    sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
+                    var runId = await _agentHub.RunAsync(work.SessionHandleId, sendOptions, work.Entry.Attachment.Cancellation.Token)
+                        .ConfigureAwait(false);
+                    WorkFolderNoted(sessionId, workFolderNoted);
+                    await MarkQueuedPromptSubmittedAsync(work.Entry, work.Prompt.QueueItemId, runId, runStartedAt, DateTimeOffset.UtcNow).ConfigureAwait(false);
+                }
+                finally
+                {
+                    askExecution?.Close();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -5344,7 +5352,6 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
         finally
         {
-            askExecution?.Close();
             work.Use.Dispose();
         }
 

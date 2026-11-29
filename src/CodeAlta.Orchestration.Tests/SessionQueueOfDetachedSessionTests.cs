@@ -195,6 +195,27 @@ public sealed class SessionQueueOfDetachedSessionTests
         Assert.IsTrue(last.Options.Private, "refreshed session options were passed to SessionTools");
     }
 
+    // Disposing the host right as a queued prompt enters pre-run admission must never leak a handle use or hang disposal.
+    [TestMethod]
+    public async Task DisposingHostDuringQueuedPromptAdmission_NeverHangs()
+    {
+        for (var iteration = 0; iteration < 5; iteration++)
+        {
+            await using var root = new HeadlessTestRoot();
+            var provider = new ScriptedTurnProvider();
+            var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true);
+            var created = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Dispose race");
+            var first = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), created.SessionId, "first")).Receipt;
+            Assert.IsNotNull(first);
+            Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await first.Completion.WithinAsync(Hang)).Outcome);
+            await host.RuntimeService.WhenSettledAsync(created.SessionId).WithinAsync(Hang);
+            var session = (await host.RuntimeService.ResolveOwnedSessionAsync(created.SessionId, CancellationToken.None))!;
+
+            await host.RuntimeService.QueuePromptAsync(session, "queued right before dispose", "queue", submittedBy: null);
+            await host.DisposeAsync().AsTask().WithinAsync(Hang);
+        }
+    }
+
     // A session that ran one turn through the owner, then was detached as a session nobody shows is once idle.
     private static async Task<SessionViewDescriptor> DetachedAfterOneTurnAsync(CodeAltaHost host, ScriptedTurnProvider provider)
     {
