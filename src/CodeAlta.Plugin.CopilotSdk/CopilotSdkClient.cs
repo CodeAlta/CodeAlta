@@ -26,6 +26,8 @@ internal interface ICopilotSdkSession : IAsyncDisposable
     Task SendAsync(MessageOptions message, CancellationToken ct);
     Task SetToolsAsync(ICollection<AIFunctionDeclaration> tools, CancellationToken ct);
     Task SetModelAsync(string model, SetModelOptions options, CancellationToken ct);
+    Task<ModelSwitchAutoTierResult> SetFusionTierAsync(FusionTier tier, CancellationToken ct);
+    Task<ModelSwitchAutoTierResult> SetAutoTierAsync(AutoTier? tier, CancellationToken ct);
     Task<HistoryCompactResult> CompactAsync(string? instructions, CancellationToken ct);
     Task AbortAsync(CancellationToken ct);
 }
@@ -66,6 +68,8 @@ internal sealed class CopilotSdkClientFactory : ICopilotSdkClientFactory
         public Task SendAsync(MessageOptions message, CancellationToken ct) => session.SendAsync(message, ct);
         public Task SetToolsAsync(ICollection<AIFunctionDeclaration> tools, CancellationToken ct) => session.SetToolsAsync(tools, ct);
         public Task SetModelAsync(string model, SetModelOptions options, CancellationToken ct) => session.SetModelAsync(model, options, ct);
+        public Task<ModelSwitchAutoTierResult> SetFusionTierAsync(FusionTier tier, CancellationToken ct) => session.SetFusionTierAsync(tier, ct);
+        public Task<ModelSwitchAutoTierResult> SetAutoTierAsync(AutoTier? tier, CancellationToken ct) => session.SetAutoTierAsync(tier, ct);
         public Task<HistoryCompactResult> CompactAsync(string? instructions, CancellationToken ct) => session.Rpc.History.CompactAsync(new() { CustomInstructions = instructions }, ct);
         public Task AbortAsync(CancellationToken ct) => session.AbortAsync(ct);
         public ValueTask DisposeAsync() => session.DisposeAsync();

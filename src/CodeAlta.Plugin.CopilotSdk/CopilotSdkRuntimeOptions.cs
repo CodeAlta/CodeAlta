@@ -13,6 +13,10 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
     public string ProviderName => provider.DisplayName;
     public IPluginModelCatalog? Catalog => catalog;
     public string ProbeDirectory => Path.Combine(dataDirectory, "cache", "copilot-runtime", "probe");
+    public string Home => Settings.ResolveHome(dataDirectory);
+    private CopilotSdkModelOptionsStore? _modelOptions;
+    public CopilotSdkModelOptionsStore ModelOptions => LazyInitializer.EnsureInitialized(ref _modelOptions,
+        () => new(Path.Combine(Home, $"model-options.{Path.GetFileName(provider.ProviderKey)}.json")));
 
     public async Task<string?> TokenAsync(CancellationToken ct)
     {
@@ -38,7 +42,7 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
         var token = await TokenAsync(ct).ConfigureAwait(false);
         var local = Settings.AuthSource == CopilotSdkSettings.LocalCli;
         if (!local && string.IsNullOrWhiteSpace(token)) throw new CopilotSdkSignedOutException();
-        var home = Directory.CreateDirectory(Settings.ResolveHome(dataDirectory)).FullName;
+        var home = Directory.CreateDirectory(Home).FullName;
         return await factory.StartAsync(new CopilotClientOptions
         {
             Mode = CopilotClientMode.CodingAgent,

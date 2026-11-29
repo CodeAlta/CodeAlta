@@ -137,6 +137,22 @@ internal sealed class CopilotSdkTurn : IAsyncDisposable
                 case AssistantMessageEvent { Data: var d }: await Append(d.MessageId, d.Content, false, true); break;
                 case AssistantReasoningEvent { Data: var d }: await Append(d.ReasoningId, d.Content, true, true); break;
                 case AgentMessagePart.ToolCall call: parts.Add(call); ids.Add(null); return Response();
+                case SessionFusionResolvedEvent { Data: var route }:
+                    var critics = route.Critics is { Length: > 0 } team ? $"; critics: {string.Join(", ", team.Select(c => c.Model))}" : "";
+                    await Notify($"Copilot Fusion primary: {route.PrimaryModel}{critics}.", AgentSessionUpdateKind.Info); break;
+                case AssistantFusionPhaseStartedEvent { Data: var phase }:
+                    await Notify($"Fusion {phase.PhaseKind} started ({phase.Model}).", AgentSessionUpdateKind.Info); break;
+                case AssistantFusionPhaseCompletedEvent { Data: var phase }:
+                    await Notify($"Fusion {phase.PhaseKind} completed ({phase.Model}).", AgentSessionUpdateKind.Info); break;
+                case AssistantFusionPhaseFailedEvent { Data: var phase }:
+                    await Notify($"Fusion {phase.PhaseKind} failed ({phase.Model}): {phase.Reason}.", AgentSessionUpdateKind.Warning); break;
+                case SessionFusionCompletedEvent { Data.DegradedReason: { } reason } when !string.IsNullOrWhiteSpace(reason):
+                    await Notify($"Copilot Fusion degraded: {reason}.", AgentSessionUpdateKind.Warning); break;
+                case SessionModelChangeEvent { Data: var change } when change.NewModel != change.PreviousModel || change.AutoTier != change.PreviousAutoTier:
+                    var routing = change.AutoTier is { } tier ? $" (routing: {tier})" : "";
+                    await Notify($"Copilot model: {change.NewModel}{routing}.", AgentSessionUpdateKind.Info); break;
+                case SessionAutoTierSwitchFailedEvent { Data: var failed }:
+                    await Notify($"Copilot could not switch routing to {failed.RequestedAutoTier?.Value ?? "default"}: {failed.Reason}.", AgentSessionUpdateKind.Warning); break;
                 case AssistantUsageEvent { Data: var u }:
                     _operation = new(u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CacheReadTokens, u.ReasoningTokens,
                         u.CopilotUsage?.TotalNanoAiu / 1_000_000_000 ?? u.Cost, u.Duration?.TotalMilliseconds, u.Initiator, ReasoningEffort: u.ReasoningEffort, CostUnit: u.CopilotUsage is null ? "premium requests" : "AI credits");

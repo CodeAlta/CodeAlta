@@ -206,6 +206,10 @@ auth_source = "github_device_flow"
 
 Sign in with **Sign in with the browser** or **Sign in with a device code**. Where nobody can sign in, set `auth_source` to read a GitHub token or a Copilot token from an environment variable (see [Codex, Copilot and xAI](configuration.md#codex-copilot-and-xai)). Each model is called through the endpoint Copilot lists for it: Messages for Claude, Responses for GPT and Grok, chat completions otherwise.
 
+### Copilot SDK routing
+
+With the **Copilot SDK** provider, the model picker shows the routing choices your account offers. Choose **Copilot Fusion** and a **Tier** to use Fusion, or **Auto** and a **Routing** preference to let Copilot select the model. **Default** leaves Auto routing to Copilot. CodeAlta remembers the choice for this provider and applies changes on the next turn, including in open sessions.
+
 ### Policy of your organization
 
 An enterprise can set a policy for its Copilot users, on GitHub or on the computer ([enterprise managed settings](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings)). CodeAlta reads the policy of the account each Copilot provider is signed in with, and the one of the computer, and applies it to every session, whatever its provider:

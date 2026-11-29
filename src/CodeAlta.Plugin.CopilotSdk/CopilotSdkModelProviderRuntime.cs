@@ -7,7 +7,7 @@ using Microsoft.Copilot;
 namespace CodeAlta.Plugin.CopilotSdk;
 
 /// <summary>A model provider that runs CodeAlta sessions through the Copilot runtime.</summary>
-internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntime, IModelProviderModelCatalog, IModelProviderProbeTimeout
+internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntime, IModelProviderModelCatalog, IModelProviderModelOptions, IModelProviderProbeTimeout
 {
     /// <summary>The protocol family recorded in the journals of the sessions of this provider.</summary>
     public const string ProtocolFamily = CopilotSdkPlugin.PluginId;
@@ -15,7 +15,6 @@ internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntim
     private readonly CopilotSdkRuntimeOptions _options;
     private readonly CopilotSdkTurnExecutor _turnExecutor;
     private readonly SemaphoreSlim _probeGate = new(1, 1);
-    private IReadOnlyList<AgentModelInfo>? _models;
 
     public CopilotSdkModelProviderRuntime(ModelProviderDescriptor descriptor, CopilotSdkRuntimeOptions options)
     {
@@ -87,18 +86,44 @@ internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntim
                 new("codealta-tools", "CodeAlta tools", true, "Copilot calls the tools of CodeAlta through its SDK."),
                 new("images", "Images", true, "Pictures of a prompt are given to Copilot."),
                 new("resume", "Resume", true, "A session goes on in the same Copilot thread after a restart."),
+                new("copilot-fusion", "Copilot Fusion", inspection.Models.Any(m => CopilotSdkModels.IsFusion(m.Id)), "Copilot can route a turn through multiple models."),
             ],
         };
     }
 
     public async Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _models) is { Count: > 0 } known)
+        if (_options.ModelOptions.Models is { } known)
         {
             return known;
         }
 
         return (await InspectAsync(cancellationToken).ConfigureAwait(false)).Models;
+    }
+
+    /// <inheritdoc />
+    public async Task<AgentModelInfo?> SetModelOptionAsync(string modelId, string optionId, string value, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(optionId);
+        ArgumentNullException.ThrowIfNull(value);
+        var store = _options.ModelOptions;
+        if (store.Models is null) await InspectAsync(cancellationToken).ConfigureAwait(false);
+        await _probeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (store.Models is not { } models || models.FirstOrDefault(m => m.Id == modelId) is not { } model) return null;
+            var option = model.Options?.FirstOrDefault(o => o.Id == optionId)
+                ?? throw new ArgumentException($"The model {modelId} has no option {optionId}.", nameof(optionId));
+            if (!option.Values.Any(v => v.Value == value))
+                throw new ArgumentException($"The option {optionId} of the model {modelId} has no value {value}.", nameof(value));
+
+            await store.ChooseAsync(optionId, value, cancellationToken).ConfigureAwait(false);
+            var updated = model with { Options = [.. model.Options!.Select(o => o == option ? o with { Value = value } : o)] };
+            store.Models = [.. models.Select(m => m == model ? updated : m)];
+            return updated;
+        }
+        finally { _probeGate.Release(); }
     }
 
     public IModelProviderTurnExecutor CreateTurnExecutor() => _turnExecutor;
@@ -129,8 +154,9 @@ internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntim
                 Directory.CreateDirectory(_options.ProbeDirectory);
                 await using var client = await _options.StartAsync(_options.ProbeDirectory, timeout.Token).ConfigureAwait(false);
                 if (_options.Settings.AuthSource == CopilotSdkSettings.LocalCli && !(await client.AuthAsync(timeout.Token).ConfigureAwait(false)).IsAuthenticated) throw new CopilotSdkSignedOutException();
-                var models = CopilotSdkModels.Present(await client.ModelsAsync(timeout.Token).ConfigureAwait(false), _options.Catalog);
-                if (models.Count > 0) Volatile.Write(ref _models, models);
+                var store = _options.ModelOptions;
+                var models = CopilotSdkModels.Present(await client.ModelsAsync(timeout.Token).ConfigureAwait(false), _options.Catalog, store.Read());
+                store.Models = models;
                 return (models, null, null);
             }
             catch (CopilotSdkSignedOutException ex) { return ([], ex.Message, "signed-out"); }

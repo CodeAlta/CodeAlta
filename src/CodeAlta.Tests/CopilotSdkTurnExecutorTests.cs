@@ -21,7 +21,8 @@ public sealed class CopilotSdkTurnExecutorTests
         await using var f = new Fixture();
         var probe = await f.Runtime.ProbeAsync();
         Assert.AreEqual(ModelProviderAvailability.Ready, probe.Availability);
-        CollectionAssert.AreEquivalent(new[] { "images", "codealta-tools", "system-prompt", "resume" }, probe.Capabilities.Select(c => c.Id).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "images", "codealta-tools", "system-prompt", "resume", "copilot-fusion" }, probe.Capabilities.Select(c => c.Id).ToArray());
+        Assert.IsFalse(probe.Capabilities.Single(c => c.Id == "copilot-fusion").Supported);
         Assert.AreEqual("model", probe.Models.Single().Id);
         Assert.IsInstanceOfType<SpawnedStdioRuntimeConnection>(f.Fake.Options!.Runtime);
         var stdio = (SpawnedStdioRuntimeConnection)f.Fake.Options.Runtime!;
@@ -33,6 +34,151 @@ public sealed class CopilotSdkTurnExecutorTests
         Assert.AreEqual("signed-out", (await f.Runtime.ProbeAsync()).ErrorCategory);
         File.Delete(f.Command);
         Assert.AreEqual("not-found", (await f.Runtime.ProbeAsync()).ErrorCategory);
+    }
+
+    [TestMethod]
+    public async Task ModelOptions_DiscoverOnFirstChange_PersistAcrossRuntimeReload_AndValidateOfferedValues()
+    {
+        await using var f = new Fixture();
+        f.Fake.Models = CopilotSdkModelsTests.RoutingCatalog();
+        var options = (IModelProviderModelOptions)f.Runtime;
+        Assert.AreEqual("high", (await options.SetModelOptionAsync("fusion", "fusion_tier", "high"))!.Options!.Single().Value);
+        Assert.AreEqual("fast", (await options.SetModelOptionAsync("auto", "auto_tier", "fast"))!.Options!.Single().Value);
+        Assert.AreEqual("high", (await f.Runtime.ListModelsAsync(f.Runtime.RuntimeDescriptor)).Single(m => m.Id == "fusion").Options!.Single().Value);
+        Assert.IsNull(await options.SetModelOptionAsync("missing", "fusion_tier", "max"));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => options.SetModelOptionAsync("auto", "fusion_tier", "max"));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => options.SetModelOptionAsync("auto", "auto_tier", "hidden"));
+        await using var reloaded = f.NewRuntime();
+        var probe = await reloaded.ProbeAsync();
+        Assert.IsTrue(probe.Capabilities.Single(c => c.Id == "copilot-fusion").Supported);
+        Assert.AreEqual("high", probe.Models.Single(m => m.Id == "fusion").Options!.Single().Value);
+        Assert.AreEqual("fast", probe.Models.Single(m => m.Id == "auto").Options!.Single().Value);
+        var path = Directory.GetFiles(f.Request.WorkingDirectory!, "model-options*.json", SearchOption.AllDirectories).Single();
+        File.WriteAllText(path, "not JSON");
+        Assert.AreEqual("standard", (await reloaded.ProbeAsync()).Models.Single(m => m.Id == "fusion").Options!.Single().Value);
+    }
+
+    [TestMethod]
+    [DataRow("fusion", "fusion_tier", "high")]
+    [DataRow("auto", "auto_tier", "new-ID")]
+    [DataRow("auto", "auto_tier", "default")]
+    public async Task Routing_OnCreateAndResume_AppliesOnlyTheRequestedTier(string model, string optionId, string value)
+    {
+        await using var f = new Fixture();
+        f.Request = f.Request with { ModelId = model.ToUpperInvariant(), ModelInfo = new(model, model) { Options = [new(optionId, "Tier", [new(value)], value)] } };
+        await f.NextAsync();
+        Assert.IsInstanceOfType<CreateSessionOptions>(f.Fake.Config);
+        AssertRouting();
+        Assert.IsEmpty(f.Fake.AutoChanges);
+        await f.Executor.DisposeProviderSessionAsync("session");
+        f.Request = f.Request with { Conversation = [.. f.Request.Conversation, User("resume")] };
+        await f.NextAsync();
+        Assert.IsInstanceOfType<ResumeSessionOptions>(f.Fake.Config);
+        AssertRouting();
+        CollectionAssert.AreEqual(value == "default" ? new AutoTier?[] { null } : [], f.Fake.AutoChanges.ToArray());
+
+        void AssertRouting()
+        {
+            Assert.AreEqual(model == "fusion" ? value : null, f.Fake.Config!.GitHub.Capi?.FusionTier?.Value);
+            Assert.AreEqual(model == "auto" && value != "default" ? value : null, f.Fake.Config.GitHub.Capi?.AutoTier?.Value);
+            Assert.IsNull(f.Fake.Messages[^1].ResponseSchema);
+        }
+    }
+
+    [TestMethod]
+    public async Task RoutingEvents_ReportModelsAndPhases_WarnWithoutFailingOrDoubleBilling()
+    {
+        await using var f = new Fixture();
+        var usage = new FusionPhaseUsage { CachedTokens = 0, InputTokens = 20, OutputTokens = 10, RequestCount = 1, TotalNanoAiu = 500_000_000 };
+        f.Fake.Script = (_, _) =>
+        {
+            f.Fake.Emit(new SessionModelChangeEvent { Data = new() { PreviousModel = "auto", NewModel = "auto", AutoTier = new("balance") } });
+            f.Fake.Emit(new SessionFusionResolvedEvent { Data = new()
+            {
+                FusionId = "f", TurnId = "t", ContractVersion = 1, SyntheticModel = "fusion", Pattern = FusionPattern.Critique, Policy = "test",
+                PrimaryModel = "writer", FallbackModel = "writer", FollowUpModel = "writer", Critics = [new() { PhaseId = "c", Model = "reviewer" }],
+            } });
+            f.Fake.Emit(new AssistantFusionPhaseStartedEvent { Data = new()
+            {
+                FusionId = "f", PhaseId = "p", PhaseKind = FusionPhaseKind.Primary, Role = "writer", Model = "writer", Pattern = FusionPattern.Critique, ConversationScope = FusionConversationScope.Root,
+            } });
+            f.Fake.Emit(new AssistantFusionPhaseCompletedEvent { Data = new()
+            {
+                FusionId = "f", PhaseId = "p", PhaseKind = FusionPhaseKind.Primary, Role = "writer", Model = "writer", ConversationScope = FusionConversationScope.Root,
+                Status = FusionPhaseStatus.Succeeded, Content = "internal draft", DurationMs = 2, Usage = usage,
+            } });
+            f.Fake.Emit(new AssistantFusionPhaseFailedEvent { Data = new()
+            {
+                FusionId = "f", PhaseId = "c", PhaseKind = FusionPhaseKind.Critic, Role = "critic", Model = "reviewer", ConversationScope = FusionConversationScope.Review,
+                Status = FusionPhaseStatus.Failed, Reason = "timeout", DurationMs = 2, Usage = usage,
+            } });
+            f.Fake.Emit(new SessionFusionCompletedEvent { Data = new()
+            {
+                FusionId = "f", TurnId = "t", CommitId = "commit", SyntheticModel = "fusion", FollowUpModel = "writer", Pattern = FusionPattern.Critique, Outcome = "fallback",
+                DegradedReason = "no review", DurationMs = 4, CachedTokens = 0, InputTokens = 20, OutputTokens = 10, PhaseCount = 2, RequestCount = 2, TotalNanoAiu = 500_000_000,
+            } });
+            f.Fake.Emit(new SessionAutoTierSwitchFailedEvent { Data = new() { RequestedAutoTier = new("fast"), Reason = AutoTierSwitchFailureReason.PolicyRejected } });
+            f.Fake.Emit(new AssistantUsageEvent { Data = new() { Model = "writer", Cost = 2, CopilotUsage = new() { TotalNanoAiu = 500_000_000 } } });
+            f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "m", Content = "result" } });
+            return Task.CompletedTask;
+        };
+        var reply = await f.NextAsync();
+        var operation = reply.Usage!.LastOperation!;
+        Assert.AreEqual(("writer", .5, "AI credits"), (operation.Model, operation.Cost, operation.CostUnit));
+        Assert.AreEqual("result", ((AgentMessagePart.Text)reply.AssistantMessage.Parts.Single()).Value);
+        CollectionAssert.AreEqual(new[]
+        {
+            "Copilot model: auto (routing: balance).", "Copilot Fusion primary: writer; critics: reviewer.",
+            "Fusion primary started (writer).", "Fusion primary completed (writer).",
+        }, f.Updates.Where(u => u.Kind == AgentSessionUpdateKind.Info).Select(u => u.Message).ToArray());
+        CollectionAssert.AreEqual(new[]
+        {
+            "Fusion critic failed (reviewer): timeout.", "Copilot Fusion degraded: no review.", "Copilot could not switch routing to fast: policy_rejected.",
+        }, f.Updates.Where(u => u.Kind == AgentSessionUpdateKind.Warning).Select(u => u.Message).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Routing_OnAnOpenSession_SwitchesModelAndTierTogether_OrJustTheTier()
+    {
+        await using var f = new Fixture();
+        f.Fake.Models = CopilotSdkModelsTests.RoutingCatalog();
+        await f.Runtime.ProbeAsync();
+        f.Request = f.Request with { ModelId = "fusion" };
+        await f.NextAsync();
+        Assert.AreEqual(FusionTier.Standard, f.Fake.Config!.GitHub.Capi!.FusionTier);
+        await using var picker = f.NewRuntime();
+        await picker.SetModelOptionAsync("fusion", "fusion_tier", "max");
+        await f.NextAsync();
+        CollectionAssert.AreEqual(new[] { FusionTier.Max }, f.Fake.FusionChanges.ToArray());
+        Assert.IsEmpty(f.Fake.ModelChanges);
+        f.Request = f.Request with { ReasoningEffort = AgentReasoningEffort.High };
+        await f.NextAsync();
+        var change = f.Fake.ModelChanges.Single();
+        Assert.AreEqual(("fusion", "high", FusionTier.Max), (change.Model, change.Options.ReasoningEffort, change.Options.FusionTier));
+        Assert.IsNull(change.Options.AutoTier);
+        Assert.IsFalse(change.Options.ResetAutoTier);
+
+        await picker.SetModelOptionAsync("auto", "auto_tier", "new-ID");
+        f.Request = f.Request with { ModelId = "auto" };
+        await f.NextAsync();
+        change = f.Fake.ModelChanges[^1];
+        Assert.AreEqual(("auto", "new-ID"), (change.Model, change.Options.AutoTier?.Value));
+        Assert.IsNull(change.Options.FusionTier);
+        Assert.IsFalse(change.Options.ResetAutoTier);
+        await picker.SetModelOptionAsync("auto", "auto_tier", "fast");
+        await f.NextAsync();
+        await picker.SetModelOptionAsync("auto", "auto_tier", "default");
+        await f.NextAsync();
+        await f.NextAsync(); // No redundant switch on an unchanged preference.
+        CollectionAssert.AreEqual(new AutoTier?[] { new AutoTier("fast"), null }, f.Fake.AutoChanges.ToArray());
+        Assert.HasCount(2, f.Fake.ModelChanges);
+        f.Request = f.Request with { ReasoningEffort = null };
+        await f.NextAsync();
+        Assert.IsTrue(f.Fake.ModelChanges[^1].Options.ResetAutoTier);
+        Assert.IsNull(f.Fake.ModelChanges[^1].Options.AutoTier);
+        f.Request = f.Request with { ModelId = "fusion" };
+        await f.NextAsync();
+        Assert.AreEqual(FusionTier.Max, f.Fake.ModelChanges[^1].Options.FusionTier);
     }
 
     [TestMethod]
@@ -282,17 +428,19 @@ public sealed class CopilotSdkTurnExecutorTests
         public AgentTurnRequest Request { get; set; }
         public List<AgentTurnDelta> Deltas { get; } = [];
         public List<AgentTurnSessionUpdate> Updates { get; } = [];
+        private readonly PluginProviderSettings _settings;
         public Fixture(bool token = false)
         {
             var key = new ModelProviderId("sdk-test");
             Command = Path.Combine(_temp.Path, "copilot");
             File.WriteAllText(Command, "");
             _installer = new(_temp.Path);
-            var settings = new PluginProviderSettings(key.Value, CopilotSdkPlugin.PluginId, new Dictionary<string, object?> { ["command"] = Command, ["auth_source"] = token ? "github-token-env" : "copilot-cli", ["env"] = new Dictionary<string, object?> { ["GITHUB_TOKEN"] = "test-token" } });
-            Runtime = new(new(key, "SDK test", CopilotSdkPlugin.PluginId), new(settings, _temp.Path, _installer, Fake));
+            _settings = new PluginProviderSettings(key.Value, CopilotSdkPlugin.PluginId, new Dictionary<string, object?> { ["command"] = Command, ["auth_source"] = token ? "github-token-env" : "copilot-cli", ["env"] = new Dictionary<string, object?> { ["GITHUB_TOKEN"] = "test-token" } });
+            Runtime = NewRuntime();
             Executor = (CopilotSdkTurnExecutor)Runtime.CreateTurnExecutor();
             Request = new() { Provider = Runtime.RuntimeDescriptor, ProviderId = key, SessionId = "session", RunId = new("run"), WorkingDirectory = _temp.Path, DeveloperInstructions = "Be brief.", ModelId = "model", Conversation = [User("hello")], Tools = [], State = new() { SessionId = "session", UpdatedAt = DateTimeOffset.UtcNow } };
         }
+        public CopilotSdkModelProviderRuntime NewRuntime() => new(new(new(_settings.ProviderKey), "SDK test", CopilotSdkPlugin.PluginId), new(_settings, _temp.Path, _installer, Fake));
         public async Task<AgentTurnResponse> NextAsync()
         {
             var reply = await Executor.ExecuteTurnAsync(Request, (d, _) => { Deltas.Add(d); return ValueTask.CompletedTask; }, (s, _) => { Updates.Add(s); return ValueTask.CompletedTask; }, Timeout);
@@ -314,13 +462,17 @@ public sealed class CopilotSdkTurnExecutorTests
         public string Id => "sdk";
         public string? DeletedId { get; private set; }
         public List<MessageOptions> Messages { get; } = [];
+        public ModelList Models { get; set; } = new() { Models = [new() { Id = "model" }] };
+        public List<(string Model, SetModelOptions Options)> ModelChanges { get; } = [];
+        public List<FusionTier> FusionChanges { get; } = [];
+        public List<AutoTier?> AutoChanges { get; } = [];
         public List<ICollection<AIFunctionDeclaration>> Updates { get; } = [];
         public Func<MessageOptions, CancellationToken, Task> Script { get; set; } = (_, _) => Task.CompletedTask;
         private Action<SessionEvent>? _receive;
         public void Emit(SessionEvent e) => (_receive ?? throw new InvalidOperationException("Not subscribed"))(e);
         public Task<ICopilotSdkClient> StartAsync(CopilotClientOptions options, CancellationToken ct) { Options = options; return Task.FromResult<ICopilotSdkClient>(this); }
         public Task<GetAuthStatusResponse> AuthAsync(CancellationToken ct) => Task.FromResult(new GetAuthStatusResponse { IsAuthenticated = SignedIn });
-        public Task<ModelList> ModelsAsync(CancellationToken ct) => Task.FromResult(new ModelList { Models = [new() { Id = "model" }] });
+        public Task<ModelList> ModelsAsync(CancellationToken ct) => Task.FromResult(Models);
         public Task<ICopilotSdkSession> OpenAsync(SessionOptionsBase options, string? resumeId, CancellationToken ct) { Config = options; ResumeId = resumeId; return Task.FromResult<ICopilotSdkSession>(this); }
         public Task DeleteAsync(string id, CancellationToken ct) { DeletedId = id; return Task.CompletedTask; }
         public IDisposable Subscribe(Action<SessionEvent> receive) { _receive = receive; return new Subscription(() => _receive = null); }
@@ -328,7 +480,9 @@ public sealed class CopilotSdkTurnExecutorTests
         public Task SendAndWaitAsync(MessageOptions message, CancellationToken ct) { Assert.IsNotNull(_receive); Messages.Add(message); return Script(message, ct); }
         public Task SendAsync(MessageOptions message, CancellationToken ct) { Messages.Add(message); return Task.CompletedTask; }
         public Task SetToolsAsync(ICollection<AIFunctionDeclaration> tools, CancellationToken ct) { Updates.Add(tools); return Task.CompletedTask; }
-        public Task SetModelAsync(string model, SetModelOptions options, CancellationToken ct) => Task.CompletedTask;
+        public Task SetModelAsync(string model, SetModelOptions options, CancellationToken ct) { ModelChanges.Add((model, options)); return Task.CompletedTask; }
+        public Task<ModelSwitchAutoTierResult> SetFusionTierAsync(FusionTier tier, CancellationToken ct) { FusionChanges.Add(tier); return Task.FromResult(new ModelSwitchAutoTierResult()); }
+        public Task<ModelSwitchAutoTierResult> SetAutoTierAsync(AutoTier? tier, CancellationToken ct) { AutoChanges.Add(tier); return Task.FromResult(new ModelSwitchAutoTierResult()); }
         public Task<HistoryCompactResult> CompactAsync(string? instructions, CancellationToken ct) => Task.FromResult(new HistoryCompactResult { Success = true });
         public Task AbortAsync(CancellationToken ct) { Aborted = true; return Task.CompletedTask; }
         public ValueTask DisposeAsync() { ClientDisposed = true; return ValueTask.CompletedTask; }

@@ -24,6 +24,8 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
     private volatile CopilotSdkTurn? _turn;
     private string? _instructions, _instructionsHash, _model, _effort;
     private ContextTier? _contextTier;
+    private FusionTier? _fusionTier;
+    private AutoTier? _autoTier;
     private int _users, _assistants;
     private int _disposed;
 
@@ -80,13 +82,7 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
             else
             {
                 if (toolsChanged) await _session.SetToolsAsync(CopilotSdkToolBridge.Wrap(_tools, InvokeAsync), ct).ConfigureAwait(false);
-                var effort = request.ReasoningEffort?.ToString().ToLowerInvariant();
-                var tier = ContextTierOf(request);
-                if (request.ModelId is { } model && (_model != model || _effort != effort || _contextTier != tier))
-                    await _session.SetModelAsync(model, new() { ReasoningEffort = effort, ContextTier = tier }, ct).ConfigureAwait(false);
-                _contextTier = tier;
-                _model = request.ModelId;
-                _effort = effort;
+                await SwitchModelAsync(request, ct).ConfigureAwait(false);
             }
             if (hash != _instructionsHash) preamble = HarnessInstructions.CreateUpdate(_instructions, instructions, "your appended CodeAlta instructions");
             var newMessages = conversation.Where(m => m.Role == AgentConversationRole.User).Skip(_users - (earlier?.Users ?? 0)).ToArray();
@@ -148,15 +144,19 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         var cwd = request.WorkingDirectory ?? Directory.CreateDirectory(options.ProbeDirectory).FullName;
         _client = await options.StartAsync(cwd, ct, request.Environment).ConfigureAwait(false);
         SessionOptionsBase config = resumeId is null ? new CreateSessionOptions() : new ResumeSessionOptions { ContinuePendingWork = false };
+        var selection = ModelOptionsOf(request);
         config.Model = _model = request.ModelId;
-        config.Inference.ReasoningEffort = _effort = request.ReasoningEffort?.ToString().ToLowerInvariant();
-        config.Inference.ContextTier = _contextTier = ContextTierOf(request);
+        config.Inference.ReasoningEffort = _effort = selection.ReasoningEffort;
+        config.Inference.ContextTier = _contextTier = selection.ContextTier;
         config.WorkingDirectory = cwd;
         config.SystemMessage = new() { Mode = SystemMessageMode.Append, Content = instructions };
         config.Instructions.SkipCustomInstructions = true;
         config.Events.Streaming = true;
         config.Permissions.OnRequest = DecideAsync;
         config.GitHub = options.SessionGitHub(_lifetime.Token);
+        (_fusionTier, _autoTier) = (selection.FusionTier, selection.AutoTier);
+        if (_fusionTier is not null || _autoTier is not null)
+            config.GitHub.Capi = new() { FusionTier = _fusionTier, AutoTier = _autoTier };
         config.Hooks.Handlers = Hooks();
         config.Hooks.EnableRepositoryHooks = false;
         config.EnableConfigDiscovery = false;
@@ -164,6 +164,38 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
         config.Tools.ExcludedTools = [.. NativeExclusions().Select(name => "builtin:" + name)];
         if (standalone) { config.Tools.AvailableTools = []; config.Tools.ExcludedTools = null; }
         _session = await _client.OpenAsync(config, resumeId, ct).ConfigureAwait(false);
+        // An omitted tier on resume restores the thread's last committed tier, not the provider default.
+        if (resumeId is not null && selection.ResetAutoTier) await _session.SetAutoTierAsync(null, ct).ConfigureAwait(false);
+    }
+
+    private SetModelOptions ModelOptionsOf(AgentTurnRequest request)
+    {
+        var selection = new SetModelOptions { ReasoningEffort = request.ReasoningEffort?.ToString().ToLowerInvariant(), ContextTier = ContextTierOf(request) };
+        if (request.ModelId is not { } model) return selection;
+        if (CopilotSdkModels.IsFusion(model))
+            selection.FusionTier = CopilotSdkModels.ParseFusionTier(options.ModelOptions.Selected(model, CopilotSdkModels.FusionOption, request.ModelInfo));
+        else if (CopilotSdkModels.IsAuto(model) &&
+            options.ModelOptions.Selected(model, CopilotSdkModels.AutoOption, request.ModelInfo) is { } auto && !string.IsNullOrWhiteSpace(auto))
+        {
+            if (auto == "default") selection.ResetAutoTier = true;
+            else selection.AutoTier = new AutoTier(auto);
+        }
+        return selection;
+    }
+
+    private async Task SwitchModelAsync(AgentTurnRequest request, CancellationToken ct)
+    {
+        var selection = ModelOptionsOf(request);
+        if (request.ModelId is { } model)
+        {
+            if (!string.Equals(_model, model, StringComparison.OrdinalIgnoreCase) || _effort != selection.ReasoningEffort || _contextTier != selection.ContextTier)
+                await _session!.SetModelAsync(model, selection, ct).ConfigureAwait(false);
+            else if (selection.FusionTier is { } tier && _fusionTier != tier)
+                await _session!.SetFusionTierAsync(tier, ct).ConfigureAwait(false);
+            else if (CopilotSdkModels.IsAuto(model) && _autoTier != selection.AutoTier)
+                await _session!.SetAutoTierAsync(selection.AutoTier, ct).ConfigureAwait(false);
+        }
+        (_model, _effort, _contextTier, _fusionTier, _autoTier) = (request.ModelId, selection.ReasoningEffort, selection.ContextTier, selection.FusionTier, selection.AutoTier);
     }
 
     private static string Instructions(AgentTurnRequest request) => """
@@ -188,7 +220,7 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
 
     internal static string NormalizeName(string name) => name switch { "bash" or "powershell" => "shell_command", "view" => "read_file", "create" => "write_file", "edit" => "replace_in_file", _ => HarnessToolCallBridge.SanitizeName(name) };
 
-    private static MessageOptions Prompt(IEnumerable<AgentConversationMessage> messages, string? preamble, bool steer)
+    private MessageOptions Prompt(IEnumerable<AgentConversationMessage> messages, string? preamble, bool steer)
     {
         List<string> texts = [];
         List<Attachment> attachments = [];
@@ -203,7 +235,10 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
             }
         }
         var prompt = string.Join("\n\n", texts);
-        return new() { Prompt = preamble is null ? prompt : preamble + "\n\n" + prompt, DisplayPrompt = preamble is null ? null : prompt, Attachments = attachments.Count == 0 ? null : attachments, Mode = steer ? "immediate" : null };
+        var message = new MessageOptions { Prompt = preamble is null ? prompt : preamble + "\n\n" + prompt, DisplayPrompt = preamble is null ? null : prompt, Attachments = attachments.Count == 0 ? null : attachments, Mode = steer ? "immediate" : null };
+        // HydraFusion rejects structured response formats before admission, including on a steering message.
+        if (CopilotSdkModels.IsFusion(_model)) message.ResponseSchema = null;
+        return message;
     }
 
     public async Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
