@@ -1,9 +1,9 @@
 using System.Text.Json;
 using CodeAlta.Agent.Copilot;
-using GitHub.Copilot.Rpc;
+using Microsoft.Copilot.Rpc;
 
 // The managed-settings surface of the Copilot SDK is marked experimental; these tests build its answers.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 
 namespace CodeAlta.Tests;
 

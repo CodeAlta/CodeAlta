@@ -8,7 +8,7 @@
     <!-- CodeAlta does not ship the Copilot runtime: CopilotRuntimeInstaller downloads it when a provider needs it. -->
     <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
     <!-- The managed-settings surface of the SDK is marked experimental: CopilotManagedSettings maps the little it reads. -->
-    <NoWarn>$(NoWarn);GHCP001</NoWarn>
+    <NoWarn>$(NoWarn);MCPSDK001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,7 +24,20 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="GitHub.Copilot.SDK" />
+    <PackageReference Include="Microsoft.Copilot.SDK" />
     <PackageReference Include="XenoAtom.Logging" />
   </ItemGroup>
+
+  <!-- Read the pin imported from the restored package, independently of CodeAlta's verified asset manifest. -->
+  <Target Name="GenerateCopilotSdkVersion" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_CopilotVersionFile>$(IntermediateOutputPath)CopilotSdkVersion.g.cs</_CopilotVersionFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_CopilotVersionFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace CodeAlta.Agent.Copilot%3B public static partial class CopilotPinnedRuntime { internal const string SdkCopilotCliVersion = &quot;$(CopilotCliVersion)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(_CopilotVersionFile)" />
+      <FileWrites Include="$(_CopilotVersionFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

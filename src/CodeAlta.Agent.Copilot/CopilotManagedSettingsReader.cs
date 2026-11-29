@@ -1,6 +1,6 @@
 using System.Text.Json;
-using GitHub.Copilot;
-using GitHub.Copilot.Rpc;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 
 namespace CodeAlta.Agent.Copilot;
 
@@ -65,10 +65,9 @@ public sealed class CopilotManagedSettingsReader
         Directory.CreateDirectory(_home);
         var client = new CopilotClient(new CopilotClientOptions
         {
-            Connection = RuntimeConnection.ForStdio(_executable),
-            BaseDirectory = _home,
-            WorkingDirectory = _home,
-            UseLoggedInUser = false,
+            Mode = CopilotClientMode.Empty,
+            Runtime = RuntimeConnection.ForSpawnedStdio(path: _executable, workingDirectory: _home, baseDirectory: _home),
+            GitHub = new ClientGitHubOptions { UseLoggedInUser = false },
         });
         await using (client.ConfigureAwait(false))
         {
@@ -87,7 +86,8 @@ public sealed class CopilotManagedSettingsReader
 
             if (gitHubTokens.Count == 0)
             {
-                settings.Add(CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(clientName: ClientName, cancellationToken: cancellationToken).ConfigureAwait(false)));
+                var request = new ManagedSettingsResolveRequest { ClientName = ClientName };
+                settings.Add(CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(request, cancellationToken).ConfigureAwait(false)));
             }
 
             foreach (var token in gitHubTokens)
@@ -95,8 +95,8 @@ public sealed class CopilotManagedSettingsReader
                 ArgumentException.ThrowIfNullOrWhiteSpace(token, nameof(gitHubTokens));
                 try
                 {
-                    var resolved = CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(gitHubToken: token.Trim(), clientName: ClientName,
-                        cancellationToken: cancellationToken).ConfigureAwait(false));
+                    var request = new ManagedSettingsResolveRequest { ClientName = ClientName, GitHubToken = token.Trim() };
+                    var resolved = CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(request, cancellationToken).ConfigureAwait(false));
                     // Without an account, only the computer was read: the policy of the account is not known.
                     settings.Add(resolved.Account is null ? resolved with { FailClosed = true, Diagnostics = [.. resolved.Diagnostics, "The account of a token could not be resolved."] } : resolved);
                 }
