@@ -55,4 +55,18 @@ export const providerFormMessages = {
     "Los secretos y los almacenes se añaden en Ajustes > Secretos.", "Les secrets et les coffres s’ajoutent dans Paramètres > Secrets.",
     "Geheimnisse und Tresore werden unter Einstellungen > Geheimnisse hinzugefügt.", "シークレットと保管庫は [設定] > [シークレット] で追加します。", "机密和保管库在“设置 > 机密”中添加。",
   ],
+  "Saved size {value} does not apply to this model.": [
+    "El tamaño guardado {value} no se aplica a este modelo.",
+    "La taille enregistrée {value} ne s’applique pas à ce modèle.",
+    "Die gespeicherte Größe {value} gilt nicht für dieses Modell.",
+    "保存されたサイズ {value} はこのモデルには適用されません。",
+    "已保存的大小 {value} 不适用于此模型。",
+  ],
+  "Clear saved size": [
+    "Borrar tamaño guardado",
+    "Effacer la taille enregistrée",
+    "Gespeicherte Größe löschen",
+    "保存されたサイズをクリア",
+    "清除已保存的大小",
+  ],
 } as const;
