@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, browserStateOf, endBrowser, waitForBrowserPort } from "../browserTarget";
-import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
+import { browserBaseArgs, browserCommands, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
+import { pageWaitLimit, testLimit } from "../testTime";
 
 export type Point = Readonly<{ x: number; y: number }>;
 /** CDP modifier bits: Alt 1, Ctrl 2, Meta 4, Shift 8. */
@@ -60,23 +60,10 @@ export async function openReviewPage(entry: URL, ready: string, neoastra?: URL) 
     await new Promise<void>((resolve, reject) => { opened.addEventListener("open", () => resolve(), { once: true }); opened.addEventListener("error", reject, { once: true }); });
     // What the page threw or wrote as an error: a test ends with none.
     const errors: string[] = [];
-    opened.addEventListener("message", event => {
-      const value = JSON.parse(String(event.data));
+    const command = browserCommands(browser, opened, value => {
       if (value.method === "Runtime.exceptionThrown") errors.push(value.params.exceptionDetails.exception?.description ?? value.params.exceptionDetails.text);
       if (value.method === "Runtime.consoleAPICalled" && value.params.type === "error")
         errors.push(value.params.args.map((arg: { description?: string; value?: unknown }) => arg.description ?? String(arg.value)).join(" "));
-    });
-    let sequence = 0;
-    const command = (method: string, params: object = {}) => new Promise<Record<string, any>>((resolve, reject) => {
-      const id = ++sequence;
-      const reply = (event: MessageEvent) => {
-        const value = JSON.parse(String(event.data));
-        if (value.id !== id) return;
-        opened.removeEventListener("message", reply); clearTimeout(timer);
-        value.error ? reject(new Error(JSON.stringify(value.error))) : resolve(value.result);
-      };
-      const timer = setTimeout(() => { opened.removeEventListener("message", reply); reject(new Error(`${testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`)} ${browserStateOf(browser, socket)}.`)); }, devToolsAnswerLimit);
-      opened.addEventListener("message", reply); opened.send(JSON.stringify({ id, method, params }));
     });
     const evaluate = async (expression: string) => {
       const value = await command("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
