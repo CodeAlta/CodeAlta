@@ -1,3 +1,4 @@
+using CodeAlta.Agent.Copilot;
 using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 
@@ -9,7 +10,7 @@ internal sealed record CopilotSdkSettings(PluginProviderSettings Provider)
     public string AuthSource => Provider.GetString("auth_source") ?? DeviceFlow;
     public string TokenVariable => Provider.GetString("github_token_env") ?? "GITHUB_TOKEN";
     public string? EnterpriseUrl => Provider.GetString("github_enterprise_url");
-    public string GitHubHost => EnterpriseUrl is null ? "github.com" : new Uri(EnterpriseUrl).Host;
+    public string GitHubHost => CopilotDirectAuthUtilities.NormalizeGitHubHost(EnterpriseUrl);
     public string? Command => Provider.GetString("command");
     public IReadOnlyDictionary<string, string> Environment => Provider.GetMap("env");
     private static string UserHome => System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
@@ -23,7 +24,7 @@ internal sealed record CopilotSdkSettings(PluginProviderSettings Provider)
         var settings = new CopilotSdkSettings(provider);
         var errors = new List<string>();
         if (settings.AuthSource is not (DeviceFlow or LocalCli or TokenEnv)) errors.Add("auth_source must be github-device-flow, copilot-cli, or github-token-env.");
-        if (settings.EnterpriseUrl is { } url && (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.PathAndQuery != "/" || uri.Fragment.Length != 0 || !uri.IsDefaultPort))
+        if (settings.EnterpriseUrl is { } url && (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || CopilotDirectAuthUtilities.TryNormalizeGitHubHost(url) is null))
             errors.Add("github_enterprise_url must be an HTTPS GitHub Enterprise origin, without a path or credentials.");
         if (settings.TokenVariable.IndexOfAny(['=', '\0']) >= 0) errors.Add("github_token_env must name an environment variable.");
         foreach (var key in settings.Environment.Keys)

@@ -248,7 +248,7 @@ An enterprise can set a policy for its Copilot users, on GitHub or on the comput
 | `sandbox.allowBypass` set to `false` | No command runs outside the sandbox. |
 | `forceRemoteSettingsRefresh` | After a start, no session runs until the policy is read again. |
 
-- The policy reader uses the same [Copilot runtime](#copilot-sdk) with either provider. For Copilot SDK, use GitHub sign-in or a GitHub token on github.com to read account policy; CodeAlta cannot read the CLI's sign-in or fetch account policy from a custom enterprise host.
+- The policy reader uses the same [Copilot runtime](#copilot-sdk) with either provider. It reads each account's policy from its configured GitHub host (github.com by default). After changing the host, sign in again or supply a token issued by the new host. CodeAlta cannot read the Copilot CLI's own sign-in.
 - The policy is read again about every hour. The last one read applies from the next start, offline too.
 - In CodeAlta Desktop, the page of the provider shows the policy, how its reading goes, and **Refresh the policy**. **Settings > Permissions** and **Settings > Sandbox** show a lock on what it decides, with **Who to ask** when your organization names a page.
 - CodeAlta TUI applies the same policy.

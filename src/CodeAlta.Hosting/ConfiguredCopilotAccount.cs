@@ -27,6 +27,27 @@ internal static class ConfiguredCopilotAccount
         };
     }
 
+    internal static async Task<string?> PolicyTokenAsync(CodeAltaProviderDocument provider, string host, string stateRootPath, CancellationToken cancellationToken)
+    {
+        switch (provider.AuthSource?.Trim())
+        {
+            case "copilot-cli" or CopilotDirectAuthSources.CopilotTokenEnvironment:
+                return null; // No host-owned GitHub sign-in.
+            case CopilotDirectAuthSources.GitHubTokenEnvironment:
+                return EnvironmentToken(provider, stateRootPath) is { Length: > 0 } token ? token
+                    : throw new InvalidOperationException("The configured GitHub token is unavailable.");
+            case null or "" or CopilotDirectAuthSources.GitHubDeviceFlow:
+                var cache = await new CopilotDirectCredentialStore(stateRootPath, provider.ProviderKey).ReadForPolicyAsync(cancellationToken).ConfigureAwait(false);
+                if (cache is null) return null;
+                if (!cache.IsForHost(host))
+                    throw new InvalidOperationException("The cached GitHub sign-in is for a different origin.");
+                return cache.GitHubToken?.Trim() is { Length: > 0 } cached ? cached
+                    : throw new InvalidOperationException("The cached GitHub sign-in has no token.");
+            default:
+                throw new InvalidOperationException("Unknown Copilot authentication source.");
+        }
+    }
+
     internal static string? EnvironmentToken(CodeAltaProviderDocument provider, string stateRootPath)
     {
         var variable = provider.GitHubTokenEnv?.Trim();

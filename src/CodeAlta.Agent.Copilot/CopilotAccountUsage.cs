@@ -27,6 +27,7 @@ public static class CopilotAccountUsage
     /// <returns>The quotas; signed out without a GitHub token or when GitHub refuses it; not available for an account without Copilot.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="providerKey"/> is blank.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="enterpriseDomain"/> is not a valid GitHub HTTPS origin.</exception>
     /// <exception cref="HttpRequestException">GitHub could not be reached or answered with an error.</exception>
     /// <exception cref="JsonException">The answer is not the expected JSON.</exception>
     /// <exception cref="OperationCanceledException">The request was canceled.</exception>
@@ -41,18 +42,20 @@ public static class CopilotAccountUsage
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
 
-        var token = string.IsNullOrWhiteSpace(gitHubTokenEnvironmentVariable) ? null : Environment.GetEnvironmentVariable(gitHubTokenEnvironmentVariable.Trim());
-        if (string.IsNullOrWhiteSpace(token))
+        var host = CopilotDirectAuthUtilities.NormalizeGitHubHost(enterpriseDomain);
+        string? token;
+        if (string.IsNullOrWhiteSpace(gitHubTokenEnvironmentVariable))
         {
             var cache = await new CopilotDirectCredentialStore(stateRootPath, providerKey).ReadAsync(cancellationToken).ConfigureAwait(false);
             // Changing a provider's GitHub host requires a new sign-in, not sending its old token to the new host.
-            if (cache is not null && enterpriseDomain is not null && CreateUri(enterpriseDomain) != CreateUri(cache.EnterpriseDomain))
-                return AgentSubscriptionUsageReading.NotSignedIn;
-            token = cache?.GitHubToken;
-            enterpriseDomain ??= cache?.EnterpriseDomain;
+            token = cache is not null && cache.IsForHost(host) ? cache.GitHubToken : null;
+        }
+        else
+        {
+            token = Environment.GetEnvironmentVariable(gitHubTokenEnvironmentVariable.Trim());
         }
 
-        return await ReadWithTokenAsync(httpClient, enterpriseDomain, token, cancellationToken).ConfigureAwait(false);
+        return await ReadWithTokenAsync(httpClient, host, token, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<AgentSubscriptionUsageReading> ReadWithTokenAsync(
@@ -86,20 +89,7 @@ public static class CopilotAccountUsage
     }
 
     internal static Uri CreateUri(string? enterpriseDomain)
-    {
-        var host = enterpriseDomain?.Trim() ?? string.Empty;
-        foreach (var scheme in (string[])["https://", "http://"])
-        {
-            if (host.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
-            {
-                host = host[scheme.Length..];
-            }
-        }
-
-        host = host.Trim('/');
-        var api = host.Length == 0 || string.Equals(host, "github.com", StringComparison.OrdinalIgnoreCase) ? "api.github.com" : "api." + host;
-        return new Uri($"https://{api}/copilot_internal/user");
-    }
+        => new($"https://api.{CopilotDirectAuthUtilities.NormalizeGitHubHost(enterpriseDomain)}/copilot_internal/user");
 
     /// <summary>Reads the quotas of an entitlement answer. Fields come and go with the plans: what is missing is left out.</summary>
     internal static AgentSubscriptionUsage Parse(string json, DateTimeOffset now)

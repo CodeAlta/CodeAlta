@@ -23,7 +23,7 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
         if (Settings.AuthSource == CopilotSdkSettings.LocalCli) return null;
         if (Settings.AuthSource == CopilotSdkSettings.TokenEnv) return Settings.Environment.GetValueOrDefault(Settings.TokenVariable) ?? Environment.GetEnvironmentVariable(Settings.TokenVariable);
         var cache = await new CopilotDirectCredentialStore(dataDirectory, provider.ProviderKey).ReadAsync(ct).ConfigureAwait(false);
-        return cache is not null && string.Equals(cache.EnterpriseDomain ?? "github.com", Settings.GitHubHost, StringComparison.OrdinalIgnoreCase) ? cache.GitHubToken : null;
+        return cache is not null && cache.IsForHost(Settings.GitHubHost) ? cache.GitHubToken : null;
     }
 
     public SessionGitHubOptions SessionGitHub(CancellationToken ct) => new()
@@ -77,7 +77,11 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
         // The SDK, not a second credential from the ambient or configured environment, selects the account.
         foreach (var reserved in (string[])["COPILOT_CLI_PATH", "COPILOT_SDK_AUTH_TOKEN", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) result.Remove(reserved);
         if (Settings.AuthSource == CopilotSdkSettings.TokenEnv) result.Remove(Settings.TokenVariable);
-        if (Settings.EnterpriseUrl is not null || Settings.AuthSource != CopilotSdkSettings.LocalCli) result["COPILOT_GH_HOST"] = Settings.GitHubHost;
+        if (Settings.EnterpriseUrl is not null || Settings.AuthSource != CopilotSdkSettings.LocalCli)
+        {
+            result.Remove("COPILOT_DEBUG_GITHUB_API_URL");
+            result["COPILOT_GH_HOST"] = Settings.GitHubHost;
+        }
         result["COPILOT_TELEMETRY_DISABLED"] = "true";
         return result;
     }

@@ -92,7 +92,10 @@ public sealed class SubscriptionUsageTests
 
         Directory.CreateDirectory(Path.Combine(root.Path, "auth", "copilot"));
         File.WriteAllText(Path.Combine(root.Path, "auth", "copilot", "copilot.json"), """{ "github_token": "gho_test", "enterprise_domain": "example.ghe.com" }""");
-        var reading = await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default)).Status);
+        Assert.IsEmpty(handler.Requests, "The enterprise token is not a github.com sign-in.");
+        const string origin = "https://EXAMPLE.ghe.com:443/";
+        var reading = await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default);
         Assert.AreEqual(AgentSubscriptionUsageReading.Ok, reading.Status);
         Assert.AreEqual(50, reading.Usage!.Limits.Single().UsedPercent);
         var request = handler.Requests.Single();
@@ -100,11 +103,11 @@ public sealed class SubscriptionUsageTests
         Assert.AreEqual("Bearer gho_test", request.Authorization);
 
         handler.Status = HttpStatusCode.Unauthorized;
-        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default)).Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default)).Status);
         handler.Status = HttpStatusCode.NotFound;
-        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default)).Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default)).Status);
         handler.Status = HttpStatusCode.InternalServerError;
-        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default));
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default));
     }
 
     [TestMethod]

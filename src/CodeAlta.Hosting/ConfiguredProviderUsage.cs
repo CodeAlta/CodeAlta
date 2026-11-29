@@ -110,24 +110,17 @@ public static class ConfiguredProviderUsage
                     ? AgentSubscriptionUsageReading.NoTool
                     : await CodexAccountUsage.ReadAsync(expectedAccount: null, CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey), cancellationToken, command)
                         .ConfigureAwait(false);
+            case "copilot":
             case "copilot-sdk":
-                var domain = Text(definition.GitHubEnterpriseUrl) ?? "github.com";
-                return definition.AuthSource switch
+                var domain = CopilotDirectAuthUtilities.NormalizeGitHubHost(definition.GitHubEnterpriseUrl);
+                return Text(definition.AuthSource) switch
                 {
                     null or CopilotDirectAuthSources.GitHubDeviceFlow => await CopilotAccountUsage.ReadAsync(
                         httpClient, stateRootPath, definition.ProviderKey, domain, null, cancellationToken).ConfigureAwait(false),
                     CopilotDirectAuthSources.GitHubTokenEnvironment => await CopilotAccountUsage.ReadWithTokenAsync(
                         httpClient, domain, ConfiguredCopilotAccount.EnvironmentToken(definition, stateRootPath), cancellationToken).ConfigureAwait(false),
-                    _ => AgentSubscriptionUsageReading.NotAvailable, // The CLI owns its sign-in.
+                    _ => AgentSubscriptionUsageReading.NotAvailable, // No host-owned GitHub account.
                 };
-            case "copilot":
-                var source = Text(definition.AuthSource) ?? CopilotDirectAuthSources.GitHubDeviceFlow;
-                // A Copilot token of the environment comes without the GitHub account that has the quotas.
-                return source == CopilotDirectAuthSources.CopilotTokenEnvironment
-                    ? AgentSubscriptionUsageReading.NotAvailable
-                    : await CopilotAccountUsage.ReadAsync(
-                        httpClient, stateRootPath, definition.ProviderKey, Text(definition.GitHubEnterpriseUrl),
-                        source == CopilotDirectAuthSources.GitHubTokenEnvironment ? Text(definition.GitHubTokenEnv) : null, cancellationToken).ConfigureAwait(false);
             case "claude-code":
                 return await ClaudeCodeAccountUsage.ReadAsync(
                     new ClaudeCodeModelProviderRuntimeOptions

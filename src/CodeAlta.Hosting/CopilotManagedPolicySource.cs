@@ -38,19 +38,20 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(1);
 
     private const string KeyPrefix = "copilot:";
+    private const string UnverifiedConfiguration = KeyPrefix + ":configuration";
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromMinutes(2);
 
     private readonly ManagedPolicyState _state;
     private readonly string _globalRoot;
     private readonly Func<IReadOnlyList<CodeAltaProviderDocument>> _providers;
     private readonly CopilotRuntimeInstaller _installer;
-    private readonly Func<string, string, IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<CopilotManagedSettings>>> _read;
+    private readonly Func<string, string, string, IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<CopilotManagedSettings>>> _read;
     private readonly TimeProvider _time;
     private readonly bool _keeps = true;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _statusGate = new();
-    private readonly HashSet<string> _freshThisStart = new(StringComparer.Ordinal);
+    private readonly HashSet<Account> _freshThisStart = [];
     private CopilotManagedPolicyStatus _status = CopilotManagedPolicyStatus.None;
     private Task? _loop;
     private TaskCompletionSource _soon = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -79,7 +80,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     /// <exception cref="ArgumentException"><paramref name="globalRoot"/> is blank.</exception>
     public CopilotManagedPolicySource(ManagedPolicyState state, string globalRoot, Func<IReadOnlyList<CodeAltaProviderDocument>> providers, string? preview)
         : this(state, globalRoot, providers, new CopilotRuntimeInstaller(Path.Combine(globalRoot, "cache", "copilot-runtime")),
-            (executable, home, tokens, cancellationToken) => new CopilotManagedSettingsReader(executable, home, preview).ReadAsync(tokens, cancellationToken), TimeProvider.System)
+            (executable, home, host, tokens, cancellationToken) => new CopilotManagedSettingsReader(executable, home, preview).ReadAsync(host, tokens, cancellationToken), TimeProvider.System)
     {
         // What a check reads is not the policy of the accounts: the next start, of any instance, must not apply it.
         _keeps = string.IsNullOrWhiteSpace(preview);
@@ -90,12 +91,21 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     /// <param name="globalRoot">The global root of CodeAlta.</param>
     /// <param name="providers">Gives the providers configured now.</param>
     /// <param name="installer">Downloads the runtime.</param>
-    /// <param name="read">Reads the settings of tokens with the runtime: its entry point, its home, the tokens.</param>
+    /// <param name="read">Reads settings for github.com only: the runtime entry point, its home, and the tokens.</param>
     /// <param name="time">The clock.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="globalRoot"/> is blank.</exception>
     public CopilotManagedPolicySource(ManagedPolicyState state, string globalRoot, Func<IReadOnlyList<CodeAltaProviderDocument>> providers,
         CopilotRuntimeInstaller installer, Func<string, string, IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<CopilotManagedSettings>>> read, TimeProvider time)
+        : this(state, globalRoot, providers, installer, (exe, home, host, tokens, ct) =>
+            host == CopilotDirectAuthUtilities.PublicHost ? read(exe, home, tokens, ct)
+            : throw new InvalidOperationException("This policy reader only supports github.com."), time)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+    }
+
+    internal CopilotManagedPolicySource(ManagedPolicyState state, string globalRoot, Func<IReadOnlyList<CodeAltaProviderDocument>> providers,
+        CopilotRuntimeInstaller installer, Func<string, string, string, IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<CopilotManagedSettings>>> read, TimeProvider time)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentException.ThrowIfNullOrWhiteSpace(globalRoot);
@@ -294,12 +304,13 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     private async Task ReadAsync(CancellationToken cancellationToken)
     {
         var providers = _providers().Where(IsCopilot).ToArray();
-        foreach (var key in _state.Policies.Keys.Where(static key => key.StartsWith(KeyPrefix, StringComparison.Ordinal)))
-        {
-            // A provider removed since takes its policy with it; a computer without a Copilot provider reads nothing.
-            if (!providers.Any(provider => KeyPrefix + provider.ProviderKey == key)) _state.Remove(key);
-        }
-
+        var accounts = providers.Select(provider => (Provider: provider, Host: CopilotDirectAuthUtilities.TryNormalizeGitHubHost(provider.GitHubEnterpriseUrl))).ToArray();
+        var configured = accounts.Where(a => a.Host is not null).Select(a => new Account(a.Provider.ProviderKey, a.Host!)).ToHashSet();
+        var active = configured.Select(a => a.StateKey).ToHashSet(StringComparer.Ordinal);
+        // On recovery, reinstate only matching policies before lifting the startup block.
+        if (_state.Policies.ContainsKey(UnverifiedConfiguration)) ApplyKept(configured);
+        foreach (var key in _state.Policies.Keys.Where(key => key.StartsWith(KeyPrefix, StringComparison.Ordinal) && !active.Contains(key))) _state.Remove(key);
+        lock (_freshThisStart) _freshThisStart.IntersectWith(configured);
         ForgetRemoved(providers);
 
         if (providers.Length == 0)
@@ -308,82 +319,96 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
             return;
         }
 
-        var signedIn = new List<(string Key, string Token)>();
-        var unavailable = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var provider in providers)
-        {
-            try
-            {
-                if (await GitHubTokenAsync(provider, cancellationToken).ConfigureAwait(false) is { } token) signedIn.Add((provider.ProviderKey, token));
-            }
-            catch (InvalidOperationException ex)
-            {
-                // Keep this account's previous policy; a locked secret or unsupported credential route must not
-                // replace it with device-only policy, nor prevent refreshing other accounts.
-                unavailable[provider.ProviderKey] = ex.Message;
-            }
-        }
-
-        var progress = new Progress(this);
-        var installation = await _installer.EnsureInstalledAsync(progress, cancellationToken).ConfigureAwait(false);
+        var installation = await _installer.EnsureInstalledAsync(new Progress(this), cancellationToken).ConfigureAwait(false);
         SetStatus(Status with { State = "reading", Message = "Reading the policy of your organization…", Received = null, Total = null });
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ReadTimeout);
-        var settings = await _read(installation.Executable, Path.Combine(_installer.Root, "home"), [.. signedIn.Select(static item => item.Token)], timeout.Token).ConfigureAwait(false);
-        var now = _time.GetUtcNow();
-        if (signedIn.Count == 0)
+        var diagnostics = new List<string>();
+        var failed = false;
+        foreach (var group in accounts.GroupBy(a => a.Host))
         {
-            // No provider is signed in: the policy of the computer applies to them all.
-            var device = settings.Count > 0 ? settings[0] : new CopilotManagedSettings();
-            Apply(providers.Select(static provider => provider.ProviderKey).Except(unavailable.Keys), device, now);
-            if (unavailable.Count > 0) Apply(unavailable.Keys, device with { FailClosed = true }, now);
-        }
-        else
-        {
-            for (var index = 0; index < signedIn.Count && index < settings.Count; index++)
-                Apply([signedIn[index].Key], settings[index], now);
-        }
-
-        var diagnostics = settings.SelectMany(static item => item.Diagnostics).Concat(unavailable.Values).Distinct(StringComparer.Ordinal).ToArray();
-        SetStatus(new CopilotManagedPolicyStatus(unavailable.Count == 0 ? "ready" : "failed", diagnostics.Length == 0 ? null : string.Join(" ", diagnostics), ReadAt: now));
-    }
-
-    private void Apply(IEnumerable<string> providerKeys, CopilotManagedSettings settings, DateTimeOffset now)
-    {
-        foreach (var providerKey in providerKeys)
-        {
-            var policy = Map(settings, providerKey, now);
-            if (settings.FailClosed)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (group.Key is not { } host)
             {
-                // The runtime could not determine the policy (a failed fetch): what it answers only adds to the policy in
-                // force, which is neither replaced nor kept again, and it is no reading of this start.
-                var held = _state.Policies.TryGetValue(KeyPrefix + providerKey, out var current) ? current : ManagedPolicy.None;
-                _state.Set(KeyPrefix + providerKey, ManagedPolicy.Combine([held, policy]));
+                failed = true;
+                diagnostics.Add("A Copilot provider has an invalid GitHub origin.");
                 continue;
             }
+            try
+            {
+                // A failed connection or a timeout on one host must not prevent a refresh on another.
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(ReadTimeout);
+                failed |= !await ReadHostAsync(installation.Executable, host, group.Select(a => a.Provider), diagnostics, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                failed = true;
+                diagnostics.Add($"{host}: {Describe(ex)}");
+            }
+        }
+        SetStatus(new CopilotManagedPolicyStatus(failed ? "failed" : "ready",
+            diagnostics.Count == 0 ? null : string.Join(" ", diagnostics.Distinct(StringComparer.Ordinal)), ReadAt: _time.GetUtcNow()));
+    }
 
-            lock (_freshThisStart) _freshThisStart.Add(providerKey);
-            _state.Set(KeyPrefix + providerKey, policy);
-            Keep(providerKey, policy, settings.ForceRemoteSettingsRefresh);
+    private async Task<bool> ReadHostAsync(string executable, string host, IEnumerable<CodeAltaProviderDocument> providers, List<string> diagnostics, CancellationToken cancellationToken)
+    {
+        var signedIn = new List<(Account Account, string Token)>();
+        var device = new List<(Account Account, bool Unavailable)>();
+        var success = true;
+        foreach (var provider in providers)
+        {
+            var account = new Account(provider.ProviderKey, host);
+            try
+            {
+                var token = await ConfiguredCopilotAccount.PolicyTokenAsync(provider, host, _globalRoot, cancellationToken).ConfigureAwait(false);
+                if (token is not null) signedIn.Add((account, token));
+                else device.Add((account, false));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+            {
+                diagnostics.Add($"The GitHub sign-in for {provider.ProviderKey} on {host} could not be read. Check the credential and its host.");
+                device.Add((account, true));
+                success = false;
+            }
+        }
+
+        var home = Path.Combine(_installer.Root, "home");
+        if (signedIn.Count != 0)
+        {
+            var settings = await _read(executable, home, host, [.. signedIn.Select(item => item.Token)], cancellationToken).ConfigureAwait(false);
+            if (settings.Count != signedIn.Count) throw new InvalidDataException("The Copilot runtime returned an unexpected number of account policies.");
+            for (var i = 0; i < settings.Count; i++) ApplyResult(signedIn[i].Account, settings[i]);
+        }
+        if (device.Count != 0)
+        {
+            var settings = await _read(executable, home, host, [], cancellationToken).ConfigureAwait(false);
+            if (settings.Count != 1) throw new InvalidDataException("The Copilot runtime did not return the computer policy.");
+            foreach (var (account, unavailable) in device)
+                ApplyResult(account, unavailable ? settings[0] with { FailClosed = true } : settings[0]);
+        }
+        return success;
+
+        void ApplyResult(Account account, CopilotManagedSettings result)
+        {
+            diagnostics.AddRange(result.Diagnostics);
+            success &= !result.FailClosed;
+            Apply(account, result, _time.GetUtcNow());
         }
     }
 
-    // The sign-in of a provider: the token of its environment variable, else the GitHub token CodeAlta keeps for it.
-    // A provider signed in with a Copilot token has no GitHub account to read a policy for.
-    private async Task<string?> GitHubTokenAsync(CodeAltaProviderDocument provider, CancellationToken cancellationToken)
+    private void Apply(Account account, CopilotManagedSettings settings, DateTimeOffset now)
     {
-        var source = Text(provider.AuthSource) ?? CopilotDirectAuthSources.GitHubDeviceFlow;
-        if (source is "copilot-cli" or CopilotDirectAuthSources.CopilotTokenEnvironment) return null;
-        if (provider.ProviderType == "copilot-sdk" && provider.GitHubEnterpriseUrl is { } enterprise
-            && !(Uri.TryCreate(enterprise, UriKind.Absolute, out var uri) && uri.Host == "github.com"))
-            throw new InvalidOperationException("The sessionless policy reader cannot resolve a token for a custom GitHub Enterprise host.");
-        if (source == CopilotDirectAuthSources.GitHubTokenEnvironment)
+        var policy = Map(settings, account.ProviderKey, now);
+        if (settings.FailClosed)
         {
-            return Text(ConfiguredCopilotAccount.EnvironmentToken(provider, _globalRoot));
+            // An undetermined reading can only narrow what is in force. It is not a fresh policy.
+            var held = _state.Policies.GetValueOrDefault(account.StateKey) ?? ManagedPolicy.None;
+            _state.Set(account.StateKey, ManagedPolicy.Combine([held, policy]));
+            return;
         }
-        var cache = await new CopilotDirectCredentialStore(_globalRoot, provider.ProviderKey).ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (provider.ProviderType == "copilot-sdk" && cache?.EnterpriseDomain is { } domain && !domain.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return null;
-        return Text(cache?.GitHubToken);
+
+        lock (_freshThisStart) _freshThisStart.Add(account);
+        _state.Set(account.StateKey, policy);
+        Keep(account, policy, settings.ForceRemoteSettingsRefresh);
     }
 
     internal static IReadOnlyList<CodeAltaProviderDocument> ConfiguredProviders(CodeAltaConfigStore store)
@@ -403,14 +428,25 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
     // start keeps sessions from sending until it is read again.
     private void ApplyKept()
     {
-        var folder = KeptFolder;
-        if (!Directory.Exists(folder)) return;
+        if (!Directory.Exists(KeptFolder)) return;
         var configured = ConfiguredKeys();
-        foreach (var path in Directory.EnumerateFiles(folder, "*.json"))
+        if (configured is not null) ApplyKept(configured);
+        else if (Directory.EnumerateFiles(KeptFolder, "*.json").Any())
+        {
+            // Without configuration, none of the kept origins is verified. Block rather than applying
+            // an unknown account's settings (its default permission mode could be less restrictive).
+            _state.Set(UnverifiedConfiguration, new ManagedPolicy { Source = SourceName, FreshPolicyMissing = true });
+        }
+    }
+
+    private void ApplyKept(HashSet<Account> configured)
+    {
+        if (!Directory.Exists(KeptFolder)) return;
+        foreach (var path in Directory.EnumerateFiles(KeptFolder, "*.json"))
         {
             // The policy of a provider removed since is not applied again.
-            if (ReadKept(path) is not { } kept || configured is not null && !configured.Contains(kept.ProviderKey)) continue;
-            _state.Set(KeyPrefix + kept.ProviderKey, kept.ForceRefresh ? kept.Policy with { FreshPolicyMissing = true } : kept.Policy);
+            if (ReadKept(path, configured) is not { } kept) continue;
+            _state.Set(kept.Account.StateKey, kept.ForceRefresh ? kept.Policy with { FreshPolicyMissing = true } : kept.Policy);
         }
     }
 
@@ -420,27 +456,29 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         var folder = KeptFolder;
         if (!Directory.Exists(folder)) return;
         var configured = ConfiguredKeys();
+        if (configured is null) return; // Keep the state already in force; the cached origins cannot be verified.
         foreach (var path in Directory.EnumerateFiles(folder, "*.json"))
         {
-            if (ReadKept(path) is not { ForceRefresh: true } kept || configured is not null && !configured.Contains(kept.ProviderKey)) continue;
+            if (ReadKept(path, configured) is not { ForceRefresh: true } kept) continue;
             lock (_freshThisStart)
             {
-                if (_freshThisStart.Contains(kept.ProviderKey)) continue;
+                if (_freshThisStart.Contains(kept.Account)) continue;
             }
 
-            _state.Set(KeyPrefix + kept.ProviderKey, kept.Policy with { FreshPolicyMissing = true });
+            _state.Set(kept.Account.StateKey, kept.Policy with { FreshPolicyMissing = true });
         }
     }
 
     private string KeptFolder => Path.Combine(_globalRoot, "auth", "copilot-policy");
 
-    // The keys of the Copilot providers configured now; null when the configuration cannot be read, which keeps every policy.
-    private HashSet<string>? ConfiguredKeys()
+    // The accounts configured now; null when the configuration cannot be read.
+    private HashSet<Account>? ConfiguredKeys()
     {
         try
         {
             return _providers().Where(IsCopilot)
-                .Select(static provider => provider.ProviderKey).ToHashSet(StringComparer.Ordinal);
+                .Select(provider => CopilotDirectAuthUtilities.TryNormalizeGitHubHost(provider.GitHubEnterpriseUrl) is { } host
+                    ? new Account(provider.ProviderKey, host) : null).OfType<Account>().ToHashSet();
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -467,10 +505,10 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         }
     }
 
-    private void Keep(string providerKey, ManagedPolicy policy, bool forceRefresh)
+    private void Keep(Account account, ManagedPolicy policy, bool forceRefresh)
     {
         if (!_keeps) return;
-        var path = Path.Combine(KeptFolder, FileName(providerKey));
+        var path = Path.Combine(KeptFolder, FileName(account.ProviderKey));
         if (policy.IsEmpty && !forceRefresh)
         {
             try
@@ -490,7 +528,8 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
         {
             writer.WriteStartObject();
-            writer.WriteString("provider", providerKey);
+            writer.WriteString("provider", account.ProviderKey);
+            writer.WriteString("githubHost", account.Host);
             writer.WriteBoolean("forceRemoteSettingsRefresh", forceRefresh);
             writer.WriteBoolean("bypassPermissionsDisabled", policy.BypassPermissionsDisabled);
             writer.WriteBoolean("assistedPermissionsDisabled", policy.AssistedPermissionsDisabled);
@@ -510,9 +549,14 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         SafeFile.WriteAllBytes(path, stream.ToArray());
     }
 
-    private sealed record Kept(string ProviderKey, bool ForceRefresh, ManagedPolicy Policy);
+    private sealed record Account(string ProviderKey, string Host)
+    {
+        public string StateKey => $"{KeyPrefix}{Host}:{ProviderKey}";
+    }
 
-    private static Kept? ReadKept(string path)
+    private sealed record Kept(Account Account, bool ForceRefresh, ManagedPolicy Policy);
+
+    private static Kept? ReadKept(string path, HashSet<Account> configured)
     {
         try
         {
@@ -522,7 +566,16 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
             string? String(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
             bool Bool(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
             if (Text(String("provider")) is not { } provider) return null;
-            return new Kept(provider, Bool("forceRemoteSettingsRefresh"), new ManagedPolicy
+            if (Text(String("githubHost")) is not { } host)
+            {
+                // Before origin binding, even a public account's reader could inherit an ambient host.
+                // Do not replay that policy or lift it silently while offline: require one fresh reading.
+                var legacy = configured.FirstOrDefault(a => a.ProviderKey == provider);
+                return legacy is null ? null : new Kept(legacy, true, new ManagedPolicy { Source = SourceName, Account = provider });
+            }
+            var account = new Account(provider, host);
+            if (!configured.Contains(account)) return null;
+            return new Kept(account, Bool("forceRemoteSettingsRefresh"), new ManagedPolicy
             {
                 Source = SourceName,
                 Account = provider,

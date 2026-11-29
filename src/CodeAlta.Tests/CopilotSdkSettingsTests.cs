@@ -53,12 +53,21 @@ public sealed class CopilotSdkSettingsTests
         Assert.IsTrue((await get(Args("company.ghe.com"))).Cancelled);
         foreach (var token in new[] { "first", "replacement" })
         {
-            await store.WriteAsync(new() { GitHubToken = token, EnterpriseDomain = "company.ghe.com" }, CancellationToken.None);
+            await store.WriteAsync(new() { GitHubToken = token, EnterpriseDomain = "https://COMPANY.ghe.com:443/" }, CancellationToken.None);
             var result = await get(Args("company.ghe.com"));
             Assert.AreEqual(token, result.Token!.AccessToken);
             Assert.AreEqual(28800, result.Token.ExpiresIn);
             Assert.IsTrue((await get(Args("github.com"))).Cancelled);
         }
+        await store.WriteAsync(new() { GitHubToken = "public-token" }, CancellationToken.None);
+        Assert.IsNull(await options.TokenAsync(CancellationToken.None));
+        Assert.IsTrue((await get(Args("company.ghe.com"))).Cancelled);
+        var child = options.ChildEnvironment(sandboxEnvironment: new Dictionary<string, string>
+        {
+            ["COPILOT_DEBUG_GITHUB_API_URL"] = "https://somewhere.example", ["COPILOT_GH_HOST"] = "github.com",
+        });
+        Assert.AreEqual("company.ghe.com", child["COPILOT_GH_HOST"]);
+        Assert.IsFalse(child.ContainsKey("COPILOT_DEBUG_GITHUB_API_URL"));
         var other = new CopilotSdkRuntimeOptions(new("other", "copilot-sdk", new Dictionary<string, object?>()), temp.Path, installer, new CopilotSdkClientFactory());
         Assert.IsNull(await other.TokenAsync(CancellationToken.None));
     }

@@ -37,24 +37,110 @@ public sealed class CopilotManagedPolicySourceTests
     }
 
     [TestMethod]
-    public async Task UnsupportedSdkAccountRoute_KeepsItsPolicyAndDoesNotForwardItsToken()
+    [DataRow("copilot", "copilot-sdk")]
+    [DataRow("copilot-sdk", "copilot")]
+    public async Task Origins_RouteOnlyTheirTokens_AndRefreshIndependently(string workType, string personalType)
     {
         using var root = new TempRoot();
+        var folder = Directory.CreateDirectory(Path.Combine(root.Path, "auth", "copilot")).FullName;
+        File.WriteAllText(Path.Combine(folder, "work.json"), """{"github_token":"work-test","enterprise_domain":"company.ghe.com"}""");
+        File.WriteAllText(Path.Combine(folder, "personal.json"), """{"github_token":"personal-test"}""");
+        var work = new CodeAltaProviderDocument { ProviderType = workType, ProviderKey = "work", GitHubEnterpriseUrl = "https://COMPANY.ghe.com:443/" };
+        var personal = new CodeAltaProviderDocument { ProviderType = personalType, ProviderKey = "personal" };
+        var providers = new[] { work, personal };
         var state = new ManagedPolicyState();
-        var account = new CodeAltaProviderDocument { ProviderKey = "enterprise", ProviderType = "copilot-sdk",
-            AuthSource = CopilotDirectAuthSources.GitHubTokenEnvironment, GitHubTokenEnv = "SDK_TOKEN", Env = new() { ["SDK_TOKEN"] = "enterprise-test" } };
-        var calls = 0;
-        await using var source = Source(root, state, [account], installed: true, (_, _, tokens, _) =>
+        var round = 0;
+        var seen = new List<string>();
+        await using var source = Source(root, state, providers, installed: true, (_, _, host, tokens, _) =>
         {
-            if (calls++ == 0) CollectionAssert.AreEqual(new[] { "enterprise-test" }, tokens.ToArray());
-            else Assert.IsEmpty(tokens, "A token for a different origin must not be looked up on github.com.");
-            return Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new() { AssistedPermissionsDisabled = calls == 1 }]);
+            seen.Add($"{host}:{string.Join(',', tokens)}");
+            if (host == "company.ghe.com")
+            {
+                if (round >= 2)
+                {
+                    return Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new()]);
+                }
+                if (round == 1) throw new IOException("offline");
+                return Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new() { SandboxEnabled = true }]);
+            }
+            return Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new() { BypassPermissionsDisabled = round > 0 }]);
         });
+
         Assert.AreEqual("ready", (await source.RefreshAsync(default)).State);
-        account.GitHubEnterpriseUrl = "https://enterprise.example";
+        Assert.IsTrue(state.Current.SandboxRequired);
+        for (round = 1; round <= 3; round++)
+        {
+            if (round == 2) File.WriteAllText(Path.Combine(folder, "work.json"), """{"github_token":"wrong-origin-test"}""");
+            if (round == 3) File.WriteAllText(Path.Combine(folder, "work.json"), "unreadable json");
+            Assert.AreEqual("failed", (await source.RefreshAsync(default)).State);
+            Assert.IsTrue(state.Current.SandboxRequired, "Keep the failed account's previous policy.");
+            Assert.IsTrue(state.Current.BypassPermissionsDisabled, "The other host refreshed.");
+        }
+        // Assert outside the fake: the source catches exceptions from each host and deliberately continues.
+        CollectionAssert.AreEqual(new[]
+        {
+            "company.ghe.com:work-test", "github.com:personal-test",
+            "company.ghe.com:work-test", "github.com:personal-test",
+            "company.ghe.com:", "github.com:personal-test",
+            "company.ghe.com:", "github.com:personal-test",
+        }, seen);
+
+        work.GitHubEnterpriseUrl = null;
+        var offline = new ManagedPolicyState();
+        await using var restored = Source(root, offline, providers, installed: true, (_, _, _, _) => throw new InvalidOperationException());
+        restored.StartWithoutReading();
+        Assert.IsFalse(offline.Current.SandboxRequired, "Reusing a provider key on another host must not restore its old policy.");
+        Assert.IsTrue(offline.Current.BypassPermissionsDisabled);
+
+        File.WriteAllText(Path.Combine(folder, "work.json"), """{"github_token":"work-test","enterprise_domain":"company.ghe.com"}""");
+        seen.Clear();
         Assert.AreEqual("failed", (await source.RefreshAsync(default)).State);
-        Assert.IsTrue(state.Current.AssistedPermissionsDisabled);
-        Assert.AreEqual(2, calls);
+        CollectionAssert.AreEqual(new[] { "github.com:personal-test", "github.com:" }, seen);
+        Assert.IsFalse(state.Current.SandboxRequired, "Changing the host in a running source must drop the old origin's policy too.");
+        Assert.IsTrue(state.Current.BypassPermissionsDisabled);
+    }
+
+    [TestMethod]
+    [DataRow("github.com", false)]
+    [DataRow("company.ghe.com", true)]
+    public async Task UnreadableConfiguration_DoesNotReplayUnverifiedOrigins(string host, bool matches)
+    {
+        using var root = new TempRoot();
+        var folder = Directory.CreateDirectory(Path.Combine(root.Path, "auth", "copilot-policy")).FullName;
+        File.WriteAllText(Path.Combine(folder, "work.json"), """{"provider":"work","githubHost":"company.ghe.com","sandboxRequired":true}""");
+        var state = new ManagedPolicyState();
+        var unreadable = true;
+        var installer = new CopilotRuntimeInstaller(root.Path, new Refusing(), new CopilotRuntimePackage(Platform, 1, new string('0', 64)));
+        await using var source = new CopilotManagedPolicySource(state, root.Path,
+            () => unreadable ? throw new IOException("configuration unreadable") : [new() { ProviderKey = "work", ProviderType = "copilot", GitHubEnterpriseUrl = host }],
+            installer, (_, _, _, _, _) => throw new InvalidOperationException(), TimeProvider.System);
+        source.StartWithoutReading();
+        Assert.IsTrue(state.Current.FreshPolicyMissing);
+        Assert.IsFalse(state.Current.SandboxRequired);
+
+        unreadable = false;
+        Assert.AreEqual("failed", (await source.RefreshAsync(default)).State); // Runtime still offline.
+        Assert.AreEqual(matches, state.Current.SandboxRequired);
+        Assert.IsFalse(state.Current.FreshPolicyMissing);
+    }
+
+    [TestMethod]
+    [DataRow("github.com")]
+    [DataRow("company.ghe.com")]
+    public async Task KeptPolicyWithoutAnOrigin_RequiresAFreshReadingInsteadOfReplayingIt(string host)
+    {
+        using var root = new TempRoot();
+        var folder = Directory.CreateDirectory(Path.Combine(root.Path, "auth", "copilot-policy")).FullName;
+        File.WriteAllText(Path.Combine(folder, "work.json"), """{"provider":"work","sandboxRequired":true}""");
+        var state = new ManagedPolicyState();
+        var provider = new CodeAltaProviderDocument { ProviderKey = "work", ProviderType = "copilot", GitHubEnterpriseUrl = host };
+        await using var source = Source(root, state, [provider], installed: true, (_, _, _, _, _) =>
+            Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([new()]));
+        source.StartWithoutReading();
+        Assert.IsFalse(state.Current.SandboxRequired);
+        Assert.IsTrue(state.Current.FreshPolicyMissing);
+        Assert.AreEqual("ready", (await source.RefreshAsync(default)).State);
+        Assert.IsFalse(state.Current.FreshPolicyMissing);
     }
 
     [TestMethod]
@@ -319,6 +405,10 @@ public sealed class CopilotManagedPolicySourceTests
 
     private static CopilotManagedPolicySource Source(TempRoot root, ManagedPolicyState state, IReadOnlyList<CodeAltaProviderDocument> providers, bool installed,
         Func<string, string, IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<CopilotManagedSettings>>> read)
+        => Source(root, state, providers, installed, (exe, home, _, tokens, ct) => read(exe, home, tokens, ct));
+
+    private static CopilotManagedPolicySource Source(TempRoot root, ManagedPolicyState state, IReadOnlyList<CodeAltaProviderDocument> providers, bool installed,
+        Func<string, string, string, IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<CopilotManagedSettings>>> read)
     {
         var runtimeRoot = Path.Combine(root.Path, "cache", "copilot-runtime");
         if (installed)
