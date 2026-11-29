@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
 
@@ -12,8 +13,9 @@ public sealed partial class OwnedSessionCommandService
     // The changes of folder that wait for their session to end what it does, by session; under _gate.
     private readonly Dictionary<string, ScheduledWorkFolderSwitch> _scheduledSwitches = new(StringComparer.OrdinalIgnoreCase);
 
-    // The sessions being attached again after a change of their folder, for their queue; under _gate. A change of folder
-    // waits for it (IsOwnerBusy): the attachment is made with what the session records once it is marked here.
+    // The sessions being attached for what waits in their queue (after a change of their folder, or once detached); under
+    // _gate. A change of folder waits for it (IsOwnerBusy): the attachment is made with what the session records once it
+    // is marked here.
     private readonly HashSet<string> _attachingForQueue = new(StringComparer.OrdinalIgnoreCase);
 
     // The sessions whose queue is being run again after a change of their folder, with how many times; under _gate. The
@@ -171,7 +173,7 @@ public sealed partial class OwnedSessionCommandService
             lock (_gate) { if (_closed || _retained) return; }
             if (reconnect && _runtime.RemoteControlWanted(sessionId)) await ReconnectRemoteControlAsync(sessionId).ConfigureAwait(false);
             lock (_gate) { if (_closed || _retained) return; }
-            await _runtime.ResumeQueueAfterWorkFolderSwitchAsync(sessionId, AttachAsync).ConfigureAwait(false);
+            await _runtime.ResumeQueueAfterWorkFolderSwitchAsync(sessionId).ConfigureAwait(false);
         }
         finally
         {
@@ -185,27 +187,49 @@ public sealed partial class OwnedSessionCommandService
         }
     }
 
-    // Attaches a session with what it runs with, as a send does, without sending anything. Marked for the time it takes,
-    // so that no change of its folder runs meanwhile; the session is read once marked.
-    private async Task AttachAsync(string sessionId)
+    // Attaches a session with what it runs with, as a send does, without sending anything, for what waits in its queue
+    // (SessionRuntimeService.AttachForQueue). Marked for the time it takes, so that no change of its folder runs
+    // meanwhile; the session is read once marked. Waits outside _gate if an unrelated catalog mutation holds the global
+    // reservation, then revalidates the session and its pending queue.
+    private async Task<bool> AttachAsync(string sessionId)
     {
-        lock (_gate)
+        while (true)
         {
-            if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService));
-            // A change of sessions under way, or a send of the session, attaches it itself.
-            if (Reserved(sessionId) || IsOwnerBusy(sessionId)) return;
-            _attachingForQueue.Add(sessionId);
-        }
+            Task? waitForReservation = null;
+            lock (_gate)
+            {
+                if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService));
+                if (Reserved(sessionId) && _deleteWork is { } reservation)
+                {
+                    waitForReservation = reservation;
+                }
+                else
+                {
+                    // A send or other work of this very session attaches/drains it itself.
+                    if (IsOwnerBusy(sessionId)) return false;
+                    _attachingForQueue.Add(sessionId);
+                }
+            }
 
-        try
-        {
-            if (await _runtime.ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } session)
+            if (waitForReservation is not null)
+            {
+                try { await waitForReservation.ConfigureAwait(false); }
+                catch { /* Reservation settled; revalidate below. */ }
+                continue;
+            }
+
+            try
+            {
+                if (await _runtime.ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } session) return false;
+                if (!await _runtime.HasPendingQueuedPromptsAsync(session).ConfigureAwait(false)) return false;
                 await AttachResolvedAsync(session).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_gate) _attachingForQueue.Remove(sessionId);
-            _runtime.PulseSettlement();
+                return true;
+            }
+            finally
+            {
+                lock (_gate) _attachingForQueue.Remove(sessionId);
+                _runtime.PulseSettlement();
+            }
         }
     }
 
@@ -215,8 +239,12 @@ public sealed partial class OwnedSessionCommandService
             : await _projects.GetByIdAsync(session.ProjectRef, CancellationToken.None).ConfigureAwait(false);
         var (modelId, effort) = await CompleteModelAsync(session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort, observedOnly: false).ConfigureAwait(false);
         var policy = SessionExecutionPolicy.CaptureSession(session, project, _catalog.GlobalRoot, default, modelId, effort, session.AgentPromptId);
+        // Match normal sends: resolve the space tool filter and fresh session options so the reattached session gets the same tools.
+        var spaces = SessionTools is null ? null : await _runtime.GetSpaceFilterAsync(session.SpaceId, project, CancellationToken.None).ConfigureAwait(false);
+        session.Options = AgentSessionOptions.Stored(await _runtime.GetSessionOptionsAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false));
         var options = SessionExecutionPolicy.BuildOptions(
-            policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId, session.Options),
+            policy, ToolsFor(session.SessionId, project, project is null ? _catalog.GlobalRoot : WorkFolder(session, project), session.ResolvedProviderKey, modelId,
+                session.Options, spaces),
             _runtime.Permissions.OwnedDefaultPermissionHandler,
             _runtime.Permissions.OwnedDefaultUserInputHandler);
         if (Plugins is not null)

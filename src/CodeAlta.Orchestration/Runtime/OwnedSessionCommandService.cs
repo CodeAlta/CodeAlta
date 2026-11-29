@@ -182,7 +182,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     }
 
     internal OwnedSessionCommandService(
-        SessionRuntimeService runtime, ProjectCatalog projects, CatalogOptions catalog, int capacity, Func<bool> reviewPermissions, bool enableAsks = false, bool enableUserInput = false)
+        SessionRuntimeService runtime, ProjectCatalog projects, CatalogOptions catalog, int capacity, Func<bool> reviewPermissions, bool enableAsks = false, bool enableUserInput = false,
+        bool runsQueuesOfDetachedSessions = true)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(projects);
@@ -202,7 +203,9 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         Adaptive = new AdaptiveTurnCoordinator(this, runtime);
         runtime.RunEventObserver = Adaptive.Observe;
         runtime.OwnedWork = HasWork;
+        runtime.OwnedSendActive = IsSendActive;
         runtime.CancelOwnedSend = CancelSend;
+        if (runsQueuesOfDetachedSessions) runtime.AttachForQueue = AttachAsync;
     }
 
     // Cancels the send of a session for an abort of its tree (SessionRuntimeService.AbortTreeAsync), as an abort of the
@@ -225,6 +228,11 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     // test orders itself by. Null in the application.
     internal Func<string, CancellationToken, Task>? SendStarting { get; set; }
 
+    private bool IsSendActive(string sessionId)
+    {
+        lock (_gate) return !_closed && _active.ContainsKey(sessionId);
+    }
+
     // Whether a command of this owner for a session is under way (a send, a steer, a compaction, an
     // abort), or a fallback that continues its failed run: the settlement of the session waits for it.
     private bool HasWork(string sessionId)
@@ -232,7 +240,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         lock (_gate)
         {
             if (!_closed && (_active.ContainsKey(sessionId) || _steering.Contains(sessionId) || _compacting.Contains(sessionId)
-                || _abortingRuns.Contains(sessionId) || HasScheduledSwitch(sessionId)
+                || _abortingRuns.Contains(sessionId) || _attachingForQueue.Contains(sessionId) || HasScheduledSwitch(sessionId)
                 || _operations.Values.Any(operation => !operation.Released && operation.SessionId == sessionId)))
                 return true;
         }
@@ -584,8 +592,10 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                     return new(OwnedSessionCommandAdmissionKind.Capacity);
                 request = request with { Images = OwnedPromptImages.Freeze(request.Images) };
             }
-            // A session attached again for its queue after a change of its folder runs that queue first.
-            if (_active.ContainsKey(request.SessionId) || _attachingForQueue.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
+            // A session attached again for its queue, or already running/draining a queued turn, runs that first.
+            if (_active.ContainsKey(request.SessionId) || _attachingForQueue.Contains(request.SessionId)
+                || _runtime.IsSessionBusyForSend(request.SessionId))
+                return new(OwnedSessionCommandAdmissionKind.Busy);
             if (request.Selection is not null && (_compacting.Contains(request.SessionId)
                 || _steering.Contains(request.SessionId) || _abortingRuns.Contains(request.SessionId)))
                 return new(OwnedSessionCommandAdmissionKind.Busy);
@@ -1032,18 +1042,19 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         operation.Attachment.TrySetResult(null);
 
         Task? control;
+        var startedRun = operation.Send is not null;
         lock (_gate)
         {
             control = operation.Control;
-            if (control is null)
-            {
-                Release(operation, result);
-                return;
-            }
+            if (control is null) Release(operation, result);
         }
-        // Actual preparation/send tasks have settled; keep the slot until actual control settles too.
-        await control.ConfigureAwait(false);
-        lock (_gate) Release(operation, result);
+        if (control is not null)
+        {
+            // Actual preparation/send tasks have settled; keep the slot until actual control settles too.
+            await control.ConfigureAwait(false);
+            lock (_gate) Release(operation, result);
+        }
+        _runtime.OnOwnedSendReleased(operation.SessionId);
     }
 
     /// <summary>

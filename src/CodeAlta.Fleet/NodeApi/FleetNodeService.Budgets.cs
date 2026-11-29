@@ -232,11 +232,11 @@ public sealed partial class FleetNodeService
     // holds it (the answer says it waits; the send is made once its owner continues it anyway). A send held is kept before the
     // answer says so: a restart takes it again, and its session waits for a person meanwhile. The run the budgets admit is the
     // one the hold is bound to (the session for the first prompt of a new one), asked again by the same after a restart.
-    private async Task<FleetCommandResult> WithinBudgetAsync(SessionViewDescriptor session, string? title, FleetHeldSend held)
+    private async Task<FleetCommandResult> WithinBudgetAsync(SessionViewDescriptor session, string? title, FleetHeldSend held, string seatKind = "send")
     {
         var runId = held.HoldId;
         // Once the budgets admit it, it asks a seat of the machine: it may wait for its turn there (FleetNodeService.Seats.cs).
-        Func<Task<FleetCommandResult>> send = () => WithinSeatAsync(session, title, held, "send");
+        Func<Task<FleetCommandResult>> send = () => WithinSeatAsync(session, title, held, seatKind);
         if (_options.AdmitBudget is not { } admit || _budgetAdmitted.ContainsKey(runId)) return await send().ConfigureAwait(false);
         if (_budgetHolds.ContainsKey(runId)) return new FleetCommandResult(FleetBudgetCommandStatuses.Held, Code: FleetBudgetCommandStatuses.Held);
         var project = session.ProjectRef is { Length: > 0 } projectId ? await _host.ProjectCatalog.GetByIdAsync(projectId).ConfigureAwait(false) : null;

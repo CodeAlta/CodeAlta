@@ -311,8 +311,9 @@ public sealed partial class FleetNodeService
             {
                 var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Send, session.SessionId, text, parameters.Selection,
                     CancellationToken.None).ConfigureAwait(false);
-                // A seat of the machine first, as any work of another machine: it may wait for its turn.
-                return await WithinSeatAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null), "agent").ConfigureAwait(false);
+                Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
+                // Budgets first, then a seat of the machine, as any work of another machine: it may wait for its turn.
+                return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null), "agent").ConfigureAwait(false);
             }).ConfigureAwait(false);
         }
 
@@ -333,6 +334,7 @@ public sealed partial class FleetNodeService
             var text = parameters.Agent is null ? parameters.Text
                 : await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Queue, session.SessionId, parameters.Text, null, CancellationToken.None)
                     .ConfigureAwait(false);
+            Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
             var item = await _host.RuntimeService.QueuePromptAsync(session, text, "queue", null, CancellationToken.None).ConfigureAwait(false);
             return new FleetQueueResult("queued", item.QueueItemId);
         }).ConfigureAwait(false);
