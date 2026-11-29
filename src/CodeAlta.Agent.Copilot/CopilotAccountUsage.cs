@@ -45,10 +45,19 @@ public static class CopilotAccountUsage
         if (string.IsNullOrWhiteSpace(token))
         {
             var cache = await new CopilotDirectCredentialStore(stateRootPath, providerKey).ReadAsync(cancellationToken).ConfigureAwait(false);
+            // Changing a provider's GitHub host requires a new sign-in, not sending its old token to the new host.
+            if (cache is not null && enterpriseDomain is not null && CreateUri(enterpriseDomain) != CreateUri(cache.EnterpriseDomain))
+                return AgentSubscriptionUsageReading.NotSignedIn;
             token = cache?.GitHubToken;
             enterpriseDomain ??= cache?.EnterpriseDomain;
         }
 
+        return await ReadWithTokenAsync(httpClient, enterpriseDomain, token, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<AgentSubscriptionUsageReading> ReadWithTokenAsync(
+        HttpClient httpClient, string? enterpriseDomain, string? token, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(token))
         {
             return AgentSubscriptionUsageReading.NotSignedIn;
@@ -56,7 +65,9 @@ public static class CopilotAccountUsage
 
         using var request = new HttpRequestMessage(HttpMethod.Get, CreateUri(enterpriseDomain));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Trim());
+        token = token.Trim();
+        if (token.AsSpan().ContainsAnyExceptInRange('!', '~')) throw new InvalidOperationException("The GitHub token is not a valid bearer token.");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         CopilotDirectHeaders.ApplyStaticHeaders(request.Headers);
         using var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.Unauthorized)

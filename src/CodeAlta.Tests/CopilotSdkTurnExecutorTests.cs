@@ -31,9 +31,24 @@ public sealed class CopilotSdkTurnExecutorTests
         Assert.AreEqual(true, f.Fake.Options.GitHub.UseLoggedInUser);
         Assert.IsTrue(f.Fake.ClientDisposed);
         f.Fake.SignedIn = false;
-        Assert.AreEqual("signed-out", (await f.Runtime.ProbeAsync()).ErrorCategory);
+        Assert.AreEqual("copilot-sdk-signed-out", (await f.Runtime.ProbeAsync()).ErrorCategory);
         File.Delete(f.Command);
-        Assert.AreEqual("not-found", (await f.Runtime.ProbeAsync()).ErrorCategory);
+        Assert.AreEqual("copilot-sdk-not-found", (await f.Runtime.ProbeAsync()).ErrorCategory);
+    }
+
+    [TestMethod]
+    public async Task Probe_ClassifiesInstallAndQueryFailures_WithoutRpcDetails()
+    {
+        await using var f = new Fixture();
+        f.Fake.StartError = new CopilotRuntimeInstallException("checksum", "Checksum mismatch.");
+        Assert.AreEqual("copilot-sdk-not-found", (await f.Runtime.ProbeAsync()).ErrorCategory);
+        foreach (var error in new Exception[] { new RemoteRpcException("private detail", -123, Json("\"private detail\"")), new OperationCanceledException(), new IOException("private detail") })
+        {
+            f.Fake.StartError = error;
+            var result = await f.Runtime.ProbeAsync();
+            Assert.AreEqual("copilot-sdk-unavailable", result.ErrorCategory);
+            Assert.IsFalse(result.StatusMessage!.Contains("private detail", StringComparison.Ordinal));
+        }
     }
 
     [TestMethod]
@@ -623,6 +638,7 @@ public sealed class CopilotSdkTurnExecutorTests
         public SessionOptionsBase? Config { get; private set; }
         public string? ResumeId { get; private set; }
         public bool SignedIn { get; set; } = true;
+        public Exception? StartError { get; set; }
         public bool ClientDisposed { get; private set; }
         public bool Aborted { get; private set; }
         public string Id => "sdk";
@@ -646,7 +662,7 @@ public sealed class CopilotSdkTurnExecutorTests
         public Func<MessageOptions, CancellationToken, Task> Script { get; set; } = (_, _) => Task.CompletedTask;
         private Action<SessionEvent>? _receive;
         public void Emit(SessionEvent e) => (_receive ?? throw new InvalidOperationException("Not subscribed"))(e);
-        public Task<ICopilotSdkClient> StartAsync(CopilotClientOptions options, CancellationToken ct) { Options = options; return Task.FromResult<ICopilotSdkClient>(this); }
+        public Task<ICopilotSdkClient> StartAsync(CopilotClientOptions options, CancellationToken ct) { if (StartError is not null) throw StartError; Options = options; return Task.FromResult<ICopilotSdkClient>(this); }
         public Task<GetAuthStatusResponse> AuthAsync(CancellationToken ct) => Task.FromResult(new GetAuthStatusResponse { IsAuthenticated = SignedIn });
         public Task<ModelList> ModelsAsync(CancellationToken ct) => Task.FromResult(Models);
         public Task<ICopilotSdkSession> OpenAsync(SessionOptionsBase options, string? resumeId, CancellationToken ct) { if (OpenError is not null) throw OpenError; Config = options; ResumeId = resumeId; return Task.FromResult<ICopilotSdkSession>(this); }

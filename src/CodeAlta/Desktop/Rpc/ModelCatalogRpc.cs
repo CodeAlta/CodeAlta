@@ -341,6 +341,7 @@ internal sealed class ModelCatalogService(
                 "codex-cli-signed-out" => "codex-cli-signed-out",
                 "codex-cli-not-found" => "codex-cli-not-found",
                 "codex-cli-unavailable" => "codex-cli-unavailable",
+                "copilot-sdk-signed-out" or "copilot-sdk-not-found" or "copilot-sdk-unavailable" => state.ErrorCategory,
                 _ => null,
             }
             : null;

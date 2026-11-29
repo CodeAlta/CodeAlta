@@ -31,7 +31,7 @@ test("a limit is named after its window, or after what the provider counts", () 
   assert.equal(limitLabel(limit({ id: "completions" })).key, "Code completions");
   assert.equal(limitLabel(limit({ id: "extra_usage" })).key, "Usage credits");
   assert.equal(limitLabel(limit({ id: "credits" })).key, "Credits");
-  for (const type of ["codex", "copilot", "claude-code"]) assert.equal(hasSubscriptionUsage(type), true);
+  for (const type of ["codex", "codex-cli", "copilot", "copilot-sdk", "claude-code"]) assert.equal(hasSubscriptionUsage(type), true);
   for (const type of ["xai", "openai-chat", "acp", "", null, undefined]) assert.equal(hasSubscriptionUsage(type), false);
   // An ACP agent has a usage when it is the Antigravity CLI, which the host says: its limits are named by their group of models.
   assert.equal(mayHaveSubscriptionUsage("acp"), true);

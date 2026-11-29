@@ -160,7 +160,7 @@ color = "#22B8CD"
 
 ## Subscription usage
 
-Codex, Codex CLI, Copilot, Claude Code and Google Antigravity are subscriptions with limits. CodeAlta Desktop shows how much of each limit is used and when it starts over:
+For the subscriptions below, CodeAlta Desktop shows how much of each limit is used and when it starts over:
 
 - in the **Usage** section of the provider, in **Settings > Providers**;
 - under **Subscription usage** in the [context usage](../workspace/prompt.md#context-usage) of a session.
@@ -177,7 +177,7 @@ Each limit is a meter. Its fill is what is used; the small mark shows how far th
 |---|---|---|
 | Codex | The windows of the ChatGPT plan (5 hours, a week), the limits of a model, the credits | The Codex CLI of OpenAI (`codex` on the `PATH`, signed in with the same account) |
 | Codex CLI | The same, for the account of the provider | Codex, in the folder of the provider |
-| Copilot | The AI credits or premium requests of the month, chat and completions | GitHub, with the sign-in of the provider |
+| Copilot and [Copilot SDK](setup.md#copilot-sdk) | The AI credits or premium requests of the month, chat and completions | GitHub, with the provider's GitHub sign-in or GitHub token. Usage is not available with a Copilot token or the CLI's sign-in. |
 | Claude Code | The 5-hour window, the week, the weekly limit of a model, the usage credits spent | The Claude Code CLI |
 | Google Antigravity | The 5-hour window and the week of each group of models: the Gemini models, and the Claude and GPT models | The Antigravity CLI (`agy`) the provider runs |
 

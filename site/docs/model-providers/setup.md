@@ -206,9 +206,34 @@ auth_source = "github_device_flow"
 
 Sign in with **Sign in with the browser** or **Sign in with a device code**. Where nobody can sign in, set `auth_source` to read a GitHub token or a Copilot token from an environment variable (see [Codex, Copilot and xAI](configuration.md#codex-copilot-and-xai)). Each model is called through the endpoint Copilot lists for it: Messages for Claude, Responses for GPT and Grok, chat completions otherwise.
 
-### Copilot SDK routing
+### Copilot SDK
 
-With the **Copilot SDK** provider, the model picker shows the routing choices your account offers. Choose **Copilot Fusion** and a **Tier** to use Fusion, or **Auto** and a **Routing** preference to let Copilot select the model. **Default** leaves Auto routing to Copilot. CodeAlta remembers the choice for this provider and applies changes on the next turn, including in open sessions.
+Both providers use your GitHub Copilot subscription. Choose **Copilot SDK** when you want Copilot itself to run the session.
+
+| | GitHub Copilot (`copilot`) | Copilot SDK (`copilot-sdk`) |
+| --- | --- | --- |
+| Runs the model loop | CodeAlta | Copilot |
+| Tools | CodeAlta's | Copilot's file, search and shell tools, plus CodeAlta tools such as `alta` and MCP |
+| Model routing | You choose the model | A model, **Copilot Fusion** or **Auto**, as your account allows |
+| Assisted Permissions | Not offered | Copilot reviews actions and asks you when unsure |
+| Sandboxed session | CodeAlta sandboxes its tools | Copilot applies the session's filesystem and network rules to its native tools |
+
+In CodeAlta Desktop, choose **Settings > Providers > Add provider > Copilot SDK…**, then **Add**. In the provider form, choose **Sign in > GitHub sign-in** and enter the device code on GitHub. Choose **Test selected provider** to see your models.
+
+```toml
+[providers.work]
+type = "copilot-sdk"
+auth_source = "github-device-flow"  # or "github-token-env" or "copilot-cli"
+# github_token_env = "GITHUB_TOKEN"  # variable to read with github-token-env (default: GITHUB_TOKEN)
+# github_enterprise_url = "https://company.ghe.com"
+# command = "/opt/copilot/copilot-runtime"  # use an installed runtime instead of the download
+# copilot_home = "~/.copilot-work"          # override the folder for this provider
+```
+
+- **Runtime.** CodeAlta caches the version of Copilot it is tested with on first use (about 100–130 MB). The runtime is not bundled with CodeAlta.
+- **Accounts.** Each provider has its own folder, separate from your CLI. To reuse your CLI sign-in, choose `copilot-cli` and set `copilot_home` to its folder, usually `~/.copilot`.
+- **Tools and permissions.** Copilot follows the project's CodeAlta instructions. To have Copilot review tool requests, choose **Assisted Permissions** in the session. Your [organization's policy](#policy-of-your-organization) can restrict the available modes or require a sandbox.
+- **Routing.** In the model picker, choose **Copilot Fusion > Tier** to use multiple models, or **Auto > Routing** to let Copilot select a model. **Default** leaves the routing preference to Copilot. Changes apply to the provider's next turn, even in open sessions.
 
 ### Policy of your organization
 
@@ -223,7 +248,7 @@ An enterprise can set a policy for its Copilot users, on GitHub or on the comput
 | `sandbox.allowBypass` set to `false` | No command runs outside the sandbox. |
 | `forceRemoteSettingsRefresh` | After a start, no session runs until the policy is read again. |
 
-- The first time a Copilot provider is set up, CodeAlta downloads the Copilot runtime that reads the policy, about 100 MB. Nothing is downloaded without a Copilot provider.
+- The policy reader uses the same [Copilot runtime](#copilot-sdk) with either provider. For Copilot SDK, use GitHub sign-in or a GitHub token on github.com to read account policy; CodeAlta cannot read the CLI's sign-in or fetch account policy from a custom enterprise host.
 - The policy is read again about every hour. The last one read applies from the next start, offline too.
 - In CodeAlta Desktop, the page of the provider shows the policy, how its reading goes, and **Refresh the policy**. **Settings > Permissions** and **Settings > Sandbox** show a lock on what it decides, with **Who to ask** when your organization names a page.
 - CodeAlta TUI applies the same policy.

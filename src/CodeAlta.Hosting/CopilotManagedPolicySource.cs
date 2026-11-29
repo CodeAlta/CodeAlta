@@ -379,14 +379,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
             throw new InvalidOperationException("The sessionless policy reader cannot resolve a token for a custom GitHub Enterprise host.");
         if (source == CopilotDirectAuthSources.GitHubTokenEnvironment)
         {
-            if (Text(provider.GitHubTokenEnv) is not { } variable) return null;
-            if (provider.ProviderType == "copilot-sdk" && provider.Env?.GetValueOrDefault(variable) is { } value)
-            {
-                var resolver = CodeAlta.Catalog.Secrets.SecretReferenceResolver.ForMachine(_globalRoot);
-                if (!resolver.TryResolve(value, out var resolved, out _)) throw new InvalidOperationException("The GitHub token configured for the policy reader could not be resolved.");
-                return Text(resolved);
-            }
-            return Text(Environment.GetEnvironmentVariable(variable));
+            return Text(ConfiguredCopilotAccount.EnvironmentToken(provider, _globalRoot));
         }
         var cache = await new CopilotDirectCredentialStore(_globalRoot, provider.ProviderKey).ReadAsync(cancellationToken).ConfigureAwait(false);
         if (provider.ProviderType == "copilot-sdk" && cache?.EnterpriseDomain is { } domain && !domain.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return null;
@@ -398,20 +391,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         var providers = store.LoadGlobalProviderDefinitions(includeDisabled: true).Where(IsCopilot).ToList();
         foreach (var section in store.LoadGlobalExternalProviders().Where(static section => section.ProviderType == "copilot-sdk"))
         {
-            var settings = PluginModelProviderTypes.CreateSettings(section, null);
-            providers.Add(new()
-            {
-                ProviderType = section.ProviderType, ProviderKey = section.ProviderKey,
-                AuthSource = settings.GetString("auth_source") switch
-                {
-                    null or "github-device-flow" => CopilotDirectAuthSources.GitHubDeviceFlow,
-                    "github-token-env" => CopilotDirectAuthSources.GitHubTokenEnvironment,
-                    _ => "copilot-cli", // No host-owned sign-in.
-                },
-                GitHubTokenEnv = settings.GetString("github_token_env") ?? "GITHUB_TOKEN",
-                GitHubEnterpriseUrl = settings.GetString("github_enterprise_url"),
-                Env = new(settings.GetMap("env")),
-            });
+            providers.Add(ConfiguredCopilotAccount.DescribeSdk(section));
         }
         return providers;
     }

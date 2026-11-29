@@ -160,12 +160,11 @@ internal sealed class CopilotSdkModelProviderRuntime : IAgentModelProviderRuntim
                 store.Models = models;
                 return (models, null, null);
             }
-            catch (CopilotSdkSignedOutException ex) { return ([], ex.Message, "signed-out"); }
-            catch (CopilotRuntimeInstallException ex) { return ([], ex.Message, ex.Code); }
-            catch (FileNotFoundException ex) { return ([], ex.Message, "not-found"); }
-            catch (RemoteRpcException ex) { return ([], $"Copilot model discovery failed (RPC {ex.ErrorCode}).", "unavailable"); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return ([], "Copilot model discovery timed out.", "unavailable"); }
-            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException) { return ([], $"Could not start or query Copilot ({ex.GetType().Name}). Check the executable and authentication settings.", "unavailable"); }
+            catch (CopilotSdkSignedOutException ex) { return ([], ex.Message, "copilot-sdk-signed-out"); }
+            catch (Exception ex) when (ex is CopilotRuntimeInstallException or FileNotFoundException) { return ([], ex.Message, "copilot-sdk-not-found"); }
+            catch (RemoteRpcException ex) { return ([], $"Copilot model discovery failed (RPC {ex.ErrorCode}).", "copilot-sdk-unavailable"); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return ([], "Copilot model discovery timed out.", "copilot-sdk-unavailable"); }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException) { return ([], $"Could not start or query Copilot ({ex.GetType().Name}). Check the executable and authentication settings.", "copilot-sdk-unavailable"); }
         }
         finally
         {

@@ -18,16 +18,16 @@ public static class ConfiguredProviderUsage
     /// <summary>Gets whether a provider type is a subscription whose usage can be read.</summary>
     /// <param name="providerType">The provider type of a definition.</param>
     /// <returns>
-    /// True for Codex, Codex CLI, Copilot and Claude Code, and for an ACP agent, of which only the Antigravity CLI is
+    /// True for Codex, Codex CLI, Copilot, Copilot SDK and Claude Code, and for an ACP agent, of which only the Antigravity CLI is
     /// described as a definition (<see cref="DescribePluginProvider"/>).
     /// </returns>
-    public static bool Supports(string? providerType) => providerType is "codex" or "codex-cli" or "copilot" or "claude-code" or AcpType;
+    public static bool Supports(string? providerType) => providerType is "codex" or "codex-cli" or "copilot" or "copilot-sdk" or "claude-code" or AcpType;
 
     private const string AcpType = "acp";
 
     /// <summary>
     /// Describes a provider of a type of a built-in plugin whose usage can be read as a definition, from the settings
-    /// of its section: a Codex CLI provider (<c>codex-cli</c>), and an ACP agent that runs the Antigravity CLI
+    /// of its section: Codex CLI, Copilot SDK, or an ACP agent that runs the Antigravity CLI
     /// (<c>acp</c> with <c>agy acp</c>); null for any other provider of a plugin.
     /// </summary>
     /// <param name="provider">The section of the provider.</param>
@@ -36,6 +36,7 @@ public static class ConfiguredProviderUsage
     public static CodeAltaProviderDocument? DescribePluginProvider(CodeAltaExternalProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (provider.ProviderType == "copilot-sdk") return ConfiguredCopilotAccount.DescribeSdk(provider);
         string? Value(string name) => provider.Values.TryGetValue(name, out var value) && value is string text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
         if (string.Equals(provider.ProviderType, AcpType, StringComparison.Ordinal))
         {
@@ -109,6 +110,16 @@ public static class ConfiguredProviderUsage
                     ? AgentSubscriptionUsageReading.NoTool
                     : await CodexAccountUsage.ReadAsync(expectedAccount: null, CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey), cancellationToken, command)
                         .ConfigureAwait(false);
+            case "copilot-sdk":
+                var domain = Text(definition.GitHubEnterpriseUrl) ?? "github.com";
+                return definition.AuthSource switch
+                {
+                    null or CopilotDirectAuthSources.GitHubDeviceFlow => await CopilotAccountUsage.ReadAsync(
+                        httpClient, stateRootPath, definition.ProviderKey, domain, null, cancellationToken).ConfigureAwait(false),
+                    CopilotDirectAuthSources.GitHubTokenEnvironment => await CopilotAccountUsage.ReadWithTokenAsync(
+                        httpClient, domain, ConfiguredCopilotAccount.EnvironmentToken(definition, stateRootPath), cancellationToken).ConfigureAwait(false),
+                    _ => AgentSubscriptionUsageReading.NotAvailable, // The CLI owns its sign-in.
+                };
             case "copilot":
                 var source = Text(definition.AuthSource) ?? CopilotDirectAuthSources.GitHubDeviceFlow;
                 // A Copilot token of the environment comes without the GitHub account that has the quotas.
