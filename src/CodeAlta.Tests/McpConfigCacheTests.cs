@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using CodeAlta.Agent;
+using CodeAlta.Catalog.Secrets;
 using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugins.Abstractions;
 using ModelContextProtocol.Authentication;
@@ -184,7 +185,8 @@ public sealed partial class McpRuntimeServiceTests
     public async Task OAuthTokenCache_KeepsTheClientTheTokensWereIssuedTo()
     {
         var path = Path.Combine(_home.Path, "tokens", "docs.json");
-        var cache = new McpOAuthTokenCache(path);
+        LocalSecretStore CreateSecretStore() => new(_home.Path, new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(_home.Path, "secrets", "key"))));
+        var cache = new McpOAuthTokenCache(path, expectedClientId: null, CreateSecretStore());
         var stored = new TokenContainer
         {
             TokenType = "Bearer",
@@ -199,9 +201,20 @@ public sealed partial class McpRuntimeServiceTests
             AuthorizationServer = "https://auth.example.test",
         };
 
-        // The SDK refreshes in a new process only with the client the tokens were issued to.
+        // The SDK refreshes in a new process only with the client the tokens were issued to,
+        // while the confidential client secret is protected at rest and never written in plaintext.
         await cache.StoreTokensAsync(stored, CancellationToken.None);
-        var read = await cache.GetTokensAsync(CancellationToken.None);
+        var rawJson = File.ReadAllText(path);
+        Assert.IsFalse(rawJson.Contains("registered-secret", StringComparison.Ordinal), "The confidential client secret must not appear in plaintext on disk.");
+        using (var document = JsonDocument.Parse(rawJson))
+        {
+            Assert.IsFalse(document.RootElement.TryGetProperty("client_secret", out _));
+            Assert.IsTrue(document.RootElement.TryGetProperty("client_secret_protected", out _));
+        }
+
+        // A new cache instance restores the full client credentials, including the protected secret.
+        var freshCache = new McpOAuthTokenCache(path, expectedClientId: "registered-client", CreateSecretStore());
+        var read = await freshCache.GetTokensAsync(CancellationToken.None);
         Assert.IsNotNull(read);
         Assert.AreEqual(
             (stored.TokenType, stored.AccessToken, stored.RefreshToken, stored.ExpiresIn, stored.Scope, stored.ObtainedAt, stored.ClientId, stored.ClientSecret, stored.TokenEndpointAuthMethod, stored.AuthorizationServer),
@@ -210,6 +223,12 @@ public sealed partial class McpRuntimeServiceTests
         {
             Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
         }
+
+        // Switching to a different configured client_id treats the cached token of the earlier client as a miss.
+        var switchedClientCache = new McpOAuthTokenCache(path, expectedClientId: "other-client", CreateSecretStore());
+        Assert.IsNull(await switchedClientCache.GetTokensAsync(CancellationToken.None));
+        Assert.IsFalse(switchedClientCache.GetStatus("docs").HasToken);
+        Assert.IsFalse((await switchedClientCache.GetStatusAsync("docs", CancellationToken.None)).HasToken);
 
         // A public client has no secret: none is written, and none is read back.
         await cache.StoreTokensAsync(new TokenContainer
@@ -224,6 +243,7 @@ public sealed partial class McpRuntimeServiceTests
         using (var document = JsonDocument.Parse(File.ReadAllBytes(path)))
         {
             Assert.IsFalse(document.RootElement.TryGetProperty("client_secret", out _));
+            Assert.IsFalse(document.RootElement.TryGetProperty("client_secret_protected", out _));
             Assert.AreEqual("public-client", document.RootElement.GetProperty("client_id").GetString());
         }
 
@@ -231,7 +251,7 @@ public sealed partial class McpRuntimeServiceTests
 
         // A file written before the client was kept still loads, without a client: the next sign-in adds it.
         File.WriteAllText(path, """{"token_type":"Bearer","access_token":"old-token","refresh_token":"old-refresh","expires_in":3600,"obtained_at":"2026-10-18T12:00:00+00:00"}""");
-        var old = await cache.GetTokensAsync(CancellationToken.None);
+        var old = await switchedClientCache.GetTokensAsync(CancellationToken.None);
         Assert.IsNotNull(old);
         Assert.AreEqual("old-refresh", old.RefreshToken);
         Assert.IsNull(old.ClientId);

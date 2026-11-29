@@ -1276,14 +1276,15 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var redirectUri = !string.IsNullOrWhiteSpace(oauth.RedirectUri) && Uri.TryCreate(oauth.RedirectUri, UriKind.Absolute, out var configuredRedirectUri)
             ? configuredRedirectUri
             : CreateDefaultOAuthRedirectUri();
+        var configuredClientId = string.IsNullOrWhiteSpace(oauth.ClientId) ? null : oauth.ClientId;
         var options = new ClientOAuthOptions
         {
             RedirectUri = redirectUri,
-            ClientId = string.IsNullOrWhiteSpace(oauth.ClientId) ? null : oauth.ClientId,
+            ClientId = configuredClientId,
             ClientSecret = string.IsNullOrWhiteSpace(oauth.ClientSecret) ? null : oauth.ClientSecret,
             ClientMetadataDocumentUri = !string.IsNullOrWhiteSpace(oauth.ClientMetadataDocumentUri) && Uri.TryCreate(oauth.ClientMetadataDocumentUri, UriKind.Absolute, out var metadataUri) ? metadataUri : null,
             Scopes = oauth.Scopes.Count == 0 ? null : oauth.Scopes,
-            TokenCache = new McpOAuthTokenCache(tokenPath),
+            TokenCache = new McpOAuthTokenCache(tokenPath, configuredClientId, new LocalSecretStore(request.Home.Root)),
             DynamicClientRegistration = oauth.DynamicClientRegistration
                 ? new DynamicClientRegistrationOptions
                 {

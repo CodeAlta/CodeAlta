@@ -1146,7 +1146,7 @@ internal static class McpCommandFactory
     {
         var definition = server.Definition;
         var tokenStatus = definition.Transport == McpTransportKind.Http
-            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url)).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
+            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url), definition.OAuth?.ClientId).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
             : null;
         return new
         {
@@ -1178,7 +1178,7 @@ internal static class McpCommandFactory
     private static async ValueTask<object> CreateOAuthStatusRecordAsync(PluginAltaCommandContext context, McpServerDefinition definition, McpHome home)
     {
         var status = definition.Transport == McpTransportKind.Http
-            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url)).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
+            ? await new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url), definition.OAuth?.ClientId).GetStatusAsync(definition.Key, CancellationToken.None).ConfigureAwait(false)
             : new McpOAuthTokenStatus { Server = definition.Key, HasToken = false };
         return new
         {

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
 using ModelContextProtocol.Authentication;
 
@@ -46,11 +47,20 @@ internal sealed record McpOAuthTokenStatus
 internal sealed partial class McpOAuthTokenCache : ITokenCache
 {
     private readonly string _path;
+    private readonly string? _expectedClientId;
+    private readonly Lazy<LocalSecretStore> _secretStore;
 
     public McpOAuthTokenCache(string path)
+        : this(path, expectedClientId: null, secretStore: null)
+    {
+    }
+
+    public McpOAuthTokenCache(string path, string? expectedClientId, LocalSecretStore? secretStore = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
+        _expectedClientId = string.IsNullOrWhiteSpace(expectedClientId) ? null : expectedClientId.Trim();
+        _secretStore = new Lazy<LocalSecretStore>(() => secretStore ?? new LocalSecretStore(System.IO.Path.GetDirectoryName(_path)!));
     }
 
     public string Path => _path;
@@ -69,6 +79,9 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
     {
         ArgumentNullException.ThrowIfNull(token);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
+        var protectedClientSecret = string.IsNullOrEmpty(token.ClientSecret)
+            ? null
+            : _secretStore.Value.ProtectText(token.ClientSecret);
         var state = new McpOAuthTokenState
         {
             TokenType = token.TokenType,
@@ -78,16 +91,40 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
             Scope = token.Scope,
             ObtainedAt = token.ObtainedAt,
             ClientId = token.ClientId,
-            ClientSecret = token.ClientSecret,
+            ProtectedClientSecret = protectedClientSecret,
             TokenEndpointAuthMethod = token.TokenEndpointAuthMethod,
             AuthorizationServer = token.AuthorizationServer,
         };
-        await SafeFile.WriteAllBytesAsync(_path, JsonSerializer.SerializeToUtf8Bytes(state, McpOAuthJsonContext.Default.McpOAuthTokenState), cancellationToken)
-            .ConfigureAwait(false);
-        TryHardenTokenFile(_path);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, McpOAuthJsonContext.Default.McpOAuthTokenState);
+        await WriteOwnerOnlyAsync(_path, bytes, cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask<TokenContainer?> GetTokensAsync(CancellationToken cancellationToken)
+    public ValueTask<TokenContainer?> GetTokensAsync(CancellationToken cancellationToken)
+        => ReadTokensAsync(includeSecret: true, cancellationToken);
+
+    public async Task<McpOAuthTokenStatus> GetStatusAsync(string serverKey, CancellationToken cancellationToken)
+        => ToStatus(serverKey, await ReadTokensAsync(includeSecret: false, cancellationToken).ConfigureAwait(false));
+
+    // The same status, read synchronously: for a caller that cannot await, which must not block on the asynchronous read.
+    public McpOAuthTokenStatus GetStatus(string serverKey)
+    {
+        TokenContainer? token = null;
+        try
+        {
+            using var stream = StagedFileReplacement.OpenReplacedFile(_path);
+            if (stream is not null)
+            {
+                token = ToTokens(JsonSerializer.Deserialize(stream, McpOAuthJsonContext.Default.McpOAuthTokenState), includeSecret: false);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+        }
+
+        return ToStatus(serverKey, token);
+    }
+
+    private async ValueTask<TokenContainer?> ReadTokensAsync(bool includeSecret, CancellationToken cancellationToken)
     {
         try
         {
@@ -98,7 +135,7 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
                 return null;
             }
 
-            return ToTokens(await JsonSerializer.DeserializeAsync(stream, McpOAuthJsonContext.Default.McpOAuthTokenState, cancellationToken).ConfigureAwait(false));
+            return ToTokens(await JsonSerializer.DeserializeAsync(stream, McpOAuthJsonContext.Default.McpOAuthTokenState, cancellationToken).ConfigureAwait(false), includeSecret);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -106,33 +143,32 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
         }
     }
 
-    public async Task<McpOAuthTokenStatus> GetStatusAsync(string serverKey, CancellationToken cancellationToken)
-        => ToStatus(serverKey, await GetTokensAsync(cancellationToken).ConfigureAwait(false));
-
-    // The same status, read synchronously: for a caller that cannot await, which must not block on the asynchronous read.
-    public McpOAuthTokenStatus GetStatus(string serverKey)
-    {
-        TokenContainer? token = null;
-        if (File.Exists(_path))
-        {
-            try
-            {
-                using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                token = ToTokens(JsonSerializer.Deserialize(stream, McpOAuthJsonContext.Default.McpOAuthTokenState));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-            }
-        }
-
-        return ToStatus(serverKey, token);
-    }
-
-    private static TokenContainer? ToTokens(McpOAuthTokenState? state)
+    private TokenContainer? ToTokens(McpOAuthTokenState? state, bool includeSecret)
     {
         if (state is null || string.IsNullOrWhiteSpace(state.AccessToken))
         {
             return null;
+        }
+
+        // Changing the configured client_id must not reuse an unexpired access token issued to a different client.
+        if (_expectedClientId is not null &&
+            !string.IsNullOrWhiteSpace(state.ClientId) &&
+            !string.Equals(state.ClientId, _expectedClientId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        string? clientSecret = null;
+        if (includeSecret && !string.IsNullOrEmpty(state.ProtectedClientSecret))
+        {
+            try
+            {
+                clientSecret = _secretStore.Value.UnprotectText(state.ProtectedClientSecret);
+            }
+            catch (Exception ex) when (ex is SecretStoreUnavailableException or FormatException or InvalidDataException)
+            {
+                return null;
+            }
         }
 
         return new TokenContainer
@@ -144,7 +180,7 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
             Scope = state.Scope,
             ObtainedAt = state.ObtainedAt,
             ClientId = state.ClientId,
-            ClientSecret = state.ClientSecret,
+            ClientSecret = clientSecret,
             TokenEndpointAuthMethod = state.TokenEndpointAuthMethod,
             AuthorizationServer = state.AuthorizationServer,
         };
@@ -198,20 +234,45 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
         return builder.Length == 0 ? "server" : builder.ToString();
     }
 
-    private static void TryHardenTokenFile(string path)
+    private static async ValueTask WriteOwnerOnlyAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
+        var staged = StagedFileReplacement.StagedPathOf(path);
         try
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 1,
+                Options = FileOptions.Asynchronous,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                // Restrict permissions at creation before the first credential byte is written.
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            await using (var stream = new FileStream(staged, options))
+            {
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await StagedFileReplacement.MoveOverAsync(staged, path).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        finally
         {
-            // Best-effort: the token remains in the user profile and is never written to MCP config.
+            try
+            {
+                if (File.Exists(staged))
+                {
+                    File.Delete(staged);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -237,14 +298,15 @@ internal sealed partial class McpOAuthTokenCache : ITokenCache
 
         // The client the tokens were issued to: a new process refreshes them only with that same client, which the
         // SDK restores from these fields instead of registering a new one. A file without them still loads, and the
-        // next sign-in writes them. Each field is written only when it has a value, so a public client has no secret.
+        // next sign-in writes them. Each field is written only when it has a value; confidential client secrets are
+        // protected at rest through LocalSecretStore and never written in plaintext.
         [JsonPropertyName("client_id")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ClientId { get; init; }
 
-        [JsonPropertyName("client_secret")]
+        [JsonPropertyName("client_secret_protected")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? ClientSecret { get; init; }
+        public string? ProtectedClientSecret { get; init; }
 
         [JsonPropertyName("token_endpoint_auth_method")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

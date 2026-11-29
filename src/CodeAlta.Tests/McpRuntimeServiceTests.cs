@@ -1161,6 +1161,48 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task HttpServer_DoesNotReuseUnexpiredOAuthTokenOfDifferentConfiguredClientId()
+    {
+        using var home = TempDirectory.Create();
+        using var project = TempDirectory.Create();
+        await using var server = TinyHttpMcpServer.Start();
+        Directory.CreateDirectory(Path.Combine(project.Path, ".alta"));
+        File.WriteAllText(
+            McpConfigDiscovery.GetProjectConfigPath(project.Path),
+            JsonSerializer.Serialize(new
+            {
+                mcpServers = new Dictionary<string, object>
+                {
+                    ["remote"] = new { url = server.Endpoint, auth = new { type = "oauth", clientId = "client-b" } },
+                },
+            }));
+        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home.Path, "remote", server.Endpoint));
+        await cache.StoreTokensAsync(new TokenContainer
+        {
+            TokenType = "Bearer",
+            AccessToken = "client-a-token",
+            RefreshToken = "client-a-refresh",
+            ExpiresIn = 3600,
+            ObtainedAt = DateTimeOffset.UtcNow,
+            ClientId = "client-a",
+            TokenEndpointAuthMethod = "none",
+        }, CancellationToken.None);
+
+        await using var service = new McpRuntimeService(_home.Path);
+        _ = await service.SearchToolsAsync(
+            new McpRuntimeRequest
+            {
+                ProjectDirectory = project.Path,
+                UserHomeDirectory = home.Path,
+            },
+            "remote",
+            null,
+            CancellationToken.None);
+
+        Assert.IsFalse(server.SawHeader("Authorization", "Bearer client-a-token"), "Switching clientId must not send an unexpired token issued to a different client.");
+    }
+
+    [TestMethod]
     public async Task HttpServer_OAuthLoginInvalidTokenDoesNotPublishUnobservedTaskException()
     {
         using var home = TempDirectory.Create();
