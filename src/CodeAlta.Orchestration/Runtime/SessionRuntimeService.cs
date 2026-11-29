@@ -5368,12 +5368,6 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 async actorCancellationToken =>
                 {
                     if (_transitions.TryGetValue(sessionId, out transition)) return null;
-                    if (OwnedSendActive?.Invoke(sessionId) == true)
-                    {
-                        MarkQueueDrainDeferred(sessionId);
-                        if (OwnedSendActive.Invoke(sessionId)) return null;
-                        ClearDeferredQueueDrain(sessionId);
-                    }
                     if (!_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated)
                     {
                         // Not attached (a session nobody shows is detached once idle): attached below, unless its queue is held.
@@ -5407,6 +5401,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         }
 
                         return null;
+                    }
+
+                    // Defer only when a queued prompt actually waits while an owned send is active; an empty queue never arms a retry.
+                    if (OwnedSendActive?.Invoke(sessionId) == true)
+                    {
+                        MarkQueueDrainDeferred(sessionId);
+                        if (OwnedSendActive.Invoke(sessionId)) return null;
+                        ClearDeferredQueueDrain(sessionId);
                     }
 
                     var sessionHandleId = entry.SessionHandleId;
@@ -5480,6 +5482,12 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             if (await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } session) return false;
             if (IsQueueBlockedByAbort(session, drainAbortSequence)) return false;
             if (!await HasPendingQueuedPromptsAsync(session).ConfigureAwait(false)) return false;
+            if (OwnedSendActive?.Invoke(sessionId) == true)
+            {
+                MarkQueueDrainDeferred(sessionId);
+                if (OwnedSendActive.Invoke(sessionId)) return false;
+                ClearDeferredQueueDrain(sessionId);
+            }
             // The owner reads the session again once nothing else can change where it works.
             if (!await attach(sessionId).ConfigureAwait(false)) return false;
             return !IsQueueBlockedByAbort(session, drainAbortSequence);

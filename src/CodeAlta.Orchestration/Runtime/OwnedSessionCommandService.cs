@@ -1042,7 +1042,6 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         operation.Attachment.TrySetResult(null);
 
         Task? control;
-        var startedRun = operation.Send is not null;
         lock (_gate)
         {
             control = operation.Control;

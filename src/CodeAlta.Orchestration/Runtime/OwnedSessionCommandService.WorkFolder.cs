@@ -206,7 +206,11 @@ public sealed partial class OwnedSessionCommandService
                 else
                 {
                     // A send or other work of this very session attaches/drains it itself.
-                    if (IsOwnerBusy(sessionId)) return false;
+                    if (IsOwnerBusy(sessionId))
+                    {
+                        if (_active.ContainsKey(sessionId)) _runtime.MarkQueueDrainDeferred(sessionId);
+                        return false;
+                    }
                     _attachingForQueue.Add(sessionId);
                 }
             }
