@@ -1667,7 +1667,7 @@ public sealed class McpManagementService
             return new McpOAuthTokenStatus { Server = definition.Key, HasToken = false };
         }
 
-        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url));
+        var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(home, definition.Key, definition.Url), definition.OAuth?.ClientId);
         try
         {
             // A snapshot is built synchronously: the file is read so, without blocking on an asynchronous read.
