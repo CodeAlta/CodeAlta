@@ -198,5 +198,5 @@ internal interface IBrowserViews
     /// when its session was deleted, and what sessions deleted while the application did not run kept.
     /// </summary>
     /// <param name="sessions">The identifiers of the sessions that are there.</param>
-    void Sweep(IEnumerable<string> sessions);
+    ValueTask SweepAsync(IEnumerable<string> sessions);
 }

@@ -83,7 +83,7 @@ import { useProjectDeleteQuestion } from "./explorer/ProjectDeleteQuestion";
 import { browserActivation } from "./sessionBrowser";
 import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionTabsKey, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs as SessionTabsState } from "./sessionTabs";
-import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab, bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, browserTab, isBrowserTab } from "./fileTabs";
+import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab, bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, browserTab, isBrowserTab, dropBrowserTabs } from "./fileTabs";
 import { closeSessionTabs, shownAfterClosing, type DockTab, type DockTabs } from "./sessionTabClosing";
 import { createFileEditors } from "./editor/fileEditors";
 import { adoptLegacyFiles, editorStorageKey } from "./editor/editorWorkbench";
@@ -3127,6 +3127,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const browserSupported = useSyncExternalStore(browserHub.subscribe, browserHub.supported);
   useEffect(() => terminalEpoch ? browserHub.connect(terminalEpoch) : undefined, [browserHub, terminalEpoch]);
   useEffect(() => { setFileTabs(state => reconcileTerminalTabs(state, new Set(terminalList.map(terminal => terminal.id)))); }, [terminalList]);
+  // The browser of a session that leaves the workspace, deleted for example, goes with it.
+  const workspaceSessions = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!snapshot) return;
+    const now = new Set(snapshot.sessions.map(session => session.id));
+    const before = workspaceSessions.current;
+    workspaceSessions.current = now;
+    const gone = before ? new Set([...before].filter(id => !now.has(id))) : null;
+    if (gone?.size) setFileTabs(state => dropBrowserTabs(state, gone));
+  }, [snapshot]);
   // The automations belong to the application too: this window lists them and is told when they change.
   const [automationsHub] = useState(() => createAutomationsHub(automations));
   useEffect(() => terminalEpoch ? automationsHub.connect(terminalEpoch) : undefined, [automationsHub, terminalEpoch]);
@@ -6939,7 +6949,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : []} />
               : isBrowserTab(tab)
               ? <BrowserTab key={fileTabKey(tab)} hub={browserHub} occlusion={viewOcclusion} sessionId={tab.sessionId ?? ""}
-                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
+                // Settings is a modal dialog over the workspace: the browser under it shows its picture, as under any dialog.
+                visible={visible && view === "workspace"} onActivate={activateShown(tab, visible)}
                 sessionTitle={snapshot?.sessions.find(session => session.id === tab.sessionId)?.title ?? tab.name}
                 onShowSession={() => {
                   // The session comes to the front, in the window that shows it.

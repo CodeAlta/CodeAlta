@@ -15,7 +15,7 @@ namespace CodeAlta.Desktop.Browser.Embedded;
 internal static class EmbeddedWorldScripts
 {
     /// <summary>The script of the world of the agent.</summary>
-    internal static string Agent { get; } = BrowserAgent.Source + "\n" + AgentCalls;
+    internal static string Agent { get; } = BrowserAgent.Source + "\n" + AgentCalls + "\n" + Canvas;
 
     /// <summary>The script of the world of the toolbar.</summary>
     internal static string Toolbar { get; } = ToolbarPrelude + "\n" + ToolbarScript.Source + "\n" + ToolbarCalls;
@@ -52,6 +52,43 @@ internal static class EmbeddedWorldScripts
             return toolbar[parts[1]](...JSON.parse('[' + parts[2] + ']'));
           },
         };
+        """;
+
+    // Where a page paints no background, a browser paints its canvas: white, or dark under a dark color scheme. The view of
+    // the built-in browser shows the background of the window of CodeAlta there instead (WebView2 takes that color as its
+    // own on Windows), so a sheet of this world gives the root the color Canvas while neither the root nor the body has a
+    // background of its own. It is looked at again as the document changes, with the sheet off: a page that paints its
+    // body later (its styles load after the document) keeps that background on the whole canvas.
+    // Removed once NeoAstra can set the background of a view.
+    private const string Canvas = """
+        (function () {
+          if (window !== window.top || typeof CSSStyleSheet !== 'function' || !('adoptedStyleSheets' in Document.prototype)) return;
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(':where(html) { background-color: Canvas; }');
+          sheet.disabled = true;
+          let adopted = false, pending = false;
+          const clear = element => {
+            if (!element) return true;
+            const style = getComputedStyle(element);
+            return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none';
+          };
+          const update = () => {
+            pending = false;
+            if (!document.documentElement) return;
+            if (!adopted) { document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; adopted = true; }
+            sheet.disabled = true;
+            sheet.disabled = !(clear(document.documentElement) && clear(document.body));
+          };
+          const later = () => { if (!pending) { pending = true; requestAnimationFrame(update); } };
+          const watch = () => {
+            update();
+            new MutationObserver(later).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'], childList: true, subtree: false });
+            if (document.head) new MutationObserver(later).observe(document.head, { childList: true });
+            if (document.body) new MutationObserver(later).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+            addEventListener('load', later, { once: true });
+          };
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true }); else watch();
+        })();
         """;
 
     private const string AgentCalls = """

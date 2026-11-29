@@ -64,8 +64,8 @@ The agent of the session works in the same tabs, so you see what it does as it d
 The built-in browser is an addition. It never replaces Chrome, Edge, Firefox or Safari, and the automatic choice never picks it. It has limits:
 
 - It opens `http` and `https` addresses only. It downloads nothing, and refuses the camera, the microphone and the location.
-- Each session has its own cookies and storage. They are gone when CodeAlta ends, unless **Keep the sign-ins of the built-in browser** is on in **Settings**, **Extensions**, **Browser**. That takes macOS 14 or later on a Mac.
-- It has no trace, heap snapshot, network or device emulation, full-page screenshot, or file upload. Use Chrome or Edge for these.
+- Each session has its own cookies and storage. They are gone when CodeAlta ends, unless **Keep the sign-ins of the built-in browser** is on in **Settings**, **Extensions**, **Browser**; deleting the session deletes them then. That takes macOS 14 or later on a Mac.
+- It has no trace, heap snapshot, network or device emulation, full-page screenshot, PDF printing, or file upload. Use Chrome or Edge for these.
 - The clicks and keys of the agent are simulated in the page. What a browser keeps for a real gesture, such as a file chooser or a popup, does not react to them.
 - An annotation there gets no style rules or script of its elements: CodeAlta finds their source from their text, their selector and the address of the page.
 - A [sandboxed session](#sandboxed-sessions) never uses it: it cannot keep to the network of a sandbox.

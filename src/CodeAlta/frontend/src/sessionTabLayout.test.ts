@@ -4,7 +4,7 @@ import { Actions, DockLocation, RowNode, TabNode, TabSetNode } from "flexlayout-
 import { sessionTabDrop } from "./sessionTabDrag";
 import type { WorkspaceSnapshot } from "#neoastra";
 import { closeDraftTab, closePreviewTab, closeSessionTab, emptySessionTabs, openDraftTab, openSessionTab, pinSessionTab, sessionTabLimit, type DraftTab, type SessionTab, type SessionTabs } from "./sessionTabs";
-import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, draftNodeId, draftTabAction, fileTabAction, frontDockNodeIds, ownsSessionTabContent, paneNodeIds, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, sessionTabPresentation, shownDraftNodeId, tabMiddleClickAction } from "./sessionTabLayout";
+import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, draftNodeId, draftTabAction, fileTabAction, frontDockNodeIds, ownsSessionTabContent, paneNodeIds, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, sessionTabPresentation, shownDraftNodeId, tabMiddleClickAction, type BrowserPlace } from "./sessionTabLayout";
 import { activateFileTab, canvasTab, changesTab, claudeCodeTab, closeFileTab, dropClaudeCodeTab, openClaudeCodeTab, documentationTab, editorTab, emptyFileTabs, fileNodeId, isChangesTab, openFileTab, terminalTab, type FileTab, browserTab } from "./fileTabs";
 
 const tab = (id: string) => ({ projectId: "p", sessionId: id, path: "/p" });
@@ -492,6 +492,33 @@ test("the browser of a session in the same window comes and goes with its sessio
   state = openSessionTab(state, tab("one"));
   reconcileSessionTabModel(model, state, label, files, named);
   assert.equal(model.getNodeById(browserId)?.getParent(), model.getNodeById(sessionNodeId(tab("one")))!.getParent(), "back among the sessions");
+});
+
+test("the browser of a session that leaves the window, replaced in the transient tab, waits out of the layout and comes back with it", () => {
+  const named = (file: FileTab) => file.view;
+  const model = createSessionTabModel();
+  const parked = new Map<string, BrowserPlace>();
+  const looked = (id: string) => ({ ...emptySessionTabs(), open: [tab(id)], active: tab(id), preview: tab(id) });
+  const opened = openFileTab(emptyFileTabs(), browserTab({ id: "one" }));
+  const files = { ...opened, active: null };
+  const browserId = fileNodeId(browserTab({ id: "one" }));
+  reconcileSessionTabModel(model, looked("one"), label, opened, named, undefined, parked);
+  assert.ok(model.getNodeById(browserId), "shown beside its session");
+
+  // Another session takes the transient tab: the first one is no longer in this window, and neither is its browser.
+  reconcileSessionTabModel(model, looked("two"), label, files, named, undefined, parked);
+  assert.equal(model.getNodeById(browserId), undefined);
+  assert.equal(parked.get("one")?.side, "right", "it waits with where it was");
+
+  // The first session is looked at again: its browser comes back beside it.
+  reconcileSessionTabModel(model, looked("one"), label, files, named, undefined, parked);
+  assert.ok(model.getNodeById(browserId));
+  assert.equal(parked.size, 0);
+
+  // Closed by the user while it waits, it is forgotten.
+  reconcileSessionTabModel(model, looked("two"), label, files, named, undefined, parked);
+  reconcileSessionTabModel(model, looked("two"), label, emptyFileTabs(), named, undefined, parked);
+  assert.equal(parked.size, 0);
 });
 
 test("the browser of a session open in no tab of this window stays, whatever session is shown", () => {

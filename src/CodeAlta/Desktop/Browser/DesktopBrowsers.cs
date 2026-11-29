@@ -463,12 +463,12 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(sessions);
         try
         {
-            await _views.RunAsync(() =>
+            await _views.RunAsync(async () =>
             {
                 var kept = sessions.Concat(_sessions.Keys).ToHashSet(StringComparer.Ordinal);
-                _views.Sweep(kept);
                 _store?.Sweep(kept.Contains);
-                return Task.FromResult(true);
+                await _views.SweepAsync(kept);
+                return true;
             }).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)

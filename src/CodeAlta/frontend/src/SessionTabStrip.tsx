@@ -12,7 +12,7 @@ import { UnreadMark } from "./UnreadMark";
 import { ElsewhereBadge } from "./sessionLeases/ElsewhereBadge";
 import type { ElsewhereKind } from "./sessionLeases/sessionLeases";
 import { createSessionTabModel, draftNodeId, draftTabAction, fileTabAction, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, shownDraftNodeId, tabMiddleClickAction,
-  type SessionTabView as Tabs } from "./sessionTabLayout";
+  type BrowserPlace, type SessionTabView as Tabs } from "./sessionTabLayout";
 import { FileTabIcon, fileTabLook } from "./fileTabLook";
 import { emptyFileTabs, fileNodeId, isArtifactTab, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs, isBrowserTab } from "./fileTabs";
 import { ActivitySpinner } from "./ActivitySpinner";
@@ -289,7 +289,9 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     model.addChangeListener(save);
     return () => model.removeChangeListener(save);
   }, [model]);
-  useLayoutEffect(() => { reconcileSessionTabModel(model, state, label, files, fileLabel, promptLabel); });
+  // The browsers of sessions that left this window, waiting for their session to come back.
+  const [parkedBrowsers] = useState(() => new Map<string, BrowserPlace>());
+  useLayoutEffect(() => { reconcileSessionTabModel(model, state, label, files, fileLabel, promptLabel, parkedBrowsers); });
   useLayoutEffect(() => { if (menu && !menu.current()) setMenu(null); });
   function guard() {
     const current = capture();

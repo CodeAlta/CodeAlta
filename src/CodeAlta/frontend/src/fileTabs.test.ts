@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { TerminalItem, WorkspaceSnapshot } from "#neoastra";
 import { activateFileTab, browserTab, isBrowserTab, automationsTab, isWorkflowsTab, workflowsTab, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, bookmarksTab, isBookmarksTab, canvasTab, isCanvasTab, refreshCanvasTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, diskEditorTab, diskFolderPrefix, isDiskFolderTab, editorTab, emptyFileTabs, fileNodeId, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isPluginTab, isReadOnlyTab, isSkillTab, isTerminalTab, fileTabKey, fileTabLimit, openFileTab,
-  persistFileTabs, pluginEditorTab, pluginFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, skillFolderPrefix,
+  dropBrowserTabs, persistFileTabs, pluginEditorTab, pluginFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, skillFolderPrefix,
   skillReadOnly, terminalTab, type FileTab } from "./fileTabs";
 import { FileTabLabel } from "./SessionTabStrip";
 import { ShellLanguageContext } from "./shellLanguage";
@@ -542,4 +542,15 @@ test("the browser of a session is one tab per session, kept across a restart whi
   // A session that is gone takes its browser tab with it.
   const snapshot = { sessions: [{ id: "s2" }], projects: [] } as unknown as WorkspaceSnapshot;
   assert.deepEqual(reconcileFileTabs(state, snapshot).open, [other]);
+});
+
+test("the browser of a session that is gone goes with it, open or closed, and nothing else", () => {
+  let state = openFileTab(emptyFileTabs(), browserTab({ id: "kept" }));
+  state = openFileTab(state, browserTab({ id: "gone" }));
+  assert.equal(dropBrowserTabs(state, new Set(["other"])), state, "nothing to drop");
+  const dropped = dropBrowserTabs(state, new Set(["gone"]));
+  assert.deepEqual(dropped.open.map(tab => tab.sessionId), ["kept"]);
+  assert.equal(dropped.active, null, "the tab in front was the one that went");
+  const closed = closeFileTab(state, browserTab({ id: "gone" }));
+  assert.equal(dropBrowserTabs(closed, new Set(["gone"])).closed.length, 0, "it is not one to reopen");
 });

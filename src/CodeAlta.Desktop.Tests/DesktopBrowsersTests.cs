@@ -469,7 +469,11 @@ public sealed class DesktopBrowsersTests
 
         public List<string> Swept { get; } = [];
 
-        public void Sweep(IEnumerable<string> sessions) => Swept.AddRange(sessions.Order(StringComparer.Ordinal));
+        public ValueTask SweepAsync(IEnumerable<string> sessions)
+        {
+            Swept.AddRange(sessions);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class FakeView(string pageId, Action<Uri> openPage) : IBrowserView

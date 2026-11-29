@@ -239,6 +239,14 @@ export function reconcileFileTabs(state: FileTabs, snapshot: WorkspaceSnapshot):
   return open.length === state.open.length && closed.length === state.closed.length && active === state.active ? state : { open, active, closed };
 }
 
+/** Drops the tabs of the browsers of sessions that are gone, deleted for example: a tab that is open, and one that could be reopened. */
+export function dropBrowserTabs(state: FileTabs, gone: ReadonlySet<string>): FileTabs {
+  const lasting = (tab: FileTab) => !isBrowserTab(tab) || !gone.has(tab.sessionId ?? "");
+  if (state.open.every(lasting) && state.closed.every(lasting)) return state;
+  const open = state.open.filter(lasting);
+  return { open, active: open.find(tab => sameFileTab(tab, state.active)) ?? null, closed: state.closed.filter(lasting) };
+}
+
 /** Drops the tabs of terminals that are gone: a tab that is open, and one that could be reopened. */
 export function reconcileTerminalTabs(state: FileTabs, terminals: ReadonlySet<string>): FileTabs {
   const lasting = (tab: FileTab) => !isTerminalTab(tab) || terminals.has(tab.terminalId ?? "");

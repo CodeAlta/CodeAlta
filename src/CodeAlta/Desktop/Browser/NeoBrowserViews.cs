@@ -142,41 +142,54 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         foreach (var view in _live.Where(view => view.SessionId == sessionId).ToArray()) await view.DisposeAsync();
         if (_environments.Remove(sessionId, out var creating)) await EndAsync(creating);
         // What a session that is gone kept: its cookies and sign-ins.
-        try
-        {
-            if (Directory.Exists(FolderOf(sessionId))) Directory.Delete(FolderOf(sessionId), recursive: true);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // A browser process that still holds a file: the folder stays, and holds nothing anyone reads.
-        }
+        await DeleteDataAsync(FolderOf(sessionId));
     }
 
-    /// <inheritdoc />
-    public void Sweep(IEnumerable<string> sessions)
+    // Deletes the website data of a folder of a session: on macOS WebKit keeps it apart from the folder, and NeoAstra
+    // knows where. Data still held (a browser process on Windows) stays until the sweep at the next start.
+    private async ValueTask DeleteDataAsync(string folder)
     {
-        ArgumentNullException.ThrowIfNull(sessions);
-        var kept = sessions.Concat(_environments.Keys).Select(FolderOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (!Directory.Exists(_userDataRoot)) return;
-            foreach (var folder in Directory.EnumerateDirectories(_userDataRoot))
-            {
-                if (kept.Contains(folder) || Directory.GetLastWriteTimeUtc(folder) > DateTime.UtcNow - BrowserSweep.Grace) continue;
-                try
-                {
-                    Directory.Delete(folder, recursive: true);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
-                    // A browser process that still holds a file: the next start sweeps again.
-                }
-            }
+            await _application.DeleteUserDataRootAsync(folder);
+            return;
+        }
+        catch (NotSupportedException)
+        {
+            // A system whose roots have no store of their own (macOS before 14): the folder holds what there is.
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NeoAstraException or ObjectDisposedException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // The next start sweeps again.
         }
+    }
+
+    /// <inheritdoc />
+    public async ValueTask SweepAsync(IEnumerable<string> sessions)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        var kept = sessions.Concat(_environments.Keys).Select(FolderOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string[] gone;
+        try
+        {
+            if (!Directory.Exists(_userDataRoot)) return;
+            gone = [.. Directory.EnumerateDirectories(_userDataRoot).Where(folder => !kept.Contains(folder) && Directory.GetLastWriteTimeUtc(folder) <= DateTime.UtcNow - BrowserSweep.Grace)];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        foreach (var folder in gone) await DeleteDataAsync(folder);
     }
 
     /// <summary>Ends the environments of the views. The views themselves are ended by who created them.</summary>
