@@ -303,13 +303,15 @@ public sealed class PluginRootBuildFileGenerator
 <Project>
   <PropertyGroup>
     <OutputType>Library</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>preview</LangVersion>
     <IsPackable>false</IsPackable>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <PublishAot>false</PublishAot>
+    <NoWarn>$(NoWarn);CA2266</NoWarn>
+    <Features>$(Features);runtime-async=on</Features>
     <CodeAltaExeFolder Condition="'$(CodeAltaExeFolder)' == ''">{codeAltaExeFolder}</CodeAltaExeFolder>
     <CodeAltaPluginRoot>$(MSBuildThisFileDirectory)</CodeAltaPluginRoot>
     <CodeAltaPluginAuthoringProfile>{options.AuthoringProfile}</CodeAltaPluginAuthoringProfile>
@@ -353,6 +355,7 @@ public sealed class PluginRootBuildFileGenerator
         targets.AppendLine("    <ItemGroup>");
         targets.AppendLine("      <CodeAltaPluginTargetPath Include=\"$(TargetPath)\" />");
         targets.AppendLine("    </ItemGroup>");
+        targets.AppendLine("    <Message Text=\"CodeAltaPluginProjectTargetPath=$(MSBuildProjectFullPath)=&gt;$(TargetPath)\" Importance=\"High\" />");
         targets.AppendLine("    <Message Text=\"CodeAltaPluginTargetPath=$(TargetPath)\" Importance=\"High\" />");
         targets.AppendLine("  </Target>");
         targets.AppendLine("</Project>");

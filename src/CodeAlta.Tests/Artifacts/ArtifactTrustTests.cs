@@ -95,6 +95,16 @@ public sealed class ArtifactTrustTests
     [DataRow("// ok\u2028#:project ../x.csproj", "trust.directive", DisplayName = "a line separator")]
     [DataRow("#:include helper.inc", "trust.include", DisplayName = "an include that is no C# source")]
     [DataRow("#:include missing.cs", "trust.include", DisplayName = "an include that is not there")]
+    [DataRow("#:include \"../assets/*.cs\"", "trust.include", DisplayName = "a glob outside the plugin folder")]
+    [DataRow("#:include \"$(MSBuildProjectName).*.cs\"", "trust.include", DisplayName = "an include using an MSBuild property")]
+    [DataRow("#:include helpers/*.cs;../../outside.cs", "trust.include", DisplayName = "an include using an MSBuild item-list separator")]
+    [DataRow("#:include helpers/%2e%2e/outside.cs", "trust.include", DisplayName = "an include using MSBuild percent escaping")]
+    [DataRow("#:include %(Identity).cs", "trust.include", DisplayName = "an include using MSBuild metadata")]
+    [DataRow("#:include \"helpers\\\\*.cs\"", "trust.include", DisplayName = "a quoted include with backslashes")]
+    [DataRow("#:include ../plugin/plugin.cs", "trust.include", DisplayName = "an include that climbs out of plugin and back in")]
+    [DataRow("#:include helpers/a**b.cs", "trust.include", DisplayName = "an include with an ambiguous double-star segment")]
+    [DataRow("#:exclude \"../assets/outside.cs\"", "trust.include", DisplayName = "an exclude outside the plugin folder")]
+    [DataRow("#:ref \"../assets/outside.cs\"", "trust.directive", DisplayName = "a ref directive")]
     public void APluginThatBuildsMoreThanItsFolder_CannotBeTrusted(string directive, string code)
     {
         Write("index.html", "<p>Page</p>");
@@ -210,6 +220,25 @@ public sealed class ArtifactTrustTests
 
         Assert.AreNotEqual(without.Hash, with.Hash);
         CollectionAssert.AreEqual(new[] { "https://a.example.com", "https://b.example.com" }, without.Network.ToArray(), "An origin written twice is one origin.");
+    }
+
+    [TestMethod]
+    public void InFolderIncludeGlobsAndExcludes_AreTrusted()
+    {
+        Write("index.html", "<p>Page</p>");
+        Write("plugin/plugin.cs", "#:include \"helpers/**/*.cs\"\n#:exclude \"helpers/Draft.cs\"\nclass P {}");
+        Write("plugin/helpers/Text.cs", "class T {}");
+        Write("plugin/helpers/Draft.cs", "class Draft {}");
+
+        var subject = ArtifactTrust.Describe(_folder, Manifest(plugin: true));
+
+        Assert.IsTrue(subject.CanBeTrusted, string.Join("; ", subject.Problems));
+
+        // Pathological repeated `**` globs must evaluate in bounded time without exponential backtracking.
+        Write("plugin/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/Leaf.cs", "class Leaf {}");
+        Write("plugin/plugin.cs", "#:include **/**/**/**/**/**/**/**/**/**/missing.cs\nclass P {}");
+        var repeated = ArtifactTrust.Describe(_folder, Manifest(plugin: true));
+        Assert.IsTrue(repeated.CanBeTrusted, string.Join("; ", repeated.Problems));
     }
 
     private static ArtifactManifest Manifest(bool plugin = false, string[]? network = null) => new()

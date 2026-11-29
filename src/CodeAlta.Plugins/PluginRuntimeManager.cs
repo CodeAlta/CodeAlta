@@ -605,7 +605,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
         return """
 {
     "sdk": {
-        "version": "10.0.100",
+        "version": "11.0.100",
         "rollForward": "latestMinor",
         "allowPrerelease": false
     }

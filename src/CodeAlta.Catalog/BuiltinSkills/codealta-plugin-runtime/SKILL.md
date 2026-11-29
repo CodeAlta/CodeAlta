@@ -28,7 +28,7 @@ In a CodeAlta Desktop session, `alta ui activate` gives the session the tools fo
 - Use a public class with a public parameterless constructor, derived from `PluginBase` in `CodeAlta.Plugins.Abstractions`. Give it a unique `[Plugin("<id>")]` key matching its folder. Override only the contributions it needs.
 - The host reads the contribution list at startup. Return a fixed set and compute changing values in callbacks. Keep UI callbacks cheap: read state already in memory, not files or the network. Reload creates a new instance; keep data that must survive through `Services.State`.
 - Use `Frontends` on `[Plugin(...)]` when a plugin is for one host. `PluginFrontends.All` covers Desktop and TUI, not the headless CLI; include `PluginFrontends.Cli` explicitly for a plugin that supports it.
-- Add a NuGet package with `#:package Name@Version`. Do not edit the build files CodeAlta generates in the root that holds the plugins. Keep secrets out of source and logs.
+- Add a NuGet package with `#:package Name@Version`, and split larger plugins across multiple C# files with `#:include "helpers/**/*.cs"` (and `#:exclude` when needed). Do not edit the build files CodeAlta generates in the root that holds the plugins. Keep secrets out of source and logs.
 
 ## API and traps
 
@@ -79,4 +79,4 @@ Pass the API type to `alta plugin api`, then read `plugin.cs` in the linked samp
 | Assigned spaces and other host services | `Services.Spaces`, `Services` | `IPluginServices` | [Lifecycle and data](https://codealta.io/docs/plugins/developers/#lifecycle-and-data) |
 | Plugin-lifetime work | `Tasks.Run` | `IPluginTaskService` | [background-task](samples/background-task/) |
 
-For source layout, see [package-reference](samples/package-reference/) and [multi-plugin-assembly](samples/multi-plugin-assembly/).
+For source layout, see [multi-file](samples/multi-file/), [package-reference](samples/package-reference/) and [multi-plugin-assembly](samples/multi-plugin-assembly/).

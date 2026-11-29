@@ -89,6 +89,8 @@ public static partial class ArtifactTrust
             return new(null, [], [], [], false, false, []);
 
         var packages = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hashedFiles = files.ToHashSet(StringComparer.Ordinal);
+        string[]? onDiskUnderPlugin = null;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Field(hash, "version", HashVersion);
         // "No plugin member" and "a plugin member with nothing in it" are two manifests, and two hashes.
@@ -100,7 +102,11 @@ public static partial class ArtifactTrust
             var content = File.ReadAllBytes(ArtifactPath.Combine(root, path));
             Field(hash, "file", path);
             Field(hash, "sha256", Convert.ToHexStringLower(SHA256.HashData(content)));
-            if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) ReadDirectives(path, content, files, packages, problems);
+            if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                onDiskUnderPlugin ??= ListOnDiskFilesUnderPlugin(root);
+                ReadDirectives(path, content, hashedFiles, onDiskUnderPlugin, packages, problems);
+            }
         }
 
         foreach (var origin in network) Field(hash, "network", origin);
@@ -131,10 +137,10 @@ public static partial class ArtifactTrust
         }
     }
 
-    // The directives of a C# source: the lines that start with `#:`. Two are read, and what they bring is inside the
-    // folder the hash covers or named with an exact version. Every other directive is refused: a property, an SDK or
-    // a project changes what a build does in ways the files of the plugin do not show.
-    private static void ReadDirectives(string path, byte[] content, string[] files, SortedSet<string> packages, List<ArtifactProblem> problems)
+    // The directives of a C# source: the lines that start with `#:`. Only `#:include`, `#:exclude` and `#:package` are
+    // read, and what they bring is inside the folder the hash covers or named with an exact version. Every other directive
+    // is refused: a property, an SDK or a project changes what a build does in ways the files of the plugin do not show.
+    private static void ReadDirectives(string path, byte[] content, HashSet<string> hashedFiles, string[] onDiskUnderPlugin, SortedSet<string> packages, List<ArtifactProblem> problems)
     {
         // A source is UTF-8: read as another encoding, its directives would not be the ones a build reads.
         if (content.AsSpan().StartsWith<byte>([0xFF, 0xFE]) || content.AsSpan().StartsWith<byte>([0xFE, 0xFF]) || content.AsSpan().Contains((byte)0))
@@ -151,32 +157,102 @@ public static partial class ArtifactTrust
             var directive = line.AsSpan(2).TrimStart();
             var space = directive.IndexOfAny(' ', '\t');
             var name = (space < 0 ? directive : directive[..space]).ToString().ToLowerInvariant();
-            var value = space < 0 ? string.Empty : directive[(space + 1)..].Trim().Trim('"').ToString();
+            var rawValue = space < 0 ? ReadOnlySpan<char>.Empty : directive[(space + 1)..];
             switch (name)
             {
                 case "include":
-                    if (Resolve(folder, value) is not { } included || !ArtifactPath.IsUnder(included, PluginFolder))
-                        problems.Add(new("trust.include", $"`#:include {value}` brings in a file from outside `{PluginFolder}/`: the plugin of an artifact is built from its own folder only.", path));
-                    else if (!included.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || !files.Contains(included, StringComparer.Ordinal))
-                        problems.Add(new("trust.include", $"`#:include {value}` names a file that is not a C# source of the plugin.", path));
+                case "exclude":
+                    ValidateIncludeOrExclude(name, folder, rawValue, hashedFiles, onDiskUnderPlugin, path, problems);
                     break;
                 case "package":
-                    if (ExactReference().IsMatch(value)) packages.Add(value);
-                    else problems.Add(new("trust.package", $"`#:package {value}` names no exact version: write it as `Name@1.2.3`, so that the build takes the package the person saw.", path));
+                    var packageValue = ParseDirectiveValue(rawValue, allowQuotes: true);
+                    if (packageValue is not null && ExactReference().IsMatch(packageValue)) packages.Add(packageValue);
+                    else problems.Add(new("trust.package", $"`#:package {rawValue.Trim()}` names no exact version: write it as `Name@1.2.3`, so that the build takes the package the person saw.", path));
                     break;
                 default:
-                    problems.Add(new("trust.directive", $"`#:{name}` is not a directive the plugin of an artifact may use: only `#:include` and `#:package` are.", path));
+                    problems.Add(new("trust.directive", $"`#:{name}` is not a directive the plugin of an artifact may use: only `#:include`, `#:exclude` and `#:package` are.", path));
                     break;
             }
         }
     }
 
-    // The path an include names, relative to the artifact; null when it is rooted or leaves the artifact.
-    private static string? Resolve(string folder, string include)
+    private static void ValidateIncludeOrExclude(string name, string folder, ReadOnlySpan<char> rawValue, HashSet<string> hashedFiles, string[] onDiskUnderPlugin, string path, List<ArtifactProblem> problems)
     {
+        var value = ParseDirectiveValue(rawValue, allowQuotes: true);
+        if (value is null || value.Length == 0)
+        {
+            problems.Add(new("trust.include", $"`#:{name} {rawValue.Trim()}` is not a valid relative C# path inside `{PluginFolder}/`.", path));
+            return;
+        }
+
+        // Refuse MSBuild item-list separators (;), escaping (%XX), property/item/metadata expansions ($/@/%),
+        // quotes, and characters that could make MSBuild interpret the directive differently from one relative path.
+        if (value.AsSpan().IndexOfAny(";\"'%$@:<>|=") >= 0)
+        {
+            problems.Add(new("trust.include", $"`#:{name} {value}` uses MSBuild syntax or escaping: the plugin of an artifact names its own C# files directly.", path));
+            return;
+        }
+
+        if (ResolveUnderPlugin(folder, value, out var isGlob) is not { } resolved || !ArtifactPath.IsUnder(resolved, PluginFolder))
+        {
+            problems.Add(new("trust.include", $"`#:{name} {value}` brings in a file from outside `{PluginFolder}/`: the plugin of an artifact is built from its own folder only.", path));
+            return;
+        }
+
+        if (!resolved.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add(new("trust.include", $"`#:{name} {value}` names a file that is not a C# source of the plugin.", path));
+            return;
+        }
+
+        if (!isGlob)
+        {
+            if (name == "include" && !hashedFiles.Contains(resolved))
+            {
+                problems.Add(new("trust.include", $"`#:{name} {value}` names a file that is not a C# source of the plugin.", path));
+            }
+
+            return;
+        }
+
+        // Every file on disk under `plugin/` matched by a glob must be part of the hashed inventory.
+        var patternSegments = resolved.Split('/');
+        foreach (var relative in onDiskUnderPlugin)
+        {
+            if (MatchesGlob(patternSegments, relative) && (!hashedFiles.Contains(relative) || !relative.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
+            {
+                problems.Add(new("trust.include", $"`#:{name} {value}` matches `{relative}`, which is not a hashed C# source of the plugin.", path));
+                return;
+            }
+        }
+    }
+
+    private static string? ParseDirectiveValue(ReadOnlySpan<char> text, bool allowQuotes)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.IsEmpty) return string.Empty;
+        if (allowQuotes && trimmed[0] == '"')
+        {
+            // Refuse unbalanced quotes, trailing metadata after the closing quote, or backslashes inside quotes
+            // (which the SDK directive parser may treat as escape sequences).
+            if (trimmed.Length < 2 || trimmed[^1] != '"') return null;
+            var inner = trimmed[1..^1];
+            if (inner.IndexOfAny('"', '\\') >= 0) return null;
+            return inner.ToString();
+        }
+
+        return trimmed.IndexOf('"') >= 0 ? null : trimmed.ToString();
+    }
+
+    // The path or unambiguous glob an include/exclude names, relative to the artifact; null when rooted,
+    // ambiguous, unsafe, or leaving `plugin/` at any step.
+    private static string? ResolveUnderPlugin(string folder, string include, out bool isGlob)
+    {
+        isGlob = false;
         var normalized = include.Replace('\\', '/');
-        if (normalized.Length == 0 || normalized[0] == '/' || normalized.Contains(':')) return null;
+        if (normalized.Length == 0 || normalized[0] == '/' || normalized[^1] == '/') return null;
         var segments = new List<string>(folder.Split('/'));
+        if (segments.Count == 0 || !segments[0].Equals(PluginFolder, StringComparison.Ordinal)) return null;
         foreach (var segment in normalized.Split('/'))
         {
             if (segment is "" or ".") continue;
@@ -186,12 +262,133 @@ public static partial class ArtifactTrust
                 continue;
             }
 
-            if (segments.Count == 0) return null;
+            // Never climb out of `plugin/` even temporarily (blocks `../plugin/...`).
+            if (segments.Count <= 1) return null;
             segments.RemoveAt(segments.Count - 1);
         }
 
+        if (segments.Count <= 1) return null;
         var path = string.Join('/', segments);
-        return ArtifactPath.IsSafe(path) ? path : null;
+        if (!path.Contains('*', StringComparison.Ordinal) && !path.Contains('?', StringComparison.Ordinal))
+        {
+            return ArtifactPath.IsSafe(path) ? path : null;
+        }
+
+        isGlob = true;
+        if (path.Length > ArtifactPath.MaximumLength) return null;
+        // Require unambiguous glob grammar: `**` is allowed only as a standalone directory segment (never the file name),
+        // and every other segment must become a valid ArtifactPath segment once `*` and `?` are replaced with a safe letter.
+        for (var i = 1; i < segments.Count; i++)
+        {
+            var segment = segments[i];
+            if (segment == "**")
+            {
+                if (i == segments.Count - 1) return null;
+                continue;
+            }
+
+            if (segment.Contains("**", StringComparison.Ordinal)) return null;
+            var probe = segment.Replace('*', 'a').Replace('?', 'a');
+            if (!ArtifactPath.IsSafe(PluginFolder + "/" + probe)) return null;
+        }
+
+        return path;
+    }
+
+    private static string[] ListOnDiskFilesUnderPlugin(string root)
+    {
+        var pluginRoot = new DirectoryInfo(Path.Combine(root, PluginFolder));
+        if (!pluginRoot.Exists || pluginRoot.LinkTarget is not null) return [];
+        var results = new List<string>();
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(pluginRoot);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            IEnumerable<FileSystemInfo> entries;
+            try
+            {
+                entries = current.EnumerateFileSystemInfos("*", new EnumerationOptions { RecurseSubdirectories = false, AttributesToSkip = FileAttributes.None });
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
+                if (entry.LinkTarget is not null) continue;
+                if (entry is DirectoryInfo directory) pending.Push(directory);
+                else if (entry is FileInfo file) results.Add(PluginFolder + "/" + Path.GetRelativePath(pluginRoot.FullName, file.FullName).Replace('\\', '/'));
+            }
+        }
+
+        return [.. results];
+    }
+
+    // Matches a validated forward-slash glob (standalone `**` directory segments, single-segment `*` and `?`)
+    // against an artifact-relative path in bounded iterative time without exponential backtracking.
+    private static bool MatchesGlob(string[] patternSegments, string candidate)
+    {
+        var candidateSegments = candidate.Split('/');
+        int pi = 0, ci = 0, starPatternIndex = -1, starCandidateIndex = 0;
+        while (ci < candidateSegments.Length)
+        {
+            if (pi < patternSegments.Length && patternSegments[pi] == "**")
+            {
+                // Collapse consecutive `**` segments and record backtrack anchor.
+                while (pi < patternSegments.Length && patternSegments[pi] == "**") pi++;
+                starPatternIndex = pi;
+                starCandidateIndex = ci;
+            }
+            else if (pi < patternSegments.Length && MatchWildcard(patternSegments[pi], candidateSegments[ci]))
+            {
+                pi++;
+                ci++;
+            }
+            else if (starPatternIndex >= 0)
+            {
+                pi = starPatternIndex;
+                ci = ++starCandidateIndex;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (pi < patternSegments.Length && patternSegments[pi] == "**") pi++;
+        return pi == patternSegments.Length;
+    }
+
+    private static bool MatchWildcard(string pattern, string text)
+    {
+        int pi = 0, ti = 0, starIndex = -1, matchIndex = 0;
+        while (ti < text.Length)
+        {
+            if (pi < pattern.Length && (pattern[pi] == '?' || char.ToLowerInvariant(pattern[pi]) == char.ToLowerInvariant(text[ti])))
+            {
+                pi++;
+                ti++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starIndex = pi++;
+                matchIndex = ti;
+            }
+            else if (starIndex >= 0)
+            {
+                pi = starIndex + 1;
+                ti = ++matchIndex;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (pi < pattern.Length && pattern[pi] == '*') pi++;
+        return pi == pattern.Length;
     }
 
     // One field of the hash: its name, the length of its value and its value, so that no two lists of fields give the same bytes.

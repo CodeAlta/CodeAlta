@@ -315,6 +315,11 @@ public sealed class FileSystemPluginChangeMonitor : IPluginChangeMonitor
             return next with { Kind = PluginSourceChangeKind.UnknownRescanRequired };
         }
 
+        if (previous.Kind == PluginSourceChangeKind.BuildFilesChanged || next.Kind == PluginSourceChangeKind.BuildFilesChanged)
+        {
+            return next with { Kind = PluginSourceChangeKind.BuildFilesChanged };
+        }
+
         if (previous.Kind == PluginSourceChangeKind.Deleted || next.Kind == PluginSourceChangeKind.Deleted)
         {
             return next with { Kind = PluginSourceChangeKind.Deleted };
@@ -323,11 +328,6 @@ public sealed class FileSystemPluginChangeMonitor : IPluginChangeMonitor
         if (previous.Kind == PluginSourceChangeKind.Added || next.Kind == PluginSourceChangeKind.Added)
         {
             return next with { Kind = PluginSourceChangeKind.Added };
-        }
-
-        if (previous.Kind == PluginSourceChangeKind.BuildFilesChanged || next.Kind == PluginSourceChangeKind.BuildFilesChanged)
-        {
-            return next with { Kind = PluginSourceChangeKind.BuildFilesChanged };
         }
 
         return next with { Kind = PluginSourceChangeKind.Changed };

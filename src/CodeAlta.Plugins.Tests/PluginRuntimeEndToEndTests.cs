@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins.Tests;
@@ -19,7 +21,7 @@ public sealed class PluginRuntimeEndToEndTests
             GlobalJsonContent = """
 {
   "sdk": {
-    "version": "10.0.100",
+    "version": "11.0.100",
     "rollForward": "latestMinor",
     "allowPrerelease": false
   }
@@ -150,7 +152,7 @@ public sealed class PluginRuntimeEndToEndTests
             CodeAltaExeFolder = AppContext.BaseDirectory,
             GlobalJsonContent = """
             {
-              "sdk": { "version": "10.0.100", "rollForward": "latestMinor", "allowPrerelease": false }
+              "sdk": { "version": "11.0.100", "rollForward": "latestMinor", "allowPrerelease": false }
             }
             """,
             PackageVersions = LoadPluginPackageVersions(),
@@ -186,6 +188,132 @@ public sealed class PluginRuntimeEndToEndTests
         Assert.AreEqual("written by a source plugin", text);
         Assert.AreEqual(1, await application.GetVersionAsync(PluginDatabase.GetOwner(discoveredType.Descriptor.RuntimeKey)));
         await activation.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresDotNet11FileBuild")]
+    public async Task MultiFileSourcePluginBuildsWithGlobsExcludesAndRuntimeAsync()
+    {
+        using var temp = new TestTempDirectory();
+        var (package, buildResult) = await BuildSampleAsync(temp, "multi-file");
+
+        Assert.AreEqual(0, buildResult.Diagnostics.Count(static diagnostic => diagnostic.Severity == PluginDiagnosticSeverity.Warning),
+            "Multi-file plugin must build cleanly without CA2266 or other warnings: " + BuildFailureMessage(buildResult));
+
+        var registry = new PluginContributionRegistry();
+        var activePlugin = await LoadAndActivateAsync(buildResult, package, registry, temp.Path);
+        try
+        {
+            var adapter = new PluginContributionAdapterService(registry);
+            var (result, diagnostics) = await ExecuteSingleCommandAsync(registry, adapter, activePlugin);
+
+            Assert.AreEqual(PluginCommandDisposition.Handled, result.Disposition);
+            Assert.AreEqual("Hello from multi-file plugin on CodeAlta.Tests.", result.UserMessage);
+            Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.Message)));
+
+            // Verify .NET 11 Runtime Async is active in both the dynamically built plugin and CodeAlta itself.
+            Assert.IsNotNull(activePlugin.Instance);
+            var formatterType = activePlugin.Instance.GetType().Assembly.GetType("MultiFileFormatter");
+            Assert.IsNotNull(formatterType);
+            var formatMethod = formatterType.GetMethod("FormatGreetingAsync", BindingFlags.Public | BindingFlags.Static);
+            Assert.IsNotNull(formatMethod);
+            Assert.IsTrue((formatMethod.MethodImplementationFlags & MethodImplAttributes.Async) != 0,
+                $"Expected Runtime Async on plugin method, got {formatMethod.MethodImplementationFlags}.");
+            Assert.IsNull(formatMethod.GetCustomAttribute<AsyncStateMachineAttribute>());
+
+            var hostMethod = typeof(PluginBuildService).GetMethod(nameof(PluginBuildService.BuildAsync), BindingFlags.Public | BindingFlags.Instance);
+            Assert.IsNotNull(hostMethod);
+            Assert.IsTrue((hostMethod.MethodImplementationFlags & MethodImplAttributes.Async) != 0,
+                $"Expected Runtime Async on CodeAlta.Plugins method, got {hostMethod.MethodImplementationFlags}.");
+            Assert.IsNull(hostMethod.GetCustomAttribute<AsyncStateMachineAttribute>());
+        }
+        finally
+        {
+            var deactivationDiagnostics = await activePlugin.DeactivateAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(0, deactivationDiagnostics.Count, string.Join(Environment.NewLine, deactivationDiagnostics.Select(static diagnostic => diagnostic.Message)));
+        }
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresDotNet11FileBuild")]
+    public async Task RefSourcePluginUnderSamePluginRootBuildsAndLoadsEntryAssembly()
+    {
+        using var temp = new TestTempDirectory();
+        var pluginRoot = Path.Combine(temp.Path, "plugins");
+        var sharedDirectory = Path.Combine(pluginRoot, "shared");
+        var packageDirectory = Path.Combine(pluginRoot, "ref-demo");
+        Directory.CreateDirectory(sharedDirectory);
+        Directory.CreateDirectory(packageDirectory);
+
+        File.WriteAllText(Path.Combine(sharedDirectory, "SharedHelper.cs"), """
+            public static class SharedRefHelper
+            {
+                public static async Task<string> BuildMessageAsync(string hostName)
+                {
+                    await Task.Yield();
+                    return $"Hello from #:ref library on {hostName}.";
+                }
+            }
+            """);
+        var entryFile = Path.Combine(packageDirectory, "plugin.cs");
+        File.WriteAllText(entryFile, """
+            #:ref ../shared/SharedHelper.cs
+            using CodeAlta.Plugins.Abstractions;
+
+            [Plugin("ref-demo", DisplayName = "Ref Demo", Description = "Runs a command backed by a #:ref C# library under the same plugin root.")]
+            public sealed class RefDemoPlugin : PluginBase
+            {
+                public override IEnumerable<PluginCommandContribution> GetCommands()
+                {
+                    var hostName = Context.Host.ApplicationName;
+                    yield return Command.Prompt("ref-hello", "Runs a command backed by a #:ref C# library under the same plugin root.", async (_, _) =>
+                    {
+                        var message = await SharedRefHelper.BuildMessageAsync(hostName);
+                        return PluginCommandResult.Message(message);
+                    });
+                }
+            }
+            """);
+
+        var root = new PluginRoot { RootPath = pluginRoot, Scope = PluginScope.Global };
+        var generation = await new PluginRootBuildFileGenerator().GenerateAsync(root, new PluginRootBuildFileOptions
+        {
+            CodeAltaExeFolder = AppContext.BaseDirectory,
+            GlobalJsonContent = DefaultGlobalJsonContent,
+            PackageVersions = LoadPluginPackageVersions(),
+        });
+        Assert.IsTrue(generation.Succeeded, string.Join(Environment.NewLine, generation.Diagnostics.Select(static diagnostic => diagnostic.Message)));
+
+        var package = new SourcePluginPackage
+        {
+            PackageId = "ref-demo",
+            Root = root,
+            PackageDirectory = packageDirectory,
+            EntryFilePath = entryFile,
+        };
+
+        var buildService = new PluginBuildService();
+        var buildResult = await buildService.BuildAsync(new PluginBuildRequest { Package = package });
+        Assert.IsTrue(buildResult.Succeeded, BuildFailureMessage(buildResult));
+        Assert.IsNotNull(buildResult.OutputAssemblyPath);
+        Assert.IsTrue(File.Exists(buildResult.OutputAssemblyPath));
+        StringAssert.EndsWith(buildResult.OutputAssemblyPath, "plugin.dll");
+
+        var registry = new PluginContributionRegistry();
+        var activePlugin = await LoadAndActivateAsync(buildResult, package, registry, temp.Path);
+        try
+        {
+            var adapter = new PluginContributionAdapterService(registry);
+            var (result, diagnostics) = await ExecuteSingleCommandAsync(registry, adapter, activePlugin);
+            Assert.AreEqual(PluginCommandDisposition.Handled, result.Disposition);
+            Assert.AreEqual("Hello from #:ref library on CodeAlta.Tests.", result.UserMessage);
+            Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.Message)));
+        }
+        finally
+        {
+            var deactivationDiagnostics = await activePlugin.DeactivateAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(0, deactivationDiagnostics.Count, string.Join(Environment.NewLine, deactivationDiagnostics.Select(static diagnostic => diagnostic.Message)));
+        }
     }
 
     private static string BuildFailureMessage(PluginBuildResult buildResult)
@@ -237,7 +365,7 @@ public sealed class PluginRuntimeEndToEndTests
     private const string DefaultGlobalJsonContent = """
 {
   "sdk": {
-    "version": "10.0.100",
+    "version": "11.0.100",
     "rollForward": "latestMinor",
     "allowPrerelease": false
   }
