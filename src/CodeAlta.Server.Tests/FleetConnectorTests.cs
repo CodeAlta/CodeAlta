@@ -494,6 +494,7 @@ public sealed partial class FleetConnectorTests
             source.Set(Session("s1", "work", FleetSessionStates.Running), Session("s2", "work"), Session("s3", "work"));
             again.Nudge();
             await WaitForAsync(async () => (await fleet.Desktop.ListSessionsAsync()).Any(session => session.Id == "s3"));
+            await WaitForAsync(() => Task.FromResult(results.Any(static result => result.Applied > 0)));
             Assert.AreEqual(0, results.Sum(static result => result.Unchanged), "the versions the server held were not sent again");
             Assert.AreEqual(1L, (await fleet.Desktop.ListSessionsAsync()).Single(session => session.Id == "s3").Version);
         }
