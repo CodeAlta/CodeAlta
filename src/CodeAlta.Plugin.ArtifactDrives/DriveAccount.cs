@@ -424,11 +424,12 @@ internal sealed class DriveAccount : IDisposable
     // Keeps what a sign-in or a refresh gave, when the file still holds what it was asked for and the provider gave what CodeAlta asked for.
     private async Task<(string Token, string SignIn)> PublishAsync(DriveTokens tokens, DriveState basis, bool fresh, int signOuts)
     {
-        // A user who leaves a permission out is not signed in to what CodeAlta needs it for.
+        // A user who leaves a permission out is not signed in to what CodeAlta needs it for. (At Google the page that
+        // asks shows each permission beside the sign-in as a box to tick, which is not ticked when the page opens.)
         // (A provider names a permission by its short name, or by the address of that name.)
         if (tokens.Scope is { } granted && _client.RequiredScopes.FirstOrDefault(required => !granted.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Any(given => given.Equals(required, StringComparison.OrdinalIgnoreCase) || given.EndsWith("/" + required, StringComparison.OrdinalIgnoreCase))) is { } missing)
-            throw new UnauthorizedAccessException($"{_client.Provider} did not give CodeAlta the permission it needs for the files ({missing}): sign in again and leave it on.");
+            throw new UnauthorizedAccessException($"{_client.Provider} did not give CodeAlta the permission it needs for the files ({missing}): sign in again and, on the page of {_client.Provider}, allow it. Where that page lists it with a box, tick the box.");
         // A sign-in is kept by what gets the next token: without it, the user would be asked again in an hour.
         if (fresh && tokens.RefreshToken is not { Length: > 0 }) throw new UnauthorizedAccessException($"{_client.Provider} gave no way to stay signed in: sign in again.");
         var account = DriveOAuth.AccountOf(tokens.IdToken);
