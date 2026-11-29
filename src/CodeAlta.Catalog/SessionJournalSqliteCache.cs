@@ -334,7 +334,9 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
 
         if (flush)
         {
-            _ = FlushPendingUpsertsAsync();
+            // Run the SQLite flush loop on the thread pool so callers of QueueUpsert/UpsertSessionAsync
+            // never block synchronously on Microsoft.Data.Sqlite busy waits before receiving a Task.
+            _ = Task.Run(FlushPendingUpsertsAsync);
         }
 
         return written;
