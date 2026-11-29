@@ -157,6 +157,80 @@ public sealed class SessionRuntimeArchiveTests
         Assert.AreEqual("queue_pending", (await runtime.SetSessionArchivedAsync("root", archived: true, withChildren: false)).Status);
     }
 
+    // Move, FollowMovedProjectFolders, Archive, Space move, and ProviderSelection must release _deleteWork
+    // before completing their task so a caller resuming immediately never observes a spurious "busy" refusal.
+    [TestMethod]
+    public async Task CatalogMutations_ReleaseExclusiveReservationBeforeCompletingTask()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: false);
+        var otherProjectDir = Directory.CreateDirectory(Path.Combine(root.Root, "other-project")).FullName;
+        var otherProject = await host.ProjectCatalog.UpsertFromPathAsync(otherProjectDir);
+        var createdSpace = await host.SpaceCatalog.CreateAsync("Work");
+        Assert.AreEqual(SpaceChangeStatus.Ok, createdSpace.Status);
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Reservation test");
+
+        async Task AssertReservationFreeAtCompletionAsync(Task operation, string label)
+        {
+            Task<OwnedSessionMoveResult>? immediateFollowUp = null;
+            var probed = operation.ContinueWith(_ =>
+            {
+                immediateFollowUp = host.Commands.FollowMovedProjectFoldersAsync();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            await probed.WithinAsync(TestDeadlines.Hang);
+            Assert.IsNotNull(immediateFollowUp, label);
+            var followUp = await immediateFollowUp.WithinAsync(TestDeadlines.Hang);
+            Assert.AreNotEqual("busy", followUp.Status, $"{label} must release _deleteWork before completing its task.");
+        }
+
+        // 1. Archive + restore
+        var archiveTask = host.Commands.SetSessionArchivedAsync(session.SessionId, archived: true, withChildren: false);
+        await AssertReservationFreeAtCompletionAsync(archiveTask, "SetSessionArchivedAsync(archive)");
+        Assert.AreEqual("ok", (await archiveTask).Status);
+
+        var restoreTask = host.Commands.SetSessionArchivedAsync(session.SessionId, archived: false, withChildren: false);
+        await AssertReservationFreeAtCompletionAsync(restoreTask, "SetSessionArchivedAsync(restore)");
+        Assert.AreEqual("ok", (await restoreTask).Status);
+
+        // 2. MoveSessionAsync
+        var moveTask = host.Commands.MoveSessionAsync(session.SessionId, host.CurrentProject.Id, host.CurrentProject.ProjectPath,
+            otherProject.Id, otherProject.ProjectPath);
+        await AssertReservationFreeAtCompletionAsync(moveTask, "MoveSessionAsync");
+        Assert.AreEqual("ok", (await moveTask).Status);
+
+        // 3. FollowMovedProjectFoldersAsync
+        var followTask = host.Commands.FollowMovedProjectFoldersAsync();
+        await AssertReservationFreeAtCompletionAsync(followTask, "FollowMovedProjectFoldersAsync");
+        Assert.AreNotEqual("busy", (await followTask).Status);
+
+        // 4. MoveSessionToSpaceAsync
+        var spaceTask = host.Commands.MoveSessionToSpaceAsync(session.SessionId, createdSpace.Space!.Id);
+        await AssertReservationFreeAtCompletionAsync(spaceTask, "MoveSessionToSpaceAsync");
+        Assert.AreEqual("ok", (await spaceTask).Status);
+
+        // 5. SelectProviderAsync
+        var selectionContext = await host.Commands.GetProviderSelectionAsync(session.SessionId);
+        Assert.IsNotNull(selectionContext);
+        var selectTask = host.Commands.SelectProviderAsync(selectionContext, provider.Descriptor.ProviderId.Value);
+        await AssertReservationFreeAtCompletionAsync(selectTask, "SelectProviderAsync");
+        Assert.AreNotEqual("busy", await selectTask);
+
+        // 6. DeleteCatalogSessionTreeAsync, DeleteCatalogSessionAsync, and DeleteCatalogProjectAsync
+        var extra = await host.Commands.CreateDraftSessionAsync(otherProject, provider.Descriptor, "Delete tree");
+        var deleteTreeTask = host.Commands.DeleteCatalogSessionTreeAsync(extra.SessionId, otherProject.Id, otherProject.ProjectPath, "Delete tree", []);
+        await AssertReservationFreeAtCompletionAsync(deleteTreeTask, "DeleteCatalogSessionTreeAsync");
+        Assert.AreEqual("ok", (await deleteTreeTask).Status);
+
+        var deleteSessionTask = host.Commands.DeleteCatalogSessionAsync(session.SessionId, otherProject.Id, otherProject.ProjectPath, "Reservation test");
+        await AssertReservationFreeAtCompletionAsync(deleteSessionTask, "DeleteCatalogSessionAsync");
+        Assert.AreEqual("ok", await deleteSessionTask);
+
+        var deleteProjectTask = host.Commands.DeleteCatalogProjectAsync(otherProject.Id, otherProject.ProjectPath, otherProject.DisplayName, otherProject.Archived);
+        await AssertReservationFreeAtCompletionAsync(deleteProjectTask, "DeleteCatalogProjectAsync");
+        Assert.AreEqual("ok", await deleteProjectTask);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly TempDirectory _temp;

@@ -101,9 +101,6 @@ public sealed partial class OwnedSessionCommandService
     private Task<OwnedSessionWorkFolderResult> SwitchWorkFolderNowAsync(string sessionId, string projectId, string workspacePath, string? folder,
         ScheduledWorkFolderSwitch? scheduled)
     {
-        TaskCompletionSource<OwnedSessionWorkFolderResult> completion;
-        // The reservation others wait on, ended with the status of the change.
-        TaskCompletionSource<string> reservation;
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult(OwnedSessionWorkFolderResult.Refused("closed"));
@@ -112,52 +109,32 @@ public sealed partial class OwnedSessionCommandService
                 return Task.FromResult(OwnedSessionWorkFolderResult.Refused("closed"));
             if (_deleteWork is not null || IsOwnerBusy(sessionId)) return Task.FromResult(OwnedSessionWorkFolderResult.Refused("busy"));
             if (Asks.List(sessionId).Head is not null) return Task.FromResult(OwnedSessionWorkFolderResult.Refused("interaction_pending"));
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            reservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = reservation.Task;
-            _ = SwitchWorkFolderOwnedAsync(sessionId, projectId, workspacePath, folder, scheduled, completion, reservation);
+            var resume = false;
+            // The summary may already have been written on failure; the caller must inspect, never retry automatically.
+            return ReserveCatalogWork(
+                () => _runtime.SwitchOwnedSessionWorkFolderAsync(sessionId, projectId, workspacePath, folder, OwnerBusyOrAsking),
+                static _ => OwnedSessionWorkFolderResult.Refused("switch_unconfirmed"),
+                static result => result.Status,
+                beforeReleaseUnderGate: result =>
+                {
+                    // What waits in its queue runs in the new folder; a change that waited runs it itself, once it released the queue.
+                    resume = result.Status == "ok" && scheduled is null;
+                    // A change made now replaces one that waited, before the reservation lets that one run; the queue that one
+                    // held is this change's to run.
+                    if (scheduled is null && result.Status is "ok" or "unchanged" && _scheduledSwitches.Remove(sessionId, out var replaced))
+                    {
+                        replaced.Stop.Cancel();
+                        _runtime.ReleaseWorkFolderHold(sessionId, replaced);
+                        resume = true;
+                    }
+
+                    if (resume) BeginQueueResume(sessionId);
+                },
+                afterRelease: result =>
+                {
+                    if (resume) _ = ResumeQueueAsync(sessionId, reconnect: result.Status == "ok");
+                });
         }
-
-        return completion.Task;
-    }
-
-    private async Task SwitchWorkFolderOwnedAsync(string sessionId, string projectId, string workspacePath, string? folder,
-        ScheduledWorkFolderSwitch? scheduled, TaskCompletionSource<OwnedSessionWorkFolderResult> completion, TaskCompletionSource<string> reservation)
-    {
-        OwnedSessionWorkFolderResult result;
-        try
-        {
-            result = await _runtime.SwitchOwnedSessionWorkFolderAsync(sessionId, projectId, workspacePath, folder,
-                member => { lock (_gate) return IsOwnerBusy(member) || Asks.List(member).Head is not null; }).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // The summary may already have been written. The caller must inspect, never retry automatically.
-            result = OwnedSessionWorkFolderResult.Refused("switch_unconfirmed");
-        }
-
-        // What waits in its queue runs in the new folder; a change that waited runs it itself, once it released the queue.
-        var resume = result.Status == "ok" && scheduled is null;
-        var replacedHold = false;
-        lock (_gate)
-        {
-            // A change made now replaces one that waited, before the reservation lets that one run; the queue that one
-            // held is this change's to run.
-            if (scheduled is null && result.Status is "ok" or "unchanged" && _scheduledSwitches.Remove(sessionId, out var replaced))
-            {
-                replaced.Stop.Cancel();
-                _runtime.ReleaseWorkFolderHold(sessionId, replaced);
-                replacedHold = true;
-            }
-
-            resume |= replacedHold;
-            if (resume) BeginQueueResume(sessionId);
-            if (ReferenceEquals(_deleteWork, reservation.Task)) _deleteWork = null;
-        }
-
-        reservation.TrySetResult(result.Status);
-        completion.TrySetResult(result);
-        if (resume) await ResumeQueueAsync(sessionId, reconnect: result.Status == "ok").ConfigureAwait(false);
     }
 
     // Counts a run of the queue of a session again as work of the owner. The caller holds the gate.
