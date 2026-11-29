@@ -186,6 +186,12 @@ public sealed record AgentSessionState
     public string? ProviderSessionId { get; init; }
 
     /// <summary>
+    /// Gets or initializes the number of durable history events recorded before the latest provider transfer.
+    /// Usage events at or before this boundary belong to an earlier provider and are ignored when recovering usage.
+    /// </summary>
+    public long? ProviderTransferEventOffset { get; init; }
+
+    /// <summary>
     /// Gets or initializes the canonical event offset for the most recent compaction.
     /// </summary>
     public long? CompactionEventOffset { get; init; }
@@ -258,19 +264,41 @@ public sealed record AgentSessionState
     /// </summary>
     public IReadOnlyList<string> LoadedTools { get; init; } = [];
 
+    internal static long CountDurableEvents(IReadOnlyList<AgentEvent> history)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+
+        long count = 0;
+        foreach (var @event in history)
+        {
+            if (@event is not AgentContentDeltaEvent)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
     // Only the journal checkpoint and its tail are portable. A native window, cache or continuation describes
-    // the old provider. Date the reset so a resume does not repair it with earlier usage from the journal.
-    internal AgentSessionState TransferToProvider(string providerKey, string protocolFamily, DateTimeOffset now)
-        => this with
+    // the old provider. Record the transfer boundary and date the reset past prior usage so a resume never
+    // repairs or merges earlier-provider usage from the journal.
+    internal AgentSessionState TransferToProvider(string providerKey, string protocolFamily, DateTimeOffset now, long transferEventOffset)
+    {
+        var previous = Usage?.UpdatedAt > UpdatedAt ? Usage.UpdatedAt : UpdatedAt;
+        var updatedAt = previous >= now ? previous.AddTicks(1) : now;
+        return this with
         {
             ProviderKey = providerKey,
             ProtocolFamily = protocolFamily,
             ProviderSessionId = null,
             ProviderState = null,
             ProviderBranch = null,
-            Usage = new AgentSessionUsage(Source: AgentUsageSource.LocalEstimate, UpdatedAt: now),
-            UpdatedAt = now,
+            ProviderTransferEventOffset = transferEventOffset,
+            Usage = new AgentSessionUsage(Source: AgentUsageSource.LocalEstimate, UpdatedAt: updatedAt),
+            UpdatedAt = updatedAt,
         };
+    }
 }
 
 /// <summary>The payload of a <c>local.toolLoad</c> event: tools a tool call loaded into the session.</summary>

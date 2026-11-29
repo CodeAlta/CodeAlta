@@ -73,7 +73,8 @@ public sealed partial class SessionViewJournalStore
             ?? new SessionViewLocalState();
         ThrowIfWorkPending(original.History, local, "switching providers");
         var now = DateTimeOffset.UtcNow;
-        var state = original.State.TransferToProvider(target.ProviderId.Value, target.ProviderType, now);
+        var transferEventOffset = AgentSessionState.CountDurableEvents(original.History);
+        var state = original.State.TransferToProvider(target.ProviderId.Value, target.ProviderType, now, transferEventOffset);
         var summary = original.Summary.TransferToProvider(target.ProviderId, state, carryOver?.ModelId, carryOver?.ReasoningEffort);
         local.ProviderKey = target.ProviderId.Value;
         local.ModelId = carryOver?.ModelId;

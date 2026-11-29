@@ -239,7 +239,8 @@ public sealed class AgentRuntime : IAsyncDisposable
         if (MatchesProvider(snapshot.Summary, provider.Provider))
             throw new InvalidOperationException("Provider transfer requires a different target provider.");
         var now = DateTimeOffset.UtcNow;
-        var state = snapshot.State.TransferToProvider(provider.Provider.ProviderKey, provider.Provider.ProtocolFamily, now);
+        var transferEventOffset = AgentSessionState.CountDurableEvents(snapshot.History);
+        var state = snapshot.State.TransferToProvider(provider.Provider.ProviderKey, provider.Provider.ProtocolFamily, now, transferEventOffset);
         var summary = TransferSummaryToProvider(snapshot.Summary, options, state);
         cancellationToken.ThrowIfCancellationRequested();
         var candidate = new AgentSession(ProviderId, provider.Provider, summary, state, snapshot.History,
@@ -279,17 +280,20 @@ public sealed class AgentRuntime : IAsyncDisposable
             await Store.UpsertSessionAsync(summary, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!MatchesProvider(summary, provider.Provider) || !MatchesProvider(state, provider.Provider))
+        var transferring = !MatchesProvider(summary, provider.Provider) || !MatchesProvider(state, provider.Provider);
+        var readState = transferring ? state with { ProviderState = null } : state;
+        var (history, earlier) = await ReadResumedHistoryAsync(sessionId, readState, provider, cancellationToken).ConfigureAwait(false);
+        if (transferring)
         {
             var now = DateTimeOffset.UtcNow;
-            state = state.TransferToProvider(provider.Provider.ProviderKey, provider.Provider.ProtocolFamily, now);
+            var transferEventOffset = (earlier?.DurableEventCount ?? 0) + AgentSessionState.CountDurableEvents(history);
+            state = state.TransferToProvider(provider.Provider.ProviderKey, provider.Provider.ProtocolFamily, now, transferEventOffset);
             summary = TransferSummaryToProvider(summary, options, state);
             await Store.UpsertSessionAsync(summary, cancellationToken).ConfigureAwait(false);
             await Store.UpsertStateAsync(state, cancellationToken).ConfigureAwait(false);
         }
 
-        var (history, earlier) = await ReadResumedHistoryAsync(sessionId, state, provider, cancellationToken).ConfigureAwait(false);
-        (summary, state) = await RepairRecoveredUsageAsync(summary, state, history, provider, options, cancellationToken).ConfigureAwait(false);
+        (summary, state) = await RepairRecoveredUsageAsync(summary, state, history, earlier, provider, options, cancellationToken).ConfigureAwait(false);
 
         return new AgentSession(
             ProviderId,
@@ -448,13 +452,17 @@ public sealed class AgentRuntime : IAsyncDisposable
         AgentSessionSummary summary,
         AgentSessionState state,
         IReadOnlyList<AgentEvent> history,
+        AgentSessionEarlierHistory? earlier,
         AgentRuntimeProviderRegistration provider,
         AgentSessionResumeOptions options,
         CancellationToken cancellationToken)
     {
         var originalSummaryUsage = summary.Usage;
         var originalStateUsage = state.Usage;
-        var recoveredUsage = AgentUsageFactory.RecoverUsageFromHistory(history);
+        var skipDurableEvents = state.ProviderTransferEventOffset is > 0 and var transferOffset
+            ? Math.Max(0, transferOffset - (earlier?.DurableEventCount ?? 0))
+            : 0;
+        var recoveredUsage = AgentUsageFactory.RecoverUsageFromHistory(history, skipDurableEvents);
         if (ShouldPreferRecoveredUsage(recoveredUsage, summary.Usage))
         {
             summary = summary with { Usage = recoveredUsage };

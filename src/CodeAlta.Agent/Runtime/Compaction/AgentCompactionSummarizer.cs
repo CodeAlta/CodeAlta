@@ -288,9 +288,43 @@ internal sealed class AgentCompactionSummarizer(
             // history: the rolling summaries of earlier chunks still stand.
             cancellationToken.ThrowIfCancellationRequested();
             var rejectedSize = Math.Min(summaryInputLimit ?? long.MaxValue, serialization.EstimatedInputTokens);
-            if (TrySummarizeInChunks(Math.Max(1, rejectedSize / 2)) is { } retry)
+            if (TrySummarizeInChunks(Math.Max(1, rejectedSize / 2), allowBisect: true) is { } retry)
             {
-                return await retry.ConfigureAwait(false);
+                return AddRejectedCallDiagnostics(await retry.ConfigureAwait(false), serialization.EstimatedInputTokens);
+            }
+
+            // If retained prefix/suffix context made this request (including a chunked merge) overflow,
+            // retry without it in the summary request only; the checkpoint still replays retained messages verbatim.
+            if (currentPass < RecursiveChunkPassLimit &&
+                (preparation.TurnPrefixMessages.Count > 0 || preparation.MessagesToKeep.Count > 0))
+            {
+                var reducedPreparation = preparation with
+                {
+                    TurnPrefixMessages = [],
+                    MessagesToKeep = [],
+                };
+                var reducedResult = await SummarizePreparationAsync(
+                        ProviderId,
+                        provider,
+                        sessionId,
+                        modelId,
+                        modelInfo,
+                        budget,
+                        workingDirectory,
+                        state,
+                        reducedPreparation,
+                        latestUserRequest,
+                        maxOutputTokens,
+                        settings,
+                        fileActivity,
+                        modelVisibleFileActivity,
+                        oversizedAnchorSynopsis,
+                        additionalSummaryCallCount,
+                        currentPass + 1,
+                        instructions,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return AddRejectedCallDiagnostics(reducedResult, serialization.EstimatedInputTokens);
             }
 
             throw new InvalidOperationException(
@@ -326,15 +360,22 @@ internal sealed class AgentCompactionSummarizer(
             ModelVisibleReadFileCount: modelVisibleFileActivity.ReadFiles.Count,
             ModelVisibleModifiedFileCount: modelVisibleFileActivity.ModifiedFiles.Count);
 
-        Task<AgentCompactionResult>? TrySummarizeInChunks(long inputLimit)
+        Task<AgentCompactionResult>? TrySummarizeInChunks(long inputLimit, bool allowBisect = false)
         {
             if (currentPass >= RecursiveChunkPassLimit) return null;
-            var chunks = GetChunks(preparation, latestUserRequest, modelVisibleFileActivity, settings, inputLimit, oversizedAnchorSynopsis);
+            var chunks = GetChunks(preparation, latestUserRequest, modelVisibleFileActivity, settings, inputLimit, oversizedAnchorSynopsis, allowBisect);
             if (chunks.Count <= 1) return null;
             return SummarizeChunkedAsync(ProviderId, provider, sessionId, modelId, modelInfo, budget, workingDirectory, state,
                 preparation, chunks, latestUserRequest, maxOutputTokens, settings, fileActivity, modelVisibleFileActivity,
                 oversizedAnchorSynopsis, additionalSummaryCallCount, currentPass, instructions, cancellationToken);
         }
+
+        static AgentCompactionResult AddRejectedCallDiagnostics(AgentCompactionResult result, long rejectedInputTokens)
+            => result with
+            {
+                SummaryCallCount = result.SummaryCallCount + 1,
+                SummaryPromptInputTokens = result.SummaryPromptInputTokens + rejectedInputTokens,
+            };
     }
 
     private async Task<AgentCompactionResult> SummarizeChunkedAsync(
@@ -479,11 +520,12 @@ internal sealed class AgentCompactionSummarizer(
         FileActivity modelVisibleFileActivity,
         AgentCompactionSettings settings,
         long inputLimit,
-        string? oversizedAnchorSynopsis)
-        => AgentCompactionChunker.CreateChunks(
-            preparation.MessagesToSummarize,
-            (int)Math.Clamp(inputLimit, 1L, int.MaxValue),
-            chunkMessages => AgentCompactionSerializer.BuildSummaryRequestBody(
+        string? oversizedAnchorSynopsis,
+        bool allowBisect = false)
+    {
+        var maxInputTokens = (int)Math.Clamp(inputLimit, 1L, int.MaxValue);
+        Func<IReadOnlyList<AgentConversationMessage>, long> estimateChunkTokens = chunkMessages =>
+            AgentCompactionSerializer.BuildSummaryRequestBody(
                     preparation with
                     {
                         MessagesToSummarize = chunkMessages,
@@ -496,7 +538,11 @@ internal sealed class AgentCompactionSummarizer(
                     settings,
                     oversizedAnchorSynopsis,
                     preparation.OversizedAnchorMessage is not null)
-                .EstimatedInputTokens);
+                .EstimatedInputTokens;
+        return allowBisect
+            ? AgentCompactionChunker.TrySplitForRetry(preparation.MessagesToSummarize, maxInputTokens, estimateChunkTokens)
+            : AgentCompactionChunker.CreateChunks(preparation.MessagesToSummarize, maxInputTokens, estimateChunkTokens);
+    }
 
     private static long? GetSummaryInputLimit(AgentTokenBudget budget, int maxOutputTokens)
     {
