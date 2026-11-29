@@ -73,7 +73,7 @@ internal sealed partial class ArtifactsService
         {
             return new("unavailable");
         }
-        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException)
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or NeoAstra.NeoAstraException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A picture of what a comment is about could not be taken.");
             return new("unavailable");

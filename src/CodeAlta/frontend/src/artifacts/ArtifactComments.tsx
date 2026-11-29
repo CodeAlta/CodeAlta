@@ -162,10 +162,10 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     <header>
       <h3>{t("Comments")}</h3>
       <Button size="small" active={pointing} intent={pointing ? "primary" : "none"} icon={<AppIcon name="locate" size={14} />} disabled={busy} onClick={() => onPoint(!pointing)}
-        title={t("Point at an element of the page to comment it")}>{t("Point at an element")}</Button>
+        title={t("Click an element of the page to comment it, or drag over a part of the page to comment that area")}>{t("Point at an element")}</Button>
       <Button size="small" variant="minimal" disabled={busy} onClick={onWhole} title={t("Comment the artifact as a whole")}>{t("Whole artifact")}</Button>
     </header>
-    {pointing && <p className="artifact-comments-hint">{t("Click an element of the page. Esc leaves this mode.")}</p>}
+    {pointing && <p className="artifact-comments-hint">{t("Click an element of the page, or drag over a part of it to comment that area. Esc leaves this mode.")}</p>}
     {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
     {note ? <p className="artifact-comments-hint" role="status">{t(note === 1 ? "{count} comment was sent to the session." : "{count} comments were sent to the session.", { count: note })}</p> : null}
     {draft && <form className="artifact-comment-form" onSubmit={event => { event.preventDefault(); add(); }}>

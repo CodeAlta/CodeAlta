@@ -1556,10 +1556,16 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     }, artifactContexts)
                     {
                         ChooseSavePath = shell.ChooseSavePathAsync, PublishEditor = canvases is null ? null : canvases.PublishScriptOf,
-                        // A picture of what the person points at in the page of an artifact: a part of the page of their window.
-                        CapturePicture = async (label, x, y, width, height, token) => label is not null && application.TryGetView(label, out var shown) && shown is not null
-                            ? (await shown.CaptureAsync(new NeoCaptureOptions { Region = new NeoRect(x, y, width, height) }, token).ConfigureAwait(false)).Data.ToArray()
-                            : null,
+                        // A picture of what the person points at in the page of an artifact: a part of the page of their
+                        // window. A capture begins on the thread of the windows, which is where the window is looked up too.
+                        CapturePicture = async (label, x, y, width, height, token) =>
+                        {
+                            if (label is null) return null;
+                            var capturing = await application.Dispatcher.InvokeAsync(() => application.TryGetView(label, out var shown) && shown is not null
+                                ? shown.CaptureAsync(new NeoCaptureOptions { Region = new NeoRect(x, y, width, height) }, token).AsTask()
+                                : null, token).ConfigureAwait(false);
+                            return capturing is null ? null : (await capturing.ConfigureAwait(false)).Data.ToArray();
+                        },
                     });
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)
