@@ -20,6 +20,19 @@ export function offersContextSize(model: ModelContextSizes | null | undefined, s
   return size != null && model?.contextSizes?.includes(size) === true;
 }
 
+/**
+ * Resolves the inventory model whose context sizes apply in provider settings: the first model only when no model ID
+ * is specified; otherwise an exact match, treating an unlisted model ID as unknown rather than borrowing the first model.
+ */
+export function resolveProviderContextModel<T extends { readonly id: string }>(
+  models: readonly T[] | null | undefined,
+  model: string | null | undefined,
+): T | undefined {
+  if (!models?.length) return undefined;
+  const requested = model?.trim() || null;
+  return requested ? models.find(item => item.id === requested) : models[0];
+}
+
 /** The size of context a session uses where its model has several: the one it chose, else the one of a session that chose none. */
 export function sessionContextSize(model: ModelContextSizes | null | undefined, options: SessionOptionsChoice | null | undefined): number | null {
   const chosen = options?.contextSize;

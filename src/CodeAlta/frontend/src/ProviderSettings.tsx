@@ -38,7 +38,8 @@ import type { MessageKey } from "./localization";
 import { ProviderSandboxField, type SandboxScopeApi } from "./sandbox/SandboxScopeControls";
 import { ProviderCodeModeField, type CodeModeScopeApi } from "./CodeModeScopeControls";
 import { ContextSizeSelect } from "./sessionSettings/SessionOptionsFields";
-import { defaultModelId } from "./newSessionDefaults";
+import { offersContextSize, resolveProviderContextModel } from "./sessionSettings/sessionOptions";
+import { compactTokens } from "./contextUsage";
 
 type CallOptions = { signal: AbortSignal; timeoutMilliseconds: number };
 const newProvider = "\u0000new";
@@ -62,7 +63,8 @@ function DefaultedInput({ id, value, fallback, unset, disabled, onChange, icon }
 }
 
 // The size of context of the new sessions of a provider, when their model offers it: one of the sizes of its default model, read from the provider once
-// it is saved and ready (a read would start one that is not). Without a model inventory, a saved size can still be cleared.
+// it is saved and ready (a read would start one that is not). Without a matching inventory model, a saved size can still be cleared; when a known model
+// does not offer the saved size, keep the preference intact until the user clears it explicitly.
 function ProviderContextSize({ epoch, providerId, model, value, disabled, readModels, onChange }: {
   epoch: string; providerId: string | null; model: string | null; value: number | null; disabled: boolean;
   readModels: typeof modelCatalog.models; onChange: (value: number | null) => void;
@@ -76,11 +78,19 @@ function ProviderContextSize({ epoch, providerId, model, value, disabled, readMo
       .then(reply => { if (!controller.signal.aborted && reply.status === "ok") setModels(reply.models); }).catch(() => { /* Only the saved size is shown. */ });
     return () => controller.abort();
   }, [epoch, providerId, readModels]);
-  const defaultModel = models ? defaultModelId(models, model) : null;
-  const found = models?.find(item => item.id === defaultModel);
-  const sizes = found ? found.contextSizes : value ? [value] : null;
-  if (!sizes?.length) return null;
-  return <FormGroup label={t("Context size")} labelFor="provider-context-size">
+  const found = resolveProviderContextModel(models, model);
+  const offered = found?.contextSizes ?? [];
+  const inapplicable = Boolean(found && value != null && !offersContextSize(found, value));
+  const sizes = found ? offered : value != null ? [value] : [];
+  if (!sizes.length && !inapplicable) return null;
+  const clearSaved = inapplicable && value != null ? <span className="provider-context-size-saved">
+    {t("Saved size {value} does not apply to this model.", { value: compactTokens(String(value)) })}{" "}
+    <Button variant="minimal" size="small" disabled={disabled} onClick={() => onChange(null)}>{t("Clear saved size")}</Button>
+  </span> : undefined;
+  if (!sizes.length) {
+    return <FormGroup label={t("Context size")}>{clearSaved}</FormGroup>;
+  }
+  return <FormGroup label={t("Context size")} labelFor="provider-context-size" helperText={clearSaved}>
     <ContextSizeSelect id="provider-context-size" value={value} context={{ contextSizes: sizes, contextSize: found?.inputTokens }} disabled={disabled} onChange={onChange} />
   </FormGroup>;
 }

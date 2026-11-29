@@ -61,7 +61,7 @@ export function ContextSizeSelect({ id, value, context, session = false, disable
   id: string; value: number | null; context: ModelContextSizes; session?: boolean; disabled?: boolean; onChange: (value: number | null) => void;
 }) {
   const { t } = useShellLanguage();
-  const sizes = context.contextSizes ?? [];
+  const sizes = [...new Set(context.contextSizes ?? [])].sort((left, right) => left - right);
   const selected = offersContextSize(context, value) ? value : "";
   return <HTMLSelect fill id={id} value={selected} disabled={disabled} onChange={event => onChange(event.target.value ? Number(event.target.value) : null)}>
     <option value="">{!context.contextSize ? t("Default") : session ? `${compactTokens(String(context.contextSize))} · ${t("Default")}`

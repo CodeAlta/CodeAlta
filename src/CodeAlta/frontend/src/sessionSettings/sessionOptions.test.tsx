@@ -3,7 +3,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ShellLanguageContext } from "../shellLanguage";
 import { ContextSizeSelect, SessionOptionsFields } from "./SessionOptionsFields";
-import { changedSessionOptions, defaultSessionOptions, sessionContextSize, sessionFastMode, sessionFastModeFellBack, sessionOptionsOf, storedSessionOptions } from "./sessionOptions";
+import { changedSessionOptions, defaultSessionOptions, resolveProviderContextModel, sessionContextSize, sessionFastMode, sessionFastModeFellBack, sessionOptionsOf, storedSessionOptions } from "./sessionOptions";
 
 const render = (node: React.ReactNode, locale = "en") => renderToStaticMarkup(<ShellLanguageContext.Provider value={{ locale: locale as "en", choice: locale as "en", setLanguage: () => {} }}>
   {node}</ShellLanguageContext.Provider>);
@@ -48,7 +48,7 @@ test("the size of context is offered where the model has several: Default with i
 });
 
 test("switching provider models shows only the new model's context sizes before and after choosing one", () => {
-  const context = { contextSizes: [272_000, 1_100_000], contextSize: 272_000 };
+  const context = { contextSizes: [1_100_000, 272_000, 272_000], contextSize: 272_000 };
   const select = (value: number) => render(<ContextSizeSelect id="provider-context-size" context={context} value={value} onChange={() => {}} />);
   const inherited = select(1_000_000);
   const explicit = select(272_000);
@@ -57,6 +57,17 @@ test("switching provider models shows only the new model's context sizes before 
   }
   assert.match(inherited, /<option value="" selected="">Default \(272k\)/);
   assert.match(explicit, /<option value="272000" selected="">272k/);
+});
+
+test("resolveProviderContextModel uses the first model only when none is specified and treats unlisted IDs as unknown", () => {
+  const inventory = [
+    { id: "opus", contextSizes: [200_000, 1_000_000] },
+    { id: "plain", contextSizes: null },
+  ];
+  assert.equal(resolveProviderContextModel(inventory, null)?.id, "opus");
+  assert.equal(resolveProviderContextModel(inventory, "   ")?.id, "opus");
+  assert.equal(resolveProviderContextModel(inventory, "plain")?.id, "plain");
+  assert.equal(resolveProviderContextModel(inventory, "custom-unlisted"), undefined);
 });
 
 test("a session runs in the fast mode it chose, else in the one its provider reported, else in the one of its model", () => {
