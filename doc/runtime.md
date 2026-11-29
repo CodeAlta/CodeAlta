@@ -531,8 +531,8 @@ CPU time, CPU and allocations per streamed item, collections, lock contention, t
 ```sh
 cd src
 dotnet build CodeAlta.Benchmarks -c Release
-dotnet CodeAlta.Benchmarks/bin/Release/net10.0/CodeAlta.Benchmarks.dll --sessions 10 --turns 3
-dotnet CodeAlta.Benchmarks/bin/Release/net10.0/CodeAlta.Benchmarks.dll --sessions 50 --rate 50 --deltas 400
+dotnet CodeAlta.Benchmarks/bin/Release/net11.0/CodeAlta.Benchmarks.dll --sessions 10 --turns 3
+dotnet CodeAlta.Benchmarks/bin/Release/net11.0/CodeAlta.Benchmarks.dll --sessions 50 --rate 50 --deltas 400
 ```
 
 `--help` lists the options. For a CPU profile, run it under `dotnet-trace`.

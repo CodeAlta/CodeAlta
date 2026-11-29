@@ -16,7 +16,7 @@ feature gets a page. This is how.
 
   ```bash
   dotnet build src/CodeAlta/CodeAlta.csproj -c <Configuration>
-  src/CodeAlta/bin/<Configuration>/net10.0/alta.exe --dev
+  src/CodeAlta/bin/<Configuration>/net11.0/alta.exe --dev
   ```
 
 - The developer instance serves an MCP server on `http://127.0.0.1:2583/mcp`. Three of its tools are enough:

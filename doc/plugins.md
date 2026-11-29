@@ -191,7 +191,7 @@ flowchart LR
     Activate --> Register[register contributions]
 ```
 
-- **Layout.** A package is `<root>/<package-id>/plugin.cs` (a file-based C# program, plus any files it wants). CodeAlta
+- **Layout.** A package is `<root>/<package-id>/plugin.cs` (a file-based C# program, plus any files it pulls in with `#:include`, `#:exclude` or `#:ref`). CodeAlta
   owns the root files `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props` and `global.json`:
   they pin the SDK and the versions of the host assemblies and shared packages, so a plugin always compiles against
   the API it will run with. A package that brings its own copies of those files is diagnosed as unsupported. A generated `.gitignore`
@@ -388,6 +388,6 @@ issue picker, statistics visuals) from `src/CodeAlta.Tui`.
 
 - **Build failures**: Settings > Plugins and `alta plugin status <id>` show compiler errors with file, line and
   column; the log has the full output.
-- **Missing SDK**: source plugins need the .NET 10 SDK the generated `global.json` selects.
+- **Missing SDK**: source plugins need the .NET 11 SDK the generated `global.json` selects.
 - **Dependency load failures**: plugin-owned packages must be copied to the plugin output by the SDK.
 - **A broken plugin**: start in safe mode, then disable or fix it.

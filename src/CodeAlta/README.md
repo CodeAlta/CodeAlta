@@ -30,7 +30,7 @@ the network. Node and npm are needed only to build.
 
 ## Build and run
 
-Install the .NET 10 SDK and a current Node.js. Before building, check
+Install the .NET 11 SDK and a current Node.js. Before building, check
 [Debug or Release](../../AGENTS.md#debug-or-release): never build over a running copy from this
 checkout. Build the solution from `src`:
 
@@ -47,8 +47,8 @@ cd src
 dotnet build CodeAlta/CodeAlta.csproj -c Debug
 ```
 
-Build outputs use the standard SDK layout, `bin/<Configuration>/net10.0` and
-`obj/<Configuration>/net10.0`.
+Build outputs use the standard SDK layout, `bin/<Configuration>/net11.0` and
+`obj/<Configuration>/net11.0`.
 
 To check just the frontend after the build, run these from `src/CodeAlta/frontend`:
 
@@ -74,10 +74,10 @@ From the repository root, use the executable of the configuration you built. On 
 a Debug build:
 
 ```powershell
-Start-Process src\CodeAlta\bin\Debug\net10.0\alta.exe -ArgumentList "--dev" -WorkingDirectory (Get-Location)
+Start-Process src\CodeAlta\bin\Debug\net11.0\alta.exe -ArgumentList "--dev" -WorkingDirectory (Get-Location)
 ```
 
-On macOS and Linux, run `src/CodeAlta/bin/Debug/net10.0/alta --dev`.
+On macOS and Linux, run `src/CodeAlta/bin/Debug/net11.0/alta --dev`.
 The native window is titled **CodeAlta (dev)** and the page shows a **DEV** tag
 (`document.title` stays `CodeAlta`). The default MCP port is 2583, not the normal app's 2582.
 `~/.alta/dev/mcp_url.txt` holds its address while it runs. Starting it again shows the running
@@ -145,10 +145,10 @@ Closing the window may only hide it. From the repository root, ask the developer
 started to exit, with the `alta` of either build:
 
 ```powershell
-Start-Process src\CodeAlta\bin\Debug\net10.0\alta.exe -ArgumentList "--dev", "--exit"
+Start-Process src\CodeAlta\bin\Debug\net11.0\alta.exe -ArgumentList "--dev", "--exit"
 ```
 
-On macOS and Linux, run `src/CodeAlta/bin/Debug/net10.0/alta --dev --exit`.
+On macOS and Linux, run `src/CodeAlta/bin/Debug/net11.0/alta --dev --exit`.
 Never omit `--dev` or stop all `alta` processes: that would exit the user's app. After checking
 the port owner, `press_key` with `Control+q` through `codealta-dev` is another way to exit the
 test window. It asks first about running sessions and unsaved files. Confirm the port is no
