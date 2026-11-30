@@ -1,10 +1,12 @@
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
+using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Tests;
@@ -394,6 +396,18 @@ public sealed class RemoteSessionHostTests
     }
 
     [TestMethod]
+    [DataRow("busy", true)]
+    [DataRow("conflict", true)]
+    [DataRow("expired", false)]
+    [DataRow(FleetErrorCodes.TransportError, false)]
+    [DataRow(FleetErrorCodes.ConnectionClosed, false)]
+    [DataRow(RemoteSessionHost.MachineOfflineCode, false)]
+    public void RemoteHost_OnlyAConfirmedSteerRefusalCanSkipWithdrawalOnTheNode(string code, bool refused)
+    {
+        Assert.AreEqual(refused, RemoteSessionHost.SteerAdmissionRefused(new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Failed, null, code)));
+    }
+
+    [TestMethod]
     public async Task RemoteHost_TakesBackASteerTheRunOfTheNodeHolds_AndSaysWhenTheAgentHasIt()
     {
         var token = TestContext.CancellationToken;
@@ -422,10 +436,19 @@ public sealed class RemoteSessionHostTests
         var kept = host.AdmitSteer(Steer("steer-kept", "Kept steer"), token);
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await kept.Receipt!.Completion.WithinAsync(Patience, token)).Outcome);
 
+        // Two steers can be drained into the same model request; inspecting only its last user prompt misses the first.
+        var nextRequest = new TaskCompletionSource<AgentTurnRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.Turns.Enqueue((request, _) =>
+        {
+            nextRequest.TrySetResult(request);
+            return Task.FromResult(ScriptedFleetProvider.Answer("Done."));
+        });
         gate.SetResult();
-        await WaitForAsync(() => fixture.Provider.Prompts.Any(static prompt => prompt.Contains("Kept steer", StringComparison.Ordinal)), "the kept steer to reach the model", token);
+        var input = (await nextRequest.Task.WithinAsync(Patience, token)).Conversation.Where(message => message.Role == AgentConversationRole.User)
+            .SelectMany(message => message.Parts.OfType<AgentMessagePart.Text>()).Select(part => part.Value).ToArray();
+        CollectionAssert.Contains(input, "Kept steer");
+        CollectionAssert.DoesNotContain(input, "Taken back steer", "The model never got what was taken back.");
         await WaitForAsync(async () => (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry?.ActiveRunId is null, "the run to end", token);
-        Assert.IsFalse(fixture.Provider.Prompts.Any(static prompt => prompt.Contains("Taken back steer", StringComparison.Ordinal)), "The model never got what was taken back.");
         Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-kept", token).WithinAsync(Patience, token), "The model has it.");
     }
 

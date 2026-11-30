@@ -22,8 +22,8 @@ export type ComposerQueueItem = Readonly<{
    * is only ever retried with its own key. failed: refused for a reason that waiting does not solve.
    */
   state: "waiting" | "sending" | "delivering" | "uncertain" | "failed";
-  /** A delivering steering prompt being taken back from the run (asking), or that the agent already had (taken). */
-  withdrawal?: "asking" | "taken";
+  /** Once deletion is requested the prompt must never become a fresh Send, even if the withdrawal needs a retry. */
+  withdrawal?: "asking" | "taken" | "failed";
   /** The request of the current attempt, fixed once claimed: a retry cannot become a second prompt. */
   request?: Readonly<SessionSendRequest | SessionSteerRequest>;
   code?: string;
@@ -133,7 +133,7 @@ export function createComposerQueue() {
       replace(item, { ...item, text, count });
       return true;
     },
-    /** A sent steering prompt is taken back from the run first (withdraw); once the agent has it, it only leaves the list. */
+    /** A sent steering prompt is taken back from the run first; a confirmed non-pending row can be dismissed. */
     remove(item: ComposerQueueItem): boolean {
       if (!current(item) || item.state === "sending" || item.state === "uncertain"
         || item.kind === "Steer" && item.state === "delivering" && item.withdrawal !== "taken") return false;
@@ -143,17 +143,15 @@ export function createComposerQueue() {
     },
     /** Starts taking back a sent steering prompt: the request of its steer names it to the host. */
     withdraw(item: ComposerQueueItem): SessionSteerRequest | null {
-      if (!current(item) || item.kind !== "Steer" || item.state !== "delivering" || item.withdrawal || !item.request) return null;
+      if (!current(item) || item.kind !== "Steer" || item.state !== "delivering" || item.withdrawal === "asking" || item.withdrawal === "taken" || !item.request) return null;
       replace(item, { ...item, withdrawal: "asking" });
       return item.request as SessionSteerRequest;
     },
     withdrawn(id: string, outcome: SteeringWithdrawal): void {
       const item = items.find(value => value.id === id);
-      if (!item) return;
-      // Taken back, it never reaches the agent: it leaves the list, also when a refused steer made it the next queued prompt meanwhile.
-      if (outcome === "withdrawn") {
-        if (item.state !== "sending" && item.state !== "uncertain") { finishAdmission(id, false); replace(item, null); }
-      } else if (item.withdrawal === "asking") replace(item, { ...item, withdrawal: outcome === "taken" ? "taken" : undefined });
+      if (item?.withdrawal !== "asking") return;
+      if (outcome === "withdrawn") replace(item, null);
+      else replace(item, { ...item, withdrawal: outcome });
     },
     /** Removes every queued prompt that has not left yet; steering stays. */
     clear(epoch: string, sessionId: string): void {
@@ -202,12 +200,22 @@ export function createComposerQueue() {
       change.changed();
       return true;
     },
+    /** A steer leaves with its turn or its own user message, not another prompt with the same text. */
+    observeRun(epoch: string, sessionId: string, runId: string | null, texts: readonly { kind: string; clientRequestId?: string | null }[]): void {
+      for (const item of items) {
+        if (item.epoch !== epoch || item.sessionId !== sessionId || item.kind !== "Steer" || item.state !== "delivering") continue;
+        const request = item.request;
+        if (!request || !("expectedRunId" in request)) continue;
+        if (request.expectedRunId !== runId || texts.some(row => row.kind.toLowerCase() === "user" && row.clientRequestId === request.clientRequestId))
+          replace(item, null);
+      }
+    },
     /** Receipts settle what an admission left open: an unconfirmed request, or steering the runtime refused. */
     reconcile(page: SessionReceiptPage): void {
       if (page.status !== "ok") return;
       for (const item of [...items]) {
         const request = item.request;
-        if (!request || item.epoch !== page.epoch || item.state !== "uncertain" && item.state !== "delivering") continue;
+        if (!request || item.withdrawal || item.epoch !== page.epoch || item.state !== "uncertain" && item.state !== "delivering") continue;
         const row = page.rows.find(row => row.clientRequestId === request.clientRequestId && row.sessionId === item.sessionId
           && row.kind === (item.kind === "Queue" ? "Send" : "Steer"));
         if (!row) continue;

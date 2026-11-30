@@ -393,7 +393,7 @@ internal sealed partial class RemoteSessionHost
         // One whose answer was lost may have reached it: the node is asked.
         if (_receipts.TryGetValue(clientRequestId, out var receipt) && receipt.Kind == OwnedSessionCommandKind.Steer
             && string.Equals(receipt.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)
-            && await receipt.Completion.WaitAsync(cancellationToken).ConfigureAwait(false) is { Outcome: not OwnedSessionCommandOutcome.Completed, Code: not MachineOfflineCode })
+            && SteerAdmissionRefused(await receipt.Completion.WaitAsync(cancellationToken).ConfigureAwait(false)))
             return "withdrawn";
         try
         {
@@ -401,8 +401,8 @@ internal sealed partial class RemoteSessionHost
                 cancellationToken).ConfigureAwait(false);
             if (result.ExitCode != 0) return "unavailable";
             var withdrawn = result.Records.FirstOrDefault(static record => record.TryGetProperty("type", out var type) && type.ValueEquals("alta.session.unsteered"));
-            return withdrawn.ValueKind == JsonValueKind.Object && withdrawn.TryGetProperty("withdrawn", out var value)
-                && value.ValueKind == JsonValueKind.True ? "withdrawn" : "taken";
+            if (withdrawn.ValueKind != JsonValueKind.Object || !withdrawn.TryGetProperty("withdrawn", out var value)) return "unavailable";
+            return value.ValueKind switch { JsonValueKind.True => "withdrawn", JsonValueKind.False => "taken", _ => "unavailable" };
         }
         catch (FleetException) { return "unavailable"; }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or InvalidOperationException)
@@ -410,6 +410,11 @@ internal sealed partial class RemoteSessionHost
             return MachineOfflineCode;
         }
     }
+
+    // Only an explicit admission refusal establishes that this steer never reached the run. A lost connection,
+    // a timeout, or an expired receipt can all follow admission: ask the node about the original key.
+    internal static bool SteerAdmissionRefused(OwnedSessionCommandResult result)
+        => result is { Outcome: OwnedSessionCommandOutcome.Failed, Code: "busy" or "capacity" or "closed" or "unknown_target" or "conflict" };
 
     /// <inheritdoc />
     /// <exception cref="NotSupportedException">Always: a session of another machine is created with <see cref="CreateRemoteSessionAsync"/>.</exception>

@@ -1950,6 +1950,7 @@ public sealed class OwnedSessionCommandServiceTests
         // The desktop deleted its steering prompt, and the run gave it to the model at the next tool result: the run
         // held it under no identifier the desktop knew.
         Assert.AreEqual(request.ClientRequestId, f.Provider.SteerOptions!.WithdrawalId);
+        Assert.AreEqual(request.ClientRequestId, f.Provider.SteerOptions.Input.ClientRequestId, "The timeline identifies the consumed steer, not another one with the same text.");
         // A steer on its way to the run is waited for: taken back before it arrives, it would arrive afterwards.
         var early = f.Track(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, request.ClientRequestId));
         Assert.IsFalse(early.IsCompleted);

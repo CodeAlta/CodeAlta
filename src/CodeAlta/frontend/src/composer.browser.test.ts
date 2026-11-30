@@ -870,10 +870,10 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await evaluate(`${row("steer live")}.querySelector('.composer-queue-delete').click()`);
     assert.equal(await wait("fixture.rows().length===3 && fixture.withdrawCalls.length===1"), true);
     assert.equal(await evaluate("fixture.withdrawCalls[0].clientRequestId===fixture.steerCalls[0].clientRequestId && fixture.withdrawCalls[0].sessionId===fixture.steerCalls[0].sessionId"), true);
-    // One the agent already has stays, and says so, until it leaves the list.
+    // There is no matching pending input; the next click only dismisses the row.
     await evaluate("fixture.withdrawMode('taken')");
     await evaluate(`${row("queued")}.querySelector('.composer-queue-delete').click()`);
-    assert.equal(await wait(`fixture.withdrawCalls.length===2 && ${row("queued")}.querySelector('.composer-queue-status').textContent==='The agent already has it'`), true);
+    assert.equal(await wait(`fixture.withdrawCalls.length===2 && ${row("queued")}.querySelector('.composer-queue-status').textContent==='No matching pending prompt'`), true);
     assert.equal(await evaluate("fixture.rows().length"), 3);
     await evaluate(`${row("queued")}.querySelector('.composer-queue-delete').click()`);
     assert.equal(await wait("fixture.rows().length===2"), true);

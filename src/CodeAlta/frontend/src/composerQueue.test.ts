@@ -177,7 +177,7 @@ test("a steering prompt the agent already has says so, and a lost answer can be 
   owner.withdraw(owner.list("epoch", "session")[0]);
   owner.withdrawn(claimed.id, "failed");
   const again = owner.list("epoch", "session")[0];
-  assert.deepEqual([again.state, again.withdrawal], ["delivering", undefined]);
+  assert.deepEqual([again.state, again.withdrawal], ["delivering", "failed"]);
   owner.withdraw(again);
   owner.withdrawn(claimed.id, "taken");
   const taken = owner.list("epoch", "session")[0];
@@ -193,9 +193,27 @@ test("a steering prompt taken back after the host refused it is not sent as the 
   owner.sent(claimed.id);
   owner.withdraw(owner.list("epoch", "session")[0]);
   owner.reconcile({ status: "ok", epoch: "epoch", rows: [receipt("key", "Steer", "Failed")], next: null });
-  assert.deepEqual(owner.list("epoch", "session").map(item => [item.kind, item.withdrawal]), [["Queue", undefined]]);
+  const pending = owner.list("epoch", "session")[0];
+  assert.equal(owner.claim(pending, send("fresh-send")), null, "an idle composer cannot resend a prompt being deleted");
+  owner.withdrawn(claimed.id, "failed");
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [receipt("key", "Steer", "Failed")], next: null });
+  const retry = owner.list("epoch", "session")[0];
+  assert.equal(owner.claim(retry, send("fresh-send")), null, "even a lost withdrawal reply must not authorize a new Send");
+  assert.equal(owner.withdraw(retry), claimed.request);
   owner.withdrawn(claimed.id, "withdrawn");
   assert.equal(owner.list("epoch", "session").length, 0);
+});
+
+test("an echo dismisses only its own steer even when two pending prompts have the same text", () => {
+  const owner = createComposerQueue();
+  for (const key of ["first", "second"]) {
+    const item = owner.add("Steer", "epoch", "session", "same")!;
+    owner.claim(item, steer(key, "same")); owner.sent(item.id);
+  }
+  owner.observeRun("epoch", "session", "run", [{ kind: "User", clientRequestId: "first" }]);
+  const remaining = owner.list("epoch", "session");
+  assert.equal(remaining.length, 1);
+  assert.equal(owner.withdraw(remaining[0])?.clientRequestId, "second");
 });
 
 test("steering now takes one send of a queued prompt", () => {
