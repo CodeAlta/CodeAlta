@@ -73,7 +73,7 @@ An agent of a session on this computer can hand part of its work to a session on
    - **CodeAlta Node:** From another computer that manages the node, open its page in **Settings** > **Fleet** > **Machines**. Or run `altanode agents allow --space <id>` on the node itself; `altanode agents` shows what is allowed.
 2. Ask the agent to do it. It runs `alta session create --machine <name> --stdin` (or, in a script, `agent(prompt, { machine: "<name>" })`). `alta fleet machine list` lists the machines, with which ones take a session now ([Let agents use the fleet](#let-agents-use-the-fleet)).
 
-The session starts in the project of the same repository on the machine, as a child of the session of the agent: it shows under it in the Explorer and among its child sessions, with the name of the machine, and opens like any session of the machine. With `alta session create`, the answer or failure comes back as a message to the parent, even if this computer was closed meanwhile. The agent can send more prompts with `alta session send`. With `agent()`, the script gets the final answer after the child and its background work finish. Stopping the script, or reaching the timeout it set for the child, asks the machine to stop that work.
+The session starts in the project of the same repository on the machine, as a child of the session of the agent: it shows under it in the Explorer and among its child sessions, with the name of the machine, and opens like any session of the machine. With `alta session create`, the answer or failure comes back as a message to the parent, even if this computer was closed meanwhile. The agent can send more prompts with `alta session send`, read the session with `alta session status`, `turns` and `tail`, and see or take back the prompts it queued or steered with `alta session queued`, `unqueue` and `unsteer`. With `agent()`, the script gets the final answer after the child and its background work finish. Stopping the script, or reaching the timeout it set for the child, asks the machine to stop that work.
 
 What the session may do:
 
@@ -82,7 +82,7 @@ What the session may do:
 - **Sandbox** under **Agents of other machines** makes the sessions of agents run in that sandbox at least; the machine refuses one it cannot sandbox. On a node you can also set it with `altanode agents allow --sandbox strict`.
 - Each request is signed by this computer: neither a server nor anyone else can start a session in its name. The machine limits how many sessions and prompts agents send it, and logs each one with the session and the computer that asked.
 
-Turn the space off to stop agents from starting sessions or sending prompts there. On a node you can also run `altanode agents deny --space <id>` or use `--all` to turn off every space. A Private session never starts a session on another machine.
+Turn the space off to stop agents on other machines from starting sessions there or using the prompt and session commands above. On a node you can also run `altanode agents deny --space <id>` or use `--all` to turn off every space. An agent in a Private session cannot use these commands on a remote session.
 
 ## Run your automations on it
 

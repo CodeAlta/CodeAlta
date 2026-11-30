@@ -6171,6 +6171,13 @@ public sealed partial class AltaLiveToolTests
         providerRuntime.PublishIdle(sessionId, new AgentRunId("run-1"));
         await WaitUntilAsync(async () => !await runtime.HasActiveRunAsync((await runtime.TryGetRecoverableSessionAsync(sessionId).ConfigureAwait(false))!).ConfigureAwait(false)).ConfigureAwait(false);
         Assert.IsFalse(await UnsteerAsync(), "No run holds it.");
+
+        var projects = new ProjectCatalog(options);
+        var owner = new OwnedSessionCommandService(runtime, projects, options, 8, () => true);
+        await owner.DisposeAsync();
+        var closing = CreateDispatcher(new AltaServiceCollection().Add(options).Add(projects).Add(new SessionViewCatalog(options)).Add(runtime).Add(owner));
+        var result = await closing.InvokeAsync(["session", "unsteer", sessionId, withdrawalId], caller: AltaCallerIdentity.Cli);
+        Assert.AreEqual(AltaExitCodes.ServiceUnavailable, result.ExitCode, "The node cannot report whether the steer is held after its command owner closes.");
     }
 
     [TestMethod]

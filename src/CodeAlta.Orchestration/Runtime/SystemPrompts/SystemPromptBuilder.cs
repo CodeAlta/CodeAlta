@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
 
 namespace CodeAlta.Orchestration.Runtime.SystemPrompts;
@@ -1521,7 +1522,7 @@ public sealed class SystemPromptBuilder
     {
         if (OperatingSystem.IsWindows())
         {
-            return "pwsh";
+            return AgentBuiltInToolFactory.GetWindowsShellFileNameForCurrentProcess();
         }
 
         var shell = Environment.GetEnvironmentVariable("SHELL");

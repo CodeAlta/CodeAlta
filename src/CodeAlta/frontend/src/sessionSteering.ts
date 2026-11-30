@@ -1,4 +1,5 @@
-import type { SessionAdmission, SessionReceiptPage, SessionReceiptView, SessionRuntimeStateResponse, SessionSteerRequest } from "#neoastra";
+import type { SessionAdmission, SessionReceiptPage, SessionReceiptView, SessionRuntimeStateResponse, SessionSteerRequest, SessionWithdrawSteerRequest,
+  SessionWithdrawSteerResult } from "#neoastra";
 import type { createMutationCapability, SubmissionResult } from "./sessionOperations";
 import { createOwnerChangeSignal } from "./ownerChangeSignal";
 
@@ -21,9 +22,16 @@ function matches(request: SessionSteerRequest, row: SessionReceiptView): boolean
   return row.kind === "Steer" && row.clientRequestId === request.clientRequestId && row.sessionId === request.sessionId;
 }
 
+/** The steer was withdrawn, is no longer available to withdraw, or the host did not confirm either outcome. */
+export type SteeringWithdrawal = "withdrawn" | "taken" | "failed";
+
+type Withdraw = (request: SessionWithdrawSteerRequest, options: { timeoutMilliseconds: number }) => Promise<SessionWithdrawSteerResult>;
+const noWithdrawal: Withdraw = async request => ({ status: "unavailable", epoch: request.expectedEpoch, sessionId: request.sessionId });
+
 // App-owned, bounded uncertain requests and synchronous in-flight latches, surviving panel remount.
 // There is no background reader or automatic retry. A live waiter keeps its latch until it settles.
-export function createSteeringSubmissions(invoke: (request: SessionSteerRequest, options: WaitOptions) => Promise<SessionAdmission>) {
+export function createSteeringSubmissions(invoke: (request: SessionSteerRequest, options: WaitOptions) => Promise<SessionAdmission>,
+  withdraw: Withdraw = noWithdrawal) {
   const pending = new Map<string, Pending>();
   const change = createOwnerChangeSignal();
   const sessionKey = (sessionId: string) => sessionId.toLowerCase();
@@ -79,6 +87,21 @@ export function createSteeringSubmissions(invoke: (request: SessionSteerRequest,
         change.changed();
       }
       if (!signal.aborted) publish(result);
+    },
+    /**
+     * Takes back a steering prompt the host accepted, by the key of its request, while the run has not given it to the
+     * model. An unavailable host gives no answer about delivery; the caller can retry.
+     */
+    async withdraw(request: SessionSteerRequest, capability: Capability): Promise<SteeringWithdrawal> {
+      if (!capability.canSubmit(request)) return "failed";
+      try {
+        const result = await withdraw({ expectedEpoch: request.expectedEpoch, sessionId: request.sessionId, clientRequestId: request.clientRequestId },
+          { timeoutMilliseconds: 15_000 });
+        if (!capability.observe(result) || result.epoch !== request.expectedEpoch || result.sessionId !== request.sessionId) return "failed";
+        return result.status === "withdrawn" || result.status === "taken" ? result.status : "failed";
+      } catch {
+        return "failed";
+      }
     },
   };
 }

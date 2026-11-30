@@ -922,7 +922,10 @@ public sealed class SessionForkRewindTests
         CollectionAssert.Contains(Tools(), "shell_command");
         CollectionAssert.DoesNotContain(Tools(), "webget", "The space does without it.");
         Assert.IsNull(provider.Requests.Last(value => value.SessionId == session.SessionId).WriteGuard, "A session with the shell could change anything with it.");
-        StringAssert.Contains(Instructions(), "Default shell for shell commands");
+        // The shell the commands run in: on Windows, Windows PowerShell where PATH has no pwsh.
+        StringAssert.Contains(Instructions(), "Default shell for shell commands: " + (OperatingSystem.IsWindows()
+            ? CodeAlta.Agent.Runtime.Tools.AgentBuiltInToolFactory.GetWindowsShellFileNameForCurrentProcess()
+            : Environment.GetEnvironmentVariable("SHELL") is { Length: > 0 } shell ? shell.Trim() : "/bin/sh"));
         StringAssert.Contains(Instructions(), "Background jobs");
         Assert.IsFalse(Instructions().Contains("<!-- if-tool", StringComparison.Ordinal), "The markers of the prompt files are never sent.");
 

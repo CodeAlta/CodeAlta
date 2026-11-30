@@ -748,6 +748,40 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         }
     }
 
+    /// <summary>Takes back a steering message of a session, while its run has not given it to the model.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="clientRequestId">The <see cref="OwnedTextSteerRequest.ClientRequestId"/> of the steering message.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>
+    /// <c>withdrawn</c> when the message never reaches the model; <c>taken</c> when the model has it, or will have it, or
+    /// no run holds it; <c>unavailable</c> when this owner does not have the session; <c>closed</c> when the owner is closing.
+    /// </returns>
+    /// <exception cref="ArgumentException">An identity is empty.</exception>
+    /// <exception cref="OperationCanceledException">The request was cancelled.</exception>
+    public async Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientRequestId);
+        Task<OwnedSessionCommandResult>? admitted;
+        lock (_gate)
+        {
+            if (_closed || _retained) return "closed";
+            admitted = _steers.FirstOrDefault(operation => string.Equals(operation.Request.ClientRequestId, clientRequestId, StringComparison.Ordinal)
+                && string.Equals(operation.Request.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))?.Receipt.Completion;
+        }
+        // A steer still on its way (the plugins, the skills it names) is waited for: taken back before it reached the run,
+        // it would reach it afterwards. One that ended without reaching it (failed, answered by a plugin) has nothing to take back.
+        if (admitted is not null && await admitted.WaitAsync(cancellationToken).ConfigureAwait(false) is not { Outcome: OwnedSessionCommandOutcome.Completed, RunId: not null })
+            return "withdrawn";
+        try
+        {
+            var session = await _runtime.ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            if (session is null) return "unavailable";
+            return await _runtime.TryWithdrawSteerAsync(session, clientRequestId, cancellationToken).ConfigureAwait(false) ? "withdrawn" : "taken";
+        }
+        catch (ObjectDisposedException) { return "closed"; }
+    }
+
     /// <summary>Reserves an exact-attachment idle compaction attempt in an independent bounded slot.</summary>
     /// <remarks>Caller cancellation is checked only before acceptance. Busy requires a new explicit request;
     /// an exact retry always replays its original receipt. No permission execution or new attachment is created.</remarks>

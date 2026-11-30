@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
 
 namespace CodeAlta.Fleet.Tests;
@@ -42,6 +43,46 @@ public sealed class FleetChannelTests
         using var document = JsonDocument.Parse("{\"text\":\"hello\"}");
         var echoed = await client.Connection.SendRequestAsync("echo", document.RootElement.Clone(), cancellationToken: TestContext.CancellationToken);
         Assert.AreEqual("hello", echoed?.GetProperty("text").GetString());
+    }
+
+    [TestMethod]
+    public async Task ScopedReadsAndTakeBacks_NeverFallBackToPersonMethodsOnOlderNodes()
+    {
+        var token = TestContext.CancellationToken;
+        using var folder = new TestFolder();
+        using var node = DeviceIdentity.LoadOrCreate(Path.Combine(folder.Path, "node"));
+        using var viewer = DeviceIdentity.LoadOrCreate(Path.Combine(folder.Path, "viewer"));
+        using var certificate = node.CreateTlsCertificate();
+        var trusted = new TrustedDeviceStore(Path.Combine(folder.Path, "node"), TimeProvider.System);
+        trusted.Add("viewer", viewer.Fingerprint, DevicePermissions.View | DevicePermissions.Drive);
+        var (serverStream, clientStream) = InMemoryDuplexStream.CreatePair();
+        var accepting = FleetChannelStack.AcceptAsync(serverStream, new FleetChannelServerOptions { Certificate = certificate, TrustPolicy = trusted }, token);
+        var connecting = FleetNodeClient.ConnectAsync(clientStream, node.Fingerprint, viewer, token);
+        await using var server = await accepting.WithinAsync(Deadline, token);
+        await using var client = await connecting.WithinAsync(Deadline, token);
+
+        // These are the only read/action methods registered by nodes before scoped reads.
+        var calls = 0;
+        using var result = JsonDocument.Parse("""{"exitCode":0,"records":[],"truncated":false}""");
+        FleetRequestHandler person = (_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return ValueTask.FromResult<JsonElement?>(result.RootElement);
+        };
+        server.Connection.RegisterRequestHandler("sessions.read", person);
+        server.Connection.RegisterRequestHandler("sessions.act", person);
+        server.Connection.Start();
+
+        var scope = new FleetAgentReadScope("default", new FleetAgentFloor("default", null, null));
+        foreach (var request in new[] { new FleetSessionReadParams("session.status", "child"), new("session.unqueue", "child") { Arguments = ["item"] } })
+        {
+            var refused = await Assert.ThrowsExactlyAsync<FleetException>(() => client.ReadSessionAsync(request with { AgentScope = scope }, token));
+            Assert.AreEqual(FleetErrorCodes.MethodNotFound, refused.Error.Code);
+        }
+
+        Assert.AreEqual(0, calls);
+        Assert.AreEqual(0, (await client.ReadSessionAsync(new("session.status", "child"), token)).ExitCode);
+        Assert.AreEqual(1, calls, "A person's read still interoperates with the older API.");
     }
 
     [TestMethod]

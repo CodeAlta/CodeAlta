@@ -1582,7 +1582,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddCloudSessionsService(new CloudSessionsService(host.Commands, host.ProjectCatalog, host.ModelProviderRegistry,
                         () => host.ModelProviderInitializationService.CurrentStates, terminals, worktrees, epoch));
                     builder.AddMcpHostService(new McpHostService(mcp, McpTools, epoch));
-                    builder.AddPromptImagesService(new PromptImagesService(host.WorkspaceReads, epoch));
+                    builder.AddPromptImagesService(new PromptImagesService(sessionHosts, epoch));
                     builder.AddToolCallsService(new ToolCallsService(sessionHosts, epoch));
                     // A run of a session is told which artifact the user has open beside it.
                     var artifactContexts = new Artifacts.DesktopArtifactContexts(host.Artifacts, artifactViews);

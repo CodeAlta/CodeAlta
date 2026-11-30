@@ -20,8 +20,13 @@ namespace CodeAlta.Agent.Runtime.Tools;
 public static partial class AgentBuiltInToolFactory
 {
     private static readonly FileTreeWalker FileTreeWalker = new();
-    private static readonly Lazy<string> WindowsShellFileName = new(
-        () => ResolveWindowsShellFileName(Environment.GetEnvironmentVariable("PATH")),
+    // The shell of a sandbox worker, which passes over the pwsh of the Microsoft Store; the sandbox passes the PATH of
+    // CodeAlta on to it.
+    private static readonly Lazy<WindowsShell> SandboxWindowsShell = new(
+        () => ResolveWindowsShell(Environment.GetEnvironmentVariable("PATH"), WindowsAppExecutionAlias.Is),
+        LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<WindowsShell> CurrentWindowsShell = new(
+        () => InSandbox() ? SandboxWindowsShell.Value : ResolveWindowsShell(Environment.GetEnvironmentVariable("PATH"), cannotStart: null),
         LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly TimeSpan KilledProcessExitTimeout = TimeSpan.FromSeconds(5);
     private const string SupportedWebContentTypesDescription = "text/*, application/json, application/xml, and application/xhtml+xml";
@@ -903,7 +908,7 @@ public static partial class AgentBuiltInToolFactory
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
-            return Failure($"shell_command failed to start: {ex.Message}");
+            return Failure($"shell_command failed to start: {DescribeShellStartFailure(ex)}");
         }
 
         using var job = ShellProcessJob.TryJoin(process);
@@ -1963,7 +1968,7 @@ public static partial class AgentBuiltInToolFactory
         {
             // Prefer pwsh (PowerShell Core) when available; fall back to the built-in
             // powershell.exe so machines without pwsh can still run shell commands.
-            var fileName = WindowsShellFileName.Value;
+            var fileName = CurrentWindowsShell.Value.FileName;
             // Always suppress the user profile on Windows so prompt theming and other profile-time output
             // cannot leak ANSI/control sequences into tool results. The login flag is Unix-oriented here.
             // Wrap the command so a failing final external command can propagate its native exit code
@@ -1993,30 +1998,59 @@ public static partial class AgentBuiltInToolFactory
     }
 
     internal static string ResolveWindowsShellFileName(string? pathValue)
+        => ResolveWindowsShell(pathValue, cannotStart: null).FileName;
+
+    /// <summary>
+    /// Finds the shell of <c>shell_command</c> on Windows: pwsh when <c>PATH</c> has one this process can start, else
+    /// Windows PowerShell.
+    /// </summary>
+    /// <param name="pathValue">The value of <c>PATH</c>.</param>
+    /// <param name="cannotStart">Tells a file this process cannot start; null when it starts any.</param>
+    /// <remarks>
+    /// A Windows sandbox container starts no packaged app, and on some computers the only pwsh is the one of the
+    /// Microsoft Store, an app execution alias: in a sandbox, that pwsh is passed over. A pwsh found after it is named by
+    /// its path, since its name would start the alias.
+    /// </remarks>
+    internal static WindowsShell ResolveWindowsShell(string? pathValue, Func<string, bool>? cannotStart)
     {
-        if (IsExecutableOnPath("pwsh.exe", pathValue))
+        var passedOver = false;
+        foreach (var pwsh in FindOnPath("pwsh.exe", pathValue))
         {
-            return "pwsh";
+            if (cannotStart?.Invoke(pwsh) != true) return new WindowsShell(passedOver ? pwsh : "pwsh", passedOver);
+            passedOver = true;
         }
 
-        if (IsExecutableOnPath("powershell.exe", pathValue))
-        {
-            return "powershell";
-        }
-
-        // Keep the historical fallback name so Process.Start reports the platform error
-        // if neither shell is discoverable through PATH on an unusual Windows install.
-        return "powershell";
+        // Also when PATH has no powershell.exe: Process.Start then reports the error of the system.
+        return new WindowsShell("powershell", passedOver);
     }
 
     internal static string GetWindowsShellFileNameForCurrentProcess()
-        => WindowsShellFileName.Value;
+        => CurrentWindowsShell.Value.FileName;
 
-    private static bool IsExecutableOnPath(string fileName, string? pathValue)
+    /// <summary>
+    /// Gets whether the commands of a sandbox run in Windows PowerShell because the only pwsh of this computer is its
+    /// Microsoft Store package, which no sandbox starts.
+    /// </summary>
+    internal static bool SandboxRunsWindowsPowerShellForStorePwsh()
+        => OperatingSystem.IsWindows() && SandboxWindowsShell.Value is { PackagedPwshPassedOver: true, FileName: "powershell" };
+
+    // Why the shell did not start: the error of the system, and in a sandbox where the only pwsh is the one of the
+    // Microsoft Store, that Windows PowerShell did not start in its place.
+    internal static string DescribeShellStartFailure(Exception exception)
+        => InSandbox() && SandboxRunsWindowsPowerShellForStorePwsh()
+            ? $"{exception.Message} The only pwsh of this computer is its Microsoft Store package, which Windows starts in no sandbox, and Windows PowerShell did not start in its place. " +
+              "Install PowerShell 7 from its MSI: `winget install --id Microsoft.PowerShell --exact --installer-type wix`."
+            : exception.Message;
+
+    // The variable the sandbox of CodeAlta sets for every program in it (SandboxPolicyBuilder.SandboxVariableName).
+    private static bool InSandbox()
+        => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CODEALTA_SANDBOX"));
+
+    private static IEnumerable<string> FindOnPath(string fileName, string? pathValue)
     {
         if (string.IsNullOrWhiteSpace(pathValue))
         {
-            return false;
+            yield break;
         }
 
         foreach (var directory in pathValue.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -2027,11 +2061,13 @@ public static partial class AgentBuiltInToolFactory
                 continue;
             }
 
+            string? path = null;
             try
             {
-                if (File.Exists(Path.Combine(normalizedDirectory, fileName)))
+                var candidate = Path.Combine(normalizedDirectory, fileName);
+                if (File.Exists(candidate))
                 {
-                    return true;
+                    path = Path.GetFullPath(candidate);
                 }
             }
             catch (ArgumentException)
@@ -2043,9 +2079,12 @@ public static partial class AgentBuiltInToolFactory
             catch (PathTooLongException)
             {
             }
-        }
 
-        return false;
+            if (path is not null)
+            {
+                yield return path;
+            }
+        }
     }
 
     private static ProcessStartInfo CreateProcessStartInfo(string fileName, IReadOnlyList<string> arguments, string workdir, AgentProcessEnvironment? environment)
@@ -2398,6 +2437,11 @@ public static partial class AgentBuiltInToolFactory
     }
 
     private sealed record ShellProcessSpec(ProcessStartInfo StartInfo);
+
+    /// <summary>The shell of <c>shell_command</c> on Windows.</summary>
+    /// <param name="FileName">The name or the path it is started with.</param>
+    /// <param name="PackagedPwshPassedOver">Whether a pwsh of the Microsoft Store was passed over for it.</param>
+    internal readonly record struct WindowsShell(string FileName, bool PackagedPwshPassedOver);
 
     private readonly record struct WorkspacePathResolution(string FullPath, string DisplayPath);
 

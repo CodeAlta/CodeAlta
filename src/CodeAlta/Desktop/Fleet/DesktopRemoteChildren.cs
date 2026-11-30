@@ -281,9 +281,9 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                 FleetSandboxFloors.ToWire(request.Floor)));
             async Task<RemoteMessageResult> QueueAsync()
             {
-                await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { Agent = Signed(FleetAgentRequestKinds.Queue) }, Guid.NewGuid().ToString("N"),
+                var queued = await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { Agent = Signed(FleetAgentRequestKinds.Queue) }, Guid.NewGuid().ToString("N"),
                     cancellationToken).ConfigureAwait(false);
-                return new("queued", null, null, name);
+                return new("queued", null, null, name) { QueueItemId = queued.QueueItemId };
             }
 
             switch (kind)
@@ -291,9 +291,12 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                 case FleetAgentRequestKinds.Queue:
                     return await QueueAsync().ConfigureAwait(false);
                 case FleetAgentRequestKinds.Steer:
+                    // The machine holds the steer under its retry key, namespaced by this device: `session.unsteer` takes it back by it.
+                    var key = Guid.NewGuid().ToString("N");
                     var steered = await client.SteerAsync(new FleetSteerParams(request.SessionId, request.Text, state!.RuntimeInstanceId, state.AttachmentGeneration!.Value,
-                        state.ActiveRunId!) { Agent = Signed(kind) }, Guid.NewGuid().ToString("N"), cancellationToken).ConfigureAwait(false);
-                    return Admission(steered, name, "steered");
+                        state.ActiveRunId!) { Agent = Signed(kind) }, key, cancellationToken).ConfigureAwait(false);
+                    var admitted = Admission(steered, name, "steered");
+                    return admitted.Status == "steered" ? admitted with { WithdrawalId = $"fleet:{_fleet.DeviceId}:{key}" } : admitted;
                 default:
                     var sent = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text) { Agent = Signed(kind) }, Guid.NewGuid().ToString("N"),
                         cancellationToken).ConfigureAwait(false);
@@ -333,6 +336,42 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
         }
 
         return new RemoteSessionReport(sessionId, host.MachineId!, NameOf(host), summary.Title, summary.State, summary.ParentSessionId, last, summary.UpdatedAt);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The machine runs it as a read or an action of this device (<c>sessions.read</c>, <c>sessions.act</c>), and decides who
+    /// may see the session. For an agent the machine checks its space and floor before it runs the command.
+    /// </remarks>
+    public async Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_fleet.Hosts.FirstOrDefault(value => value.Lists(request.SessionId)) is not { } host)
+            return new("refused", "session_missing", $"No machine this computer reaches lists the session '{request.SessionId}'.", null);
+        var name = NameOf(host);
+        if (await OnlineAsync(host, cancellationToken).ConfigureAwait(false) is not { } client) return new("refused", "machine_offline", $"{name} is {RemoteSessionHost.Describe(host.State)}.", name);
+        try
+        {
+            var result = await client.ReadSessionAsync(new FleetSessionReadParams(request.Read, request.SessionId)
+            {
+                Arguments = request.Arguments.Count == 0 ? null : request.Arguments,
+                Options = request.Options.Count == 0 ? null : request.Options,
+                AgentScope = request.AgentScope is { } scope ? new FleetAgentReadScope(scope.SpaceId, FleetSandboxFloors.ToWire(scope.Floor)) : null,
+            }, cancellationToken).ConfigureAwait(false);
+            return new("done", null, result.Error, name) { ExitCode = result.ExitCode, Records = result.Records, Truncated = result.Truncated };
+        }
+        catch (FleetException exception) when (request.AgentScope is not null && exception.Error.Code == FleetErrorCodes.MethodNotFound)
+        {
+            return new("refused", "unavailable", $"Update CodeAlta on {name} to allow scoped session reads and take-backs from agents.", name);
+        }
+        catch (FleetException exception)
+        {
+            return new("refused", Code(exception.Error.Code), exception.Error.Message ?? exception.Message, name);
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or IOException or TimeoutException or InvalidOperationException)
+        {
+            return new("refused", "machine_offline", exception.Message, name);
+        }
     }
 
     /// <inheritdoc />

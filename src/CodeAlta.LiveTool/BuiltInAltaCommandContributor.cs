@@ -2514,6 +2514,13 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return UsageError(context, "usage.missingSession", "Session id is required.", "alta session info");
         }
 
+        // The status of a session of another machine is the one that machine writes.
+        if (recordType == "alta.session.status" && context.Services.Get<SessionRuntimeService>() is { } runtime
+            && await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+        {
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.status")).ConfigureAwait(false);
+        }
+
         // With its last state: the record says how many prompts wait in its queue, also for a session that is attached.
         var infoResult = await ResolveSessionInfoAsync(context, sessionId, includeLocalState: true, includeChildren: true).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success)
@@ -2830,6 +2837,19 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime))
         {
             return AltaExitCodes.ServiceUnavailable;
+        }
+
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+        {
+            var remoteOptions = new Dictionary<string, string>(StringComparer.Ordinal) { [fromTail ? "last" : "limit"] = limit.ToString(CultureInfo.InvariantCulture) };
+            if (since is { } after) remoteOptions["since"] = after.ToString(CultureInfo.InvariantCulture);
+            if (before is { } until) remoteOptions["before"] = until.ToString(CultureInfo.InvariantCulture);
+            foreach (var (name, value) in new[] { ("include", options.Include), ("kind", options.Kind), ("fields", options.Fields) })
+                if (ParseSet(value) is { Count: > 0 } set) remoteOptions[name] = string.Join(',', set);
+            if (options.NoToolOutput) remoteOptions["no-tool-output"] = "";
+            if (options.ToolImages) remoteOptions["tool-images"] = "";
+            return await HandleRemoteSessionReadAsync(context, runtime, remote,
+                new RemoteSessionReadRequest(sessionId.Trim(), fromTail ? "session.tail" : "session.events") { Options = remoteOptions }).ConfigureAwait(false);
         }
 
         var infoResult = await ResolveSessionInfoAsync(context, sessionId).ConfigureAwait(false);
@@ -3467,6 +3487,14 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return AltaExitCodes.ServiceUnavailable;
         }
 
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+        {
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.turns")
+            {
+                Options = last is { } lastTurns ? new Dictionary<string, string>(StringComparer.Ordinal) { ["last"] = lastTurns.ToString(CultureInfo.InvariantCulture) } : new Dictionary<string, string>(),
+            }).ConfigureAwait(false);
+        }
+
         var read = await ReadSessionTurnsAsync(context, runtime, sessionId).ConfigureAwait(false);
         if (read.Snapshot is not { } snapshot)
         {
@@ -3908,9 +3936,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         // A session another machine runs takes the prompt there, under the rules of that machine.
-        if (runtime.RemoteChildren is { } remote
-            && await runtime.TryGetRecoverableSessionAsync(targetSessionId, context.CancellationToken).ConfigureAwait(false) is null
-            && remote.FindMachineOf(targetSessionId) is not null)
+        if (await RemoteSessionsOfAsync(context, runtime, targetSessionId).ConfigureAwait(false) is { } remote)
         {
             return await HandleRemoteSessionSendAsync(context, runtime, remote, targetSessionId, options, kind, promptResult.Prompt!).ConfigureAwait(false);
         }

@@ -92,6 +92,9 @@ internal interface ISessionHost
     /// <summary>Reads the record of a journal at an offset; null when there is none.</summary>
     Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken);
 
+    /// <summary>Reads one image of a user message or of a tool result of a journal, from the files of the machine that owns the session.</summary>
+    Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken);
+
     /// <summary>Reads the system prompt record of a journal at an offset.</summary>
     Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken);
 
@@ -119,6 +122,12 @@ internal interface ISessionHost
 
     /// <summary>Admits a steering message for the run of a session.</summary>
     OwnedSessionCommandAdmission AdmitSteer(OwnedTextSteerRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes back a steering message, by the client request id of its steer, while the run has not given it to the model;
+    /// returns the status of the request (<see cref="OwnedSessionCommandService.TryWithdrawSteerAsync"/>).
+    /// </summary>
+    Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken);
 
     /// <summary>Admits the compaction of a session.</summary>
     OwnedSessionCommandAdmission AdmitCompact(OwnedCompactRequest request, CancellationToken cancellationToken);

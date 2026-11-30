@@ -324,6 +324,9 @@ internal sealed record BrowserContextOptions
     /// </summary>
     public bool ShowAgent { get; init; }
 
+    /// <summary>How long the overlay stays visible after the last agent action in this context.</summary>
+    public TimeSpan AgentActivityDuration { get; init; } = TimeSpan.FromSeconds(15);
+
     /// <summary>
     /// Gets the session whose tabs these are, or null. The browser built into the application shows the tabs of a
     /// session in its window, so it needs to know whose they are; the other browsers do not.

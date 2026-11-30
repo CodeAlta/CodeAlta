@@ -120,7 +120,8 @@ public sealed class BrowserAgentOverlayTests
     [TestMethod]
     public async Task TheOverlayIsLeftOutOfSnapshotsAndPictures()
     {
-        await using var session = NewSession(showAgent: true);
+        // This checks capture and restoration, not the idle timer: keep the overlay active across slow captures.
+        await using var session = Host.NewSession(context: options => options with { ShowAgent = true, AgentActivityDuration = BrowserToolTesting.Deadline });
         await OpenAsync(session);
         var page = (CdpPage)session.Pages[0].Page;
         using var timeout = new CancellationTokenSource(BrowserToolTesting.Deadline);
@@ -253,15 +254,7 @@ public sealed class BrowserAgentOverlayTests
     }
 
     // A session of the tools whose browser shows the agent, as one with a window does, or not.
-    private BrowserSession NewSession(bool showAgent)
-    {
-        var files = new BrowserFiles(Host.Folder, [Host.Folder], [Host.Folder], Path.Combine(Host.Folder, "tmp"));
-        return new BrowserSession(new BrowserSessionOptions
-        {
-            OpenContext = cancellationToken => Host.Connection.CreateContextAsync(new BrowserContextOptions { ShowAgent = showAgent, DownloadDirectory = Path.Combine(Host.Folder, "downloads") }, cancellationToken),
-            Files = _ => ValueTask.FromResult(files),
-        });
-    }
+    private BrowserSession NewSession(bool showAgent) => Host.NewSession(context: options => options with { ShowAgent = showAgent });
 
     private async Task OpenAsync(BrowserSession session)
     {

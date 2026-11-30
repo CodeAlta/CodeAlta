@@ -73,6 +73,8 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return UsageError(context, "usage.missingSession", "Session id is required.", "alta session queued");
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime)) return AltaExitCodes.ServiceUnavailable;
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.queued")).ConfigureAwait(false);
         var infoResult = await ResolveSessionInfoAsync(context, sessionId.Trim()).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success) return infoResult.ExitCode;
         var session = infoResult.Info!.Session;
@@ -106,6 +108,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (string.IsNullOrWhiteSpace(sessionId)) return UsageError(context, "usage.missingSession", "Session id is required.", "alta session unqueue");
         if (string.IsNullOrWhiteSpace(itemId)) return UsageError(context, "usage.missingQueueItem", "The id of a queued prompt is required.", "alta session unqueue");
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime)) return AltaExitCodes.ServiceUnavailable;
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.unqueue") { Arguments = [itemId.Trim()] })
+                .ConfigureAwait(false);
         var infoResult = await ResolveSessionInfoAsync(context, sessionId.Trim()).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success) return infoResult.ExitCode;
         var session = infoResult.Info!.Session;
@@ -129,12 +134,29 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (string.IsNullOrWhiteSpace(sessionId)) return UsageError(context, "usage.missingSession", "Session id is required.", "alta session unsteer");
         if (string.IsNullOrWhiteSpace(withdrawalId)) return UsageError(context, "usage.missingWithdrawalId", "The withdrawal id of a steered prompt is required.", "alta session unsteer");
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime)) return AltaExitCodes.ServiceUnavailable;
+        // On another machine, the withdrawal id of the steer is the key that machine holds it under.
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.unsteer") { Arguments = [withdrawalId.Trim()] })
+                .ConfigureAwait(false);
         var infoResult = await ResolveSessionInfoAsync(context, sessionId.Trim()).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success) return infoResult.ExitCode;
         var session = infoResult.Info!.Session;
         if (await RefuseSessionOfOtherSpaceAsync(context, session.SessionId, "takes back the prompts of").ConfigureAwait(false) is { } otherSpace) return otherSpace;
 
-        var withdrawn = await runtime.TryWithdrawSteerAsync(session, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
+        // A steer the command owner admitted (one of a paired machine) may still be on its way to the run: the owner waits for it.
+        bool withdrawn;
+        if (context.Services.Get<OwnedSessionCommandService>() is { } commands)
+        {
+            var status = await commands.TryWithdrawSteerAsync(session.SessionId, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
+            if (status is not ("withdrawn" or "taken"))
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable,
+                    "The session owner could not confirm the withdrawal.");
+                return AltaExitCodes.ServiceUnavailable;
+            }
+            withdrawn = status == "withdrawn";
+        }
+        else withdrawn = await runtime.TryWithdrawSteerAsync(session, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type = "alta.session.unsteered",

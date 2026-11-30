@@ -73,7 +73,7 @@ import { SessionUsageInspector } from "./SessionUsageInspector";
 import { ComposerQueueStrip } from "./ComposerQueueStrip";
 import { reasoningShown } from "./promptSurface/promptSurface";
 import { ClaudeCliFirstUse } from "./claudeCli/ClaudeCliFirstUse";
-import { queuePreview, type ComposerQueueItem, type createComposerQueue } from "./composerQueue";
+import type { ComposerQueueItem, createComposerQueue } from "./composerQueue";
 import { ActiveProviderStatus, type ActiveProviderState } from "./ActiveProviderStatus";
 import { ObservationStatus } from "./ObservationStatus";
 import type { UsageTarget } from "./sessionUsage";
@@ -268,8 +268,6 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   const [selectionOpenRequest, setSelectionOpenRequest] = useState(0);
   const [retryTick, setRetryTick] = useState(0);
   const holdUntil = useRef(0);
-  // The user messages on screen when a steering prompt left: a later one with its text is the agent taking it up.
-  const steerBaseline = useRef(new Map<string, Set<string>>());
   const steeringRevision = useSyncExternalStore(steering.subscribe, steering.getSnapshot);
   const [choices, setChoices] = useState<SessionChoicesResponse>();
   const [selection, setSelection] = useState<SessionSelection | null>(null);
@@ -671,6 +669,14 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       else queue.requeue(id);
     };
   }
+  // The run holds a steering prompt until the agent's next step: deleting it takes it back from there. Taken back, it
+  // leaves the list; otherwise the row shows the outcome.
+  function withdrawSteering(item: ComposerQueueItem) {
+    if (invalidEpoch) return;
+    const request = queue.withdraw(item);
+    if (!request) return;
+    void steering.withdraw(request, capability).then(outcome => queue.withdrawn(item.id, outcome));
+  }
   function retryStaged(item: ComposerQueueItem) {
     if (invalidEpoch) return;
     if (item.state === "failed") { queue.release(item.id); return; }
@@ -695,17 +701,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     if (target.status !== "ok" || target.hostEpoch !== epoch) return;
     const entry = target.entry;
     const runId = entry?.activeRunId ?? null;
-    const userRows = (liveTexts ?? []).filter(row => row.kind.toLowerCase() === "user");
-    // A steering prompt leaves the list when its message shows in the timeline, or with the turn it was for.
-    for (const item of staged) {
-      if (item.kind !== "Steer" || item.state !== "delivering") continue;
-      const baseline = steerBaseline.current.get(item.id);
-      const taken = userRows.some(row => !baseline?.has(row.contentId) && queuePreview(row.text) === queuePreview(item.text));
-      if (taken || runId !== (item.request as { expectedRunId?: string } | undefined)?.expectedRunId) {
-        steerBaseline.current.delete(item.id);
-        queue.delivered(item.id);
-      }
-    }
+    queue.observeRun(epoch, sessionId, runId, liveTexts ?? []);
     // A pending next-turn agent prompt is consumed by Send, not a reason to hold an idle queue.
     const idle = !composerBusy && !retainedSend && !runId && (!entry || target.coordinatorTransitionInProgress === false
       && !entry.queueDrainInProgress && !entry.isRetiring);
@@ -715,10 +711,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       const request = captureSteering(epoch, sessionId, target, steerItem.text, crypto.randomUUID());
       if (request && capability.canSubmit(request)) {
         const claimed = queue.claim(steerItem, request);
-        if (claimed) {
-          steerBaseline.current.set(claimed.id, new Set(userRows.map(row => row.contentId)));
-          void steering.submit(request, queue.signal, capability, settleSteering(claimed.id, request.expectedRunId));
-        }
+        if (claimed) void steering.submit(request, queue.signal, capability, settleSteering(claimed.id, request.expectedRunId));
       // Nothing runs any more: the prompt is the next one sent.
       } else if (idle) queue.requeue(steerItem.id);
       return;
@@ -759,10 +752,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     for (const item of staged) {
       const request = item.kind === "Steer" && item.state === "delivering" ? item.request as SessionSteerRequest | undefined : undefined;
       const row = request && page.rows.find(value => value.kind === "Steer" && value.sessionId === sessionId && value.clientRequestId === request.clientRequestId);
-      if (row && settlePluginOutcome(row, request!.expectedRunId)) {
-        steerBaseline.current.delete(item.id);
-        queue.delivered(item.id);
-      }
+      if (row && settlePluginOutcome(row, request!.expectedRunId)) queue.delivered(item.id);
     }
   }, [page, stagedRevision, invalidEpoch, sessionId]);
   function observeEpoch(result: { status: string; epoch: string | null }) {
@@ -1653,7 +1643,7 @@ ${value}` : value);
       showSkill={showPermissionSkill} />}
     <WaitingSubSessionsPanel sessions={waitingSubSessions} epoch={epoch} createReviewer={createSubSessionReviewer}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} onAnswered={() => promptInput.current?.focus()} showSkill={showPermissionSkill} />
-    <ComposerQueueStrip owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} commandTarget={active} />
+    <ComposerQueueStrip owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
     {pendingSteer && !staged.some(item => item.request?.clientRequestId === pendingSteer.request.clientRequestId) &&
       <div className="composer-queue-row"><AppIcon name="steer" size={15} /><span className="composer-queue-preview">{pendingSteer.request.text}</span>
         <Button icon={<AppIcon name="refresh" size={14} />} aria-label={t("Retry exact request")} disabled={invalidEpoch || pendingSteer.inFlight} onClick={() => steer()} /></div>}

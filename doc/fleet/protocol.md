@@ -155,7 +155,7 @@ follows carries the state.
 | `node` | `info`, `capabilities`, `readiness(space)` (identity check, providers ready) |
 | `projects` | `list`, `resolve(repositoryKey)`, `clone` |
 | `providers` | `status`, `signIn.start` (device code flows), `signIn.poll` |
-| `sessions` | `list`, `watch` (display stream), `history` (windows), `create`, `send`, `queue`, `steer`, `abort`, `read`, `act`, `answerAsk`, `answerPermission`, `jobs.list`, `jobs.output`, `jobs.stop`, `image`, `archive`, `restore`, `fork` |
+| `sessions` | `list`, `watch` (display stream), `history` (windows), `create`, `send`, `queue`, `steer`, `abort`, `read`, `act`, `agentRead`, `agentAct`, `answerAsk`, `answerPermission`, `jobs.list`, `jobs.output`, `jobs.stop`, `image`, `archive`, `restore`, `fork` |
 | `moves` | `offer`, `accept`, `transfer`, `commit`, `abort` |
 | `automations` | `put` (an automation as one table of `config.toml`, with the repository key of its project), `remove`, `list`, `run` (with `dryRun` for a try), `runs`: the automations a paired device assigns to the node (**Runs on**), with the `automate` permission |
 | `terminal` | `open` (a setup terminal, owner only, audited), `input`, `resize`, `close` |
@@ -166,7 +166,9 @@ way its person reads it on the machine, in the sequence numbers of `alta session
 journal revision). The request is typed: a read name from a fixed list and values checked against their kind, never a
 command line; the machine builds the command and answers with its records. `read` needs `view`; `act` needs `drive` and
 carries the few small actions that start no work (take a queued or steered prompt back, change a session's provider,
-archive and restore, stop a job), with a retry key.
+archive and restore, stop a job), with a retry key. The agent forms, `sessions.agentRead` and `sessions.agentAct`, require
+the caller's space and floor so the node can check them before dispatch. A node that does not implement these methods
+refuses the call; a client never falls back to running it as the person.
 
 - Every read passes the checks of `sessions.history`: the session must be visible to the caller (own sessions only on a
   team machine, content grants, Private sessions, spaces), a job must belong to the session of the request, a list is

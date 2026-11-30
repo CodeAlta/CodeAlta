@@ -22,7 +22,15 @@ public sealed record FleetSessionReadParams(string Read, string? SessionId = nul
 
     /// <summary>Gets the stable id of a small action; null for a fresh action or for a read.</summary>
     public string? ActionId { get; init; }
+
+    /// <summary>Gets the caller's limits for an agent read; null for a person's command.</summary>
+    public FleetAgentReadScope? AgentScope { get; init; }
 }
+
+/// <summary>The calling session's limits, checked by the machine that owns the session being read or changed.</summary>
+/// <param name="SpaceId">The caller's effective space.</param>
+/// <param name="Floor">The caller's permission and sandbox floor.</param>
+public sealed record FleetAgentReadScope(string SpaceId, FleetAgentFloor Floor);
 
 /// <summary>
 /// The result of <c>sessions.read</c> and <c>sessions.act</c>: the records the <c>alta</c> command of the machine wrote, as that
@@ -119,6 +127,7 @@ public static class FleetSessionReads
             { Options = Options(("max-text", Kind.Number), ("max-output", Kind.Number), ("output-offset", Kind.Number), ("since", Kind.Number)) },
         // The base64 of an image comes by pieces of ImageChunk characters: "offset" names the first one of a piece.
         new("session.image", ["session", "image"], Target.Session, Values: 1) { Options = Options(("offset", Kind.Number)) },
+        new("session.turns", ["session", "turns"], Target.Session) { Options = Options(("last", Kind.Number)) },
         new("session.queued", ["session", "queued"], Target.Session),
         new("session.choices", ["session", "choices"], Target.Session),
         new("session.children", ["session", "children"], Target.Session, ListsSessions: true) { Options = Options(("recursive", Kind.Flag)) },
