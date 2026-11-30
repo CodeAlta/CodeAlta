@@ -20,6 +20,7 @@ export type StartNewArtifactRequest = Readonly<{
 
 /** Request to open an artifact in Artifact Mode: dedicated session (left) side-by-side with the live artifact tab (right). */
 export type OpenArtifactModeRequest = Readonly<{
+  sessionKind?: string;
   folder: string;
   title?: string | null;
   /** Repository project id that holds this artifact (or null). */

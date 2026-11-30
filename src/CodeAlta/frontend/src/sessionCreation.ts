@@ -60,7 +60,7 @@ export function createSessionCreation(invoke: Invoke, recover?: Recover, newRequ
   return async function create(epoch: string | undefined, target: SessionTarget, title: string | null,
     capability: Capability | undefined, providerId: string | null = null, place: SessionPlace = null, spaceId: string | null = null,
     requestId: string = newRequestId(), permissionMode: string | null = null, preparedWorktreeId: string | null = null,
-    options: SessionOptionsChoice | null = null, agentPromptId: string | null = null): Promise<Result> {
+    options: SessionOptionsChoice | null = null, agentPromptId: string | null = null, sessionKind: string | null = null): Promise<Result> {
     if (!epoch || !capability?.canMutate()) return { kind: "error", code: "unconfigured" };
     const worktree = place?.worktree === true, base = worktree ? place.base : null;
     const worktreeFolder = worktree && place.existing ? place.existing.folder : null;
@@ -83,7 +83,7 @@ export function createSessionCreation(invoke: Invoke, recover?: Recover, newRequ
       projectPath: frozen.scope === "project" ? frozen.projectPath : null, title, providerId, worktree, baseBranch: base, spaceId, requestId, permissionMode,
       preparedWorktreeId, worktreeFolder, options: options ? { subSessions: options.subSessions, ...(options.contextSize ? { contextSize: options.contextSize } : {}),
         ...(options.fastMode != null ? { fastMode: options.fastMode } : {}) } : null,
-      agentPromptId: agentPromptId ?? null });
+      agentPromptId: agentPromptId ?? null, ...(sessionKind ? { sessionKind } : {}) });
     try {
       let response: WorkspaceCreateSessionResponse;
       try { response = await invoke(request, { timeoutMilliseconds: creationTimeoutMilliseconds }); }
@@ -158,6 +158,7 @@ export function sessionCreationMessage(code: string): string {
     case "closed": return "The host is closing; no new creation was admitted.";
     case "space_missing": return "The space this window shows no longer exists. Show another space and create the session there.";
     case "provider_outside_space": return "This provider is not available in the space this window shows. Choose another provider and create the session again.";
+    case "invalid_agent_prompt": return "This agent prompt is not available for this session kind and space. Choose another prompt.";
     case "invalid_permission_mode": return "The provider does not offer the permission mode chosen: no session was created. Choose another mode and create the session again.";
     case "not_created": return "The host received no creation: no session was created. Create it again.";
     default: return "Creation may have completed. Refresh and inspect sessions before requesting another; there is no automatic retry.";

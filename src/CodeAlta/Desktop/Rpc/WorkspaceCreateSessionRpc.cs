@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
@@ -15,15 +16,15 @@ internal sealed partial class WorkspaceService
     // The provider of a session that names none: the default of the configuration, as the page shows it.
     private readonly DesktopDefaultProvider? _defaultProvider;
     // Project, provider, title, the space of the session, its permission mode, options, and optional agent prompt id.
-    private readonly Func<ProjectDescriptor?, ModelProviderDescriptor, string?, string?, string?, CodeAlta.Agent.AgentSessionOptions?, string?, Task<SessionViewDescriptor>>? _createSession;
+    private readonly Func<ProjectDescriptor?, ModelProviderDescriptor, string?, string?, string?, CodeAlta.Agent.AgentSessionOptions?, string?, string?, Task<SessionViewDescriptor>>? _createSession;
     // The spaces a new session can be created in: the one the page shows, which it names.
     private readonly SpaceCatalog? _sessionSpaces;
     // A session that works in a worktree: the worktree is created first, and removed again when no session comes of it.
     private readonly GitWorktreeService? _worktrees;
-    private readonly Func<ProjectDescriptor, ModelProviderDescriptor, string?, string, string?, string?, CodeAlta.Agent.AgentSessionOptions?, string?, Task<SessionViewDescriptor>>? _createInWorktree;
+    private readonly Func<ProjectDescriptor, ModelProviderDescriptor, string?, string, string?, string?, CodeAlta.Agent.AgentSessionOptions?, string?, string?, Task<SessionViewDescriptor>>? _createInWorktree;
     // The permission modes a new session of a provider can be given; null where the host has no command owner.
     private readonly Func<string, OwnedPermissionModeChoices>? _newSessionPermissionModes;
-    private readonly Func<OwnedProjectReferenceScope?, string?, CancellationToken, Task<OwnedDraftPrompts?>>? _draftPrompts;
+    private readonly Func<OwnedProjectReferenceScope?, string?, string?, CancellationToken, Task<OwnedDraftPrompts?>>? _draftPrompts;
     private readonly Func<string, string?, string, string, Task<bool>>? _renameSession;
     private readonly Func<string, string?, string, string, Task<string>>? _deleteSession;
     private readonly Func<string, string, string, string, string, Task<OwnedSessionMoveResult>>? _moveSession;
@@ -94,10 +95,10 @@ internal sealed partial class WorkspaceService
         _defaultProvider = new(host.CatalogOptions);
         ListsClaudeCodeConversations = new CodeAltaConfigStore(host.CatalogOptions).LoadGlobalClaudeCodeConversations;
         // A new session is created on the host of this process, the only one the page creates sessions on for now.
-        _createSession = (project, provider, title, space, mode, options, agentPromptId) => local.CreateSessionAsync(project, provider, title, null, space, mode, options, agentPromptId);
+        _createSession = (project, provider, title, space, mode, options, agentPromptId, kind) => local.CreateSessionAsync(project, provider, title, null, space, mode, options, agentPromptId, kind);
         _sessionSpaces = host.SpaceCatalog;
         _worktrees = worktrees;
-        _createInWorktree = (project, provider, title, folder, space, mode, options, agentPromptId) => local.CreateSessionAsync(project, provider, title, folder, space, mode, options, agentPromptId);
+        _createInWorktree = (project, provider, title, folder, space, mode, options, agentPromptId, kind) => local.CreateSessionAsync(project, provider, title, folder, space, mode, options, agentPromptId, kind);
         _newSessionPermissionModes = local.GetNewSessionPermissionModes;
         _draftPrompts = local.GetDraftPromptsAsync;
         _renameSession = host.Commands.RenameSessionAsync;
@@ -134,12 +135,12 @@ internal sealed partial class WorkspaceService
         if (request is null || !ValidEpoch(request.ExpectedHostEpoch)
             || (request.ProjectId is null) != (request.ProjectPath is null)
             || request.ProjectId is not null && (!ValidScopeValue(request.ProjectId, 256) || !ValidScopeValue(request.ProjectPath, 4096))
-            || request.SpaceId is not null && !SpaceDescriptor.IsValidId(request.SpaceId))
+            || !ValidSessionKind(request.SessionKind) || request.SpaceId is not null && !SpaceDescriptor.IsValidId(request.SpaceId))
             return Reply("invalid_scope");
         if (request.ExpectedHostEpoch != _importEpoch) return Reply("stale_epoch");
         try
         {
-            var drafts = await _draftPrompts(request.ProjectId is null ? null : new(request.ProjectId, request.ProjectPath!), request.SpaceId, cancellationToken).ConfigureAwait(false);
+            var drafts = await _draftPrompts(request.ProjectId is null ? null : new(request.ProjectId, request.ProjectPath!), request.SpaceId, request.SessionKind, cancellationToken).ConfigureAwait(false);
             return Reply(drafts is null ? "unavailable" : "ok", drafts);
         }
         catch (OperationCanceledException) { throw; }
@@ -160,7 +161,7 @@ internal sealed partial class WorkspaceService
         ArgumentNullException.ThrowIfNull(providers);
         ArgumentNullException.ThrowIfNull(createSession);
         _sessionProviders = providers;
-        _createSession = (project, provider, title, space, _, _, _) => createSession(project, provider, title, space);
+        _createSession = (project, provider, title, space, _, _, _, _) => createSession(project, provider, title, space);
         _sessionSpaces = new SpaceCatalog(catalog);
     }
 
@@ -219,7 +220,7 @@ internal sealed partial class WorkspaceService
             || request.WorktreeFolder is not null && (!request.Worktree || request.BaseBranch is not null || request.PreparedWorktreeId is not null
                 || !ValidScopeValue(request.WorktreeFolder, 4096))
             || request.PermissionMode is not null && !ValidScopeValue(request.PermissionMode, 64)
-            || request.AgentPromptId is not null && !ValidScopeValue(request.AgentPromptId, 128))
+            || !ValidSessionKind(request.SessionKind) || request.AgentPromptId is not null && !ValidScopeValue(request.AgentPromptId, 128))
             return Reply("invalid_scope");
         if (request.Worktree && (_createInWorktree is null || request.WorktreeFolder is null && _worktrees is null)) return Reply("unconfigured");
         if (request.Scope == "project")
@@ -300,6 +301,9 @@ internal sealed partial class WorkspaceService
     }
 
     // An admitted creation: its outcome, and its steps while it runs.
+    private static bool ValidSessionKind(string? value)
+        => string.IsNullOrWhiteSpace(value) || value.Length <= 256 && value.Trim() != "*" && PromptTargets.IsValid(PromptTargets.Normalize(value));
+
     private sealed record SessionCreation(Task<WorkspaceCreateSessionResponse> Work, SessionCreationSteps Steps);
 
     // Keeps the outcome of the last creations; an older one is forgotten. Called under _sessionGate.
@@ -341,6 +345,12 @@ internal sealed partial class WorkspaceService
     {
         WorkspaceCreateSessionResponse response;
         try { response = await CreateAdmittedSessionAsync(request, named, providers, steps).ConfigureAwait(false); }
+        catch (AgentPromptSelectionException refused)
+        {
+            steps.Fail(refused.Message);
+            response = new("invalid_agent_prompt", _importEpoch, request.Scope, request.ProjectId, request.ProjectPath, null, null, request.ProviderId)
+                { Message = refused.Message };
+        }
         catch (Exception failure)
         {
             steps.Fail(null);
@@ -424,8 +434,8 @@ internal sealed partial class WorkspaceService
         {
             var options = SessionOptionsChoice.Record(request.Options);
             session = (existing ?? worktree?.Folder) is not { } worktreeFolder
-                ? await _createSession!(project, provider, request.Title, request.SpaceId, request.PermissionMode, options, request.AgentPromptId).ConfigureAwait(false)
-                : await _createInWorktree!(project!, provider, request.Title, worktreeFolder, request.SpaceId, request.PermissionMode, options, request.AgentPromptId).ConfigureAwait(false);
+                ? await _createSession!(project, provider, request.Title, request.SpaceId, request.PermissionMode, options, request.AgentPromptId, request.SessionKind).ConfigureAwait(false)
+                : await _createInWorktree!(project!, provider, request.Title, worktreeFolder, request.SpaceId, request.PermissionMode, options, request.AgentPromptId, request.SessionKind).ConfigureAwait(false);
         }
         catch (Exception) when (worktree is not null)
         {
@@ -491,7 +501,7 @@ internal sealed partial class WorkspaceService
 internal sealed record WorkspaceCreateSessionRequest(string ExpectedHostEpoch, string Scope, string? ProjectId, string? ProjectPath, string? Title,
     string? ProviderId = null, bool Worktree = false, string? BaseBranch = null, string? SpaceId = null, string? RequestId = null,
     string? PermissionMode = null, string? PreparedWorktreeId = null, SessionOptionsChoice? Options = null, string? WorktreeFolder = null,
-    string? AgentPromptId = null);
+    string? AgentPromptId = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionKind = null);
 /// <param name="ExpectedHostEpoch">The host the page reads.</param>
 /// <param name="ProviderId">The provider the composer of the new session names.</param>
 internal sealed record WorkspaceDraftPermissionModesRequest(string ExpectedHostEpoch, string ProviderId);
@@ -514,7 +524,7 @@ internal sealed record WorkspaceCreateSessionResponse(string Status, string? Hos
     string? SessionId, string? WorkspacePath, string? ProviderId = null, string? WorktreePath = null, string? Reason = null, string? Message = null,
     string? Warning = null);
 /// <param name="SpaceId">The space the page shows, which a new session belongs to; null for none.</param>
-internal sealed record WorkspaceDraftPromptsRequest(string ExpectedHostEpoch, string? ProjectId, string? ProjectPath, string? SpaceId = null);
+internal sealed record WorkspaceDraftPromptsRequest(string ExpectedHostEpoch, string? ProjectId, string? ProjectPath, string? SpaceId = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SessionKind = null);
 internal sealed record WorkspaceDraftPromptsResponse(string Status, string? HostEpoch, string? ProjectId, string? ProjectPath,
     IReadOnlyList<SessionPromptChoice> Prompts)
 {

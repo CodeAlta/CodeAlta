@@ -436,6 +436,37 @@ public sealed class SessionForkRewindTests
     }
 
     [TestMethod]
+    public async Task ArtifactPromptsAreScopedFromTheDraftThroughThePersistedSessionAndFirstTurn()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var drafts = (await host.Commands.GetDraftPromptsAsync(null, null, "artifact/page"))!;
+        CollectionAssert.AreEqual(new[] { "artifact-page" }, drafts.Prompts.Select(p => p.Id).ToArray());
+        Assert.IsEmpty((await host.Commands.GetDraftPromptsAsync(null, null, "artifact/acme.board"))!.Prompts);
+        Assert.IsFalse((await host.Commands.GetDraftPromptsAsync(null, null))!.Prompts.Any(p => p.Id is "core" or "artifact" or "artifact-page"));
+        var options = Options(temp, provider);
+        SessionExecutionOptions For(string? id) => new() { ProviderId = options.ProviderId, ProviderKey = options.ProviderKey,
+            WorkingDirectory = options.WorkingDirectory, ProjectRoots = options.ProjectRoots, OnPermissionRequest = options.OnPermissionRequest,
+            Model = options.Model, AgentPromptId = id, SessionKind = "artifact/page" };
+        foreach (var invalid in new[] { "artifact", "default" })
+            await Assert.ThrowsExactlyAsync<AgentPromptSelectionException>(() => host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, For(invalid), null));
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, For(null), null);
+        Assert.AreEqual("artifact-page", session.AgentPromptId);
+        Assert.AreEqual("artifact/page", (await host.RuntimeService.ResolveOwnedSessionAsync(session.SessionId, default))!.SessionKind);
+        CollectionAssert.AreEqual(new[] { "artifact-page" }, (await host.Commands.GetSelectionChoicesAsync(session.SessionId))!.Prompts.Select(p => p.Id).ToArray());
+        await Assert.ThrowsExactlyAsync<AgentPromptSelectionException>(() => host.RuntimeService.SetActiveSessionAgentPromptIdAsync(session.SessionId, "core"));
+        await Assert.ThrowsExactlyAsync<AgentPromptSelectionException>(() => host.RuntimeService.SetActiveSessionAgentPromptIdAsync(session.SessionId, "plan"));
+        await SendAsync(host, session, For(null), "one");
+        var first = provider.Requests.Last(r => r.SessionId == session.SessionId).DeveloperInstructions!;
+        StringAssert.Contains(first, "<skill_content name=\"artifact-page\"");
+        StringAssert.Contains(first, "Never leave a finished card");
+        Assert.DoesNotContain("<skill name=\"artifact-page\"", first);
+        Assert.DoesNotContain("# Agent Prompts", first);
+        Assert.DoesNotContain("## Git branches", first);
+    }
+
+    [TestMethod]
     public async Task ASession_IsOfferedTheAgentPromptsAndSkillsOfItsOwnSpace()
     {
         using var temp = TempDirectory.Create();

@@ -557,7 +557,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             var drafts = await _host.Commands.GetDraftPromptsAsync(project is null ? null : new(project.Id, project.ProjectPath), spaceId, cancellationToken).ConfigureAwait(false);
             if (drafts is null) return Refuse("The application is closing.");
             var agent = definition.Agent ?? drafts.DefaultPromptId;
-            if (!drafts.Prompts.Any(candidate => candidate.Id == agent)) return Refuse($"There is no agent prompt '{agent}' in the space '{spaceId}'.");
+            if (agent is null || !drafts.Prompts.Any(candidate => candidate.Id == agent)) return Refuse($"There is no agent prompt '{agent}' in the space '{spaceId}'.");
             // The permission mode is one the provider offers a new session, checked before the session exists.
             if (permissionMode is { } mode && !_host.Commands.GetNewSessionPermissionModes(provider.ProviderId.Value).Modes.Contains(mode, StringComparer.Ordinal))
                 return Refuse($"The provider '{provider.ProviderId.Value}' does not offer the permission mode '{mode}'.");

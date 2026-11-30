@@ -69,12 +69,22 @@ public sealed class SystemPromptBuilder
         WarnForIgnoredFiles(roots, diagnostics);
 
         var composition = ResolveCompositionRequest(request);
+        var prompts = request.EffectivePrompts ?? ListPrompts(projectRoot, request.Project, UserHomeOf(request), request.UserCodeAltaRoot, request.PluginPromptRoots);
+        var sessionKind = request.SessionKind ?? request.Session.SessionKind;
+        var selected = prompts.FirstOrDefault(p => string.Equals(p.PromptName, composition.AgentPromptName, StringComparison.OrdinalIgnoreCase));
+        if (selected is not null && !selected.IsSelectable(sessionKind))
+            throw new InvalidOperationException(selected.IsAbstract ? $"Agent prompt '{selected.PromptName}' is abstract."
+                : $"Agent prompt '{selected.PromptName}' does not target session kind '{PromptTargets.Normalize(sessionKind)}'.");
+        if (selected is not null && request.SpaceResources is { } space && !space.Allows(SpaceResourceKind.Prompt, selected.PromptName))
+            throw new ResourceNotInSpaceException(SpaceResourceKind.Prompt, selected.PromptName, space.SpaceId);
         var promptResolution = ResolveResource(roots, "agents", ".prompt.md", composition.AgentPromptName, diagnostics, SystemPromptResourceKind.AgentPrompt, pluginPromptRoots: request.PluginPromptRoots);
-        if (promptResolution.Selected is null && !string.Equals(composition.AgentPromptName, DefaultName, StringComparison.OrdinalIgnoreCase))
+        if (promptResolution.Selected is null
+            && SelectFallback(prompts, sessionKind, request.SpaceResources) is { } fallback
+            && !string.Equals(composition.AgentPromptName, fallback.PromptName, StringComparison.OrdinalIgnoreCase))
         {
-            diagnostics.Add(SystemPromptDiagnostic.Warning("agent_prompt_fallback_default", $"Agent prompt 'agents/{composition.AgentPromptName}.prompt.md' was not found; using the default agent prompt.", null));
-            promptResolution = ResolveResource(roots, "agents", ".prompt.md", DefaultName, diagnostics, SystemPromptResourceKind.AgentPrompt, pluginPromptRoots: request.PluginPromptRoots);
-            composition = composition with { AgentPromptName = DefaultName, AgentPromptReason = "fallback-default" };
+            diagnostics.Add(SystemPromptDiagnostic.Warning("agent_prompt_fallback_default", $"Agent prompt 'agents/{composition.AgentPromptName}.prompt.md' was not found; using '{fallback.PromptName}'.", null));
+            promptResolution = ResolveResource(roots, "agents", ".prompt.md", fallback.PromptName, diagnostics, SystemPromptResourceKind.AgentPrompt, pluginPromptRoots: request.PluginPromptRoots);
+            composition = composition with { AgentPromptName = fallback.PromptName, AgentPromptReason = "fallback-default" };
         }
 
         if (promptResolution.Selected is null)
@@ -84,7 +94,7 @@ public sealed class SystemPromptBuilder
 
         // The agent prompts the selected one inherits come first, each as it is in effect; the files of the selected
         // prompt come last, so that what they set wins.
-        var inherited = ResolveInherited(roots, composition.AgentPromptName, promptResolution, diagnostics);
+        var inherited = ResolveInherited(roots, composition.AgentPromptName, promptResolution, diagnostics, request.PluginPromptRoots);
         var composedApplied = inherited.SelectMany(static prompt => prompt.Resolution.Applied).Concat(promptResolution.Applied).ToArray();
 
         // What the session does without: what the host says (the user's settings, the space), and what the agent
@@ -177,7 +187,7 @@ public sealed class SystemPromptBuilder
             }
 
             // The agent prompts are listed for a session that may switch to another one (Mode handoff).
-            var agentPromptGuidance = IsOff(disabledFeatures, PromptFeatures.ModeHandoff) ? null : BuildAgentPromptGuidance(request, projectRoot, composition.AgentPromptName);
+            var agentPromptGuidance = IsOff(disabledFeatures, PromptFeatures.ModeHandoff) ? null : BuildAgentPromptGuidance(request, prompts, composition.AgentPromptName);
             if (!string.IsNullOrWhiteSpace(agentPromptGuidance))
             {
                 AddGeneratedPart(developerParts, parts, "prompt.discovery", "agent_prompts", "Agent Prompts", 525, agentPromptGuidance);
@@ -245,6 +255,7 @@ public sealed class SystemPromptBuilder
             Manifest = manifest,
             Statistics = statistics,
             Diagnostics = diagnostics,
+            BoundSkillNames = composition.PartOptions.Skills ? request.BoundSkillNames : [],
             DisabledTools = disabledTools.ToFrozenSet(StringComparer.Ordinal),
         };
     }
@@ -409,7 +420,7 @@ public sealed class SystemPromptBuilder
     // inherits come before it, and a prompt met twice comes once, at its first place. A prompt that would inherit the
     // prompt that inherits it, or one that no file has, is left out with a warning.
     private static IReadOnlyList<(string Name, ResourceResolution Resolution)> ResolveInherited(SystemPromptContentRoots roots, string self,
-        ResourceResolution selected, List<SystemPromptDiagnostic> diagnostics)
+        ResourceResolution selected, List<SystemPromptDiagnostic> diagnostics, IReadOnlyList<string> pluginPromptRoots)
     {
         var order = new List<(string Name, ResourceResolution Resolution)>();
         var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -423,7 +434,7 @@ public sealed class SystemPromptBuilder
                 return;
             }
 
-            var resolution = ResolveResource(roots, "agents", ".prompt.md", name, diagnostics, SystemPromptResourceKind.AgentPrompt, required: false);
+            var resolution = ResolveResource(roots, "agents", ".prompt.md", name, diagnostics, SystemPromptResourceKind.AgentPrompt, required: false, pluginPromptRoots: pluginPromptRoots);
             if (resolution.Selected is null)
             {
                 diagnostics.Add(SystemPromptDiagnostic.Warning("missing_inherited_prompt", $"Inherited agent prompt 'agents/{name}.prompt.md' was not found.", null));
@@ -515,7 +526,7 @@ public sealed class SystemPromptBuilder
 
         var (frontmatter, body) = SplitFrontmatter(text, path, diagnostics);
         var allowedFields = resourceKind == SystemPromptResourceKind.AgentPrompt
-            ? new HashSet<string>(["name", "description", "system", "skills", "project_context", "runtime_context", "tool_guidance", "disabled_tools", "inherit", "mode", "append", "version", "max_tokens", "id", "kind", "path"], StringComparer.OrdinalIgnoreCase)
+            ? new HashSet<string>(["name", "description", "system", "skills", "project_context", "runtime_context", "tool_guidance", "disabled_tools", "inherit", "abstract", "targets", "mode", "append", "version", "max_tokens", "id", "kind", "path"], StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(["description", "mode", "append", "version", "max_tokens", "id", "kind", "path"], StringComparer.OrdinalIgnoreCase);
         var partOptions = PartialSystemPromptPartOptions.Empty;
         var hasErrors = false;
@@ -534,6 +545,9 @@ public sealed class SystemPromptBuilder
             {
                 switch (key.ToLowerInvariant())
                 {
+                    case "skills" when frontmatter[key].StartsWith('['):
+                        partOptions = partOptions with { Skills = true };
+                        break;
                     case "skills":
                         partOptions = partOptions with { Skills = ParseFrontmatterBool(frontmatter[key], key, path, diagnostics, ref hasErrors) };
                         break;
@@ -571,11 +585,21 @@ public sealed class SystemPromptBuilder
         var systemPromptName = resourceKind == SystemPromptResourceKind.AgentPrompt
             ? NormalizeName(frontmatter.GetValueOrDefault("system"))
             : null;
+        PromptFileContent? agent = null;
+        if (resourceKind == SystemPromptResourceKind.AgentPrompt)
+        {
+            try { agent = PromptFileFormat.Parse(PromptResourceKind.Agent, frontmatter, body); }
+            catch (ArgumentException error)
+            {
+                diagnostics.Add(SystemPromptDiagnostic.Error("invalid_agent_prompt_frontmatter", error.Message, path));
+                return null;
+            }
+        }
         var trimmed = body.Trim();
         return new PromptResource(root.SourceKind, root.Precedence, path, trimmed, frontmatter.GetValueOrDefault("description"), displayName, systemPromptName, partOptions, HashText(trimmed), mode.Value)
         {
-            DisabledTools = resourceKind == SystemPromptResourceKind.AgentPrompt ? CodeAlta.Catalog.PromptFileFormat.ParseDisabledTools(frontmatter) : [],
-            Inherits = resourceKind == SystemPromptResourceKind.AgentPrompt ? CodeAlta.Catalog.PromptFileFormat.ParseInherits(frontmatter) : [],
+            DisabledTools = agent?.DisabledTools ?? [],
+            Inherits = agent?.Inherits ?? [],
         };
     }
 
@@ -974,22 +998,30 @@ public sealed class SystemPromptBuilder
         return request.Session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind ? text + "\n\n" + CodeModeSubAgentGuidance : text;
     }
 
-    private string? BuildAgentPromptGuidance(SystemPromptBuildRequest request, string? projectRoot, string currentPromptName)
-    {
-        var prompts = new AgentPromptCatalog(_contentLocator).ListEffectivePrompts(new AgentPromptCatalogQuery
+    internal IReadOnlyList<AgentPromptDescriptor> ListPrompts(string? projectRoot, ProjectDescriptor? project, string? home, string? globalRoot, IReadOnlyList<string> pluginRoots)
+        => new AgentPromptCatalog(_contentLocator).ListEffectivePrompts(new AgentPromptCatalogQuery
         {
-            UserProfileRoot = UserHomeOf(request),
-            UserCodeAltaRoot = request.UserCodeAltaRoot,
+            UserProfileRoot = home,
+            UserCodeAltaRoot = globalRoot,
             ProjectRoot = projectRoot,
-            InheritedProjectRoots = ProjectResourceRoots.Inherited(request.Project),
+            InheritedProjectRoots = ProjectResourceRoots.Inherited(project),
             ProjectPromptResourcesTrusted = projectRoot is not null,
-            PluginPromptRoots = request.PluginPromptRoots,
+            PluginPromptRoots = pluginRoots,
         });
-        // The prompts of the session's space, and the one it runs with, which it keeps.
-        prompts = [.. prompts.Where(prompt => request.SpaceResources is not { } space
-            || space.Allows(SpaceResourceKind.Prompt, prompt.PromptName)
-            || string.Equals(prompt.PromptName, currentPromptName, StringComparison.OrdinalIgnoreCase))];
-        if (prompts.Count == 0)
+
+    internal static AgentPromptDescriptor? SelectFallback(IReadOnlyList<AgentPromptDescriptor> prompts, string? sessionKind, SpaceFilter? space)
+    {
+        var kind = PromptTargets.Normalize(sessionKind);
+        var selectable = prompts.Where(p => p.IsSelectable(kind) && space?.Allows(SpaceResourceKind.Prompt, p.PromptName) != false).ToArray();
+        return selectable.FirstOrDefault(p => p.PromptName == DefaultName)
+            ?? selectable.OrderByDescending(p => p.Targets.Contains(kind, StringComparer.OrdinalIgnoreCase)).FirstOrDefault();
+    }
+
+    private static string? BuildAgentPromptGuidance(SystemPromptBuildRequest request, IReadOnlyList<AgentPromptDescriptor> effective, string currentPromptName)
+    {
+        var prompts = AgentPromptCatalog.InSpace(effective, request.SpaceResources)
+            .Where(p => p.IsSelectable(request.SessionKind ?? request.Session.SessionKind)).ToArray();
+        if (prompts.Length <= 1)
         {
             return null;
         }
@@ -1534,6 +1566,11 @@ public sealed class SystemPromptBuildRequest
     /// <summary>Gets the active session view.</summary>
     public required SessionViewDescriptor Session { get; init; }
 
+    /// <summary>Session kind for prompt selection; defaults to the descriptor's kind.</summary>
+    public string? SessionKind { get; init; }
+
+    internal IReadOnlyList<AgentPromptDescriptor>? EffectivePrompts { get; init; }
+
     /// <summary>Gets the owning project, if any.</summary>
     public ProjectDescriptor? Project { get; init; }
 
@@ -1618,6 +1655,8 @@ public sealed class SystemPromptBuildRequest
 
     /// <summary>Gets active-skills markdown restored from session state.</summary>
     public string? ActiveSkillsMarkdown { get; init; }
+
+    internal IReadOnlyList<string> BoundSkillNames { get; init; } = [];
 
     /// <summary>
     /// Gets the space the session belongs to, which the Runtime Context names; null where the catalog has no space
@@ -1745,6 +1784,8 @@ public sealed class SystemPromptBundle
     /// agent prompt. The session leaves them out of its tools.
     /// </summary>
     public IReadOnlySet<string> DisabledTools { get; init; } = FrozenSet<string>.Empty;
+
+    internal IReadOnlyList<string> BoundSkillNames { get; init; } = [];
 }
 
 /// <summary>

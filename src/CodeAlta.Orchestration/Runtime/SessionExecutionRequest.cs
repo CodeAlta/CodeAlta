@@ -55,4 +55,7 @@ public sealed class SessionExecutionRequest
 
     /// <summary>Gets the normalized agent prompt preference.</summary>
     public string? AgentPromptId { get; }
+
+    /// <summary>The kind of session this request creates or attaches.</summary>
+    public string? SessionKind { get; init; }
 }

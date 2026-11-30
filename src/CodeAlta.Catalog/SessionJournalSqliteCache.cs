@@ -22,6 +22,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     [
         new("local_permission_mode", "TEXT", InvalidatesRows: true),
         new("local_title_mode", "TEXT"),
+        new("session_kind", "TEXT"),
         new("local_sandbox", "TEXT"),
         new("local_options", "TEXT"),
         new("space_id", "TEXT", InvalidatesRows: true),
@@ -48,7 +49,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         session_id, journal_path, journal_last_write_utc_ticks, journal_length, created_at_utc_ticks, updated_at_utc_ticks,
         protocol_family, provider_id, provider_key, working_directory, title, summary, model_id, reasoning_effort, agent_prompt_id,
         parent_session_id, created_by_session_id, created_by_run_id, provider_session_id, summary_json, local_provider_key,
-        local_model_id, local_reasoning_effort, local_agent_prompt_id, local_permission_mode, local_title_mode, local_sandbox, local_options, archived,
+        local_model_id, local_reasoning_effort, local_agent_prompt_id, local_permission_mode, local_title_mode, session_kind, local_sandbox, local_options, archived,
         local_archived_at_utc_ticks, local_queued_prompt_count, local_cloud, local_labels, message_count, local_parent_session_id, created_by_json,
         local_state_cached, space_id, journal_header_json, journal_header_read
         """;
@@ -748,6 +749,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         local_agent_prompt_id = $local_agent_prompt_id,
         local_permission_mode = $local_permission_mode,
         local_title_mode = $local_title_mode,
+        session_kind = $session_kind,
         local_sandbox = $local_sandbox,
         local_options = $local_options,
         archived = $archived,
@@ -769,6 +771,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         AddParameter(command, "$local_agent_prompt_id", NormalizeOptionalText(state.AgentPromptId));
         AddParameter(command, "$local_permission_mode", NormalizeOptionalText(state.PermissionMode));
         AddParameter(command, "$local_title_mode", FormatTitleMode(state.TitleMode));
+        AddParameter(command, "$session_kind", state.SessionKind);
         AddParameter(command, "$local_sandbox", NormalizeOptionalText(state.Sandbox));
         AddParameter(command, "$local_options", FormatOptions(state.Options));
         AddParameter(command, "$archived", state.Archived ? 1 : 0);
@@ -1902,6 +1905,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 local_agent_prompt_id,
                 local_permission_mode,
                 local_title_mode,
+                session_kind,
                 local_sandbox,
                 local_options,
                 archived,
@@ -1947,6 +1951,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 $local_agent_prompt_id,
                 $local_permission_mode,
                 $local_title_mode,
+                $session_kind,
                 $local_sandbox,
                 $local_options,
                 $archived,
@@ -1993,6 +1998,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 local_reasoning_effort = CASE WHEN excluded.local_state_cached = 1 THEN excluded.local_reasoning_effort ELSE session_projection_cache.local_reasoning_effort END,
                 local_agent_prompt_id = CASE WHEN excluded.local_state_cached = 1 THEN excluded.local_agent_prompt_id ELSE session_projection_cache.local_agent_prompt_id END,
                 local_permission_mode = CASE WHEN excluded.local_state_cached = 1 THEN excluded.local_permission_mode ELSE session_projection_cache.local_permission_mode END,
+                session_kind = CASE WHEN excluded.local_state_cached = 1 THEN excluded.session_kind ELSE session_projection_cache.session_kind END,
                 local_title_mode = CASE WHEN excluded.local_state_cached = 1 THEN excluded.local_title_mode ELSE session_projection_cache.local_title_mode END,
                 local_sandbox = CASE WHEN excluded.local_state_cached = 1 THEN excluded.local_sandbox ELSE session_projection_cache.local_sandbox END,
                 local_options = CASE WHEN excluded.local_state_cached = 1 THEN excluded.local_options ELSE session_projection_cache.local_options END,
@@ -2046,6 +2052,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         AddParameter(command, "$local_reasoning_effort", FormatReasoningEffort(localState?.ReasoningEffort));
         AddParameter(command, "$local_agent_prompt_id", NormalizeOptionalText(localState?.AgentPromptId));
         AddParameter(command, "$local_permission_mode", NormalizeOptionalText(localState?.PermissionMode));
+        AddParameter(command, "$session_kind", localState?.SessionKind);
         AddParameter(command, "$local_title_mode", localState?.TitleMode is { } titleMode ? AgentSessionTitles.NameOf(titleMode) : null);
         AddParameter(command, "$local_sandbox", NormalizeOptionalText(localState?.Sandbox));
         AddParameter(command, "$local_options", FormatOptions(localState?.Options));
@@ -2153,6 +2160,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 Sandbox = GetString(reader, "local_sandbox"),
                 Options = ParseOptions(GetString(reader, "local_options")),
                 TitleMode = AgentSessionTitles.ParseMode(GetString(reader, "local_title_mode")),
+                SessionKind = GetString(reader, "session_kind"),
                 ArchivedAt = GetNullableInt64(reader, "local_archived_at_utc_ticks") is { } archivedAt ? FromUtcTicks(archivedAt) : null,
                 QueuedPromptCount = GetNullableInt32(reader, "local_queued_prompt_count"),
                 Cloud = ParseCloud(GetString(reader, "local_cloud")),
@@ -2202,6 +2210,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
             Sandbox = NormalizeOptionalText(state.Sandbox),
             Options = AgentSessionOptions.Stored(state.Options),
             TitleMode = AgentSessionTitles.ParseMode(state.TitleMode),
+            SessionKind = state.SessionKind,
             ArchivedAt = state.Archived ? state.ArchivedAt : null,
             QueuedPromptCount = state.CountPendingQueuedPrompts(),
             Cloud = state.Cloud is { Id.Length: > 0 } cloud ? cloud.ToListing() : null,

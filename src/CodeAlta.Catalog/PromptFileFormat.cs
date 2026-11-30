@@ -11,6 +11,18 @@ namespace CodeAlta.Catalog;
 /// <param name="Append">Whether the resource appends to lower-precedence resources.</param>
 public sealed record PromptFileContent(string? Name, string? Description, string? SystemPromptName, string Body, bool Append)
 {
+    /// <summary>Whether this prompt is a non-selectable base. Null preserves an unspecified append layer.</summary>
+    public bool? IsAbstract { get; init; }
+
+    /// <summary>Declared session-kind targets. Null inherits; an empty list matches nothing.</summary>
+    public IReadOnlyList<string>? Targets { get; init; }
+
+    /// <summary>Skills bound to this agent prompt, in activation order.</summary>
+    public IReadOnlyList<string> Skills { get; init; } = [];
+
+    /// <summary>The legacy boolean form of the skills field, which controls the skills section.</summary>
+    public bool? SkillsEnabled { get; init; }
+
     /// <summary>Gets the built-in tools a session of the agent prompt does without (<c>disabled_tools</c>); empty for none.</summary>
     public IReadOnlyList<string> DisabledTools { get; init; } = [];
 
@@ -112,9 +124,19 @@ public static class PromptFileFormat
     public static PromptFileContent Parse(PromptResourceKind kind, string text)
     {
         var (metadata, body) = SplitFrontmatter(text);
-        var append = ParseAppend(metadata) ?? throw new ArgumentException("Invalid prompt composition mode.", nameof(text));
+        return Parse(kind, metadata, body);
+    }
+
+    internal static PromptFileContent Parse(PromptResourceKind kind, IReadOnlyDictionary<string, string> metadata, string body)
+    {
+        var append = ParseAppend(metadata) ?? throw new ArgumentException("Invalid prompt composition mode.", nameof(metadata));
         var content = new PromptFileContent(Normalize(metadata.GetValueOrDefault("name")), Normalize(metadata.GetValueOrDefault("description")), Normalize(metadata.GetValueOrDefault("system")), body.Trim(), append)
         {
+            IsAbstract = kind == PromptResourceKind.Agent && metadata.TryGetValue("abstract", out var flag)
+                ? bool.TryParse(flag, out var value) ? value : throw new ArgumentException("abstract must be true or false.", nameof(metadata)) : null,
+            Targets = kind == PromptResourceKind.Agent && metadata.TryGetValue("targets", out var targets) ? ReadList("targets", targets) : null,
+            SkillsEnabled = kind == PromptResourceKind.Agent && bool.TryParse(metadata.GetValueOrDefault("skills"), out var enabled) ? enabled : null,
+            Skills = kind == PromptResourceKind.Agent && metadata.TryGetValue("skills", out var skills) && !bool.TryParse(skills, out _) ? ReadList("skills", skills) : [],
             DisabledTools = kind == PromptResourceKind.Agent ? ParseDisabledTools(metadata) : [],
             Inherits = kind == PromptResourceKind.Agent ? ParseInherits(metadata) : [],
         };
@@ -136,6 +158,13 @@ public static class PromptFileFormat
             if (Normalize(content.SystemPromptName) is { } system) PromptResourceStore.ValidateId(system);
             if (content.DisabledTools.FirstOrDefault(static name => !SpaceTools.IsToolName(name)) is { } wrong)
                 throw new ArgumentException($"'{wrong}' is not the name of a tool.", nameof(content));
+            if (content.Targets?.Any(static target => !PromptTargets.IsValid(target)) == true)
+                throw new ArgumentException("Invalid prompt target: use '*' or slash-separated lowercase identifiers.", nameof(content));
+            if (content.Skills.Any(static skill => string.IsNullOrEmpty(skill) || skill.Length > 64 || skill.StartsWith('-') || skill.EndsWith('-') ||
+                skill.Contains("--", StringComparison.Ordinal) || skill.EnumerateRunes().Any(r => r.Value != '-' && (!Rune.IsLetterOrDigit(r) || Rune.ToLowerInvariant(r) != r))))
+                throw new ArgumentException("Invalid bound skill name.", nameof(content));
+            if (content.SkillsEnabled.HasValue && content.Skills.Count > 0)
+                throw new ArgumentException("skills cannot be both a boolean and a list.", nameof(content));
             if (content.Inherits.Count > MaximumInherits)
                 throw new ArgumentException($"An agent prompt inherits at most {MaximumInherits} prompts.", nameof(content));
             if (content.Inherits.FirstOrDefault(static id => !IsPromptId(id)) is { } invalid)
@@ -168,6 +197,14 @@ public static class PromptFileFormat
         }
 
         return ids;
+    }
+
+    private static string[] ReadList(string field, string value)
+    {
+        if (value.Length < 2 || value[0] != '[' || value[^1] != ']')
+            throw new ArgumentException($"{field} must be a list.", nameof(value));
+        return [.. value[1..^1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(DecodeScalar).Distinct(StringComparer.Ordinal)];
     }
 
     private static bool IsPromptId(string id)
@@ -207,6 +244,11 @@ public static class PromptFileFormat
             AddScalar(builder, "description", content.Description);
             if (kind == PromptResourceKind.Agent)
             {
+                if (content.IsAbstract is { } isAbstract) builder.Append("abstract: ").AppendLine(isAbstract ? "true" : "false");
+                if (content.Targets is { } targets)
+                    builder.Append("targets: [").AppendJoin(", ", targets.Select(static target => target == "*" ? "\"*\"" : target)).AppendLine("]");
+                if (content.Skills.Count > 0) builder.Append("skills: [").AppendJoin(", ", content.Skills).AppendLine("]");
+                else if (content.SkillsEnabled is { } enabled) builder.Append("skills: ").AppendLine(enabled ? "true" : "false");
                 // Explicit default on append must not accidentally inherit a different lower system id.
                 if (content.Append || !string.Equals(Normalize(content.SystemPromptName), "default", StringComparison.OrdinalIgnoreCase))
                     AddScalar(builder, "system", content.SystemPromptName);

@@ -63,7 +63,7 @@ test("exact selected project and global requests produce switchable persisted ca
   const fastResult = await create(epoch, project, null, capability, null, null, null, "request-5", null, null, { subSessions: true, fastMode: false });
   assert.equal(fastResult.kind, "created");
   // And one created with an explicit agent prompt (such as an artifact mode session).
-  const promptResult = await create(epoch, project, null, capability, null, null, null, "request-6", null, null, null, "artifact-page");
+  const promptResult = await create(epoch, project, null, capability, null, null, null, "request-6", null, null, null, "artifact-page", "artifact/page");
   assert.equal(promptResult.kind, "created");
   assert.deepEqual(calls, [
     { expectedHostEpoch: epoch, scope: "project", projectId: project.projectId, projectPath: project.projectPath, title: "My draft", providerId: null, worktree: false, baseBranch: null, spaceId: null, requestId: "request-1", permissionMode: null, preparedWorktreeId: null, worktreeFolder: null, options: null, agentPromptId: null },
@@ -71,7 +71,7 @@ test("exact selected project and global requests produce switchable persisted ca
     { expectedHostEpoch: epoch, scope: "project", projectId: project.projectId, projectPath: project.projectPath, title: null, providerId: null, worktree: false, baseBranch: null, spaceId: null, requestId: "request-3", permissionMode: null, preparedWorktreeId: null, worktreeFolder: null, options: { subSessions: false }, agentPromptId: null },
     { expectedHostEpoch: epoch, scope: "project", projectId: project.projectId, projectPath: project.projectPath, title: null, providerId: null, worktree: false, baseBranch: null, spaceId: null, requestId: "request-4", permissionMode: null, preparedWorktreeId: null, worktreeFolder: null, options: { subSessions: true, contextSize: 872_000 }, agentPromptId: null },
     { expectedHostEpoch: epoch, scope: "project", projectId: project.projectId, projectPath: project.projectPath, title: null, providerId: null, worktree: false, baseBranch: null, spaceId: null, requestId: "request-5", permissionMode: null, preparedWorktreeId: null, worktreeFolder: null, options: { subSessions: true, fastMode: false }, agentPromptId: null },
-    { expectedHostEpoch: epoch, scope: "project", projectId: project.projectId, projectPath: project.projectPath, title: null, providerId: null, worktree: false, baseBranch: null, spaceId: null, requestId: "request-6", permissionMode: null, preparedWorktreeId: null, worktreeFolder: null, options: null, agentPromptId: "artifact-page" },
+    { expectedHostEpoch: epoch, scope: "project", projectId: project.projectId, projectPath: project.projectPath, title: null, providerId: null, worktree: false, baseBranch: null, spaceId: null, requestId: "request-6", permissionMode: null, preparedWorktreeId: null, worktreeFolder: null, options: null, agentPromptId: "artifact-page", sessionKind: "artifact/page" },
   ]);
   if (projectResult.kind !== "created" || globalResult.kind !== "created") throw new Error("Expected created results");
   const snapshot: WorkspaceSnapshot = { ...empty,

@@ -17,6 +17,11 @@ function rows(prompts: readonly AgentPromptEntry[], change: { locale?: typeof lo
 }
 const cards = (html: string) => html.split('<div class="bp6-card').slice(1);
 
+test("prompt rows distinguish inheritance bases, targets and bound skills", () => {
+  const html = rows([prompt("house", "Global", { isAbstract: true, targets: ["artifact/page"], skills: ["brand-kit"] })]);
+  for (const badge of ["abstract", "target: artifact/page", "skill: brand-kit"]) assert.ok(html.includes(badge));
+});
+
 test("the row of a prompt opens its file in the code editor, as the row of a plugin does, in every language", () => {
   const prompts = [prompt("reviewer", "Global", { name: "Reviewer" }), prompt("house", "Project"), prompt("default", "BuiltIn", { name: "Default" }), prompt("planner", "CopilotGlobal")];
   for (const locale of locales) {

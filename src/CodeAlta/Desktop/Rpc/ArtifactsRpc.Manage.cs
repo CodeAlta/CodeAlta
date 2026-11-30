@@ -91,7 +91,7 @@ internal sealed partial class ArtifactsService
                     && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(p.ProjectPath)), normalized, comparison))?.Id;
             }
 
-            return new("ok", Folder: folder, Id: id, Title: title, SubProjectId: subProjectId);
+            return new("ok", Folder: folder, Id: id, Title: title, SubProjectId: subProjectId, SessionKind: $"artifact/{request.Type}");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -397,7 +397,7 @@ internal sealed partial class ArtifactsService
 internal sealed record ArtifactCreateRpcRequest(string ExpectedEpoch, string ProjectId, string Type, string Name, string? Title = null, string? Description = null, string? Path = null);
 
 /// <summary>Result of creating an artifact.</summary>
-internal sealed record ArtifactCreateResponse(string Status, string? Folder = null, string? Id = null, string? Title = null, string? SubProjectId = null, string? Error = null);
+internal sealed record ArtifactCreateResponse(string Status, string? Folder = null, string? Id = null, string? Title = null, string? SubProjectId = null, string? Error = null, string? SessionKind = null);
 
 /// <summary>Renames an artifact (title and optional description).</summary>
 internal sealed record ArtifactRenameRequest(string ExpectedEpoch, string Folder, string Title, string? Description = null);

@@ -36,6 +36,9 @@ export function PromptRows({ prompts, title, selected, disabled = false, onSelec
         onClick={event => { if (!(event.target as HTMLElement).closest(".bp6-button")) onSelect(prompt); }}>
         <span className="settings-editor-name"><strong>{name}</strong><small>{prompt.description || prompt.id}</small></span>
         <PromptTags prompt={prompt}>
+          {prompt.isAbstract && <Tag minimal>abstract</Tag>}
+          {prompt.targets?.map(target => <Tag minimal key={target}>target: {target}</Tag>)}
+          {prompt.skills?.map(skill => <Tag minimal key={skill}>skill: {skill}</Tag>)}
           {prompt.inherits?.length > 0 && <Tag minimal round className="prompt-inherits-tag" icon={<AppIcon name="inherit" size={12} />}
             title={t("Inherits {names}", { names: prompt.inherits.join(", ") })} aria-label={t("Inherits {names}", { names: prompt.inherits.join(", ") })}>{prompt.inherits.length}</Tag>}
           {promptHasSpaces(prompt) && <ResourceSpaceChip scope={spaceScope} kind="prompt" resourceKey={prompt.id} name={name} disabled={disabled} />}

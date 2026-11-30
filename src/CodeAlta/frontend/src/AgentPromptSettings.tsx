@@ -22,12 +22,14 @@ import { isStartPromptKey, useStartPrompts, type StartPromptsApi } from "./start
 
 type Kind = "Agent" | "System";
 type PromptForm = Readonly<{ id: string; kind: Kind; scope: SettingsScope; name: string; description: string; body: string;
+  isAbstract: boolean | null; targets: string | null; skills: string; skillsEnabled: boolean | null;
   systemPromptId: string; append: boolean; disabledTools: readonly string[]; inherits: readonly string[]; revision: string | null }>;
 const added = "\u0000new";
 const formOf = (document: AgentPromptDocument): PromptForm => ({ id: document.id, kind: document.kind === "System" ? "System" : "Agent",
   scope: document.scope === "Project" ? "Project" : "Global", name: document.name ?? "", description: document.description ?? "", body: document.body,
   systemPromptId: document.systemPromptId ?? "", append: document.append, disabledTools: document.disabledTools ?? [], inherits: document.inherits ?? [],
-  revision: document.revision });
+  isAbstract: document.isAbstract ?? null, targets: document.targets?.join(", ") ?? null, skills: document.skills?.join(", ") ?? "",
+  skillsEnabled: document.skillsEnabled ?? null, revision: document.revision });
 
 /**
  * Settings page for agent and system prompts, and for the start prompts of the sessions CodeAlta starts on a piece of
@@ -105,7 +107,7 @@ export function AgentPromptSettings({ epoch, project, onOpenFile, api = agentPro
     setNotice(null); setSelected(added); setDocument(null);
     setForm({ id: from?.id ?? "", kind, scope: "Global", name: from?.name ?? "", description: from?.description ?? "", body: from?.body ?? "",
       systemPromptId: from?.systemPromptId ?? "", append: from?.append ?? kind === "Agent", disabledTools: from?.disabledTools ?? [], inherits: from?.inherits ?? [],
-      revision: null });
+      isAbstract: from?.isAbstract ?? null, targets: from?.targets ?? null, skills: from?.skills ?? "", skillsEnabled: from?.skillsEnabled ?? null, revision: null });
   }
   async function save() {
     if (!form || problem || busy || readOnly) return;
@@ -115,6 +117,8 @@ export function AgentPromptSettings({ epoch, project, onOpenFile, api = agentPro
     if (await mutate(() => api.save({ expectedEpoch: epoch, projectId, id, kind: form.kind, scope: form.scope, expectedRevision: form.revision,
       name: agent ? form.name.trim() || id : document?.name ?? null, description: agent ? form.description.trim() || null : document?.description ?? null,
       body: form.body, systemPromptId: agent && form.systemPromptId ? form.systemPromptId : null, append: agent && form.append,
+      isAbstract: agent ? form.isAbstract : null, targets: agent && form.targets !== null ? form.targets.split(",").map(s => s.trim()).filter(Boolean) : null,
+      skills: agent ? form.skills.split(",").map(s => s.trim()).filter(Boolean) : [], skillsEnabled: agent ? form.skillsEnabled : null,
       disabledTools: agent ? form.disabledTools : [], inherits: agent ? form.inherits : [] }, { timeoutMilliseconds: 30000 }), "Saved."))
       setSelected(identity({ kind: form.kind, scope: form.scope, id }));
   }
@@ -164,6 +168,12 @@ export function AgentPromptSettings({ epoch, project, onOpenFile, api = agentPro
                 </HTMLSelect></FormGroup>
               <FormGroup label={t("Description")} labelFor="prompt-description" className="settings-editor-wide">
                 <InputGroup id="prompt-description" value={form.description} disabled={busy || readOnly} onChange={event => edit({ description: event.target.value })} /></FormGroup>
+              <FormGroup label={t("Session targets")} labelFor="prompt-targets"><InputGroup id="prompt-targets" value={form.targets ?? ""} placeholder={t("Inherited when empty")}
+                disabled={busy || readOnly} onChange={event => edit({ targets: event.target.value || null })} /></FormGroup>
+              <FormGroup label={t("Bound skills")} labelFor="prompt-skills"><InputGroup id="prompt-skills" value={form.skills} placeholder="artifact-page, brand-kit"
+                disabled={busy || readOnly} onChange={event => edit({ skills: event.target.value, skillsEnabled: null })} /></FormGroup>
+              <Checkbox className="settings-editor-wide" label={t("Abstract base prompt (for inheritance only)")} checked={form.isAbstract === true} disabled={busy || readOnly}
+                onChange={event => edit({ isAbstract: event.currentTarget.checked ? true : (form.append ? false : null) })} />
               <FormGroup label={t("Inherits from")} className="settings-editor-wide"
                 helperText={t("Their text comes first, in this order, then the text of this prompt. What they set applies unless this prompt sets it.")}>
                 <PromptInheritance promptId={form.id.trim()} inherits={form.inherits} prompts={prompts} composition={composition} disabled={busy} readOnly={readOnly}

@@ -1,5 +1,6 @@
 using System.Globalization;
 using CodeAlta.Agent;
+using System.Text.Json.Serialization;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 using NeoAstra.Rpc;
@@ -90,6 +91,9 @@ internal sealed class AgentPromptsService
                         Bound(prompt.SystemPromptName, MaximumIdLength), prompt.Mode == PromptCompositionMode.Append)
                     {
                         Inherits = prompt.Inherits,
+                        IsAbstract = prompt.IsAbstract,
+                        Targets = prompt.Targets,
+                        Skills = prompt.Skills,
                     };
                 })
                 .Concat(systems.Select(prompt =>
@@ -139,6 +143,10 @@ internal sealed class AgentPromptsService
                 content.Name, content.Description, identity.Kind == PromptResourceKind.Agent ? content.SystemPromptName : null,
                 content.Body, content.Append, snapshot.File.Revision.ContentHash!, store.GetPath(identity))
             {
+                IsAbstract = content.IsAbstract,
+                Targets = content.Targets,
+                Skills = content.Skills,
+                SkillsEnabled = content.SkillsEnabled,
                 DisabledTools = identity.Kind == PromptResourceKind.Agent ? content.DisabledTools : [],
                 Inherits = identity.Kind == PromptResourceKind.Agent ? content.Inherits : [],
             }, null);
@@ -184,6 +192,10 @@ internal sealed class AgentPromptsService
         {
             DisabledTools = identity.Kind == PromptResourceKind.Agent ? [.. (request.DisabledTools ?? []).Select(static name => name.Trim()).Distinct(StringComparer.Ordinal)] : [],
             Inherits = inherits,
+            IsAbstract = request.IsAbstract,
+            Targets = request.Targets,
+            Skills = request.Skills ?? [],
+            SkillsEnabled = request.SkillsEnabled,
         };
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return new(project.Status, null, null);
@@ -505,6 +517,12 @@ internal sealed record AgentPromptEntry(string Id, string Name, string? Descript
 {
     /// <summary>Gets the ids of the agent prompts the file inherits (<c>inherit</c>), in their order.</summary>
     public IReadOnlyList<string> Inherits { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsAbstract { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Targets { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Skills { get; init; }
 }
 internal sealed record AgentPromptReadRequest(string? ExpectedEpoch, string? ProjectId, string? Kind, string? Scope, string? Id);
 internal sealed record AgentPromptReadResponse(string Status, AgentPromptDocument? Prompt, string? Message);
@@ -515,9 +533,16 @@ internal sealed record AgentPromptDocument(string Id, string Kind, string Scope,
 {
     /// <summary>Gets the built-in tools a session of the agent prompt does without (<c>disabled_tools</c>).</summary>
     public IReadOnlyList<string> DisabledTools { get; init; } = [];
+    public bool? SkillsEnabled { get; init; }
 
     /// <summary>Gets the ids of the agent prompts the file inherits (<c>inherit</c>), in their order.</summary>
     public IReadOnlyList<string> Inherits { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsAbstract { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Targets { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Skills { get; init; }
 }
 
 /// <summary>A prompt to write; a null expected revision creates the file and refuses an existing one.</summary>
@@ -525,7 +550,8 @@ internal sealed record AgentPromptDocument(string Id, string Kind, string Scope,
 /// <param name="Inherits">The ids of the agent prompts an agent prompt inherits, in their order; null or empty for none.</param>
 internal sealed record AgentPromptSaveRequest(string? ExpectedEpoch, string? ProjectId, string? Kind, string? Scope, string? Id,
     string? ExpectedRevision, string? Name, string? Description, string? SystemPromptId, string? Body, bool Append, IReadOnlyList<string>? DisabledTools = null,
-    IReadOnlyList<string>? Inherits = null);
+    IReadOnlyList<string>? Inherits = null, bool? IsAbstract = null, IReadOnlyList<string>? Targets = null,
+    IReadOnlyList<string>? Skills = null, bool? SkillsEnabled = null);
 
 /// <summary>
 /// An agent prompt to compose: its id (null for one not saved yet), the prompts it inherits, its own text and the tools

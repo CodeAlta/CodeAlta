@@ -12,9 +12,9 @@ public sealed record OwnedPromptChoice(string Id, string Name);
 
 /// <summary>The prompts a new session can start with in its space.</summary>
 /// <param name="Prompts">The prompts available in the space.</param>
-/// <param name="DefaultPromptId">The one a new session starts with when none is chosen: the agent prompt of its space, else <c>default</c>.</param>
+/// <param name="DefaultPromptId">The one a new session starts with when none is chosen: the agent prompt of its space, else <c>default</c>; null when none match.</param>
 /// <param name="SpaceId">The space the session is in.</param>
-public sealed record OwnedDraftPrompts(IReadOnlyList<OwnedPromptChoice> Prompts, string DefaultPromptId, string SpaceId);
+public sealed record OwnedDraftPrompts(IReadOnlyList<OwnedPromptChoice> Prompts, string? DefaultPromptId, string SpaceId);
 
 /// <summary>Selectable model metadata.</summary>
 /// <param name="Id">Provider model identifier.</param>
@@ -167,7 +167,11 @@ public sealed partial class OwnedSessionCommandService
     /// <returns>Bounded choices and the default one, or null when the scope or host is unavailable.</returns>
     /// <exception cref="OperationCanceledException">The caller cancels the read.</exception>
     /// <exception cref="InvalidDataException">The global configuration cannot be parsed.</exception>
-    public async Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId,
+    public Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, CancellationToken cancellationToken = default)
+        => GetDraftPromptsAsync(scope, spaceId, null, cancellationToken);
+
+    /// <summary>Lists concrete draft prompts available in this space for the requested session kind.</summary>
+    public async Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, string? sessionKind,
         CancellationToken cancellationToken = default)
     {
         lock (_gate) { if (_closed || _retained) return null; }
@@ -176,13 +180,13 @@ public sealed partial class OwnedSessionCommandService
         var space = await _runtime.ResolveSpaceAsync(spaceId, project, cancellationToken).ConfigureAwait(false);
         lock (_gate) { if (_closed || _retained) return null; }
         cancellationToken.ThrowIfCancellationRequested();
-        var prompts = _runtime.ListOwnedPrompts(project, _runtime.LoadSpaceFilter(space.Id)).Where(p => p.PromptName.Length <= 256).Take(MaximumPromptChoices)
+        var prompts = _runtime.ListOwnedPrompts(project, _runtime.LoadSpaceFilter(space.Id), sessionKind).Where(p => p.PromptName.Length <= 256).Take(MaximumPromptChoices)
             .Select(p => new OwnedPromptChoice(p.PromptName, Bound(p.DisplayName))).ToArray();
         var preferred = project is not null && DefaultPromptOf?.Invoke(project, space.Id) is { } candidate
             && prompts.Any(p => string.Equals(p.Id, candidate, StringComparison.OrdinalIgnoreCase))
             ? candidate
             : null;
-        return new(prompts, AgentPromptCatalog.ResolveNewSessionPromptId(preferred, [.. prompts.Select(static p => p.Id)], space), space.Id);
+        return new(prompts, prompts.Length == 0 ? null : AgentPromptCatalog.ResolveNewSessionPromptId(preferred, [.. prompts.Select(static p => p.Id)], space), space.Id);
     }
 
     /// <summary>Reads bounded choices for an existing session, probing its configured provider if needed.</summary>
@@ -207,7 +211,7 @@ public sealed partial class OwnedSessionCommandService
             : await _projects.GetByIdAsync(session.ProjectRef, cancellationToken).ConfigureAwait(false);
         // The prompts of the session's own space, whatever space the window shows.
         var space = await _runtime.GetSpaceFilterAsync(session.SpaceId, project, cancellationToken).ConfigureAwait(false);
-        var prompts = _runtime.ListOwnedPrompts(project, space)
+        var prompts = _runtime.ListOwnedPrompts(project, space, session.SessionKind)
             .Where(p => p.PromptName.Length <= 256).Take(MaximumPromptChoices)
             .Select(p => new OwnedPromptChoice(p.PromptName, Bound(p.DisplayName))).ToArray();
         var provider = session.ResolvedProviderKey;

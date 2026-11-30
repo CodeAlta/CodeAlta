@@ -622,7 +622,7 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   assert.match(resources, /Shared items are in every space\. Turn one off here to keep it out of this space\./);
   for (const tab of ["MCP Servers", "Skills", "Agent prompts", "Plugins"]) assert.match(resources, new RegExp(`>${tab}<`));
   const sessions = page("newSessions");
-  assert.match(sessions, /<option value="reviewer" selected="">reviewer<\/option>/, "The agent prompt of the space is shown while the prompts are read.");
+  assert.doesNotMatch(sessions, /<option value="reviewer"/, "A saved prompt is not offered until the host verifies it is selectable.");
   assert.match(sessions, /Model tiers/, "New sessions has the model tiers of the space.");
   assert.match(page("tools"), /<h2[^>]*>Tools</);
   assert.doesNotMatch(page("identity"), /<h2/, "Identity has nothing to show without a host.");

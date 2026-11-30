@@ -97,6 +97,9 @@ public sealed record AgentSessionViewStateMetadata(
     /// <summary>Gets the options of the session, or <see langword="null"/> for the defaults (<see cref="AgentSessionOptions"/>).</summary>
     public AgentSessionOptions? Options { get; init; }
 
+    /// <summary>Optional kind used to select the agent prompt of this session.</summary>
+    public string? SessionKind { get; init; }
+
     /// <summary>Gets how the session titles itself, or <see langword="null"/> when it follows the setting.</summary>
     public AgentSessionTitleMode? TitleMode { get; init; }
 

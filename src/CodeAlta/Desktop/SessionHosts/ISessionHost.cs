@@ -174,6 +174,10 @@ internal interface ISessionHost
     /// <summary>Reads the agent prompts a new session can start with; null when the host has none to offer.</summary>
     Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, CancellationToken cancellationToken);
 
+    /// <summary>Lists prompt choices for a draft of the given kind. A host without typed sessions offers none.</summary>
+    Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, string? sessionKind, CancellationToken cancellationToken)
+        => PromptTargets.Normalize(sessionKind) == PromptTargets.Session ? GetDraftPromptsAsync(scope, spaceId, cancellationToken) : Task.FromResult<OwnedDraftPrompts?>(null);
+
     /// <summary>Creates a session on the host, before its first prompt.</summary>
     /// <param name="project">The project of the session; null for a session of no project.</param>
     /// <param name="provider">The provider of the session.</param>
@@ -187,6 +191,6 @@ internal interface ISessionHost
 
     /// <summary>Creates a session on the host with an explicit agent prompt identifier, before its first prompt.</summary>
     Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
-        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId)
-        => CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options);
+        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId, string? sessionKind = null)
+        => PromptTargets.Normalize(sessionKind) != PromptTargets.Session ? throw new NotSupportedException("This host does not support typed sessions.") : CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options);
 }

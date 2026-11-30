@@ -365,6 +365,10 @@ public sealed class SessionViewLocalState
     [JsonPropertyName("adaptive_level")]
     public string? AdaptiveLevel { get; set; }
 
+    /// <summary>The session kind that scopes its selectable agent prompts; absent in legacy sessions.</summary>
+    [JsonPropertyName("session_kind")]
+    public string? SessionKind { get; set; }
+
     /// <summary>
     /// Gets or sets the selected agent prompt identifier.
     /// </summary>

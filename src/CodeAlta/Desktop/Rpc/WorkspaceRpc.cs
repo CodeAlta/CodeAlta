@@ -324,7 +324,7 @@ internal sealed partial class WorkspaceService
             }
 
             var cost = 512 + 64 + WireLength(session.SessionId) + WireLength(title) + WireLength(fullTitle) + WireLength(parent)
-                + WireLength(session.WorkspacePath) + WireLength(session.ProviderKey) + WireLength(projectId) + WireLength(automationId)
+                + WireLength(session.ViewState?.SessionKind) + WireLength(session.WorkspacePath) + WireLength(session.ProviderKey) + WireLength(projectId) + WireLength(automationId)
                 + WireLength(worktreePath) + WireLength(worktreeRoot) + WireLength(worktreeName)
                 + WireLength(forkedFrom) + WireLength(forkedTitle) + WireLength(spaceId) + 6 * 24
                 + (session.ViewState?.Cloud is null ? 0 : 6 * 900)
@@ -341,6 +341,7 @@ internal sealed partial class WorkspaceService
             {
                 ProviderConversation = (session.Details as RawApiSessionMetadataDetails)?.ProviderSessionId is { Length: > 0 } ? true : null,
                 Cloud = WorkspaceSessionCloud.Of(session.ViewState?.Cloud),
+                SessionKind = session.ViewState?.SessionKind,
                 Labels = session.ViewState?.Labels is { Count: > 0 } labels ? labels : null,
             }));
             return true;
@@ -790,6 +791,9 @@ internal sealed record WorkspaceSession(string Id, string Title, string? Workspa
     // which VS Code and a terminal can open); absent otherwise.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ProviderConversation { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SessionKind { get; init; }
 
     // The cloud session the session runs as, or ran as before it was brought back; absent for any other session.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

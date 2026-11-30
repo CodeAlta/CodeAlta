@@ -355,4 +355,10 @@ export const artifactMessages = {
   "Opens side-by-side in Artifact Mode": ["Se abre lado a lado en Modo Artefacto", "S’ouvre côte à côte en Mode Artefact", "Öffnet nebeneinander im Artefakt-Modus", "アーティファクトモードで並べて開きます", "在工件模式中并排打开"],
   "Start in Artifact Mode": ["Empezar en Modo Artefacto", "Démarrer en Mode Artefact", "Im Artefakt-Modus starten", "アーティファクトモードで開始", "在工件模式中开始"],
   "Create & open": ["Crear y abrir", "Créer et ouvrir", "Erstellen & öffnen", "作成して開く", "创建并打开"],
+  "Opened the artifact without a session: no authoring prompt is available for {kind}.": [
+    "Se abrió el artefacto sin sesión: no hay ningún prompt de creación disponible para {kind}.",
+    "L’artefact a été ouvert sans session : aucun prompt d’édition n’est disponible pour {kind}.",
+    "Das Artefakt wurde ohne Sitzung geöffnet: Für {kind} ist kein Autoren-Prompt verfügbar.",
+    "セッションなしでアーティファクトを開きました。{kind} に使える作成プロンプトがありません。",
+    "已无会话打开工件：没有可用于 {kind} 的创作提示词。"],
 } as const;

@@ -720,6 +720,7 @@ public sealed partial class SessionViewJournalStore
             Adaptive = state.Adaptive,
             AdaptiveLevel = state.AdaptiveLevel,
             AgentPromptId = state.AgentPromptId,
+            SessionKind = state.SessionKind,
             Archived = state.Archived,
             ArchivedAt = state.ArchivedAt,
             Labels = LabelDescriptor.NormalizeIds(state.Labels) is { Count: > 0 } labels ? labels : null,

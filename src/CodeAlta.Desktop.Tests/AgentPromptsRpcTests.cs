@@ -61,6 +61,21 @@ public sealed class AgentPromptsRpcTests
     }
 
     [TestMethod]
+    public async Task SettingsPreservesDeclaredTargetsAbstractAndSkillsAcrossBodyEdits()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var save = Save("Agent", "Global", "brand", null) with { Targets = ["artifact/page"], Skills = ["brand-kit"], IsAbstract = true };
+        Assert.AreEqual("ok", (await fixture.Service.SaveAsync(save, default)).Status);
+        var read = (await fixture.Service.ReadAsync(new(Epoch, null, "Agent", "Global", "brand"), default)).Prompt!;
+        Assert.AreEqual("ok", (await fixture.Service.SaveAsync(save with { Body = "New body", ExpectedRevision = read.Revision,
+            Targets = read.Targets, Skills = read.Skills, IsAbstract = read.IsAbstract }, default)).Status);
+        var row = (await fixture.Service.ListAsync(new(Epoch, null), default)).Prompts.Single(p => p.Id == "brand");
+        Assert.IsTrue(row.IsAbstract);
+        CollectionAssert.AreEqual(new[] { "artifact/page" }, row.Targets!.ToArray());
+        CollectionAssert.AreEqual(new[] { "brand-kit" }, row.Skills!.ToArray());
+    }
+
+    [TestMethod]
     public async Task BuiltInPrompts_CanBeReadButNeverSavedOrDeleted()
     {
         using var fixture = await Fixture.CreateAsync();

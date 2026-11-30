@@ -4742,7 +4742,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return queryResult.ExitCode;
         }
 
-        var catalog = new AgentPromptCatalog();
+        var catalog = PromptCatalogOf(context);
         // A session lists the agent prompts of its own space.
         var space = options.System ? null : await CallerSpaceFilterAsync(context).ConfigureAwait(false);
         var records = options.System
@@ -4772,7 +4772,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return queryResult.ExitCode;
         }
 
-        var catalog = new AgentPromptCatalog();
+        var catalog = PromptCatalogOf(context);
         if (options.System)
         {
             var prompt = SelectPromptForShow(catalog.ListSystemPrompts(queryResult.Query!), promptId.Trim(), options.Scope);
@@ -6469,6 +6469,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return SkillQueryResult.Success(query);
     }
 
+    private static AgentPromptCatalog PromptCatalogOf(AltaCommandContext context)
+        => context.Services.Get<SessionRuntimeService>()?.PromptCatalog ?? new AgentPromptCatalog();
+
     private static async Task<PromptQueryResult> BuildPromptQueryAsync(AltaCommandContext context, string? projectRef)
     {
         if (await RefuseOtherProjectToSandboxAsync(context, projectRef, "read the prompts of another project or folder").ConfigureAwait(false) is { } refused)
@@ -6575,7 +6578,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var space = context.Services.Get<SessionRuntimeService>() is { } runtime
             ? await runtime.GetSessionSpaceFilterAsync(info.Session.SessionId, context.CancellationToken).ConfigureAwait(false)
             : null;
-        return ValidateAgentPromptId(context, new AgentPromptCatalog().ListEffectivePrompts(queryResult.Query!), normalized, space);
+        return ValidateAgentPromptId(context, PromptCatalogOf(context).ListEffectivePrompts(queryResult.Query!), normalized, space, info.Session.SessionKind);
     }
 
     // The prompt of a new session: the one asked for, which must exist in the space of the session, else `default` for
@@ -6592,8 +6595,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             UserProfileRoot = UserHomeOf(context),
         };
         var resources = SpaceFilter.Load(context.Services.Get<CodeAltaConfigStore>() ?? new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = globalRoot }), space?.Id);
-        var prompts = new AgentPromptCatalog().ListEffectivePrompts(query);
-        var available = AgentPromptCatalog.InSpace(prompts, resources).Select(static prompt => prompt.PromptName).ToArray();
+        var prompts = PromptCatalogOf(context).ListEffectivePrompts(query);
+        var available = AgentPromptCatalog.InSpace(prompts, resources).Where(static p => p.IsSelectable(null)).Select(static prompt => prompt.PromptName).ToArray();
         var promptId = subSession && NormalizeOptionalText(requested) is null
                 && available.Contains(AgentPromptCatalog.DefaultPromptName, StringComparer.OrdinalIgnoreCase)
             ? AgentPromptCatalog.DefaultPromptName
@@ -6603,13 +6606,17 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     }
 
     // Refuses a prompt that does not exist (prompt.notFound) or that the space does not have (prompt.notInSpace).
-    private static int ValidateAgentPromptId(AltaCommandContext context, IReadOnlyList<AgentPromptDescriptor> prompts, string promptId, SpaceFilter? space)
+    private static int ValidateAgentPromptId(AltaCommandContext context, IReadOnlyList<AgentPromptDescriptor> prompts, string promptId, SpaceFilter? space, string? sessionKind = null)
     {
         var prompt = prompts.FirstOrDefault(candidate => string.Equals(candidate.PromptName, promptId, StringComparison.OrdinalIgnoreCase));
         if (prompt is null)
         {
             return NotFound(context, "prompt.notFound", $"Agent prompt '{promptId}' was not found. Use `alta prompt list` to discover prompt ids.");
         }
+
+        if (!prompt.IsSelectable(sessionKind))
+            return Unsupported(context, "prompt.notSelectable", prompt.IsAbstract ? $"Agent prompt '{promptId}' is abstract and cannot be selected."
+                : $"Agent prompt '{promptId}' does not target session kind '{PromptTargets.Normalize(sessionKind)}'.");
 
         return space is null || space.Allows(SpaceResourceKind.Prompt, prompt.PromptName)
             ? AltaExitCodes.Success
@@ -6620,6 +6627,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     {
         var record = CreatePromptRecord(context, prompt.PromptName, prompt.DisplayName, prompt.Description, "agent", prompt.SourceKind, prompt.SourcePath, prompt.ContentHash, prompt.IsShadowed, prompt.ShadowedByPath);
         record["systemPromptId"] = prompt.SystemPromptName;
+        record["abstract"] = prompt.IsAbstract;
+        record["targets"] = prompt.Targets;
+        record["skills"] = prompt.Skills;
         record["mode"] = ToPromptCompositionModeLabel(prompt.Mode);
         if (includeContent)
         {
@@ -6983,6 +6993,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         state.ProviderKey = selection.ProviderKey;
         state.ModelId = selection.ModelId;
         state.ReasoningEffort = selection.ReasoningEffort;
+        state.SessionKind = session.SessionKind;
         state.AgentPromptId = NormalizeOptionalText(promptId) ?? NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName;
         await sessionCatalog.JournalStore.AppendStateAsync(session, state, context.CancellationToken).ConfigureAwait(false);
     }

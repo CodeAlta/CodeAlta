@@ -194,6 +194,9 @@ public class AgentSessionCreateOptions
     /// </remarks>
     public bool InstructionsAlreadyComposed { get; init; }
 
+    /// <summary>Filesystem skills already supplied in the agent prompt, not manual activations to persist.</summary>
+    public IReadOnlyList<string> BoundSkillNames { get; init; } = [];
+
     /// <summary>
     /// Gets or initializes audit-safe metadata describing trusted plugin instruction transformations.
     /// </summary>

@@ -198,6 +198,11 @@ public sealed class WorkspaceCreateSessionTests
             Assert.AreEqual("invalid_scope", (await service.CreateSessionAsync(new(Epoch, "global", null, null, null, SpaceId: "Not An Id"), CancellationToken.None)).Status);
             var sessionsBefore = (await service.SnapshotAsync(new(), CancellationToken.None)).Sessions.Length;
             Assert.AreEqual(3, sessionsBefore, "A refused space creates no session.");
+            Assert.AreEqual("invalid_agent_prompt", (await service.CreateSessionAsync(projectRequest with { AgentPromptId = "core" }, default)).Status);
+            Assert.AreEqual("invalid_agent_prompt", (await service.CreateSessionAsync(projectRequest with { AgentPromptId = "artifact-page" }, default)).Status);
+            var artifact = await service.CreateSessionAsync(projectRequest with { AgentPromptId = "artifact-page", SessionKind = "artifact/page" }, default);
+            Assert.AreEqual("ok", artifact.Status);
+            Assert.AreEqual("artifact/page", (await service.SnapshotAsync(new(), default)).Sessions.Single(row => row.Id == artifact.SessionId).SessionKind);
             Assert.AreEqual(project.Id, (await host.RuntimeService.ResolveOwnedSessionAsync(created.SessionId!, CancellationToken.None))?.ProjectRef);
             Assert.AreEqual(SessionViewKind.GlobalSession,
                 (await host.RuntimeService.ResolveOwnedSessionAsync(globalCreated.SessionId!, CancellationToken.None))?.Kind);

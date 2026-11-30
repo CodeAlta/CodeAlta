@@ -3377,9 +3377,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The catalogs of the form of the Agent chip of a session a task or an issue starts: in the space the window shows, as the host starts it.
   const runSpace = spacesState.available ? spaceId : null;
   const runProjects = snapshot?.projects;
-  const sessionSettingsFor = useMemo(() => !runEpoch ? null : (projectId: string) => {
+  const sessionSettingsFor = useMemo(() => !runEpoch ? null : (projectId: string, sessionKind: string | null = null) => {
     const project = runProjects?.find(candidate => candidate.id === projectId);
-    return project ? sessionSettingsApi(runEpoch, projectId, project.path, runSpace) : null;
+    return project ? sessionSettingsApi(runEpoch, projectId, project.path, runSpace, sessionKind) : null;
   }, [runEpoch, runProjects, runSpace]);
   // A session started in the background (an issue, a work item) while the user looks at something else: a toast offers it.
   function offerStartedSession(id: string, title: string) {
@@ -3939,13 +3939,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     // Resolve the artifact type's dedicated agent prompt (e.g. `artifact-page`) and optional shared Agent chip settings.
     const matchedType = request.typeId ? globalArtifactTypes.find(candidate => candidate.id === request.typeId) : undefined;
     const chosen = request.sessionSettings ?? null;
-    const agentPromptId = chosen?.agentPromptId ?? request.agentPromptId ?? matchedType?.agentPrompt ?? null;
+    const sessionKind = request.sessionKind ?? (request.typeId ? `artifact/${request.typeId}` : "artifact");
+    let agentPromptId = chosen?.agentPromptId ?? request.agentPromptId ?? matchedType?.agentPrompt ?? null;
 
     // When opening an existing artifact in Artifact Mode without an explicit initial prompt, reuse an active
     // session already attached to that artifact sub-project if one exists.
     let targetSessionId: string | null = null;
     if (targetProject && !request.initialPrompt && !chosen) {
-      const existing = current?.sessions.find(s => !s.archived && s.projectId === targetProject!.id);
+      const existing = current?.sessions.find(s => !s.archived && s.projectId === targetProject!.id && s.sessionKind === sessionKind);
       if (existing) targetSessionId = existing.id;
     }
 
@@ -3953,8 +3954,20 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       const target: SessionTarget = sessionProject
         ? { scope: "project", projectId: sessionProject.id, projectPath: sessionProject.path }
         : { scope: "global" };
+      // A plugin may provide an editor without an authoring prompt. Keep its viewer usable without
+      // starting a coding session or sending the user's request to the wrong agent.
+      const draft = await workspace.draftPrompts({ expectedHostEpoch: epoch, projectId: sessionProject?.id ?? null,
+        projectPath: sessionProject?.path ?? null, spaceId, sessionKind }).catch(() => null);
+      if (!creationAlive.current) return false;
+      if (draft?.status !== "ok" || !draft.prompts.length) {
+        setFileTabs(state => openFileTab(state, artifactTab({ folder: request.folder, title: request.title,
+          project: sessionProject ? { id: sessionProject.id, path: sessionProject.path } : null })));
+        showToast({ message: t("Opened the artifact without a session: no authoring prompt is available for {kind}.", { kind: sessionKind }), intent: "warning" });
+        return false;
+      }
+      if (!draft.prompts.some(p => p.id === agentPromptId)) agentPromptId = draft.defaultPromptId ?? draft.prompts[0].id;
       const created = await createSession(epoch, target, request.title?.trim() || null, mutation.capability,
-        chosen?.providerId ?? null, null, spaceId, undefined, chosen?.permissionMode ?? null, null, chosen?.options ?? null, agentPromptId);
+        chosen?.providerId ?? null, null, spaceId, undefined, chosen?.permissionMode ?? null, null, chosen?.options ?? null, agentPromptId, sessionKind);
       if (!creationAlive.current) return false;
       if (created.kind !== "created") {
         showToast({ message: sessionCreationMessage(created.code), intent: "danger", icon: "error", timeout: 6000 });
@@ -4036,7 +4049,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       setTimeout(trySend, 40);
     }
     return true;
-  }, [owned, mutation, globalArtifactTypes, spaceId, createSession]);
+  }, [owned, mutation, globalArtifactTypes, spaceId, createSession, t]);
 
   const artifactShell = useMemo<ArtifactShellApi | null>(() => {
     if (!owned || !artifactTypesEpoch || !artifactTypes) return null;
@@ -7570,6 +7583,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           projectId: created.projectId,
           subProjectId: created.subProjectId,
           typeId: created.type.id,
+          sessionKind: created.sessionKind,
           agentPromptId: created.sessionSettings?.agentPromptId ?? created.type.agentPrompt ?? null,
           sessionSettings: created.sessionSettings,
           initialPrompt: created.prompt || null,

@@ -63,6 +63,15 @@ public sealed class BuiltInPromptContentTests
 
         var defaultPrompt = prompts.Single(static prompt => prompt.IsBuiltIn && prompt.PromptName == "default");
 
+        CollectionAssert.AreEqual(new[] { "core" }, defaultPrompt.InheritedPrompts.ToArray());
+        Assert.IsTrue(prompts.Single(p => p.PromptName == "core").IsAbstract);
+        Assert.IsTrue(prompts.Single(p => p.PromptName == "artifact").IsAbstract);
+        var page = prompts.Single(p => p.PromptName == "artifact-page");
+        CollectionAssert.AreEqual(new[] { "core", "artifact" }, page.InheritedPrompts.ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact-page" }, page.Skills.ToArray());
+        Assert.IsTrue(page.IsSelectable("artifact/page"));
+        Assert.IsFalse(page.IsSelectable(null));
+        Assert.DoesNotContain("## Mode handoff", page.Body);
         StringAssert.Contains(defaultPrompt.Description!, "implementation/build mode");
         StringAssert.Contains(defaultPrompt.Description!, "approved plan files");
         StringAssert.Contains(defaultPrompt.Description!, "verification and commits");
@@ -180,7 +189,7 @@ public sealed class BuiltInPromptContentTests
     }
 
     private static IReadOnlyList<AgentPromptDescriptor> ListBuiltInPrompts(string userCodeAltaRoot)
-        => new AgentPromptCatalog().ListPrompts(new AgentPromptCatalogQuery
+        => new AgentPromptCatalog().ListEffectivePrompts(new AgentPromptCatalogQuery
         {
             UserCodeAltaRoot = userCodeAltaRoot,
         });

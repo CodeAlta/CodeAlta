@@ -74,6 +74,7 @@ export type NewArtifactCreated = Readonly<{
   projectId: string;
   subProjectId: string | null;
   type: ArtifactTypeCard;
+  sessionKind: string;
   prompt: string;
   sessionSettings: SessionStartRequest | null;
 }>;
@@ -99,7 +100,7 @@ export function NewArtifactDialog({ epoch, spaceId, projects, favoriteProjectIds
   /** Enabled providers for the shared Agent chip (provider/model/reasoning/prompt selector). */
   providers?: readonly RunProvider[];
   /** Catalogs for the shared Agent chip for a given project id. */
-  sessionSettings?: ((projectId: string) => SessionSettingsApi | null) | null;
+  sessionSettings?: ((projectId: string, sessionKind: string) => SessionSettingsApi | null) | null;
   typesSource: (projectPath: string | null) => Promise<readonly ArtifactTypeCard[]>;
   onCreated: (created: NewArtifactCreated) => void | Promise<void>;
   onClose: () => void;
@@ -237,12 +238,12 @@ export function NewArtifactDialog({ epoch, spaceId, projects, favoriteProjectIds
 
   // Shared Agent chip (prompt / provider / model / reasoning / permissions / review / sandbox / options),
   // defaulting the Agent prompt to the active artifact type's dedicated prompt unless the user chose another.
-  const effectiveSession = useMemo<SessionSettings>(() => ({
-    ...sessionChoice,
-    agentPromptId: agentPromptTouched ? sessionChoice.agentPromptId : (activeType?.agentPrompt ?? sessionChoice.agentPromptId),
-  }), [sessionChoice, agentPromptTouched, activeType?.agentPrompt]);
-  const settingsApi = useMemo(() => selectedProject && sessionSettings ? sessionSettings(selectedProject.id) : null, [selectedProject, sessionSettings]);
-  const settingsChoices = useSessionSettingsChoices(settingsApi, providers, null, effectiveSession);
+  const settingsApi = useMemo(() => selectedProject && activeType && sessionSettings
+    ? sessionSettings(selectedProject.id, `artifact/${activeType.id}`) : null, [selectedProject, activeType, sessionSettings]);
+  const settingsChoices = useSessionSettingsChoices(settingsApi, providers, null, sessionChoice);
+  const preferredPrompt = agentPromptTouched ? sessionChoice.agentPromptId : activeType?.agentPrompt;
+  const effectiveSession: SessionSettings = { ...sessionChoice, agentPromptId: settingsChoices.prompts.some(prompt => prompt.id === preferredPrompt)
+    ? preferredPrompt ?? null : settingsChoices.defaultPromptId };
 
   const toggleFavoriteFolder = (folder: string) => {
     const normalized = normalizeRelativeFolder(folder);
@@ -346,6 +347,7 @@ export function NewArtifactDialog({ epoch, spaceId, projects, favoriteProjectIds
 
       await onCreated({
         folder: reply.folder,
+        sessionKind: reply.sessionKind ?? `artifact/${activeType.id}`,
         id: reply.id ?? null,
         title: reply.title ?? derivedTitle,
         projectId: selectedProject.id,
@@ -402,7 +404,7 @@ export function NewArtifactDialog({ epoch, spaceId, projects, favoriteProjectIds
           return <button key={candidate.id} type="button" role="radio" aria-checked={active}
             className="new-artifact-type-pill" data-active={active || undefined} disabled={creating}
             style={active && candidate.color ? { borderColor: candidate.color, color: candidate.color } : undefined}
-            onClick={() => setTypeId(candidate.id)}>
+            onClick={() => { setTypeId(candidate.id); setAgentPromptTouched(false); }}>
             <span style={candidate.color ? { color: candidate.color } : undefined}>
               <PluginIcon icon={candidate.icon ?? "panel-top"} size={14} />
             </span>

@@ -386,18 +386,9 @@ public sealed class AgentPromptCatalog
             return false;
         }
 
-        var (frontmatter, body) = CodeAlta.Catalog.PromptFileFormat.SplitFrontmatter(text);
-        var mode = ParseCompositionMode(frontmatter);
-        if (mode is null)
-        {
-            return false;
-        }
-
-        var displayName = NormalizeRequiredText(frontmatter.GetValueOrDefault("name"));
-        if ((displayName is null && mode == PromptCompositionMode.Replace) || string.IsNullOrWhiteSpace(body))
-        {
-            return false;
-        }
+        PromptFileContent content;
+        try { content = PromptFileFormat.Parse(PromptResourceKind.Agent, text); }
+        catch (ArgumentException) { return false; }
 
         var promptName = Path.GetFileName(path);
         promptName = promptName.EndsWith(".prompt.md", StringComparison.OrdinalIgnoreCase)
@@ -409,22 +400,23 @@ public sealed class AgentPromptCatalog
             return false;
         }
 
-        var systemPromptName = NormalizePromptName(frontmatter.GetValueOrDefault("system"));
-        var trimmedBody = body.Trim();
         descriptor = new LoadedAgentPromptResource(
             PromptName: normalizedPromptName,
-            DisplayName: displayName,
-            Description: NormalizeOptionalText(frontmatter.GetValueOrDefault("description")),
-            SystemPromptName: systemPromptName,
-            Body: trimmedBody,
+            DisplayName: content.Name,
+            Description: content.Description,
+            SystemPromptName: NormalizePromptName(content.SystemPromptName),
+            Body: content.Body,
             SourceKind: root.SourceKind,
             Precedence: root.Precedence,
             SourcePath: Path.GetFullPath(path),
-            ContentHash: HashText(trimmedBody),
-            Mode: mode.Value)
+            ContentHash: HashText(content.Body),
+            Mode: content.Append ? PromptCompositionMode.Append : PromptCompositionMode.Replace)
         {
-            DisabledTools = CodeAlta.Catalog.PromptFileFormat.ParseDisabledTools(frontmatter),
-            Inherits = CodeAlta.Catalog.PromptFileFormat.ParseInherits(frontmatter),
+            DisabledTools = content.DisabledTools,
+            Inherits = content.Inherits,
+            Targets = content.Targets,
+            IsAbstract = content.IsAbstract,
+            Skills = content.Skills,
         };
         return true;
     }
@@ -527,6 +519,20 @@ public sealed class AgentPromptCatalog
         return new Linearization(order, missing, circular, chains);
     }
 
+    // A parent's override hides its own ancestors' targets. Evaluate once per node in the same postorder as the body.
+    private static IReadOnlyList<string> EffectiveTargets(Linearization linear)
+    {
+        var targets = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in linear.Order)
+        {
+            var chain = linear.Source[id];
+            var inherited = chain.Inherits.Where(targets.ContainsKey).ToArray();
+            targets[id] = chain.Applied.Select(static layer => layer.Targets).LastOrDefault(static value => value is not null)
+                ?? (inherited.Length == 0 ? [PromptTargets.Session] : [.. inherited.SelectMany(parent => targets[parent]).Distinct(StringComparer.Ordinal)]);
+        }
+        return targets[linear.Order[^1]];
+    }
+
     private static AgentPromptDescriptor ComposeEffectivePrompt(PromptChain chain, Linearization linear)
     {
         var applied = chain.Applied;
@@ -559,6 +565,9 @@ public sealed class AgentPromptCatalog
             // A file that adds to another one adds to what it turns off too, and so does a prompt it inherits.
             DisabledTools = [.. composed.SelectMany(static prompt => prompt.DisabledTools).Distinct(StringComparer.Ordinal)],
             Inherits = chain.Inherits,
+            Targets = EffectiveTargets(linear),
+            IsAbstract = applied.Select(static layer => layer.IsAbstract).LastOrDefault(static value => value.HasValue) ?? false,
+            Skills = [.. composed.SelectMany(static layer => layer.Skills).Distinct(StringComparer.Ordinal)],
             InheritedPrompts = [.. linear.Order.Where(id => !string.Equals(id, top.PromptName, StringComparison.OrdinalIgnoreCase))],
         };
     }
@@ -580,6 +589,10 @@ public sealed class AgentPromptCatalog
         {
             DisabledTools = prompt.DisabledTools,
             Inherits = prompt.Inherits,
+            IsAbstract = prompt.IsAbstract ?? false,
+            // The source listing describes the file, not the targets it inherits at composition time.
+            Targets = prompt.Targets ?? [],
+            Skills = prompt.Skills,
         };
 
     private static SystemPromptDescriptor ToDescriptor(LoadedSystemPromptResource prompt, bool isShadowed, string? shadowedByPath)
@@ -676,9 +689,6 @@ public sealed class AgentPromptCatalog
     private static string? NormalizePromptName(string? name)
         => string.IsNullOrWhiteSpace(name) ? null : name.Trim();
 
-    private static string? NormalizeRequiredText(string? value)
-        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
     private static string? NormalizeOptionalText(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
@@ -708,6 +718,9 @@ public sealed class AgentPromptCatalog
         public IReadOnlyList<string> DisabledTools { get; init; } = [];
 
         public IReadOnlyList<string> Inherits { get; init; } = [];
+        public bool? IsAbstract { get; init; }
+        public IReadOnlyList<string>? Targets { get; init; }
+        public IReadOnlyList<string> Skills { get; init; } = [];
     }
 
     private sealed record PromptChain(LoadedAgentPromptResource[] Applied, IReadOnlyList<string> Inherits);
@@ -844,6 +857,18 @@ public sealed record AgentPromptDescriptor(
 {
     /// <summary>Gets a value indicating whether the prompt is built into CodeAlta.</summary>
     public bool IsBuiltIn => SourceKind == AgentPromptSourceKind.BuiltIn;
+
+    /// <summary>Whether this prompt is an inheritance-only base.</summary>
+    public bool IsAbstract { get; init; }
+
+    /// <summary>The session kinds this prompt serves.</summary>
+    public IReadOnlyList<string> Targets { get; init; } = [PromptTargets.Session];
+
+    /// <summary>Skills activated whenever this prompt is selected.</summary>
+    public IReadOnlyList<string> Skills { get; init; } = [];
+
+    /// <summary>Whether the session can select this prompt.</summary>
+    public bool IsSelectable(string? sessionKind) => !IsAbstract && PromptTargets.Match(Targets, sessionKind);
 
     /// <summary>
     /// Gets the tools a session of this prompt does without (<c>disabled_tools</c> of its front matter), with those of

@@ -166,6 +166,34 @@ public sealed class SkillPromptCatalogTests
         }
     }
 
+    [TestMethod]
+    public async Task HiddenSkillsMayBeBoundButNeverCrossSpacesOrSurviveAPromptSwitch()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-bound-").FullName;
+        try
+        {
+            var global = new CatalogOptions { GlobalRoot = root };
+            var agents = Directory.CreateDirectory(Path.Combine(root, "prompts", "agents")).FullName;
+            File.WriteAllText(Path.Combine(agents, "bound.prompt.md"), "---\nname: Bound\nskills:\n  - private-skill\n  - excluded\n---\nBody");
+            foreach (var name in new[] { "private-skill", "excluded" })
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(root, "skills", name));
+                File.WriteAllText(Path.Combine(folder.FullName, "SKILL.md"), $"---\nname: {name}\ndescription: Bound test.\ndisable-model-invocation: true\n---\n{name} body.");
+            }
+            File.WriteAllText(global.ConfigPath, "[skills.spaces]\nexcluded = [\"business\"]");
+            var template = new AgentInstructionTemplateProvider(new SkillCatalog([new UserCodeAltaSkillRootProvider()]), global);
+            var session = Session(root);
+            var bound = await template.BuildCoordinatorInstructionsAsync(session, null, null, "bound", default);
+            StringAssert.Contains(bound.DeveloperInstructions!, "private-skill body.");
+            StringAssert.Contains(bound.DeveloperInstructions!, Path.Combine(root, "skills", "private-skill"));
+            Assert.DoesNotContain("excluded body.", bound.DeveloperInstructions!);
+            var other = await template.BuildCoordinatorInstructionsAsync(session, null, null, "default", default);
+            Assert.DoesNotContain("private-skill body.", other.DeveloperInstructions!);
+            Assert.DoesNotContain("<skill name=\"private-skill\"", other.DeveloperInstructions!);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static SessionViewDescriptor Session(string root)
         => new()
         {
