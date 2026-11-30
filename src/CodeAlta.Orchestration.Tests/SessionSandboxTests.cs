@@ -651,6 +651,13 @@ public sealed class SessionSandboxTests
         var macOS = CodeAlta.Orchestration.Runtime.Sandbox.SandboxOutsideCommands.Note(sandbox, null, SandboxPlatform.MacOS).Text;
         Assert.Contains("`-m:1`", macOS, "MSBuild waits for its nodes on macOS");
         Assert.Contains("`dotnet run --project <tests> --no-build`", macOS, "no test host listens on macOS");
+
+        // Where the only pwsh is the Store package, the commands of the sandbox run in Windows PowerShell, and the agent is told.
+        var storePwsh = CodeAlta.Orchestration.Runtime.Sandbox.SandboxOutsideCommands.Note(sandbox, null, SandboxPlatform.Windows, windowsPowerShell: true);
+        Assert.Contains("Windows PowerShell 5.1", storePwsh.Text);
+        Assert.AreNotEqual(CodeAlta.Orchestration.Runtime.Sandbox.SandboxOutsideCommands.Note(sandbox, null, SandboxPlatform.Windows).Noted, storePwsh.Noted, "another shell is told again");
+        Assert.DoesNotContain("Windows PowerShell", CodeAlta.Orchestration.Runtime.Sandbox.SandboxOutsideCommands.Note(sandbox, null, SandboxPlatform.Windows).Text);
+        Assert.DoesNotContain("Windows PowerShell", CodeAlta.Orchestration.Runtime.Sandbox.SandboxOutsideCommands.Note(sandbox, null, SandboxPlatform.Linux, windowsPowerShell: true).Text);
     }
 
     [TestMethod]

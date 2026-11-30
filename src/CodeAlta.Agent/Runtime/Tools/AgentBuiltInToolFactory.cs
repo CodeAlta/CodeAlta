@@ -20,8 +20,13 @@ namespace CodeAlta.Agent.Runtime.Tools;
 public static partial class AgentBuiltInToolFactory
 {
     private static readonly FileTreeWalker FileTreeWalker = new();
+    // The shell of a sandbox worker, which passes over the pwsh of the Microsoft Store; the sandbox passes the PATH of
+    // CodeAlta on to it.
+    private static readonly Lazy<WindowsShell> SandboxWindowsShell = new(
+        () => ResolveWindowsShell(Environment.GetEnvironmentVariable("PATH"), WindowsAppExecutionAlias.Is),
+        LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<WindowsShell> CurrentWindowsShell = new(
-        () => ResolveWindowsShell(Environment.GetEnvironmentVariable("PATH"), InSandbox() ? WindowsAppExecutionAlias.Is : null),
+        () => InSandbox() ? SandboxWindowsShell.Value : ResolveWindowsShell(Environment.GetEnvironmentVariable("PATH"), cannotStart: null),
         LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly TimeSpan KilledProcessExitTimeout = TimeSpan.FromSeconds(5);
     private const string SupportedWebContentTypesDescription = "text/*, application/json, application/xml, and application/xhtml+xml";
@@ -2009,10 +2014,17 @@ public static partial class AgentBuiltInToolFactory
     internal static string GetWindowsShellFileNameForCurrentProcess()
         => CurrentWindowsShell.Value.FileName;
 
+    /// <summary>
+    /// Gets whether the commands of a sandbox run in Windows PowerShell because the only pwsh of this computer is its
+    /// Microsoft Store package, which no sandbox starts.
+    /// </summary>
+    internal static bool SandboxRunsWindowsPowerShellForStorePwsh()
+        => OperatingSystem.IsWindows() && SandboxWindowsShell.Value is { PackagedPwshPassedOver: true, FileName: "powershell" };
+
     // Why the shell did not start: the error of the system, and in a sandbox where the only pwsh is the one of the
     // Microsoft Store, that Windows PowerShell did not start in its place.
     internal static string DescribeShellStartFailure(Exception exception)
-        => OperatingSystem.IsWindows() && CurrentWindowsShell.Value is { PackagedPwshPassedOver: true, FileName: "powershell" }
+        => InSandbox() && SandboxRunsWindowsPowerShellForStorePwsh()
             ? $"{exception.Message} The only pwsh of this computer is its Microsoft Store package, which Windows starts in no sandbox, and Windows PowerShell did not start in its place. " +
               "Install PowerShell 7 from its MSI: `winget install --id Microsoft.PowerShell --exact --installer-type wix`."
             : exception.Message;
