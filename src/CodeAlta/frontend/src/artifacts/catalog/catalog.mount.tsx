@@ -93,6 +93,19 @@ const api: CatalogApi = {
     return answer([{ type: "alta.artifact.unpacked", ...made }]);
   }),
   open: folder => call("open", { folder }, () => answer([{ type: "alta.artifact.opened", path: folder }])),
+  rename: request => call("rename", request, () => {
+    const found = artifacts.find(artifact => artifact.path === request.folder);
+    if (!found) return answer([{ type: "alta.error", code: "artifact.notFound", message: "Not found." }], 2);
+    found.title = request.title;
+    if (request.description !== null && request.description !== undefined) found.description = request.description;
+    return answer([{ type: "alta.artifact.updated", path: request.folder, title: request.title }]);
+  }),
+  delete: request => call("delete", request, () => {
+    const idx = artifacts.findIndex(artifact => artifact.path === request.folder);
+    if (idx < 0) return answer([{ type: "alta.error", code: "artifact.notFound", message: "Not found." }], 2);
+    artifacts.splice(idx, 1);
+    return answer([{ type: "alta.artifact.deleted", path: request.folder }]);
+  }),
   // (A window without dialogs has neither: the person then writes the path.)
   get pickZip() { return fixture.zipPick ? (title: string) => call("pickZip", { title }, () => fixture.zipPick as never) : undefined; },
   get pickFolder() { return fixture.folderPick ? (title: string) => call("pickFolder", { title }, () => fixture.folderPick as never) : undefined; },

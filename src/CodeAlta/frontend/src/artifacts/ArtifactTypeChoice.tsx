@@ -1,11 +1,11 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { Button, Menu, MenuItem, Popover } from "@blueprintjs/core";
+import { Button, Menu, MenuItem, PopoverNext } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../shellLanguage";
 
 /** A type of artifact a running plugin brings, as the choice beside the prompt shows it. */
-export type ArtifactTypeCard = Readonly<{ id: string; name: string; description: string; icon?: string | null; color?: string | null; command: string; skill?: string | null }>;
+export type ArtifactTypeCard = Readonly<{ id: string; name: string; description: string; icon?: string | null; color?: string | null; command: string; skill?: string | null; agentPrompt?: string | null }>;
 
 /** Gives the types of artifact of a project (by its folder), or those every project uses; none when the host cannot say. */
 export type ArtifactTypesSource = (projectPath: string | null) => Promise<readonly ArtifactTypeCard[]>;
@@ -59,7 +59,7 @@ export function ArtifactTypeChoice({ projectPath, disabled, onSkill, onText }: {
     if (!call) return;
     if ("skill" in call) onSkill(call.skill); else onText(call.text);
   };
-  return <Popover isOpen={open && !disabled} onInteraction={next => setOpen(next && !disabled)} placement="top-start" minimal
+  return <PopoverNext isOpen={open && !disabled} onInteraction={next => setOpen(next && !disabled)} placement="top-start" arrow={false}
     content={<Menu className="artifact-type-choice" aria-label={t("New artifact")}>
       {types === null ? <MenuItem disabled text={t("Loading…")} />
         : types.length === 0 ? <MenuItem disabled text={t("No type of artifact is available here.")} />
@@ -70,5 +70,5 @@ export function ArtifactTypeChoice({ projectPath, disabled, onSkill, onText }: {
     </Menu>}>
     <Button variant="minimal" icon={<AppIcon name="artifact" size={16} />} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
       title={t("Start an artifact: choose its type")}>{t("New artifact")}</Button>
-  </Popover>;
+  </PopoverNext>;
 }

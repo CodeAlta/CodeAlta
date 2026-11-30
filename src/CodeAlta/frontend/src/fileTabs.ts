@@ -48,8 +48,9 @@ export const workflowRunTab = (run: Readonly<{ runId: string; title?: string | n
 export const isArtifactTab = (tab: FileTab) => tab.view === "artifact";
 /** The longest folder a tab of an artifact names: the reference of the tab, which the host keeps, holds it whole. */
 export const artifactFolderLimit = 1000;
-export const artifactTab = (artifact: Readonly<{ folder: string; title?: string | null; project?: Readonly<{ id: string; path: string }> | null }>): FileTab =>
-  ({ projectId: artifact.project?.id ?? "", projectPath: artifact.project?.path ?? "", view: "artifact", key: artifact.folder, ...artifact.title ? { name: artifact.title.slice(0, 200) } : {} });
+export const artifactTab = (artifact: Readonly<{ folder: string; title?: string | null; project?: Readonly<{ id: string; path: string }> | null; beside?: boolean }>): FileTab =>
+  ({ projectId: artifact.project?.id ?? "", projectPath: artifact.project?.path ?? "", view: "artifact", key: artifact.folder,
+    ...artifact.title ? { name: artifact.title.slice(0, 200) } : {}, ...artifact.beside ? { origin: "beside" } : {} });
 /** Gives the tab of an artifact the title its view read, where the tab is: its place and which tab is active do not change. */
 export function renameArtifactTab(state: FileTabs, tab: FileTab, title: string): FileTabs {
   const name = title.slice(0, 200);
@@ -201,7 +202,11 @@ export function resolveFileTab(snapshot: WorkspaceSnapshot, tab: FileTab) {
  */
 export function openFileTab(state: FileTabs, tab: FileTab, keep: (tab: FileTab) => boolean = () => false): FileTabs {
   const existing = state.open.find(value => sameFileTab(value, tab));
-  if (existing) return sameFileTab(state.active, existing) ? state : { ...state, active: existing };
+  if (existing) {
+    const updated = isArtifactTab(tab) && tab.origin === "beside" && existing.origin !== "beside" ? { ...existing, origin: "beside" } : existing;
+    const open = updated === existing ? state.open : state.open.map(value => value === existing ? updated : value);
+    return sameFileTab(state.active, existing) && updated === existing ? state : { ...state, open, active: updated };
+  }
   const open = [...state.open, tab];
   if (open.length > fileTabLimit) {
     const evicted = open.findIndex(value => !sameFileTab(value, state.active) && !sameFileTab(value, tab) && !keep(value));

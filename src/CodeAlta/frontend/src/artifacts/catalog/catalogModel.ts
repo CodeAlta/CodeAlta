@@ -5,9 +5,9 @@
 export type CatalogAnswer = Readonly<{ exitCode: number; records: string; truncated?: boolean | null; error?: string | null; projectId?: string | null }>;
 
 /** A type of artifact a running plugin brings, as its card shows it. */
-export type CatalogType = Readonly<{ id: string; name: string; description: string; icon: string | null; color: string | null; command: string | null }>;
+export type CatalogType = Readonly<{ id: string; name: string; description: string; icon: string | null; color: string | null; command: string | null; agentPrompt?: string | null }>;
 
-/** An artifact, as a row of the catalog shows it. */
+/** An artifact, as a card or row of the catalog shows it. */
 export type CatalogArtifact = Readonly<{
   id: string | null; title: string; description: string | null; typeId: string | null;
   /** `current`, `needsUpgrade`, `newer` or `invalid`. */
@@ -20,6 +20,11 @@ export type CatalogArtifact = Readonly<{
   /** The id of the store that keeps it; null when none does. */
   store: string | null;
   labels: readonly string[];
+  icon?: string | null;
+  color?: string | null;
+  banner?: string | null;
+  entry?: string | null;
+  updatedAt?: string | null;
 }>;
 
 /** A place of a store: a folder of this computer, or what a drive names. */
@@ -79,6 +84,7 @@ export function typesOf(answer: CatalogAnswer | null | undefined): CatalogType[]
   return recordsOf(answer).filter(record => record.type === "alta.artifact.type" && text(record.id)).map(record => ({
     id: record.id as string, name: text(record.name) ?? record.id as string, description: text(record.description) ?? "",
     icon: text(record.icon), color: text(record.color), command: text(record.command),
+    ...(text(record.agentPrompt) ? { agentPrompt: text(record.agentPrompt) } : {}),
   }));
 }
 
@@ -89,6 +95,11 @@ export function artifactsOf(answer: CatalogAnswer | null | undefined): CatalogAr
     state: text(record.state) ?? "current", path: record.path as string, projectId: text(record.projectId), repositoryId: text(record.repositoryId), scope: text(record.scope),
     store: text(record.store),
     labels: Array.isArray(record.labels) ? record.labels.filter((label): label is string => typeof label === "string") : [],
+    ...(text(record.icon) ? { icon: text(record.icon) } : {}),
+    ...(text(record.color) ? { color: text(record.color) } : {}),
+    ...(text(record.banner) ? { banner: text(record.banner) } : {}),
+    ...(text(record.entry) ? { entry: text(record.entry) } : {}),
+    ...(text(record.updatedAt) ? { updatedAt: text(record.updatedAt) } : {}),
   }));
 }
 
@@ -217,4 +228,79 @@ export function byProject(artifacts: readonly CatalogArtifact[], projects: reado
   const named = new Map(projects.map(project => [project.id, project]));
   return [...groups].map(([id, list]) => ({ project: named.get(id) ?? (id ? { id, name: id, path: "" } : null), artifacts: list }))
     .sort((left, right) => left.project === null ? 1 : right.project === null ? -1 : left.project.name.localeCompare(right.project.name));
+}
+
+export type CatalogSortBy = "recent" | "title" | "type";
+export type CatalogGroupBy = "none" | "project" | "type";
+
+/** Sorts a list of artifacts by last updated (newest first), title (A-Z), or type then title. */
+export function sortArtifacts(artifacts: readonly CatalogArtifact[], sortBy: CatalogSortBy): CatalogArtifact[] {
+  const copy = [...artifacts];
+  const stamp = (value: string | null | undefined) => {
+    if (!value) return 0;
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  };
+  return copy.sort((left, right) => {
+    if (sortBy === "recent") {
+      const diff = stamp(right.updatedAt) - stamp(left.updatedAt);
+      if (diff !== 0) return diff;
+    } else if (sortBy === "type") {
+      const typeDiff = (left.typeId ?? "").localeCompare(right.typeId ?? "");
+      if (typeDiff !== 0) return typeDiff;
+    }
+    return left.title.localeCompare(right.title);
+  });
+}
+
+/** Groups artifacts according to the chosen grouping mode (`none`, `project`, or `type`). */
+export function groupArtifacts(
+  artifacts: readonly CatalogArtifact[],
+  groupBy: CatalogGroupBy,
+  projects: readonly CatalogProject[],
+  types: readonly CatalogType[],
+  labels: Readonly<{ noProject: string; unknownType: string }>,
+): { key: string; heading: string | null; artifacts: CatalogArtifact[] }[] {
+  if (groupBy === "none") return artifacts.length === 0 ? [] : [{ key: "all", heading: null, artifacts: [...artifacts] }];
+  if (groupBy === "project") {
+    return byProject(artifacts, projects).map(group => ({
+      key: `project:${group.project?.id ?? ""}`,
+      heading: group.project?.name ?? labels.noProject,
+      artifacts: group.artifacts,
+    }));
+  }
+  const typeNames = new Map(types.map(type => [type.id, type.name]));
+  const groups = new Map<string, CatalogArtifact[]>();
+  for (const artifact of artifacts) {
+    const key = artifact.typeId ?? "";
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(artifact); else groups.set(key, [artifact]);
+  }
+  return [...groups].map(([id, list]) => ({
+    key: `type:${id}`,
+    heading: (id ? typeNames.get(id) ?? id : labels.unknownType),
+    artifacts: list,
+  })).sort((left, right) => (left.heading ?? "").localeCompare(right.heading ?? ""));
+}
+
+/** Formats an ISO timestamp as a crisp relative label (`2h ago`, `3d ago`) or short calendar date (`Nov 28`). */
+export function formatRelativeTime(iso: string | null | undefined, locale: string, now = Date.now()): string | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  const seconds = Math.max(0, Math.floor((now - parsed) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const date = new Date(parsed);
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  try {
+    return new Intl.DateTimeFormat(locale || undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
 }

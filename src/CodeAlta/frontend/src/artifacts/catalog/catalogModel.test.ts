@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, spacesOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
+import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, formatRelativeTime, groupArtifacts, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, sortArtifacts, spacesOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -123,4 +123,36 @@ test("the project of a form is one of those that are listed, or none", () => {
   assert.equal(chosenProject("northwind", holders), "");
   assert.equal(chosenProject("", holders), "");
   assert.equal(chosenProject("contoso", []), "");
+});
+
+test("enriched catalog fields, sorting, grouping, and relative timestamps behave predictably", () => {
+  const types = typesOf(answer([
+    { type: "alta.artifact.type", id: "page", name: "Page", description: "HTML page.", icon: "panel-top", color: "#2d72d2", command: "/page", agentPrompt: "artifact-page" },
+    { type: "alta.artifact.type", id: "slides", name: "Slides", description: "Deck." },
+  ]));
+  assert.equal(types[0].agentPrompt, "artifact-page");
+  assert.equal(types[1].agentPrompt, undefined);
+
+  const items = artifactsOf(answer([
+    { type: "alta.artifact.item", id: "a1", title: "Beta", typeId: "slides", state: "current", path: "/p/a/beta", repositoryId: "contoso", updatedAt: "2026-11-30T10:00:00Z", icon: "layers", color: "#8f3f71", banner: "card/banner.png", entry: "index.html" },
+    { type: "alta.artifact.item", id: "a2", title: "Alpha", typeId: "page", state: "current", path: "/p/a/alpha", repositoryId: "fabrikam", updatedAt: "2026-11-30T12:00:00Z" },
+    { type: "alta.artifact.item", id: "a3", title: "Gamma", typeId: "page", state: "current", path: "/p/a/gamma", repositoryId: "contoso" },
+  ]));
+  assert.equal(items[0].banner, "card/banner.png");
+  assert.equal(items[0].entry, "index.html");
+  assert.deepEqual(sortArtifacts(items, "recent").map(a => a.title), ["Alpha", "Beta", "Gamma"]);
+  assert.deepEqual(sortArtifacts(items, "title").map(a => a.title), ["Alpha", "Beta", "Gamma"]);
+  assert.deepEqual(sortArtifacts(items, "type").map(a => a.title), ["Alpha", "Gamma", "Beta"]);
+
+  const projects = [{ id: "contoso", name: "Contoso", path: "/code/contoso" }, { id: "fabrikam", name: "Fabrikam", path: "/code/fabrikam" }];
+  assert.deepEqual(groupArtifacts(items, "none", projects, types, { noProject: "No project", unknownType: "Other" }).map(g => [g.heading, g.artifacts.length]), [[null, 3]]);
+  assert.deepEqual(groupArtifacts(items, "project", projects, types, { noProject: "No project", unknownType: "Other" }).map(g => [g.heading, g.artifacts.length]), [["Contoso", 2], ["Fabrikam", 1]]);
+  assert.deepEqual(groupArtifacts(items, "type", projects, types, { noProject: "No project", unknownType: "Other" }).map(g => [g.heading, g.artifacts.length]), [["Page", 2], ["Slides", 1]]);
+
+  const now = Date.parse("2026-11-30T12:30:00Z");
+  assert.equal(formatRelativeTime("2026-11-30T12:29:45Z", "en-US", now), "just now");
+  assert.equal(formatRelativeTime("2026-11-30T12:15:00Z", "en-US", now), "15m ago");
+  assert.equal(formatRelativeTime("2026-11-30T10:30:00Z", "en-US", now), "2h ago");
+  assert.equal(formatRelativeTime("2026-11-27T12:30:00Z", "en-US", now), "3d ago");
+  assert.equal(formatRelativeTime(null, "en-US", now), null);
 });

@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, HTMLSelect, Tag } from "@blueprintjs/core";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button, HTMLSelect, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { askPluginComposer } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
+import { DeleteArtifactDialog, RenameArtifactDialog } from "./ArtifactDialogs";
+import { ArtifactShellContext } from "./artifactShell";
 import { ArtifactBridge, actsInFrame, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, shownPartOf, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
@@ -610,17 +612,31 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [viewport, setViewport] = useState<ArtifactViewport["id"]>("fit");
   const [zoom, setZoom] = useState(1);
   const box = artifactFrameBox(artifactViewports.find(candidate => candidate.id === viewport)?.width ?? null, zoom);
+  const shell = useContext(ArtifactShellContext);
+  const [renaming, setRenaming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [openingChat, setOpeningChat] = useState(false);
 
   const name = view?.title || title || t("Artifact");
   const trust = view ? trustLook(view.trust) : null;
   // A plain file of a project is shown, and that is all: it has no review, and nothing to export.
   const plain = !!view?.document;
   const shownPath = view ? targetOfView(view) : folder;
+  const openChatBeside = () => {
+    if (!shell || openingChat || plain) return;
+    setOpeningChat(true);
+    void shell.openArtifactMode({
+      folder: view?.folder ?? folder,
+      title: name,
+      projectId: view?.projectId ?? null,
+      typeId: view?.typeId ?? null,
+    }).finally(() => setOpeningChat(false));
+  };
   return <div className="artifact-tab" data-trust={view?.trust} data-plain={plain || undefined} onPointerDown={onActivate}>
     <header className="artifact-bar">
       <span className="artifact-emblem">{busy ? <ActivitySpinner size={16} /> : <AppIcon name="artifact" size={18} />}</span>
       <div className="artifact-title">
-        <h2 title={name}>{name}</h2>
+        <h2 title={name} onDoubleClick={() => { if (!plain && shell && !view?.fromOutside) setRenaming(true); }}>{name}</h2>
         <p title={shownPath}>{shownPath}</p>
       </div>
       {errors.length > 0 && <Tag minimal intent="danger" icon={<AppIcon name="error" size={14} />} className="artifact-errors"
@@ -628,6 +644,9 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         {t(errors.length === 1 ? "{count} problem in the page" : "{count} problems in the page", { count: errors.length })}</Tag>}
       {trust && <Tag minimal intent={trust.warning ? "warning" : "none"} icon={<AppIcon name={trust.warning ? "warning" : "shield"} size={14} />} title={t(trust.detail)}>{t(trust.label)}</Tag>}
       {view?.trust === "trusted" && <Button variant="minimal" size="small" disabled={deciding} onClick={() => decide("revoke")}>{t("Stop trusting")}</Button>}
+      {!plain && shell && !view?.fromOutside && <Button variant="minimal" size="small" className="artifact-edit-ai-btn" loading={openingChat} disabled={!view}
+        icon={<AppIcon name="newSession" size={15} />} aria-label={t("Edit with AI")} title={t("Open AI session side by side in Artifact Mode")}
+        onClick={openChatBeside}><span className="artifact-edit-ai-label">{t("Edit with AI")}</span></Button>}
       {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
         onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
@@ -652,7 +671,24 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         title={t("Open in the browser")} onClick={browse} />}
       <Button variant="minimal" size="small" disabled={(!view && !problem) || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={() => reload()} />
+      {!plain && shell && <PopoverNext placement="bottom-end" arrow={false} content={<Menu>
+        {!view?.fromOutside && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(true)} />}
+        {shell.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
+          onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null)} />}
+        <MenuDivider />
+        <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(true)} />
+      </Menu>}>
+        <Button variant="minimal" size="small" disabled={!view} icon={<AppIcon name="ellipsis" size={16} />} aria-label={t("More actions")} title={t("More actions")} />
+      </PopoverNext>}
     </header>
+    {renaming && shell && <RenameArtifactDialog initialTitle={name} initialDescription={view?.description ?? ""}
+      onSave={async (nextTitle, nextDescription) => {
+        const result = await shell.renameArtifact(view?.folder ?? folder, nextTitle, nextDescription);
+        if (result.ok) { titled.current?.(nextTitle); reload(); }
+        return result;
+      }} onClose={() => setRenaming(false)} />}
+    {deleting && shell && <DeleteArtifactDialog title={name} folder={view?.folder ?? folder} fromOutside={!!view?.fromOutside}
+      onConfirm={deleteFiles => shell.deleteArtifact(view?.folder ?? folder, deleteFiles)} onClose={() => setDeleting(false)} />}
     {view?.asks && (view.trust === "untrusted" || view.trust === "refused") && <section className="artifact-trust" data-refused={view.trust === "refused" || undefined}>
       <AppIcon name={view.trust === "refused" ? "warning" : "shield"} size={18} />
       <div>

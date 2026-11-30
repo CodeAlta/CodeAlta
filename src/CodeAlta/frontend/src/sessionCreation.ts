@@ -60,7 +60,7 @@ export function createSessionCreation(invoke: Invoke, recover?: Recover, newRequ
   return async function create(epoch: string | undefined, target: SessionTarget, title: string | null,
     capability: Capability | undefined, providerId: string | null = null, place: SessionPlace = null, spaceId: string | null = null,
     requestId: string = newRequestId(), permissionMode: string | null = null, preparedWorktreeId: string | null = null,
-    options: SessionOptionsChoice | null = null): Promise<Result> {
+    options: SessionOptionsChoice | null = null, agentPromptId: string | null = null): Promise<Result> {
     if (!epoch || !capability?.canMutate()) return { kind: "error", code: "unconfigured" };
     const worktree = place?.worktree === true, base = worktree ? place.base : null;
     const worktreeFolder = worktree && place.existing ? place.existing.folder : null;
@@ -69,6 +69,7 @@ export function createSessionCreation(invoke: Invoke, recover?: Recover, newRequ
       || !valid(target.projectPath, 4096) || !absolute(target.projectPath)) || title !== null && !valid(title, 256)
       || worktree && target.scope !== "project" || base !== null && !valid(base, 200) || spaceId !== null && !validSpaceId(spaceId)
       || permissionMode !== null && !valid(permissionMode, 64) || preparedWorktreeId !== null && (!worktree || !validRequestId(preparedWorktreeId))
+      || agentPromptId !== null && !valid(agentPromptId, 128)
       // A worktree that exists is not made: it starts from no branch, and none was made ahead for it.
       || worktreeFolder !== null && (base !== null || preparedWorktreeId !== null || !valid(worktreeFolder, 4096) || !absolute(worktreeFolder)))
       return { kind: "error", code: "invalid_scope" };
@@ -81,7 +82,8 @@ export function createSessionCreation(invoke: Invoke, recover?: Recover, newRequ
       projectId: frozen.scope === "project" ? frozen.projectId : null,
       projectPath: frozen.scope === "project" ? frozen.projectPath : null, title, providerId, worktree, baseBranch: base, spaceId, requestId, permissionMode,
       preparedWorktreeId, worktreeFolder, options: options ? { subSessions: options.subSessions, ...(options.contextSize ? { contextSize: options.contextSize } : {}),
-        ...(options.fastMode != null ? { fastMode: options.fastMode } : {}) } : null });
+        ...(options.fastMode != null ? { fastMode: options.fastMode } : {}) } : null,
+      agentPromptId: agentPromptId ?? null });
     try {
       let response: WorkspaceCreateSessionResponse;
       try { response = await invoke(request, { timeoutMilliseconds: creationTimeoutMilliseconds }); }

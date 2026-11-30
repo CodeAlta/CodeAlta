@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
-import { Button, HTMLSelect, InputGroup, Tab, Tabs, Tag } from "@blueprintjs/core";
+import { useContext, useEffect, useMemo, useState } from "react";
+import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
+import { DeleteArtifactDialog, RenameArtifactDialog } from "../ArtifactDialogs";
+import { ArtifactShellContext, type ArtifactCardPreview } from "../artifactShell";
 import { ArtifactStores, type CatalogPick, type CatalogStoresApi } from "./ArtifactStores";
-import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, spacesOf, storesOf, typesOf, type CatalogAnswer, type CatalogArtifact, type CatalogProject, type CatalogSpace, type CatalogStore, type CatalogType } from "./catalogModel";
+import {
+  artifactNameOf, artifactsOf, chosenProject, createdOf, creationProjects, formatRelativeTime, groupArtifacts,
+  isArtifactName, isArtifactZip, isPartial, problemOf, projectsOf, repositoryOf, sortArtifacts, spacesOf, storesOf, typesOf,
+  type CatalogAnswer, type CatalogArtifact, type CatalogGroupBy, type CatalogProject, type CatalogSortBy, type CatalogSpace, type CatalogStore, type CatalogType,
+} from "./catalogModel";
 
 /** What the catalog asks of the plugin: each is a command of `alta artifact`, run for the person. */
 export type CatalogApi = Readonly<{
@@ -16,7 +22,11 @@ export type CatalogApi = Readonly<{
   list(request: { projectId: string | null; type: string | null; query: string | null; origin: string | null; store: string | null; space: string | null }): Promise<CatalogAnswer>;
   /** The spaces a list is narrowed by. */
   spaces(): Promise<CatalogAnswer>;
-  create(request: { name: string; type: string; title: string; projectId: string }): Promise<CatalogAnswer>;
+  create(request: { name: string; type: string; title: string; projectId: string; path?: string }): Promise<CatalogAnswer>;
+  /** Renames an artifact (updates its title and optional description). */
+  rename?(request: { folder: string; title: string; description?: string | null }): Promise<CatalogAnswer>;
+  /** Deletes an artifact from its project map, optionally deleting its folder on disk. */
+  delete?(request: { folder: string; deleteFiles?: boolean }): Promise<CatalogAnswer>;
   /** Installs the copy of an artifact somebody gave the person, from its zip, in a project. */
   install(request: { zip: string; projectId: string }): Promise<CatalogAnswer>;
   open(folder: string): Promise<CatalogAnswer>;
@@ -24,27 +34,46 @@ export type CatalogApi = Readonly<{
   pickZip?(title: string): Promise<CatalogPick>;
 }> & CatalogStoresApi;
 
-// The name of a file, of its full path.
 const fileNameOf = (path: string) => path.split(/[\\/]/u).at(-1) ?? path;
 
 /** How long the catalog waits after a key before it searches, in milliseconds. */
 export const catalogSearchMilliseconds = 250;
 
 const allProjects = "";
+const viewStorageKey = "codealta.desktop.artifactCatalogView.v1";
+const sortStorageKey = "codealta.desktop.artifactCatalogSort.v1";
+const groupStorageKey = "codealta.desktop.artifactCatalogGroup.v1";
+
+type ViewMode = "cards" | "list";
+
+function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const value = localStorage.getItem(key);
+    return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePref(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Storage unavailable. */ }
+}
 
 /**
- * The catalog of artifacts, in two tabs. Artifacts: a card per type to start a new one, then the artifacts of a
- * project or of all of them, found by their words and narrowed; a row opens the artifact in a tab. Stores: where an
- * artifact can be kept as one file, and the places the person connected.
+ * The catalog of artifacts: a clean, spacious gallery with a "Make something new" tile strip (leading straight into
+ * Artifact Mode via "Start with a prompt"), directly accessible search, a compact Filter / Sort / Group popover,
+ * Card and List views with visual previews, and easy Rename / Delete / Artifact Mode actions.
  */
 export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; visible: boolean; pluginKey?: string | null }) {
-  const { t } = useShellLanguage();
+  const { t, locale } = useShellLanguage();
+  const shell = useContext(ArtifactShellContext);
+
+  const [tab, setTab] = useState<"artifacts" | "stores">("artifacts");
   const [projects, setProjects] = useState<readonly CatalogProject[]>([]);
-  // The project whose artifacts are listed: the one the window shows first, or all of them.
+  const [contextProjectId, setContextProjectId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [types, setTypes] = useState<readonly CatalogType[]>([]);
   const [type, setType] = useState("");
-  // What narrows the list beside that: where an artifact came from, the store that keeps it, the space of its project.
   const [origin, setOrigin] = useState("");
   const [store, setStore] = useState("");
   const [space, setSpace] = useState("");
@@ -53,25 +82,38 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [words, setWords] = useState("");
   const [query, setQuery] = useState("");
   const [artifacts, setArtifacts] = useState<readonly CatalogArtifact[] | null>(null);
-  // Why the list could not be read, apart from why an artifact could not be shown: one does not hide the other.
   const [problem, setProblem] = useState<string | null>(null);
   const [openProblem, setOpenProblem] = useState<string | null>(null);
   const [partial, setPartial] = useState(false);
   const [version, setVersion] = useState(0);
-  // The artifact being started: its type, and what the person wrote of it.
-  const [draft, setDraft] = useState<Readonly<{ type: CatalogType; title: string; name: string | null; projectId: string }> | null>(null);
+
+  // View & organization preferences (persisted).
+  const [viewMode, setViewMode] = useState<ViewMode>(() => readPref(viewStorageKey, ["cards", "list"] as const, "cards"));
+  const [sortBy, setSortBy] = useState<CatalogSortBy>(() => readPref(sortStorageKey, ["recent", "title", "type"] as const, "recent"));
+  const [groupBy, setGroupBy] = useState<CatalogGroupBy>(() => readPref(groupStorageKey, ["none", "project", "type"] as const, "none"));
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [activeTypeTile, setActiveTypeTile] = useState<string | null>(null);
+
+  // Fallback inline creation form when rendered standalone without ArtifactShellContext (e.g. unit/browser tests).
+  const [fallbackDraft, setFallbackDraft] = useState<Readonly<{ type: CatalogType; title: string; name: string | null; projectId: string }> | null>(null);
   const [creating, setCreating] = useState(false);
   const [createProblem, setCreateProblem] = useState<string | null>(null);
-  // The copy being installed from its zip: where the zip is, and the project it goes in.
-  // (`typed` when there is no file dialog to choose it with: the person writes its path.)
+
+  // Rename & delete modals.
+  const [renaming, setRenaming] = useState<CatalogArtifact | null>(null);
+  const [deleting, setDeleting] = useState<CatalogArtifact | null>(null);
+
+  // Install `.alta-artifact.zip` form.
   const [copy, setCopy] = useState<Readonly<{ zip: string; projectId: string; typed: boolean }> | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const [tab, setTab] = useState<"artifacts" | "stores">("artifacts");
   const [installing, setInstalling] = useState(false);
   const [installProblem, setInstallProblem] = useState<string | null>(null);
 
-  // The projects, read again with the list; the one the window shows is the one listed first, once: the project of
-  // its own, or the repository above a folder a map declares. When that is not known, all of them.
+  // Lazy visual/text previews for cards (loaded via ArtifactShellContext.cardPreview when available).
+  const [previews, setPreviews] = useState<Record<string, ArtifactCardPreview | null>>({});
+
+  const shellVersion = shell?.version ?? 0;
+
   useEffect(() => {
     if (!visible) return;
     let current = true;
@@ -79,13 +121,15 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       if (!current) return;
       const known = projectsOf(listed);
       setProjects(known);
-      setProjectId(chosen => chosen !== null ? chosen : repositoryOf(known, context.projectId)?.id ?? allProjects);
+      const ctxRepo = repositoryOf(known, context.projectId)?.id ?? null;
+      setContextProjectId(ctxRepo);
+      setProjectId(chosen => chosen !== null ? chosen : (ctxRepo ?? allProjects));
     }, () => { if (current) setProjectId(chosen => chosen ?? allProjects); });
     return () => { current = false; };
-  }, [api, visible, version]);
+  }, [api, visible, version, shellVersion]);
+
   const holders = useMemo(() => creationProjects(projects), [projects]);
 
-  // The types of the project, or those every project has. A type the project has not is no longer asked for.
   useEffect(() => {
     if (projectId === null) return;
     let current = true;
@@ -103,7 +147,6 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     return () => clearTimeout(timer);
   }, [words]);
 
-  // The list: asked again when what it is asked for changes, when the tab shows again, and after an artifact was made.
   useEffect(() => {
     if (projectId === null || !visible) return;
     let current = true;
@@ -115,9 +158,8 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       setPartial(!failed && isPartial(answer));
     }, () => { if (current) { setProblem("unavailable"); setArtifacts([]); setPartial(false); } });
     return () => { current = false; };
-  }, [api, projectId, type, query, origin, store, space, visible, version]);
+  }, [api, projectId, type, query, origin, store, space, visible, version, shellVersion]);
 
-  // The stores and the spaces the list is narrowed by: read when the tab shows. One that is gone since is no filter.
   useEffect(() => {
     if (!visible) return;
     let current = true;
@@ -126,41 +168,103 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       const listed = storesOf(answer);
       setStores(listed);
       setStore(asked => asked && !listed.some(candidate => candidate.id === asked) ? "" : asked);
-    }, () => { /* The list is still narrowed by what else it can be. */ });
+    }, () => { /* Ignore optional store listing errors. */ });
     void api.spaces().then(answer => {
       if (!current || problemOf(answer)) return;
       const listed = spacesOf(answer);
       setSpaces(listed);
       setSpace(asked => asked && !listed.some(candidate => candidate.id === asked) ? "" : asked);
-    }, () => { /* A host without spaces has none to narrow by. */ });
+    }, () => { /* Ignore optional space listing errors. */ });
     return () => { current = false; };
   }, [api, visible, version]);
 
-  const groups = useMemo(() => byProject(artifacts ?? [], projects), [artifacts, projects]);
+  // Load lightweight card previews lazily when in Cards view.
+  useEffect(() => {
+    if (!visible || viewMode !== "cards" || !shell || !artifacts?.length) return;
+    let alive = true;
+    const missing = artifacts.slice(0, 48).map(item => item.path).filter(path => !(path in previews));
+    if (missing.length === 0) return;
+    void Promise.all(missing.map(async path => [path, await shell.cardPreview(path)] as const)).then(entries => {
+      if (!alive) return;
+      setPreviews(current => {
+        const next = { ...current };
+        for (const [path, value] of entries) next[path] = value;
+        return next;
+      });
+    });
+    return () => { alive = false; };
+  }, [visible, viewMode, shell, artifacts, shellVersion]);
+
+  // Clear preview cache on manual refresh or shell mutations so updated banners/excerpts refresh.
+  useEffect(() => { setPreviews({}); }, [version, shellVersion]);
+
+  const changeViewMode = (mode: ViewMode) => { setViewMode(mode); writePref(viewStorageKey, mode); };
+  const changeSortBy = (next: CatalogSortBy) => { setSortBy(next); writePref(sortStorageKey, next); };
+  const changeGroupBy = (next: CatalogGroupBy) => { setGroupBy(next); writePref(groupStorageKey, next); };
+
+  const projectNames = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects]);
   const typeOf = (id: string | null) => types.find(candidate => candidate.id === id) ?? null;
+
+  // Sort (keeping server relevance order when searching unless user picked alphabetical/type) and group.
+  const orderedArtifacts = useMemo(() => {
+    if (!artifacts) return [];
+    if (query && sortBy === "recent") return [...artifacts];
+    return sortArtifacts(artifacts, sortBy);
+  }, [artifacts, sortBy, query]);
+
+  const effectiveGroupBy: CatalogGroupBy = groupBy;
+  const groups = useMemo(() => groupArtifacts(orderedArtifacts, effectiveGroupBy, projects, types, {
+    noProject: t("In no project"),
+    unknownType: t("Other"),
+  }), [orderedArtifacts, effectiveGroupBy, projects, types, t]);
+
   const show = async (path: string) => {
     try { setOpenProblem(problemOf(await api.open(path))); } catch { setOpenProblem("unavailable"); }
   };
   const open = (artifact: CatalogArtifact) => void show(artifact.path);
-  // A new artifact goes in the project that is listed when it can hold one; with all of them listed, the person chooses.
-  const start = (chosen: CatalogType) => {
+
+  const openInArtifactMode = (artifact: CatalogArtifact) => {
+    if (shell) {
+      const matchedType = typeOf(artifact.typeId);
+      void shell.openArtifactMode({
+        folder: artifact.path,
+        title: artifact.title,
+        projectId: artifact.repositoryId ?? null,
+        subProjectId: artifact.projectId ?? null,
+        typeId: artifact.typeId ?? null,
+        agentPromptId: matchedType?.agentPrompt ?? null,
+      });
+    } else {
+      open(artifact);
+    }
+  };
+
+  // Start a new artifact of the chosen type (via custom NewArtifactDialog -> Artifact Mode when shell is present).
+  const startNew = (chosen: CatalogType, blank = false) => {
+    setActiveTypeTile(null);
+    const explicitProject = holders.some(p => p.id === projectId) ? projectId : (contextProjectId && holders.some(p => p.id === contextProjectId) ? contextProjectId : null);
+    if (shell) {
+      shell.startNewArtifact({ typeId: chosen.id, projectId: explicitProject, blank });
+      return;
+    }
     if (creating) return;
     setCreateProblem(null);
-    setDraft({ type: chosen, title: "", name: null, projectId: holders.some(project => project.id === projectId) ? projectId! : holders.length === 1 ? holders[0].id : "" });
+    setFallbackDraft({ type: chosen, title: "", name: null, projectId: explicitProject ?? holders[0]?.id ?? "" });
   };
-  const name = draft ? draft.name ?? (draft.title.trim() ? artifactNameOf(draft.title) : "") : "";
-  // The project of each form, while the list still has it: a project that left the list is chosen again.
-  const draftProject = draft ? chosenProject(draft.projectId, holders) : "", copyProject = copy ? chosenProject(copy.projectId, holders) : "";
-  const create = async () => {
-    if (!draft || !isArtifactName(name) || !draftProject || creating) return;
+
+  // Standalone fallback creation handler (when rendered outside Desktop shell, e.g. isolated browser tests).
+  const draftName = fallbackDraft ? fallbackDraft.name ?? (fallbackDraft.title.trim() ? artifactNameOf(fallbackDraft.title) : "") : "";
+  const draftProject = fallbackDraft ? chosenProject(fallbackDraft.projectId, holders) : "";
+  const copyProject = copy ? chosenProject(copy.projectId, holders) : "";
+  const createFallback = async () => {
+    if (!fallbackDraft || !isArtifactName(draftName) || !draftProject || creating) return;
     setCreating(true); setCreateProblem(null);
     try {
-      const answer = await api.create({ name, type: draft.type.id, title: draft.title.trim() || name, projectId: draftProject });
+      const answer = await api.create({ name: draftName, type: fallbackDraft.type.id, title: fallbackDraft.title.trim() || draftName, projectId: draftProject });
       const failed = problemOf(answer);
       if (failed) { setCreateProblem(failed); return; }
-      setDraft(null);
+      setFallbackDraft(null);
       setVersion(value => value + 1);
-      // The artifact that was made is shown at once, in its tab. One that was made and cannot be shown is in the list.
       const made = createdOf(answer);
       if (made) await show(made.path); else setOpenProblem("unavailable");
     } catch {
@@ -170,7 +274,34 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     }
   };
 
-  // The zip is chosen in the file dialog of the system; where there is none, its path is written.
+  const handleRename = async (artifact: CatalogArtifact, title: string, description: string | null) => {
+    if (shell) {
+      const result = await shell.renameArtifact(artifact.path, title, description);
+      if (result.ok) setVersion(value => value + 1);
+      return result;
+    }
+    if (!api.rename) return { ok: false, error: t("The artifact could not be renamed.") };
+    const answer = await api.rename({ folder: artifact.path, title, description });
+    const failed = problemOf(answer);
+    if (failed) return { ok: false, error: failed };
+    setVersion(value => value + 1);
+    return { ok: true };
+  };
+
+  const handleDelete = async (artifact: CatalogArtifact, deleteFiles: boolean) => {
+    if (shell) {
+      const result = await shell.deleteArtifact(artifact.path, deleteFiles);
+      if (result.ok) setVersion(value => value + 1);
+      return result;
+    }
+    if (!api.delete) return { ok: false, error: t("The artifact could not be deleted.") };
+    const answer = await api.delete({ folder: artifact.path, deleteFiles });
+    const failed = problemOf(answer);
+    if (failed) return { ok: false, error: failed };
+    setVersion(value => value + 1);
+    return { ok: true };
+  };
+
   const startCopy = async () => {
     if (installing || choosing) return;
     setInstallProblem(null);
@@ -183,6 +314,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     setTab("artifacts");
     setCopy(pick.status === "ok" && pick.path ? { zip: pick.path, projectId: inProject, typed: false } : { zip: "", projectId: inProject, typed: true });
   };
+
   const install = async () => {
     const zip = copy?.zip.trim() ?? "";
     if (!copy || !isArtifactZip(zip) || !copyProject || installing) return;
@@ -193,7 +325,6 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       if (failed) { setInstallProblem(failed); return; }
       setCopy(null);
       setVersion(value => value + 1);
-      // The copy is shown at once, in its tab: what it carries waits there for the person to trust it.
       const made = createdOf(answer);
       if (made) await show(made.path); else setOpenProblem("unavailable");
     } catch {
@@ -203,117 +334,386 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     }
   };
 
-  return <div className="artifact-catalog" data-tab={tab}>
-    <header className="artifact-catalog-bar">
-      <Tabs id="artifact-catalog-tabs" selectedTabId={tab} onChange={next => setTab(next === "stores" ? "stores" : "artifacts")}>
-        <Tab id="artifacts" title={t("Artifacts")} />
-        <Tab id="stores" title={t("Stores")} />
-      </Tabs>
-      <Button size="small" icon={<AppIcon name="download" size={14} />} loading={choosing} disabled={installing || holders.length === 0} onClick={() => void startCopy()}
-        title={t("Install the copy of an artifact somebody gave you, from its .alta-artifact.zip file")}>{t("Install a copy…")}</Button>
-    </header>
-    {tab === "stores" ? <ArtifactStores api={api} visible={visible} /> : <>
-    {copy && <form className="artifact-catalog-draft artifact-catalog-install" onSubmit={event => { event.preventDefault(); void install(); }}>
-      <p className="artifact-catalog-empty">{t("An artifact somebody gave you, as a .alta-artifact.zip file, is installed as a copy that came from outside: its page is shown, and what it carries waits for you to trust it.")}</p>
-      {copy.typed
-        ? <label>{t("Full path of the zip")}<InputGroup autoFocus className="artifact-catalog-zip" value={copy.zip} maxLength={1024} disabled={installing}
-          intent={copy.zip.trim() && !isArtifactZip(copy.zip.trim()) ? "danger" : "none"} aria-invalid={!!copy.zip.trim() && !isArtifactZip(copy.zip.trim())}
-          onValueChange={zip => setCopy({ ...copy, zip })} /></label>
-        : <div className="artifact-catalog-chosen" title={copy.zip}>
-          <AppIcon name="archive" size={16} />
-          <strong>{fileNameOf(copy.zip)}</strong>
-          <Button size="small" variant="minimal" disabled={installing || choosing} onClick={() => void startCopy()}>{t("Choose another…")}</Button>
-        </div>}
-      <label>{t("Project")}<HTMLSelect value={copyProject} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
-        {!copyProject && <option value="">{t("Choose a project")}</option>}
+  // Active filter tracking for badge + removable filter chips.
+  const activeFilters: { key: string; label: string; clear: () => void }[] = [];
+  if (projectId && projectId !== allProjects && projectId !== contextProjectId) {
+    activeFilters.push({ key: "project", label: `${t("Project")}: ${projectNames.get(projectId) ?? projectId}`, clear: () => setProjectId(allProjects) });
+  }
+  if (type) activeFilters.push({ key: "type", label: `${t("Type")}: ${typeOf(type)?.name ?? type}`, clear: () => setType("") });
+  if (origin) activeFilters.push({ key: "origin", label: origin === "outside" ? t("From outside") : t("Of a project"), clear: () => setOrigin("") });
+  if (store) activeFilters.push({ key: "store", label: t("Kept in {store}", { store: stores.find(s => s.id === store)?.name ?? store }), clear: () => setStore("") });
+  if (space) activeFilters.push({ key: "space", label: `${t("Space")}: ${spaces.find(s => s.id === space)?.name ?? space}`, clear: () => setSpace("") });
+
+  const filterCount = (type ? 1 : 0) + (origin ? 1 : 0) + (store ? 1 : 0) + (space ? 1 : 0) + (groupBy !== "none" ? 1 : 0);
+  const hasAnyFilter = !!(query || type || origin || store || space);
+
+  const clearAllFilters = () => {
+    setType(""); setOrigin(""); setStore(""); setSpace("");
+    setProjectId(allProjects);
+    setGroupBy("none"); writePref(groupStorageKey, "none");
+  };
+
+  const contextProjectName = contextProjectId ? (projectNames.get(contextProjectId) ?? null) : null;
+
+  const renderArtifactMenu = (artifact: CatalogArtifact) => {
+    const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
+    return <Menu>
+      <MenuItem icon={<AppIcon name="open" size={14} />} text={t("Open")} onClick={() => open(artifact)} />
+      {!fromOutside && <MenuItem icon={<AppIcon name="newSession" size={14} />} text={t("Open in Artifact Mode")} onClick={() => openInArtifactMode(artifact)} />}
+      {!fromOutside && (shell || api.rename) && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(artifact)} />}
+      {shell?.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
+        onClick={() => shell.openArtifactFiles?.(artifact.path, artifact.title, artifact.projectId ?? artifact.repositoryId ?? null)} />}
+      {(shell || api.delete) && <>
+        <MenuDivider />
+        <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(artifact)} />
+      </>}
+    </Menu>;
+  };
+
+  const filterPopover = <div className="artifact-filter-popover" role="region" aria-label={t("Filter and sort")}>
+    <div className="artifact-filter-row">
+      <span>{t("Sort by")}</span>
+      <HTMLSelect minimal aria-label={t("Sort by")} value={sortBy} onChange={event => changeSortBy(event.currentTarget.value as CatalogSortBy)}>
+        <option value="recent">{t("Last updated")}</option>
+        <option value="title">{t("Name")}</option>
+        <option value="type">{t("Type")}</option>
+      </HTMLSelect>
+    </div>
+    <div className="artifact-filter-row">
+      <span>{t("Group by")}</span>
+      <HTMLSelect minimal aria-label={t("Group by")} value={groupBy} onChange={event => changeGroupBy(event.currentTarget.value as CatalogGroupBy)}>
+        <option value="none">{t("None")}</option>
+        <option value="project">{t("Project")}</option>
+        <option value="type">{t("Type")}</option>
+      </HTMLSelect>
+    </div>
+    <div className="artifact-filter-divider" />
+    <div className="artifact-filter-row">
+      <span>{t("Project")}</span>
+      <HTMLSelect minimal aria-label={t("Project")} value={projectId ?? allProjects} onChange={event => setProjectId(event.currentTarget.value)}>
+        <option value={allProjects}>{t("All projects")}</option>
         {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-      </HTMLSelect></label>
-      <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copyProject}>{t("Install")}</Button>
-      <Button variant="minimal" disabled={installing} onClick={() => setCopy(null)}>{t("Cancel")}</Button>
-      {!copy.typed && !isArtifactZip(copy.zip.trim()) && <p className="artifact-catalog-problem" role="alert">{t("This file is not the zip of an artifact: its name ends with .alta-artifact.zip.")}</p>}
-      {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
-    </form>}
-    <section className="artifact-catalog-types" aria-label={t("New artifact")}>
-      <header>
-        <h2>{t("New artifact")}</h2>
-      </header>
-      <div className="artifact-catalog-cards">
-        {types.map(card => <button key={card.id} type="button" className="artifact-catalog-card" data-active={draft?.type.id === card.id || undefined}
-          aria-pressed={draft?.type.id === card.id} disabled={creating} style={card.color ? { borderTopColor: card.color } : undefined} onClick={() => start(card)}>
-          <span className="artifact-catalog-card-icon" style={card.color ? { color: card.color } : undefined}><PluginIcon icon={card.icon} pluginKey={pluginKey} size={20} /></span>
-          <strong>{card.name}</strong>
-          {card.command && <code>{card.command}</code>}
-          <span>{card.description}</span>
-        </button>)}
-        {types.length === 0 && <p className="artifact-catalog-empty">{t("No type of artifact is available here.")}</p>}
-      </div>
-      {draft && <form className="artifact-catalog-draft" onSubmit={event => { event.preventDefault(); void create(); }}>
-        <label>{t("Title")}<InputGroup autoFocus value={draft.title} maxLength={120} disabled={creating} onValueChange={title => setDraft({ ...draft, title })} /></label>
-        <label>{t("Name")}<InputGroup value={name} maxLength={64} disabled={creating} intent={name && !isArtifactName(name) ? "danger" : "none"} aria-invalid={!!name && !isArtifactName(name)}
-          onValueChange={value => setDraft({ ...draft, name: value })} /></label>
-        <label>{t("Project")}<HTMLSelect value={draftProject} disabled={creating} onChange={event => setDraft({ ...draft, projectId: event.currentTarget.value })}>
-          {!draftProject && <option value="">{t("Choose a project")}</option>}
-          {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </HTMLSelect></label>
-        <Button type="submit" intent="primary" loading={creating} disabled={!isArtifactName(name) || !draftProject}>{t("Create")}</Button>
-        <Button variant="minimal" disabled={creating} onClick={() => setDraft(null)}>{t("Cancel")}</Button>
-        {createProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be created.")} <span>{createProblem}</span></p>}
-      </form>}
-    </section>
-    <section className="artifact-catalog-list" aria-label={t("Artifacts")}>
-      <header>
-        <InputGroup className="artifact-catalog-search" type="search" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} placeholder={t("Find an artifact")}
-          aria-label={t("Find an artifact")} value={words} onValueChange={setWords} />
-        <HTMLSelect aria-label={t("Project")} value={projectId ?? allProjects} onChange={event => setProjectId(event.currentTarget.value)}>
-          <option value={allProjects}>{t("All projects")}</option>
-          {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </HTMLSelect>
-        <HTMLSelect aria-label={t("Type")} value={type} onChange={event => setType(event.currentTarget.value)}>
-          <option value="">{t("All types")}</option>
-          {types.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-        </HTMLSelect>
-        <HTMLSelect aria-label={t("Where it came from")} value={origin} onChange={event => setOrigin(event.currentTarget.value)}>
-          <option value="">{t("From anywhere")}</option>
-          <option value="project">{t("Of a project")}</option>
-          <option value="outside">{t("From outside")}</option>
-        </HTMLSelect>
-        <HTMLSelect aria-label={t("Where it is kept")} value={store} onChange={event => setStore(event.currentTarget.value)}>
-          <option value="">{t("Kept anywhere")}</option>
-          {stores.map(candidate => <option key={candidate.id} value={candidate.id}>{t("Kept in {store}", { store: candidate.name })}</option>)}
-        </HTMLSelect>
-        {spaces.length > 1 && <HTMLSelect aria-label={t("Space")} value={space} onChange={event => setSpace(event.currentTarget.value)}>
-          <option value="">{t("Every space")}</option>
-          {spaces.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-        </HTMLSelect>}
-        <Button variant="minimal" icon={<AppIcon name="refresh" size={14} />} aria-label={t("Refresh")} title={t("Refresh")} onClick={() => setVersion(value => value + 1)} />
-      </header>
-      {problem && <p className="artifact-catalog-problem" role="alert">{t("The artifacts could not be read.")} <span>{problem}</span></p>}
-      {openProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be shown.")} <span>{openProblem}</span></p>}
-      {partial && <p className="artifact-catalog-empty" role="status">{t("There are more artifacts than are listed here: narrow the search.")}</p>}
-      {artifacts === null ? <p className="artifact-catalog-empty" role="status" aria-label={t("Loading…")}><ActivitySpinner size={16} /></p>
-        : artifacts.length === 0 && !problem ? <p className="artifact-catalog-empty">{query || type || origin || store || space ? t("No artifact matches.") : t("No artifact here yet.")}</p>
-        : groups.map(group => <div key={group.project?.id ?? ""} className="artifact-catalog-group">
-          {(projectId === allProjects || !group.project) && <h3>{group.project?.name ?? t("In no project")}</h3>}
-          <ul>
-            {group.artifacts.map(artifact => <li key={artifact.path}>
-              <button type="button" className="artifact-catalog-row" title={artifact.path} onClick={() => open(artifact)}>
-                <span className="artifact-catalog-row-icon" style={typeOf(artifact.typeId)?.color ? { color: typeOf(artifact.typeId)!.color! } : undefined}>
-                  <PluginIcon icon={typeOf(artifact.typeId)?.icon ?? "panel-top"} pluginKey={pluginKey} size={16} />
-                </span>
-                <strong>{artifact.title}</strong>
-                <span className="artifact-catalog-row-description">{artifact.description}</span>
-                {artifact.labels.map(label => <Tag key={label} minimal>{label}</Tag>)}
-                {(artifact.scope === "installed" || artifact.scope === "global") && <Tag minimal intent="warning">{t("Came from outside")}</Tag>}
-                {artifact.store && <Tag minimal>{t("Kept in {store}", { store: stores.find(candidate => candidate.id === artifact.store)?.name ?? artifact.store })}</Tag>}
-                {artifact.state === "needsUpgrade" && <Tag minimal>{t("Needs an upgrade")}</Tag>}
-                {artifact.state === "newer" && <Tag minimal>{t("From a newer CodeAlta")}</Tag>}
-                {artifact.state === "invalid" && <Tag minimal intent="danger">{t("Invalid")}</Tag>}
-                <span className="artifact-catalog-row-type">{typeOf(artifact.typeId)?.name ?? artifact.typeId}</span>
-              </button>
-            </li>)}
-          </ul>
-        </div>)}
-    </section>
+      </HTMLSelect>
+    </div>
+    <div className="artifact-filter-row">
+      <span>{t("Type")}</span>
+      <HTMLSelect minimal aria-label={t("Type")} value={type} onChange={event => setType(event.currentTarget.value)}>
+        <option value="">{t("All types")}</option>
+        {types.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+      </HTMLSelect>
+    </div>
+    <div className="artifact-filter-row">
+      <span>{t("Origin")}</span>
+      <HTMLSelect minimal aria-label={t("Where it came from")} value={origin} onChange={event => setOrigin(event.currentTarget.value)}>
+        <option value="">{t("From anywhere")}</option>
+        <option value="project">{t("Of a project")}</option>
+        <option value="outside">{t("From outside")}</option>
+      </HTMLSelect>
+    </div>
+    {stores.length > 0 && <div className="artifact-filter-row">
+      <span>{t("Store")}</span>
+      <HTMLSelect minimal aria-label={t("Where it is kept")} value={store} onChange={event => setStore(event.currentTarget.value)}>
+        <option value="">{t("Kept anywhere")}</option>
+        {stores.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+      </HTMLSelect>
+    </div>}
+    {spaces.length > 1 && <div className="artifact-filter-row">
+      <span>{t("Space")}</span>
+      <HTMLSelect minimal aria-label={t("Space")} value={space} onChange={event => setSpace(event.currentTarget.value)}>
+        <option value="">{t("Every space")}</option>
+        {spaces.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+      </HTMLSelect>
+    </div>}
+    {(filterCount > 0 || projectId !== allProjects) && <>
+      <div className="artifact-filter-divider" />
+      <Button variant="minimal" size="small" fill onClick={clearAllFilters}>{t("Reset filters")}</Button>
     </>}
+  </div>;
+
+  const renderCard = (artifact: CatalogArtifact) => {
+    const typeInfo = typeOf(artifact.typeId);
+    const accent = artifact.color ?? typeInfo?.color ?? "#2d72d2";
+    const iconName = artifact.icon ?? typeInfo?.icon ?? "panel-top";
+    const preview = previews[artifact.path];
+    const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
+    const relTime = formatRelativeTime(artifact.updatedAt, locale);
+    const projName = artifact.repositoryId ? projectNames.get(artifact.repositoryId) : null;
+    const isMarkdown = preview?.format === "markdown" || artifact.entry?.toLowerCase().endsWith(".md");
+
+    return <article key={artifact.path} className="artifact-gallery-card" data-state={artifact.state}
+      onClick={() => open(artifact)}
+      onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(artifact); } }}
+      tabIndex={0} role="button" aria-label={artifact.title}>
+      <div className="artifact-gallery-preview" style={{ "--artifact-accent": accent } as React.CSSProperties}>
+        {preview?.bannerDataUrl
+          ? <img className="artifact-gallery-banner" src={preview.bannerDataUrl} alt="" />
+          : <div className="artifact-gallery-sheet">
+              <div className="artifact-gallery-sheet-head">
+                <span className="artifact-gallery-sheet-icon" style={{ color: accent }}>
+                  <PluginIcon icon={iconName} pluginKey={pluginKey} size={13} />
+                </span>
+                <span className="artifact-gallery-sheet-title">{preview?.heading || artifact.title}</span>
+              </div>
+              {preview?.lines && preview.lines.length > 0
+                ? <div className="artifact-gallery-sheet-lines">
+                    {preview.lines.slice(0, 4).map((line, idx) => <p key={idx}>{line}</p>)}
+                  </div>
+                : artifact.description
+                  ? <p className="artifact-gallery-sheet-desc">{artifact.description}</p>
+                  : <div className="artifact-gallery-sheet-skeleton" aria-hidden="true"><span /><span /><span /></div>}
+            </div>}
+        <div className="artifact-gallery-badges">
+          {fromOutside && <Tag minimal intent="warning">{t("From outside")}</Tag>}
+          {artifact.state === "needsUpgrade" && <Tag minimal>{t("Needs an upgrade")}</Tag>}
+          {artifact.state === "newer" && <Tag minimal>{t("From a newer CodeAlta")}</Tag>}
+          {artifact.state === "invalid" && <Tag minimal intent="danger">{t("Invalid")}</Tag>}
+          {isMarkdown && !fromOutside && artifact.state === "current" && <span className="artifact-format-pill">MD</span>}
+        </div>
+        <div className="artifact-gallery-hover-actions" onClick={event => event.stopPropagation()}>
+          {!fromOutside && <Button size="small" className="artifact-card-ai-btn" icon={<AppIcon name="prompt" size={12} />}
+            title={t("Open in Artifact Mode")} onClick={() => openInArtifactMode(artifact)}>{t("Artifact Mode")}</Button>}
+          <PopoverNext placement="bottom-end" arrow={false} content={renderArtifactMenu(artifact)}>
+            <Button size="small" className="artifact-card-menu-btn" icon={<AppIcon name="ellipsis" size={14} />}
+              aria-label={t("Actions for {title}", { title: artifact.title })} title={t("More actions")} />
+          </PopoverNext>
+        </div>
+      </div>
+      <div className="artifact-gallery-foot">
+        <div className="artifact-gallery-title-row">
+          <strong title={artifact.title}>{artifact.title}</strong>
+        </div>
+        <div className="artifact-gallery-meta">
+          <span className="artifact-gallery-type-dot" style={{ color: accent }}>
+            <PluginIcon icon={iconName} pluginKey={pluginKey} size={12} />
+          </span>
+          <span>{typeInfo?.name ?? artifact.typeId ?? t("Artifact")}</span>
+          {projName && !projectId && <><span>·</span><span className="artifact-gallery-project">{projName}</span></>}
+          {relTime && <><span>·</span><span>{relTime}</span></>}
+        </div>
+      </div>
+    </article>;
+  };
+
+  const renderRow = (artifact: CatalogArtifact) => {
+    const typeInfo = typeOf(artifact.typeId);
+    const accent = artifact.color ?? typeInfo?.color ?? "#2d72d2";
+    const iconName = artifact.icon ?? typeInfo?.icon ?? "panel-top";
+    const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
+    const relTime = formatRelativeTime(artifact.updatedAt, locale);
+    const projName = artifact.repositoryId ? projectNames.get(artifact.repositoryId) : null;
+
+    return <li key={artifact.path} className="artifact-catalog-list-item">
+      <button type="button" className="artifact-catalog-row" title={artifact.path} onClick={() => open(artifact)}>
+        <span className="artifact-catalog-row-icon" style={{ color: accent }}>
+          <PluginIcon icon={iconName} pluginKey={pluginKey} size={16} />
+        </span>
+        <strong>{artifact.title}</strong>
+        <span className="artifact-catalog-row-description">{artifact.description}</span>
+        {artifact.labels.slice(0, 2).map(label => <Tag key={label} minimal>{label}</Tag>)}
+        {fromOutside && <Tag minimal intent="warning">{t("Came from outside")}</Tag>}
+        {artifact.store && <Tag minimal>{t("Kept in {store}", { store: stores.find(candidate => candidate.id === artifact.store)?.name ?? artifact.store })}</Tag>}
+        {artifact.state === "needsUpgrade" && <Tag minimal>{t("Needs an upgrade")}</Tag>}
+        {artifact.state === "newer" && <Tag minimal>{t("From a newer CodeAlta")}</Tag>}
+        {artifact.state === "invalid" && <Tag minimal intent="danger">{t("Invalid")}</Tag>}
+        {projName && !projectId && <span className="artifact-catalog-row-project">{projName}</span>}
+        <span className="artifact-catalog-row-type">{typeInfo?.name ?? artifact.typeId}</span>
+        {relTime && <span className="artifact-catalog-row-time">{relTime}</span>}
+      </button>
+      <div className="artifact-catalog-row-actions">
+        {!fromOutside && <Button variant="minimal" size="small" icon={<AppIcon name="prompt" size={13} />}
+          aria-label={t("Open in Artifact Mode")} title={t("Open in Artifact Mode")} onClick={() => openInArtifactMode(artifact)} />}
+        {!fromOutside && (shell || api.rename) && <Button variant="minimal" size="small" icon={<AppIcon name="edit" size={13} />}
+          aria-label={t("Rename…")} title={t("Rename…")} onClick={() => setRenaming(artifact)} />}
+        <PopoverNext placement="bottom-end" arrow={false} content={renderArtifactMenu(artifact)}>
+          <Button variant="minimal" size="small" icon={<AppIcon name="ellipsis" size={14} />}
+            aria-label={t("Actions for {title}", { title: artifact.title })} title={t("More actions")} />
+        </PopoverNext>
+      </div>
+    </li>;
+  };
+
+  return <div className="artifact-catalog" data-tab={tab} data-view={viewMode}>
+    <div className="artifact-catalog-inner">
+      {/* Top Page Header */}
+      <header className="artifact-catalog-header">
+        <div className="artifact-catalog-header-left">
+          <h1>{t("Artifacts")}</h1>
+          <div className="artifact-catalog-segmented" role="tablist" aria-label={t("Artifacts")}>
+            <button type="button" role="tab" aria-selected={tab === "artifacts"} data-active={tab === "artifacts" || undefined}
+              onClick={() => setTab("artifacts")}>{t("Artifacts")}</button>
+            <button type="button" role="tab" aria-selected={tab === "stores"} data-active={tab === "stores" || undefined}
+              onClick={() => setTab("stores")}>{t("Stores")}</button>
+          </div>
+        </div>
+        <div className="artifact-catalog-header-actions">
+          <Button variant="minimal" size="small" icon={<AppIcon name="download" size={14} />} loading={choosing}
+            disabled={installing || holders.length === 0} onClick={() => void startCopy()}
+            title={t("Install the copy of an artifact somebody gave you, from its .alta-artifact.zip file")}>
+            {t("Install a copy…")}
+          </Button>
+          {types.length > 0 && <PopoverNext placement="bottom-end" arrow={false} content={<Menu aria-label={t("New artifact")}>
+            {types.map(candidate => <MenuItem key={candidate.id}
+              icon={<span style={candidate.color ? { color: candidate.color } : undefined}><PluginIcon icon={candidate.icon ?? "panel-top"} pluginKey={pluginKey} size={15} /></span>}
+              text={t("New {type}", { type: candidate.name })} label={candidate.command ?? undefined}
+              onClick={() => startNew(candidate)} />)}
+          </Menu>}>
+            <Button intent="primary" size="small" icon={<AppIcon name="plus" size={14} />} disabled={holders.length === 0 && !shell}>
+              {t("New artifact")}
+            </Button>
+          </PopoverNext>}
+        </div>
+      </header>
+
+      {tab === "stores" ? <ArtifactStores api={api} visible={visible} /> : <>
+        {/* Install `.alta-artifact.zip` banner (only when triggered). */}
+        {copy && <form className="artifact-catalog-draft artifact-catalog-install" onSubmit={event => { event.preventDefault(); void install(); }}>
+          <p className="artifact-catalog-empty">{t("An artifact somebody gave you, as a .alta-artifact.zip file, is installed as a copy that came from outside: its page is shown, and what it carries waits for you to trust it.")}</p>
+          {copy.typed
+            ? <label>{t("Full path of the zip")}<InputGroup autoFocus className="artifact-catalog-zip" value={copy.zip} maxLength={1024} disabled={installing}
+              intent={copy.zip.trim() && !isArtifactZip(copy.zip.trim()) ? "danger" : "none"} aria-invalid={!!copy.zip.trim() && !isArtifactZip(copy.zip.trim())}
+              onValueChange={zip => setCopy({ ...copy, zip })} /></label>
+            : <div className="artifact-catalog-chosen" title={copy.zip}>
+              <AppIcon name="archive" size={16} />
+              <strong>{fileNameOf(copy.zip)}</strong>
+              <Button size="small" variant="minimal" disabled={installing || choosing} onClick={() => void startCopy()}>{t("Choose another…")}</Button>
+            </div>}
+          <label>{t("Project")}<HTMLSelect value={copyProject} disabled={installing} onChange={event => setCopy({ ...copy, projectId: event.currentTarget.value })}>
+            {!copyProject && <option value="">{t("Choose a project")}</option>}
+            {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </HTMLSelect></label>
+          <Button type="submit" intent="primary" loading={installing} disabled={!isArtifactZip(copy.zip.trim()) || !copyProject}>{t("Install")}</Button>
+          <Button variant="minimal" disabled={installing} onClick={() => setCopy(null)}>{t("Cancel")}</Button>
+          {!copy.typed && !isArtifactZip(copy.zip.trim()) && <p className="artifact-catalog-problem" role="alert">{t("This file is not the zip of an artifact: its name ends with .alta-artifact.zip.")}</p>}
+          {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
+        </form>}
+
+        {/* "Make something new" horizontal tile strip — Claude-inspired with floating "Start with a prompt" popover */}
+        <section className="artifact-catalog-create-strip" aria-label={t("Make something new")}>
+          <h2 className="artifact-catalog-section-label">{t("Make something new")}</h2>
+          <div className="artifact-type-tiles">
+            {types.map(card => {
+              const accent = card.color ?? "#2d72d2";
+              const isOpen = activeTypeTile === card.id;
+              return <PopoverNext key={card.id} isOpen={isOpen} onInteraction={next => setActiveTypeTile(next ? card.id : null)}
+                placement="bottom-start" arrow={false} popoverClassName="artifact-type-popover"
+                content={<div className="artifact-type-popover-body">
+                  <div className="artifact-type-popover-head">
+                    <strong>{card.name}</strong>
+                    {card.command && <code>{card.command}</code>}
+                  </div>
+                  <p>{card.description}</p>
+                  <div className="artifact-type-popover-actions">
+                    <Button intent="primary" size="small" icon={<AppIcon name="prompt" size={13} />}
+                      onClick={() => startNew(card, false)}>{t("Start with a prompt")}</Button>
+                    <Button variant="minimal" size="small" onClick={() => startNew(card, true)}>{t("Create blank")}</Button>
+                  </div>
+                </div>}>
+                <button type="button" className="artifact-type-tile" data-active={isOpen || undefined}
+                  aria-expanded={isOpen} style={{ "--tile-accent": accent } as React.CSSProperties}>
+                  <span className="artifact-type-tile-surface">
+                    <span className="artifact-type-tile-icon" style={{ color: accent }}>
+                      <PluginIcon icon={card.icon ?? "panel-top"} pluginKey={pluginKey} size={26} />
+                    </span>
+                  </span>
+                  <span className="artifact-type-tile-label">{card.name}</span>
+                </button>
+              </PopoverNext>;
+            })}
+            {types.length === 0 && <p className="artifact-catalog-empty">{t("No type of artifact is available here.")}</p>}
+          </div>
+
+          {/* Fallback form only when rendered standalone without Desktop shell */}
+          {fallbackDraft && !shell && <form className="artifact-catalog-draft" onSubmit={event => { event.preventDefault(); void createFallback(); }}>
+            <label>{t("Title")}<InputGroup autoFocus value={fallbackDraft.title} maxLength={120} disabled={creating} onValueChange={title => setFallbackDraft({ ...fallbackDraft, title })} /></label>
+            <label>{t("Name")}<InputGroup value={draftName} maxLength={64} disabled={creating} intent={draftName && !isArtifactName(draftName) ? "danger" : "none"} aria-invalid={!!draftName && !isArtifactName(draftName)}
+              onValueChange={value => setFallbackDraft({ ...fallbackDraft, name: value })} /></label>
+            <label>{t("Project")}<HTMLSelect value={draftProject} disabled={creating} onChange={event => setFallbackDraft({ ...fallbackDraft, projectId: event.currentTarget.value })}>
+              {!draftProject && <option value="">{t("Choose a project")}</option>}
+              {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+            </HTMLSelect></label>
+            <Button type="submit" intent="primary" loading={creating} disabled={!isArtifactName(draftName) || !draftProject}>{t("Create")}</Button>
+            <Button variant="minimal" disabled={creating} onClick={() => setFallbackDraft(null)}>{t("Cancel")}</Button>
+            {createProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be created.")} <span>{createProblem}</span></p>}
+          </form>}
+        </section>
+
+        {/* Gallery Section: Clean Toolbar + Card Grid / List View */}
+        <section className="artifact-catalog-list" aria-label={t("Artifacts")}>
+          <header className="artifact-catalog-toolbar">
+            <div className="artifact-catalog-scope-pills" role="group" aria-label={t("Scope")}>
+              <button type="button" className="artifact-scope-pill" data-active={(projectId ?? allProjects) === allProjects || undefined}
+                onClick={() => setProjectId(allProjects)}>{t("All")}</button>
+              {contextProjectId && contextProjectName && <button type="button" className="artifact-scope-pill"
+                data-active={projectId === contextProjectId || undefined}
+                onClick={() => setProjectId(contextProjectId)}>{contextProjectName}</button>}
+            </div>
+
+            <InputGroup className="artifact-catalog-search" type="search"
+              leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />}
+              rightElement={words ? <Button variant="minimal" size="small" icon={<AppIcon name="close" size={12} />}
+                aria-label={t("Clear search")} onClick={() => setWords("")} /> : undefined}
+              placeholder={t("Find an artifact")} aria-label={t("Find an artifact")} value={words} onValueChange={setWords} />
+
+            <div className="artifact-catalog-toolbar-right">
+              <PopoverNext isOpen={filterOpen} onInteraction={setFilterOpen} placement="bottom-end" arrow={false} content={filterPopover}>
+                <Button variant="minimal" size="small" className="artifact-toolbar-icon-btn" active={filterOpen || filterCount > 0}
+                  icon={<AppIcon name="filter" size={15} />} aria-label={t("Filter and sort")} title={t("Filter and sort")}>
+                  {filterCount > 0 ? <span className="artifact-filter-badge">{filterCount}</span> : undefined}
+                </Button>
+              </PopoverNext>
+
+              <div className="artifact-view-switcher" role="group" aria-label={t("View mode")}>
+                <button type="button" className="artifact-view-btn" data-active={viewMode === "cards" || undefined}
+                  aria-pressed={viewMode === "cards"} aria-label={t("Card view")} title={t("Card view")}
+                  onClick={() => changeViewMode("cards")}>
+                  <AppIcon name="grid" size={14} />
+                </button>
+                <button type="button" className="artifact-view-btn" data-active={viewMode === "list" || undefined}
+                  aria-pressed={viewMode === "list"} aria-label={t("List view")} title={t("List view")}
+                  onClick={() => changeViewMode("list")}>
+                  <AppIcon name="list" size={14} />
+                </button>
+              </div>
+
+              <Button variant="minimal" size="small" className="artifact-toolbar-icon-btn" icon={<AppIcon name="refresh" size={14} />}
+                aria-label={t("Refresh")} title={t("Refresh")} onClick={() => setVersion(value => value + 1)} />
+            </div>
+          </header>
+
+          {/* Active filter chips (only when filters are set) */}
+          {activeFilters.length > 0 && <div className="artifact-active-filters">
+            {activeFilters.map(chip => <Tag key={chip.key} minimal onRemove={chip.clear}>{chip.label}</Tag>)}
+            {activeFilters.length > 1 && <Button variant="minimal" size="small" onClick={clearAllFilters}>{t("Reset filters")}</Button>}
+          </div>}
+
+          {problem && <p className="artifact-catalog-problem" role="alert">{t("The artifacts could not be read.")} <span>{problem}</span></p>}
+          {openProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be shown.")} <span>{openProblem}</span></p>}
+          {partial && <p className="artifact-catalog-empty" role="status">{t("There are more artifacts than are listed here: narrow the search.")}</p>}
+
+          {artifacts === null ? <div className="artifact-catalog-loading" role="status" aria-label={t("Loading…")}><ActivitySpinner size={18} /></div>
+            : orderedArtifacts.length === 0 && !problem
+              ? <div className="artifact-catalog-empty-state">
+                  <span className="artifact-catalog-empty-icon"><AppIcon name="artifact" size={28} /></span>
+                  <p>{hasAnyFilter ? t("No artifact matches.") : t("No artifact here yet.")}</p>
+                  {hasAnyFilter
+                    ? <Button variant="outlined" size="small" onClick={() => { setWords(""); clearAllFilters(); }}>{t("Reset filters")}</Button>
+                    : types[0] && <Button intent="primary" size="small" icon={<AppIcon name="prompt" size={14} />}
+                        onClick={() => startNew(types[0], false)}>{t("Start with a prompt")}</Button>}
+                </div>
+              : groups.map(group => <div key={group.key} className="artifact-catalog-group">
+                  {group.heading && <h3 className="artifact-catalog-group-heading">{group.heading} <span>{group.artifacts.length}</span></h3>}
+                  {viewMode === "cards"
+                    ? <div className="artifact-gallery-grid">{group.artifacts.map(renderCard)}</div>
+                    : <ul className="artifact-catalog-rows">{group.artifacts.map(renderRow)}</ul>}
+                </div>)}
+        </section>
+      </>}
+    </div>
+
+    {renaming && <RenameArtifactDialog initialTitle={renaming.title} initialDescription={renaming.description}
+      onSave={(nextTitle, nextDesc) => handleRename(renaming, nextTitle, nextDesc)} onClose={() => setRenaming(null)} />}
+    {deleting && <DeleteArtifactDialog title={deleting.title} folder={deleting.path}
+      fromOutside={deleting.scope === "installed" || deleting.scope === "global"}
+      onConfirm={deleteFiles => handleDelete(deleting, deleteFiles)} onClose={() => setDeleting(null)} />}
   </div>;
 }

@@ -48,7 +48,9 @@ import {
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
 import { SkillChoicesContext, type SkillChoices } from "./skillMentions";
-import { ArtifactTypesContext, type ArtifactTypesSource } from "./artifacts/ArtifactTypeChoice";
+import { ArtifactTypesContext, type ArtifactTypeCard, type ArtifactTypesSource } from "./artifacts/ArtifactTypeChoice";
+import { ArtifactShellContext, type ArtifactCardPreview, type ArtifactShellApi, type OpenArtifactModeRequest, type StartNewArtifactRequest } from "./artifacts/artifactShell";
+import { NewArtifactDialog } from "./artifacts/NewArtifactDialog";
 import { nothingWanted, storedTabSessions, wantedRequest, wantsKey, withWantedSession } from "./workspaceWants";
 import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
 import { History } from "./HistoryPanel";
@@ -3896,6 +3898,198 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const artifactTypes = useMemo<ArtifactTypesSource | null>(() => artifactTypesEpoch
     ? async projectPath => { const reply = await artifactsApi.types({ expectedEpoch: artifactTypesEpoch, projectPath, space: spaceId }); return reply.status === "ok" ? reply.types : []; }
     : null, [artifactTypesEpoch, spaceId]);
+  // Global artifact types cached for the sidebar project `+` menu and Artifact Mode agent prompt lookup.
+  const [globalArtifactTypes, setGlobalArtifactTypes] = useState<readonly ArtifactTypeCard[]>([]);
+  useEffect(() => {
+    if (!artifactTypes) { setGlobalArtifactTypes([]); return; }
+    let alive = true;
+    void artifactTypes(null).then(listed => { if (alive) setGlobalArtifactTypes(listed); }, () => { if (alive) setGlobalArtifactTypes([]); });
+    return () => { alive = false; };
+  }, [artifactTypes]);
+  const [newArtifactRequest, setNewArtifactRequest] = useState<StartNewArtifactRequest | null>(null);
+  const [artifactShellVersion, setArtifactShellVersion] = useState(0);
+  const artifactPreviewCache = useRef(new Map<string, ArtifactCardPreview | null>());
+  useEffect(() => { artifactPreviewCache.current.clear(); }, [artifactTypesEpoch, artifactShellVersion]);
+
+  const openArtifactMode = useCallback(async (request: OpenArtifactModeRequest): Promise<boolean> => {
+    const epoch = currentHostEpoch.current;
+    if (!owned || !epoch || !mutation?.capability.canMutate()) return false;
+    const sameFolderPath = (a: string, b: string) => a.replace(/[\\/]+$/u, "").toLowerCase() === b.replace(/[\\/]+$/u, "").toLowerCase();
+
+    // Refresh workspace snapshot so a newly created artifact sub-project is immediately known.
+    let current = currentSnapshot.current;
+    const findSubProject = (snap: WorkspaceSnapshot | undefined) => snap?.projects.find(p =>
+      !p.archived && ((request.subProjectId && p.id === request.subProjectId) || sameFolderPath(p.path, request.folder)));
+    let targetProject = findSubProject(current);
+    if (!targetProject) {
+      try {
+        const fresh = await workspace.snapshot({}, { timeoutMilliseconds: 30_000 });
+        if (creationAlive.current && fresh.configured) {
+          publishWorkspaceState({ kind: "ready", snapshot: fresh });
+          current = fresh;
+          targetProject = findSubProject(fresh);
+        }
+      } catch { /* Fall back to repository project below. */ }
+    }
+    const fallbackProject = !targetProject && request.projectId
+      ? current?.projects.find(p => !p.archived && p.id === request.projectId)
+      : undefined;
+    const sessionProject = targetProject ?? fallbackProject ?? null;
+
+    // Resolve the artifact type's dedicated agent prompt (e.g. `artifact-page`) and optional shared Agent chip settings.
+    const matchedType = request.typeId ? globalArtifactTypes.find(candidate => candidate.id === request.typeId) : undefined;
+    const chosen = request.sessionSettings ?? null;
+    const agentPromptId = chosen?.agentPromptId ?? request.agentPromptId ?? matchedType?.agentPrompt ?? null;
+
+    // When opening an existing artifact in Artifact Mode without an explicit initial prompt, reuse an active
+    // session already attached to that artifact sub-project if one exists.
+    let targetSessionId: string | null = null;
+    if (targetProject && !request.initialPrompt && !chosen) {
+      const existing = current?.sessions.find(s => !s.archived && s.projectId === targetProject!.id);
+      if (existing) targetSessionId = existing.id;
+    }
+
+    if (!targetSessionId) {
+      const target: SessionTarget = sessionProject
+        ? { scope: "project", projectId: sessionProject.id, projectPath: sessionProject.path }
+        : { scope: "global" };
+      const created = await createSession(epoch, target, request.title?.trim() || null, mutation.capability,
+        chosen?.providerId ?? null, null, spaceId, undefined, chosen?.permissionMode ?? null, null, chosen?.options ?? null, agentPromptId);
+      if (!creationAlive.current) return false;
+      if (created.kind !== "created") {
+        showToast({ message: sessionCreationMessage(created.code), intent: "danger", icon: "error", timeout: 6000 });
+        return false;
+      }
+      targetSessionId = created.id;
+
+      // Apply review, sandbox, tier/adaptive, and model/reasoning selection chosen via the shared Agent chip.
+      if (chosen?.reviewBeforeCommit != null) {
+        await sessionOperations.setReviewBeforeCommit({ expectedEpoch: epoch, sessionId: targetSessionId, reviewBeforeCommit: chosen.reviewBeforeCommit }, { timeoutMilliseconds: 30_000 }).catch(() => null);
+        if (!creationAlive.current) return false;
+      }
+      if (chosen?.sandbox != null) {
+        await sandboxSettings.setSession({ expectedEpoch: epoch, sessionId: targetSessionId, value: chosen.sandbox }, { timeoutMilliseconds: 30_000 }).catch(() => null);
+        if (!creationAlive.current) return false;
+      }
+      if (chosen && (chosen.tier || chosen.modelId || chosen.reasoningEffort || chosen.agentPromptId)) {
+        try {
+          const choices = await sessionOperations.choices({ expectedEpoch: epoch, sessionId: targetSessionId }, { timeoutMilliseconds: 15_000 });
+          mutation.capability.observe(choices);
+          if (creationAlive.current && choices.status === "ok" && choices.epoch === epoch && choices.sessionId === targetSessionId && choices.current) {
+            if (chosen.tier) {
+              if (readAdaptiveTier(chosen.tier).adaptive) {
+                await sessionOperations.setAdaptive({ expectedEpoch: epoch, sessionId: targetSessionId, level: readAdaptiveTier(chosen.tier).level }, { timeoutMilliseconds: 15_000 }).catch(() => null);
+              } else {
+                void sessionOperations.setTier({ expectedEpoch: epoch, sessionId: targetSessionId, tier: chosen.tier }, { timeoutMilliseconds: 15_000 }).catch(() => null);
+              }
+            } else {
+              const nextSel = {
+                providerKey: chosen.providerId ?? choices.current.providerKey,
+                agentPromptId: agentPromptId ?? choices.current.agentPromptId,
+                modelId: chosen.modelId ?? choices.current.modelId,
+                reasoningEffort: chosen.reasoningEffort ?? choices.current.reasoningEffort,
+                permissionMode: null,
+              };
+              if (validSelection(choices, nextSel)) nextSendSelections.set(epoch, targetSessionId, choices, nextSel);
+            }
+          }
+        } catch { /* Session opens with host defaults if choices cannot be read. */ }
+        if (!creationAlive.current) return false;
+      }
+
+      try {
+        const fresh = await workspace.snapshot({}, { timeoutMilliseconds: 30_000 });
+        if (creationAlive.current && fresh.configured) {
+          publishWorkspaceState({ kind: "ready", snapshot: fresh });
+          current = fresh;
+        }
+      } catch { /* Continue opening with the created session id. */ }
+    }
+
+    // Reveal the session on the left, then dock the artifact tab side-by-side on the right.
+    const openedSession = current?.sessions.find(s => s.id === targetSessionId);
+    if (openedSession) revealSession(openedSession);
+    else void openAutomationSession(targetSessionId);
+
+    const artTab = artifactTab({
+      folder: request.folder,
+      title: request.title,
+      project: sessionProject ? { id: sessionProject.id, path: sessionProject.path } : null,
+      beside: true,
+    });
+    // Open the artifact tab in the right split pane while keeping the session pane active on the left.
+    setFileTabs(state => activateFileTab(openFileTab(state, artTab), null));
+
+    const promptText = request.initialPrompt?.trim();
+    if (promptText) {
+      // Wait briefly for the newly mounted session composer to attach, then send the initial prompt!
+      const deadline = Date.now() + 3000;
+      const trySend = () => {
+        if (!creationAlive.current) return;
+        const probe = askPluginComposer("state", targetSessionId);
+        if (probe.handled) {
+          askPluginComposer("send", targetSessionId, promptText, agentPromptId);
+          return;
+        }
+        if (Date.now() < deadline) setTimeout(trySend, 60);
+      };
+      setTimeout(trySend, 40);
+    }
+    return true;
+  }, [owned, mutation, globalArtifactTypes, spaceId, createSession]);
+
+  const artifactShell = useMemo<ArtifactShellApi | null>(() => {
+    if (!owned || !artifactTypesEpoch || !artifactTypes) return null;
+    const epoch = artifactTypesEpoch;
+    return {
+      version: artifactShellVersion,
+      startNewArtifact: request => setNewArtifactRequest(request ?? {}),
+      openArtifactMode,
+      openArtifactTab: request => {
+        const project = request.projectId ? currentSnapshot.current?.projects.find(candidate => candidate.id === request.projectId) : undefined;
+        const tab = artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null, beside: request.beside });
+        openFileLatest.current(tab);
+      },
+      openArtifactFiles: (folder, title, projId) => {
+        const existing = currentSnapshot.current?.projects.find(p => !p.archived && (p.path.replace(/[\\/]+$/u, "").toLowerCase() === folder.replace(/[\\/]+$/u, "").toLowerCase() || (projId && p.id === projId)));
+        if (existing) openEditorLatest.current({ id: existing.id, path: existing.path }, { path: null, line: null, column: null, explorer: true });
+      },
+      renameArtifact: async (folder, title, description) => {
+        const reply = await artifactsApi.rename({ expectedEpoch: epoch, folder, title, description: description ?? null });
+        if (reply.status !== "ok") return { ok: false, error: reply.error };
+        setFileTabs(state => {
+          const matching = state.open.find(tab => isArtifactTab(tab) && tab.key?.toLowerCase() === folder.toLowerCase());
+          return matching ? renameArtifactTab(state, matching, title) : state;
+        });
+        setArtifactShellVersion(v => v + 1);
+        readSessionList.current();
+        return { ok: true };
+      },
+      deleteArtifact: async (folder, deleteFiles) => {
+        const reply = await artifactsApi.delete({ expectedEpoch: epoch, folder, deleteFiles });
+        if (reply.status !== "ok") return { ok: false, error: reply.error };
+        setFileTabs(state => {
+          const matching = state.open.find(tab => isArtifactTab(tab) && tab.key?.toLowerCase() === folder.toLowerCase());
+          return matching ? closeFileTab(state, matching) : state;
+        });
+        setArtifactShellVersion(v => v + 1);
+        readSessionList.current();
+        return { ok: true };
+      },
+      cardPreview: async folder => {
+        if (artifactPreviewCache.current.has(folder)) return artifactPreviewCache.current.get(folder) ?? null;
+        try {
+          const reply = await artifactsApi.cardPreview({ expectedEpoch: epoch, folder });
+          const preview: ArtifactCardPreview | null = reply.status === "ok"
+            ? { bannerDataUrl: reply.bannerDataUrl ?? null, format: reply.format === "markdown" ? "markdown" : reply.format === "html" ? "html" : null, heading: reply.heading ?? null, lines: reply.lines ?? [] }
+            : null;
+          artifactPreviewCache.current.set(folder, preview);
+          return preview;
+        } catch { return null; }
+      },
+      typesFor: artifactTypes,
+    };
+  }, [owned, artifactTypesEpoch, artifactTypes, artifactShellVersion, openArtifactMode]);
   const skillChoices = useMemo<SkillChoices | null>(() => skillEpoch ? {
     skills: searchSkills?.key === skillsKey ? searchSkills.skills : null, refresh: () => setSkillsRequest(value => value + 1), mentions: promptSkillMentions, canBegin: promptSkillCanBegin,
   } : null, [skillEpoch, skillsKey, searchSkills]);
@@ -6459,7 +6653,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => {
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds);
   });
-  return <ShellLanguageContext.Provider value={language}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -6612,7 +6806,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onOpen={showTerminal} onClose={terminal => terminalWorkspace.hub.close(terminal.id)} /> }}
             terminals={owned ? { count: id => terminalsOf(terminalList, id).length, create: project => void createTerminal(project.id) } : undefined}
             artifacts={owned ? { open: id => { const folder = snapshot?.projects.find(project => project.id === id)?.path; return !!folder && fileTabs.open.some(tab => isArtifactTab(tab) && tab.key === folder); },
-              show: project => openFileLatest.current(artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path } })) } : undefined}
+              show: project => openFileLatest.current(artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path } })),
+              types: globalArtifactTypes,
+              create: (project, typeId) => setNewArtifactRequest({ projectId: project.parentId ?? project.id, typeId }) } : undefined}
             changes={owned ? { open: id => fileTabs.open.some(tab => isChangesTab(tab) && tab.projectId === id), show: project => showChanges(project) } : undefined}
             unfoldable={projectUnfoldable}
             activity={id => <><WaitingBadge count={spacesState.sessions.reduce((count, session) => count + (session.waiting && session.projectId === id ? 1 : 0), 0)} />
@@ -7337,6 +7533,49 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       claudeCode={searchedClaudeCode} onClaudeCode={(conversation, providerId) => chooseSearch({ kind: "claude-code", conversation, providerId })}
       settings={secondary ? undefined : settingEntries} onSetting={(page, setting) => { dismissSearch(); settingsNavigation.open({ page, setting }); }}
       onClose={dismissSearch} />}
+    {newArtifactRequest && owned && status?.hostEpoch && artifactTypes && <NewArtifactDialog
+      epoch={status.hostEpoch} spaceId={spaceId}
+      projects={(catalog.current ?? snapshot)?.projects.filter(project => !project.archived && !project.parentId && !project.machineId && !project.artifact) ?? []}
+      favoriteProjectIds={new Set((catalog.current ?? snapshot)?.projects.filter(p => isFavorite(projectTree, p.id)).map(p => p.id) ?? [])}
+      recentProjectIds={(() => {
+        const current = catalog.current ?? snapshot;
+        if (!current) return [];
+        const byId = new Map(current.projects.map(p => [p.id, p]));
+        const latestByRepo = new Map<string, number>();
+        for (const session of current.sessions) {
+          if (session.archived || !session.projectId) continue;
+          const stamp = session.updatedAt ? Date.parse(session.updatedAt) : 0;
+          const time = Number.isFinite(stamp) && stamp > 0 ? stamp : 0;
+          const proj = byId.get(session.projectId);
+          if (!proj || proj.archived) continue;
+          const repoId = proj.parentId ?? proj.id;
+          const prev = latestByRepo.get(repoId) ?? -1;
+          if (time > prev) latestByRepo.set(repoId, time);
+        }
+        return [...latestByRepo.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([repoId]) => repoId);
+      })()}
+      initialProjectId={newArtifactRequest.projectId ?? (selectedSessionId.current && selectedProject && !selectedProject.archived ? (selectedProject.parentId ?? selectedProject.id) : null)}
+      initialTypeId={newArtifactRequest.typeId ?? null}
+      blank={newArtifactRequest.blank}
+      providers={runProviders}
+      sessionSettings={sessionSettingsFor}
+      typesSource={artifactTypes}
+      onCreated={async created => {
+        setArtifactShellVersion(v => v + 1);
+        await openArtifactMode({
+          folder: created.folder,
+          title: created.title,
+          projectId: created.projectId,
+          subProjectId: created.subProjectId,
+          typeId: created.type.id,
+          agentPromptId: created.sessionSettings?.agentPromptId ?? created.type.agentPrompt ?? null,
+          sessionSettings: created.sessionSettings,
+          initialPrompt: created.prompt || null,
+        });
+      }}
+      onClose={() => setNewArtifactRequest(null)} />}
     {meaningDialog && <MeaningDialogHost offered={meaningNow?.offer === true} onClose={() => setMeaningDialog(false)} onTurnedOn={() => setFollowMeaning(true)}
       onKeepOut={() => { setMeaningDialog(false); navigate("search"); }} />}
     <PluginUiHost epoch={pluginEpoch}
@@ -7347,7 +7586,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }}
       onDraft={request => { askPluginComposer("draft", request.sessionId ?? null, request.text ?? ""); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
-  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></ShellLanguageContext.Provider>;
+  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // The archived sessions of a catalog, as a text that tells two sets of them apart.

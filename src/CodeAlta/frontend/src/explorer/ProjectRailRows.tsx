@@ -1,6 +1,7 @@
 import type { WorkspaceProject } from "#neoastra";
 import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AppIcon } from "../AppIcon";
+import type { ArtifactTypeCard } from "../artifacts/ArtifactTypeChoice";
 import { machineRowState, machineStateLabel } from "../machines/machines";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../shellLanguage";
@@ -103,8 +104,11 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   editor?: ProjectTabs & Readonly<{ unsaved: (project: WorkspaceProject) => boolean }>;
   /** The Changes tabs of the projects: which are open, and how one is opened. */
   changes?: ProjectTabs;
-  /** The projects whose folder is an artifact: which are shown in a tab, and how one is shown. */
-  artifacts?: ProjectTabs;
+  /** The projects whose folder is an artifact: which are shown in a tab, how one is shown, and how new artifacts are started from a project's `+` button. */
+  artifacts?: ProjectTabs & Readonly<{
+    types?: readonly ArtifactTypeCard[];
+    create?: (project: WorkspaceProject, typeId: string) => void;
+  }>;
   /** The terminals of the projects: how many a project has, and how a new one is opened in its folder. */
   terminals?: Readonly<{ count: (id: string) => number; create: (project: WorkspaceProject) => void }>;
   /** What is open and what is a favorite. Without it only the selected scope is open, until its row closes it. */
@@ -126,6 +130,8 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   const [folded, setFolded] = useState<{ id: string | null } | null>(null);
   const otherTrigger = useRef<HTMLButtonElement>(null);
   const [otherMenu, setOtherMenu] = useState(false);
+  // The `+` menu of a project row: offers `New session` and `New artifact` (one entry per registered artifact type).
+  const [plusMenu, setPlusMenu] = useState<{ project: WorkspaceProject; anchor: HTMLButtonElement } | null>(null);
   const sessions = actions?.sessions;
   const open = (id: string | null) => tree ? tree.expanded(id) : id === selectedId && folded?.id !== selectedId;
   function toggle(id: string | null) {
@@ -146,12 +152,24 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   // The form of a new session closes on a press outside it, also on the button that opened it: the click of that
   // press must not open it again.
   const closing = useRef(false);
-  const newSession = (id: string | null, label: string, title: string) => sessions && <button type="button"
-    className="icon-button project-row-action project-session-trigger" data-open={creating?.id === id} aria-label={label} title={title}
-    aria-haspopup="dialog" aria-expanded={creating?.id === id} disabled={!sessions.canCreate(id)}
-    onPointerDown={() => { closing.current = creating?.id === id; }}
-    onClick={event => { const closed = closing.current && event.detail > 0; closing.current = false; if (!closed) sessions.create(id); }}>
-    <AppIcon name="plus" size={15} /></button>;
+  const newSession = (id: string | null, label: string, title: string, project?: WorkspaceProject) => {
+    if (!sessions) return null;
+    const artifactTypes = project && !project.artifact && !project.machineId && artifacts?.create ? (artifacts.types ?? []) : [];
+    const hasMenu = artifactTypes.length > 0;
+    const isOpen = hasMenu ? plusMenu?.project.id === project!.id : creating?.id === id;
+    return <button type="button"
+      className="icon-button project-row-action project-session-trigger" data-open={isOpen} aria-label={hasMenu && project ? t("New in {name}", { name: project.name }) : label} title={hasMenu ? t("New session or artifact") : title}
+      aria-haspopup={hasMenu ? "menu" : "dialog"} aria-expanded={isOpen} disabled={!sessions.canCreate(id)}
+      onPointerDown={() => { closing.current = isOpen; }}
+      onClick={event => {
+        const closed = closing.current && event.detail > 0;
+        closing.current = false;
+        if (closed) { if (hasMenu) setPlusMenu(null); return; }
+        if (hasMenu && project) setPlusMenu({ project, anchor: event.currentTarget });
+        else sessions.create(id);
+      }}>
+      <AppIcon name="plus" size={15} /></button>;
+  };
   // A project listed under several labels: its first row is its own (its forms, the sessions of the selected scope),
   // the others show the same project.
   const listed = new Set<string>();
@@ -219,7 +237,22 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
         title={running > 0 ? `${t("New terminal")} (${t(running === 1 ? "{count} terminal" : "{count} terminals", { count: running })})` : t("New terminal")}
         onClick={() => terminals.create(project)}>
         <AppIcon name="terminal" size={15} /></button>}
-      {!project.archived && newSession(project.id, t("New session in {name}", { name: project.name }), t("New session"))}
+      {!project.archived && newSession(project.id, t("New session in {name}", { name: project.name }), t("New session"), project)}
+      {primary && plusMenu?.project.id === project.id && artifacts?.create && (artifacts.types?.length ?? 0) > 0 && <SessionTabMenu
+        anchor={plusMenu.anchor} title={t("New in {name}", { name: project.name })} container={document.body}
+        current={() => plusMenu?.project.id === project.id && plusMenu.anchor.isConnected}
+        onClose={() => queueMicrotask(() => setPlusMenu(current => current?.project.id === project.id ? null : current))}
+        items={[
+          { key: "new-session", label: t("New session"), icon: "newSession" as const, disabled: !sessions?.canCreate(project.id),
+            onSelect: () => { setPlusMenu(null); sessions?.create(project.id); } },
+          { key: "artifact-divider", divider: true as const },
+          ...(artifacts.types ?? []).map(type => ({
+            key: `artifact:${type.id}`,
+            label: t("New {type}", { type: type.name }),
+            iconNode: <span style={type.color ? { color: type.color } : undefined}><PluginIcon icon={type.icon ?? "panel-top"} size={15} /></span>,
+            onSelect: () => { setPlusMenu(null); artifacts.create?.(project, type.id); },
+          })),
+        ]} />}
       {primary && renaming?.id === project.id && renaming.form}
       {primary && asking?.id === project.id && asking.form}
       {primary && creating?.id === project.id && creating.form}

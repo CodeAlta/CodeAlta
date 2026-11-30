@@ -5,6 +5,7 @@ import { openReviewPage } from "../../review/reviewBrowserHarness";
 import { testLimit } from "../../testTime";
 
 const fixture = "window.catalogFixture";
+const cardTitles = `[...document.querySelectorAll(".artifact-gallery-card strong")].map(element => element.textContent)`;
 const rowTitles = `[...document.querySelectorAll(".artifact-catalog-row strong")].map(element => element.textContent)`;
 const calls = (name: string) => `${fixture}.calls.filter(call => call.name === ${JSON.stringify(name)}).map(call => call.input)`;
 // Writes in a field as a person does: React hears the value through the event of the field.
@@ -16,28 +17,54 @@ const type = (selector: string, value: string) => `(() => {
 })()`;
 
 test("the catalog of artifacts, the choice of a type and the rows of the Explorer", { skip: !browserExecutable, timeout: testLimit(120_000) }, async t => {
-  const page = await openReviewPage(new URL("./catalog.mount.tsx", import.meta.url), `${rowTitles}.length > 0`);
+  const page = await openReviewPage(new URL("./catalog.mount.tsx", import.meta.url), `${cardTitles}.length > 0`);
   try {
-    await t.test("the catalog lists the artifacts of the repository of the project that shows, and finds them by project, type and words", async () => {
-      // The window shows a folder a map declares: its repository is listed, not the first project by name.
-      assert.equal(await page.value(`document.querySelector('.artifact-catalog-list select[aria-label="Project"]').value`), "contoso");
-      assert.deepEqual(await page.value(rowTitles), ["Q3 report"]);
-      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-catalog-list select[aria-label="Project"] option')].map(option => option.textContent)`), ["All projects", "Contoso", "Fabrikam"],
-        "A folder a map declares holds no artifact of its own.");
+    const openFilters = async () => {
+      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-filter-popover")`);
+      if (!shown) {
+        await page.evaluate(`document.querySelector('button[aria-label="Filter and sort"]').click()`);
+        await page.until(`!!document.querySelector(".artifact-filter-popover")`);
+      }
+    };
+    const closeFilters = async () => {
+      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-filter-popover")`);
+      if (shown) {
+        await page.evaluate(`document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))`);
+        await page.until(`!document.querySelector(".artifact-filter-popover")`);
+      }
+    };
 
-      await page.evaluate(type('.artifact-catalog-list select[aria-label="Project"]', ""));
+    await t.test("the catalog lists artifacts in card & list views, filters via popover, groups, and opens them", async () => {
+      // Defaults to Cards view scoped to the repository of the active sub-project (`contoso`).
+      assert.deepEqual(await page.value(cardTitles), ["Q3 report"]);
+
+      // Open Filter & Sort popover and inspect project options.
+      await openFilters();
+      assert.equal(await page.value(`document.querySelector('.artifact-filter-popover select[aria-label="Project"]').value`), "contoso");
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-filter-popover select[aria-label="Project"] option')].map(option => option.textContent)`),
+        ["All projects", "Contoso", "Fabrikam"], "A folder a map declares holds no artifact of its own.");
+
+      // Switch to All projects and group by project.
+      await page.evaluate(type('.artifact-filter-popover select[aria-label="Project"]', ""));
+      await page.until(`${cardTitles}.length === 3`, cardTitles);
+      await page.evaluate(type('.artifact-filter-popover select[aria-label="Group by"]', "project"));
+      await page.until(`document.querySelectorAll(".artifact-catalog-group-heading").length === 2`);
+      assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-group-heading")].map(el => el.firstChild.textContent.trim())`), ["Contoso", "Fabrikam"]);
+
+      // Switch to List view and verify tags & rows.
+      await closeFilters();
+      await page.evaluate(`document.querySelector('button[aria-label="List view"]').click()`);
       await page.until(`${rowTitles}.length === 3`, rowTitles);
-      assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-group h3")].map(element => element.textContent)`), ["Contoso", "Fabrikam"]);
       assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-row")].map(row => [...row.querySelectorAll(".bp6-tag")].map(tag => tag.textContent))`),
         [["finance", "Kept in Folder of zips"], ["Needs an upgrade"], ["Came from outside"]]);
 
-      // Where an artifact came from, the store that keeps it and the space of its project narrow the list, each alone
-      // and together; the command is given what was chosen.
-      const narrow = (label: string, value: string) => page.evaluate(type(`.artifact-catalog-list select[aria-label="${label}"]`, value));
-      await page.until(`document.querySelectorAll('.artifact-catalog-list select[aria-label="Where it is kept"] option').length > 2 && !!document.querySelector('.artifact-catalog-list select[aria-label="Space"]')`);
-      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-catalog-list select[aria-label="Where it is kept"] option')].slice(0, 3).map(option => option.textContent)`),
-        ["Kept anywhere", "Kept in Folder of zips", "Kept in Acme Drive"]);
-      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-catalog-list select[aria-label="Space"] option')].map(option => option.textContent)`), ["Every space", "Default", "Work"]);
+      // Filter by origin, store, and space inside the Filter popover.
+      await openFilters();
+      const narrow = (label: string, value: string) => page.evaluate(type(`.artifact-filter-popover select[aria-label="${label}"]`, value));
+      await page.until(`document.querySelectorAll('.artifact-filter-popover select[aria-label="Where it is kept"] option').length > 2 && !!document.querySelector('.artifact-filter-popover select[aria-label="Space"]')`);
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-filter-popover select[aria-label="Where it is kept"] option')].slice(0, 3).map(option => option.textContent)`),
+        ["Kept anywhere", "Folder of zips", "Acme Drive"]);
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-filter-popover select[aria-label="Space"] option')].map(option => option.textContent)`), ["Every space", "Default", "Work"]);
       await narrow("Where it came from", "outside");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Vendor deck"`, rowTitles);
       await narrow("Where it came from", "project");
@@ -50,29 +77,37 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await narrow("Space", "work");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
       await narrow("Where it came from", "outside");
-      await page.until(`${rowTitles}.length === 0 && [...document.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent === "No artifact matches.")`);
+      await page.until(`${rowTitles}.length === 0 && [...document.querySelectorAll(".artifact-catalog-empty-state p")].some(element => element.textContent === "No artifact matches.")`);
       await narrow("Where it came from", "");
       await narrow("Space", "");
       await page.until(`${rowTitles}.length === 3`, rowTitles);
+      await closeFilters();
 
+      // Directly accessible search box narrows the list.
       await page.evaluate(type(".artifact-catalog-search input", "road"));
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Roadmap"`, rowTitles);
       await page.evaluate(type(".artifact-catalog-search input", ""));
       await page.until(`${rowTitles}.length === 3`, rowTitles);
 
       // A project whose plugins bring a type of their own lists it; back in a project without it, that type is no longer asked for.
-      await page.evaluate(type('.artifact-catalog-list select[aria-label="Project"]', "fabrikam"));
-      await page.until(`document.querySelectorAll(".artifact-catalog-card").length === 2`);
-      await page.evaluate(type('.artifact-catalog-list select[aria-label="Type"]', "acme.board"));
+      await openFilters();
+      await page.evaluate(type('.artifact-filter-popover select[aria-label="Project"]', "fabrikam"));
+      await page.until(`document.querySelectorAll(".artifact-type-tile").length === 2`);
+      await page.evaluate(type('.artifact-filter-popover select[aria-label="Type"]', "acme.board"));
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Roadmap"`, rowTitles);
-      await page.evaluate(type('.artifact-catalog-list select[aria-label="Project"]', "contoso"));
+      await page.evaluate(type('.artifact-filter-popover select[aria-label="Project"]', "contoso"));
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
-      assert.equal(await page.value(`document.querySelector('.artifact-catalog-list select[aria-label="Type"]').value`), "");
+      assert.equal(await page.value(`document.querySelector('.artifact-filter-popover select[aria-label="Type"]').value`), "");
+      await closeFilters();
 
       // A row opens its artifact.
       await page.evaluate(`document.querySelector(".artifact-catalog-row").click()`);
       await page.until(`${calls("open")}.length === 1`);
       assert.deepEqual(await page.value(calls("open")), [{ folder: "/code/contoso/artifacts/q3-report" }]);
+
+      // Switch back to Cards view and verify cards render.
+      await page.evaluate(`document.querySelector('button[aria-label="Card view"]').click()`);
+      await page.until(`${cardTitles}.length === 1 && ${cardTitles}[0] === "Q3 report"`);
 
       // A list the command cut says so.
       await page.evaluate(`${fixture}.partial = true; document.querySelector('.artifact-catalog-list button[aria-label="Refresh"]').click()`);
@@ -81,8 +116,10 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`![...document.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent.includes("more artifacts"))`);
     });
 
-    await t.test("a card of a type starts an artifact in the project that is listed, and shows it once it is made", async () => {
-      await page.evaluate(`document.querySelector(".artifact-catalog-card").click()`);
+    await t.test("a type tile opens its Start with a prompt popover and creates an artifact in standalone fallback", async () => {
+      await page.evaluate(`document.querySelector(".artifact-type-tile").click()`);
+      await page.until(`!!document.querySelector(".artifact-type-popover-body")`);
+      await page.evaluate(`[...document.querySelectorAll(".artifact-type-popover-body button")].find(b => b.textContent.includes("Start with a prompt")).click()`);
       await page.until(`document.querySelector(".artifact-catalog-draft")`);
       const form = ".artifact-catalog-draft";
       const create = `document.querySelector('${form} button[type="submit"]')`;
@@ -106,11 +143,38 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`!document.querySelector("${form}") && ${calls("open")}.length === 2`);
       assert.deepEqual((await page.value<unknown[]>(calls("create"))).at(-1), { name: "q4-metrics", type: "page", title: "Q4 — Résultats", projectId: "contoso" });
       assert.deepEqual((await page.value<unknown[]>(calls("open"))).at(-1), { folder: "/code/contoso/artifacts/q4-metrics" });
-      await page.until(`${rowTitles}.includes("Q4 — Résultats")`, rowTitles);
+      await page.until(`${cardTitles}.includes("Q4 — Résultats")`, cardTitles);
+    });
+
+    await t.test("an artifact can be renamed and deleted from its card menu", async () => {
+      // Open the actions menu on the newly created Q4 — Résultats card.
+      await page.evaluate(`(() => {
+        const card = [...document.querySelectorAll(".artifact-gallery-card")].find(el => el.querySelector("strong")?.textContent === "Q4 — Résultats");
+        card.querySelector(".artifact-card-menu-btn").click();
+      })()`);
+      await page.until(`[...document.querySelectorAll(".bp6-menu-item")].some(item => item.textContent.includes("Rename"))`);
+      await page.evaluate(`[...document.querySelectorAll(".bp6-menu-item")].find(item => item.textContent.includes("Rename")).click()`);
+      await page.until(`!!document.querySelector(".artifact-modal-form input")`);
+      await page.evaluate(type(".artifact-modal-form input", "Q4 Executive Summary"));
+      await page.evaluate(`document.querySelector('.artifact-modal-form button[type="submit"]').click()`);
+      await page.until(`!document.querySelector(".artifact-modal-form") && ${cardTitles}.includes("Q4 Executive Summary")`, cardTitles);
+      assert.deepEqual((await page.value<unknown[]>(calls("rename"))).at(-1), { folder: "/code/contoso/artifacts/q4-metrics", title: "Q4 Executive Summary", description: null });
+
+      // Delete it via the actions menu + confirmation dialog.
+      await page.evaluate(`(() => {
+        const card = [...document.querySelectorAll(".artifact-gallery-card")].find(el => el.querySelector("strong")?.textContent === "Q4 Executive Summary");
+        card.querySelector(".artifact-card-menu-btn").click();
+      })()`);
+      await page.until(`[...document.querySelectorAll(".bp6-menu-item")].some(item => item.textContent.includes("Delete"))`);
+      await page.evaluate(`[...document.querySelectorAll(".bp6-menu-item")].find(item => item.textContent.includes("Delete")).click()`);
+      await page.until(`!!document.querySelector(".artifact-modal-form .bp6-intent-danger")`);
+      await page.evaluate(`document.querySelector(".artifact-modal-form .bp6-intent-danger").click()`);
+      await page.until(`!document.querySelector(".artifact-modal-form") && !${cardTitles}.includes("Q4 Executive Summary")`, cardTitles);
+      assert.deepEqual((await page.value<unknown[]>(calls("delete"))).at(-1), { folder: "/code/contoso/artifacts/q4-metrics", deleteFiles: false });
     });
 
     await t.test("a copy somebody gave is installed from its zip, in a project, and shown", async () => {
-      await page.evaluate(`[...document.querySelectorAll(".artifact-catalog-bar button")].find(button => button.textContent.includes("Install a copy")).click()`);
+      await page.evaluate(`[...document.querySelectorAll(".artifact-catalog-header button")].find(button => button.textContent.includes("Install a copy")).click()`);
       const form = ".artifact-catalog-install";
       await page.until(`document.querySelector("${form}")`);
       const install = `document.querySelector('${form} button[type="submit"]')`;
@@ -151,7 +215,7 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       const button = (id: string, label: string) => `[...${store(id)}.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === ${JSON.stringify(label)})`;
       // The stores are a tab of their own, beside the artifacts.
       assert.equal(await page.value(`document.querySelector(".artifact-catalog-stores")`), null);
-      await page.evaluate(`[...document.querySelectorAll('.artifact-catalog-bar [role="tab"]')].find(tab => tab.textContent === "Stores").click()`);
+      await page.evaluate(`[...document.querySelectorAll('.artifact-catalog-header [role="tab"]')].find(tab => tab.textContent === "Stores").click()`);
       await page.until(`${store("zip")} && ${store("acme-drive")}`);
       assert.equal(await page.value(`document.querySelector(".artifact-catalog-list")`), null);
       assert.deepEqual(await page.value(places("zip")), [["/Users/me/Drive/Artifacts", true]]);
@@ -229,7 +293,7 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       assert.equal(await page.value(`document.querySelector(".artifact-catalog-store .artifact-catalog-draft")`), null, "No path is asked for.");
 
       // A zip: the catalog shows the artifacts again with the file that was chosen, by its name, and installs it.
-      const installButton = `[...document.querySelectorAll(".artifact-catalog-bar button")].find(button => button.textContent.includes("Install a copy"))`;
+      const installButton = `[...document.querySelectorAll(".artifact-catalog-header button")].find(button => button.textContent.includes("Install a copy"))`;
       const form = ".artifact-catalog-install";
       await page.evaluate(`${fixture}.zipPick = { status: "ok", path: "/Users/me/Downloads/notes.zip" }; ${installButton}.click()`);
       await page.until(`document.querySelector("${form} .artifact-catalog-chosen strong")?.textContent === "notes.zip"`);
