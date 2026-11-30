@@ -173,7 +173,9 @@ public sealed class CredentialBatchReadTests
         store.Bind("OTHER_PASSWORD", "bw", $"{OtherId}/password", "label", "alice");
         store.Bind("NOTE_PASSWORD", "bw", "note-1/password", "label", "alice");
         store.Bind("NOTE_USER", "bw", "note-1/username", "label", "alice");
-        using var broker = new CredentialBroker(new CredentialBrokerOptions { GlobalRoot = vault.Profile, CanPrompt = true });
+        // A one-time code is kept until the end of its half minute, and forgotten then: the hour of the broker stands
+        // still, so that the code read with the others is still the one that is asserted, however long the run takes.
+        using var broker = new CredentialBroker(new CredentialBrokerOptions { GlobalRoot = vault.Profile, CanPrompt = true, Time = new StoppedClock(DateTimeOffset.UtcNow) });
         await broker.RefreshAsync();
 
         var view = await broker.UnlockAsync("bw", "bw-master-password-0001");
@@ -585,5 +587,11 @@ public sealed class CredentialBatchReadTests
             Interlocked.Increment(ref _readyChecks);
             return ValueTask.FromResult(ApplicationReady);
         }
+    }
+
+    // A clock that stands still: what expires at an hour of the real clock does not expire during a test.
+    private sealed class StoppedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }
