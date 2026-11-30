@@ -144,8 +144,8 @@ export type ArtifactsApi = Readonly<{
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string; picture?: string | null }): Promise<ThreadsReply>;
-  capture(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number }): Promise<Readonly<{ status: string; id?: string | null }>>;
-  captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number }): Promise<Readonly<{ status: string }>>;
+  capture(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string; id?: string | null }>>;
+  captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string }>>;
   picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
@@ -206,9 +206,9 @@ export type ArtifactsHost = Readonly<{
   /** Opens a thread with a comment of the person: on an element of a page, or on the artifact as a whole (no anchor). */
   comment(view: ArtifactViewOpened, anchor: ArtifactCommentAnchor | null, body: string, picture?: string | null): Promise<ArtifactThreadsResult>;
   /** Takes a picture of a part of the page of the window, for the comment the person writes next: what names it, or null when none was taken. */
-  capture(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number }>): Promise<string | null>;
+  capture(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }>): Promise<string | null>;
   /** Captures and saves an automatic preview thumbnail (`card/banner.jpg`) for the artifact's catalog card. */
-  captureBanner?(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number }>): Promise<boolean>;
+  captureBanner?(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }>): Promise<boolean>;
   /** The picture of what a thread is about, as the address of an image; null when the thread has none that can be read. */
   picture(view: ArtifactViewOpened, thread: string): Promise<string | null>;
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;

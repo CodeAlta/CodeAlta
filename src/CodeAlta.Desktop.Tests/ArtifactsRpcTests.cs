@@ -84,7 +84,7 @@ public sealed class ArtifactsRpcTests
         var places = new ArtifactPlaces(new ProjectCatalog(catalog), catalog);
         var service = new ArtifactsService(artifacts, places, _views, Epoch, send: (_, text, _) => { sent.Add(text); return Task.FromResult<string?>(null); })
         {
-            CapturePicture = (label, x, y, width, height, _) => { asked.Add((label, x, y, width, height)); return Task.FromResult<byte[]?>(png); },
+            CapturePicture = (label, x, y, width, height, _, _, _) => { asked.Add((label, x, y, width, height)); return Task.FromResult<byte[]?>(png); },
         };
         var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
         ArtifactCommentRequest About(string? selector, string body, string? picture) => new(Epoch, view.Token, "index.html", selector, selector is null ? null : "Page", new(8, 16, 320, 40), body) { Picture = picture };
@@ -1722,7 +1722,7 @@ public sealed class ArtifactsRpcTests
         var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
             new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
         {
-            CaptureBannerPicture = (_, _, _, _, _, _) => Task.FromResult<byte[]?>(jpegBytes),
+            CaptureBannerPicture = (_, _, _, _, _, _, _, _) => Task.FromResult<byte[]?>(jpegBytes),
         };
 
         var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "shaders"), "Shaders");
@@ -1748,6 +1748,51 @@ public sealed class ArtifactsRpcTests
             """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "index.html", "card": { "title": "Shaders", "banner": "card/custom.png" } }""");
         var customResult = await service.CaptureBannerAsync(new(Epoch, view.Token, 10, 20, 400, 300), "main", CancellationToken.None);
         Assert.AreEqual("custom", customResult.Status);
+    }
+
+    [TestMethod]
+    public void ArtifactRegionCapture_CropsAndScalesAcrossDpiAndZoom()
+    {
+        // Build a synthetic 2x HiDPI viewport image (1600x800 backing pixels for an 800x400 CSS viewport)
+        // with a blue left half (sidebar/session) and a green right half (artifact pane).
+        using var full = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(1600, 800, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Opaque));
+        using (var canvas = new SkiaSharp.SKCanvas(full))
+        {
+            canvas.Clear(new SkiaSharp.SKColor(20, 40, 200));
+            using var paint = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(30, 190, 60) };
+            canvas.DrawRect(new SkiaSharp.SKRect(800, 0, 1600, 800), paint);
+        }
+
+        using var fullImage = SkiaSharp.SKImage.FromBitmap(full);
+        using var fullPng = fullImage.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+        var fullBytes = fullPng.ToArray();
+
+        // Crop the right half (CSS x=400..800, y=0..400) as PNG for a review picture -> exact 800x800 green crop.
+        var pngCrop = ArtifactRegionCapture.CropAndEncode(fullBytes, 400, 0, 400, 400, viewportWidth: 800, viewportHeight: 400,
+            SkiaSharp.SKEncodedImageFormat.Png, 100);
+        Assert.IsNotNull(pngCrop);
+        using (var decoded = SkiaSharp.SKBitmap.Decode(pngCrop))
+        {
+            Assert.IsNotNull(decoded);
+            Assert.AreEqual(800, decoded.Width);
+            Assert.AreEqual(800, decoded.Height);
+            var pixel = decoded.GetPixel(400, 400);
+            Assert.IsTrue(pixel.Green > 160 && pixel.Blue < 90, $"Expected green artifact pixel, got {pixel}.");
+        }
+
+        // Crop as JPEG banner with maxWidth=400 -> downscaled proportionally to 400x400 JPEG.
+        var jpegCrop = ArtifactRegionCapture.CropAndEncode(fullBytes, 400, 0, 400, 400, viewportWidth: 800, viewportHeight: 400,
+            SkiaSharp.SKEncodedImageFormat.Jpeg, 82, maxWidth: 400);
+        Assert.IsNotNull(jpegCrop);
+        Assert.IsTrue(jpegCrop.AsSpan().StartsWith(new byte[] { 0xFF, 0xD8, 0xFF }));
+        using (var decoded = SkiaSharp.SKBitmap.Decode(jpegCrop))
+        {
+            Assert.IsNotNull(decoded);
+            Assert.AreEqual(400, decoded.Width);
+            Assert.AreEqual(400, decoded.Height);
+            var pixel = decoded.GetPixel(200, 200);
+            Assert.IsTrue(pixel.Green > 160 && pixel.Blue < 90, $"Expected green artifact pixel, got {pixel}.");
+        }
     }
 
     // Stands for the person at the computer.

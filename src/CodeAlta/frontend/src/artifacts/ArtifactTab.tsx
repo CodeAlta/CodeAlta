@@ -342,7 +342,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         const region = shown && box && shows.current ? pictureRegionOf(pick.seen, { left: box.left + shown.clientLeft, top: box.top + shown.clientTop, width: box.width, height: box.height,
           innerWidth: shown.clientWidth, innerHeight: shown.clientHeight }, shownPartOf({ width: window.innerWidth, height: window.innerHeight },
           stage && clip ? { left: clip.left + stage.clientLeft, top: clip.top + stage.clientTop, width: stage.clientWidth, height: stage.clientHeight } : null)) : null;
-        if (region && host) void host.capture(view, region).then(picture => { if (picture) setDraft(current => current?.anchor === anchor ? { anchor, picture } : current); });
+        if (region && host) void host.capture(view, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(picture => { if (picture) setDraft(current => current?.anchor === anchor ? { anchor, picture } : current); });
       },
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       // A document starts with the values the person set for the tweaks of the manifest, those it could not have by
@@ -642,7 +642,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       if (width < 64 || rawHeight < 64) return;
       const height = Math.min(rawHeight, Math.max(240, Math.round(width * 0.75)));
       capturedBanner.current = key;
-      void host.captureBanner!(view, { x: left, y: top, width, height }).then(ok => {
+      void host.captureBanner!(view, { x: left, y: top, width, height, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(ok => {
         if (ok) shellRef.current?.invalidatePreview?.(view.folder);
       });
     }, 1200);

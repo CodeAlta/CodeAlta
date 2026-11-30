@@ -25,16 +25,16 @@ internal sealed partial class ArtifactsService
     private readonly List<(string Id, string Token, byte[] Bytes)> _waitingPictures = [];
 
     /// <summary>
-    /// Gets what takes a picture of a part of the page of a window, as a PNG: given the label of the window and the
-    /// rectangle, in the pixels of that page, it gives the bytes, or null when the window cannot be drawn now. Null for
-    /// a host that takes none.
+    /// Gets what takes a picture of a part of the page of a window, as a PNG: given the label of the window, the
+    /// rectangle in CSS pixels, and the window's CSS viewport size, it gives the bytes, or null when the window cannot
+    /// be drawn now. Null for a host that takes none.
     /// </summary>
-    internal Func<string?, int, int, int, int, CancellationToken, Task<byte[]?>>? CapturePicture { get; init; }
+    internal Func<string?, int, int, int, int, double, double, CancellationToken, Task<byte[]?>>? CapturePicture { get; init; }
 
     /// <summary>
     /// Gets what takes a JPEG preview thumbnail of an artifact view's visible region for its catalog card.
     /// </summary>
-    internal Func<string?, int, int, int, int, CancellationToken, Task<byte[]?>>? CaptureBannerPicture { get; init; }
+    internal Func<string?, int, int, int, int, double, double, CancellationToken, Task<byte[]?>>? CaptureBannerPicture { get; init; }
 
     /// <summary>
     /// Takes a picture of a part of the window for a view: what the person points at in the page of the artifact. The
@@ -52,7 +52,8 @@ internal sealed partial class ArtifactsService
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
         if (CapturePicture is not { } capture) return new("unavailable");
         if (!IsPageRect(request.X, request.Y, request.Width, request.Height) || request.X < 0 || request.Y < 0 || request.Width < 8 || request.Height < 8
-            || request.Width > MaximumPictureSide || request.Height > MaximumPictureSide || request.X > 100_000 || request.Y > 100_000)
+            || request.Width > MaximumPictureSide || request.Height > MaximumPictureSide || request.X > 100_000 || request.Y > 100_000
+            || !double.IsFinite(request.ViewportWidth) || !double.IsFinite(request.ViewportHeight) || request.ViewportWidth < 0 || request.ViewportHeight < 0)
         {
             return new("invalid");
         }
@@ -62,7 +63,7 @@ internal sealed partial class ArtifactsService
             // A window that is not drawn may never answer: the wait is bounded.
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             bounded.CancelAfter(TimeSpan.FromSeconds(8));
-            var bytes = await capture(label, (int)Math.Floor(request.X), (int)Math.Floor(request.Y), (int)Math.Ceiling(request.Width), (int)Math.Ceiling(request.Height), bounded.Token).ConfigureAwait(false);
+            var bytes = await capture(label, (int)Math.Floor(request.X), (int)Math.Floor(request.Y), (int)Math.Ceiling(request.Width), (int)Math.Ceiling(request.Height), request.ViewportWidth, request.ViewportHeight, bounded.Token).ConfigureAwait(false);
             if (bytes is null) return new("unavailable");
             if (bytes.Length > ArtifactService.MaximumReviewAttachmentBytes) return new("too_large");
             if (!bytes.AsSpan().StartsWith(PngSignature)) return new("failed");
@@ -103,7 +104,8 @@ internal sealed partial class ArtifactsService
         if (view.FromOutside || view.Document is not null) return new("read_only");
         if (CaptureBannerPicture is not { } capture) return new("unavailable");
         if (!IsPageRect(request.X, request.Y, request.Width, request.Height) || request.X < 0 || request.Y < 0 || request.Width < 32 || request.Height < 32
-            || request.Width > MaximumPictureSide || request.Height > MaximumPictureSide || request.X > 100_000 || request.Y > 100_000)
+            || request.Width > MaximumPictureSide || request.Height > MaximumPictureSide || request.X > 100_000 || request.Y > 100_000
+            || !double.IsFinite(request.ViewportWidth) || !double.IsFinite(request.ViewportHeight) || request.ViewportWidth < 0 || request.ViewportHeight < 0)
         {
             return new("invalid");
         }
@@ -120,7 +122,7 @@ internal sealed partial class ArtifactsService
 
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             bounded.CancelAfter(TimeSpan.FromSeconds(8));
-            var bytes = await capture(label, (int)Math.Floor(request.X), (int)Math.Floor(request.Y), (int)Math.Ceiling(request.Width), (int)Math.Ceiling(request.Height), bounded.Token).ConfigureAwait(false);
+            var bytes = await capture(label, (int)Math.Floor(request.X), (int)Math.Floor(request.Y), (int)Math.Ceiling(request.Width), (int)Math.Ceiling(request.Height), request.ViewportWidth, request.ViewportHeight, bounded.Token).ConfigureAwait(false);
             if (bytes is null) return new("unavailable");
             if (bytes.Length > MaximumBannerPreviewBytes) return new("too_large");
             if (!bytes.AsSpan().StartsWith(JpegSignature)) return new("failed");
@@ -230,11 +232,13 @@ internal sealed partial class ArtifactsService
 /// <summary>A part of the page of the window to take a picture of, for a view.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
 /// <param name="Token">The token of the view.</param>
-/// <param name="X">The left of the part, in the pixels of the page of the window.</param>
-/// <param name="Y">Its top.</param>
-/// <param name="Width">Its width.</param>
-/// <param name="Height">Its height.</param>
-internal sealed record ArtifactCaptureRequest(string ExpectedEpoch, string Token, double X, double Y, double Width, double Height);
+/// <param name="X">The left of the part, in CSS pixels of the window.</param>
+/// <param name="Y">Its top, in CSS pixels of the window.</param>
+/// <param name="Width">Its width, in CSS pixels of the window.</param>
+/// <param name="Height">Its height, in CSS pixels of the window.</param>
+/// <param name="ViewportWidth">The visible width of the window in CSS pixels, used to scale into the captured viewport bitmap; 0 falls back to 1:1 pixels.</param>
+/// <param name="ViewportHeight">The visible height of the window in CSS pixels, used to scale into the captured viewport bitmap; 0 falls back to 1:1 pixels.</param>
+internal sealed record ArtifactCaptureRequest(string ExpectedEpoch, string Token, double X, double Y, double Width, double Height, double ViewportWidth = 0, double ViewportHeight = 0);
 
 /// <summary>A picture that waits for its comment.</summary>
 /// <param name="Status"><c>ok</c>; <c>unavailable</c> (no picture can be taken now); <c>too_large</c>; <c>invalid</c>; <c>failed</c>; or why the view is not there.</param>
