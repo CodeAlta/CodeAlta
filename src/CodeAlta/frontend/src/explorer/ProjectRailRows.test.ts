@@ -288,3 +288,23 @@ test("a closed project shows its chevron only when it has something to show once
   const [, , opened] = render(["b"]);
   assert.doesNotMatch(opened, /data-empty/);
 });
+
+test("artifact sub-projects nest inside a collapsible Artifacts group under their parent project", () => {
+  const parent = project("repo", "CodeAlta");
+  const artifact: WorkspaceProject = { id: "art", name: "shaders", path: "/repo/artifacts/shaders", archived: false, parentId: "repo", subPath: "artifacts/shaders", repositoryName: "CodeAlta", artifact: "page" };
+  const collapsed = renderToStaticMarkup(createElement(ProjectRailRows, {
+    projects: [parent, artifact], selectedId: "repo", onSelect: never, canRename: false, renameBusy: false, onRename: never,
+    tree: tree(["repo"]),
+  }));
+  // Artifact is not listed as a top-level sibling row; it lives under the parent's Artifacts (1) group.
+  assert.match(collapsed, /project-artifacts-toggle[^>]*aria-expanded="false"/);
+  assert.match(collapsed, /project-artifacts-count">1<\/span>/);
+  assert.doesNotMatch(collapsed, /data-scope="art"/);
+  // Selecting the artifact auto-expands the Artifacts group so the selected artifact stays visible.
+  const selected = renderToStaticMarkup(createElement(ProjectRailRows, {
+    projects: [parent, artifact], selectedId: "art", onSelect: never, canRename: false, renameBusy: false, onRename: never,
+    tree: tree(["repo", "art"]),
+  }));
+  assert.match(selected, /project-artifacts-toggle[^>]*aria-expanded="true"/);
+  assert.match(selected, /data-scope="art"/);
+});

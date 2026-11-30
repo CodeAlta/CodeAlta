@@ -5,7 +5,7 @@ import { sessionTabDrop } from "./sessionTabDrag";
 import type { WorkspaceSnapshot } from "#neoastra";
 import { closeDraftTab, closePreviewTab, closeSessionTab, emptySessionTabs, openDraftTab, openSessionTab, pinSessionTab, sessionTabLimit, type DraftTab, type SessionTab, type SessionTabs } from "./sessionTabs";
 import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, draftNodeId, draftTabAction, fileTabAction, frontDockNodeIds, ownsSessionTabContent, paneNodeIds, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, sessionTabPresentation, shownDraftNodeId, tabMiddleClickAction, type BrowserPlace } from "./sessionTabLayout";
-import { activateFileTab, canvasTab, changesTab, claudeCodeTab, closeFileTab, dropClaudeCodeTab, openClaudeCodeTab, documentationTab, editorTab, emptyFileTabs, fileNodeId, isChangesTab, openFileTab, terminalTab, type FileTab, browserTab } from "./fileTabs";
+import { activateFileTab, artifactTab, canvasTab, changesTab, claudeCodeTab, closeFileTab, dropClaudeCodeTab, openClaudeCodeTab, documentationTab, editorTab, emptyFileTabs, fileNodeId, isChangesTab, openFileTab, terminalTab, type FileTab, browserTab } from "./fileTabs";
 
 const tab = (id: string) => ({ projectId: "p", sessionId: id, path: "/p" });
 const snapshot: WorkspaceSnapshot = { configured: true, projectsTruncated: false, sessionsTruncated: false, displayTextTruncated: false,
@@ -901,4 +901,31 @@ test("the preview of a Claude Code conversation takes the place of the one befor
   assert.deepEqual(order(), [sessionNodeId(tab("one")), sessionNodeId(imported), sessionNodeId(tab("two")), fileNodeId(editorTab({ id: "p", path: "/p" }))]);
   assert.equal(model.getActiveTabset()?.getSelectedNode()?.getId(), sessionNodeId(imported));
   assert.equal(model.getNodeById(fileNodeId(conversation("c2"))), undefined);
+});
+
+test("an artifact opened beside a session can be dragged onto the session pane or share its pane with an editor", () => {
+  const model = createSessionTabModel();
+  const state: SessionTabs = openSessionTab(emptySessionTabs(), tab("one"), "permanent");
+  const art = artifactTab({ folder: "/p/artifacts/demo", title: "Demo", project: { id: "p", path: "/p" }, beside: true });
+  let files = activateFileTab(openFileTab(emptyFileTabs(), art), null);
+  reconcileSessionTabModel(model, state, label, files);
+
+  const sessionId = sessionNodeId(tab("one"));
+  const artId = fileNodeId(art);
+  const sessionPane = model.getNodeById(sessionId)!.getParent() as TabSetNode;
+  const artPane = model.getNodeById(artId)!.getParent() as TabSetNode;
+  assert.notEqual(artPane.getId(), sessionPane.getId(), "initially opens beside the session");
+
+  // Opening a code editor in the artifact pane keeps the editor selected across reconciles.
+  const editor = editorTab({ id: "p", path: "/p" });
+  files = openFileTab(files, editor);
+  reconcileSessionTabModel(model, state, label, files);
+  model.doAction(Actions.moveNode(fileNodeId(editor), artPane.getId(), DockLocation.CENTER, -1, true));
+  reconcileSessionTabModel(model, state, label, files);
+  assert.equal((model.getNodeById(fileNodeId(editor)) as TabNode).isSelected(), true, "editor tab stays selected beside artifact");
+
+  // Dragging the artifact tab onto the session pane stays there on subsequent reconciles.
+  model.doAction(Actions.moveNode(artId, sessionPane.getId(), DockLocation.CENTER, -1, true));
+  reconcileSessionTabModel(model, state, label, activateFileTab(files, null));
+  assert.equal(model.getNodeById(artId)!.getParent()!.getId(), sessionPane.getId(), "dragged artifact tab stays in session pane");
 });

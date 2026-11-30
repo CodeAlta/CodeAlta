@@ -88,3 +88,12 @@ body.session-row-dragging, body.session-row-dragging * { cursor: grabbing !impor
 .ide-shell .session-row[data-family] { background: color-mix(in srgb, var(--agent-accent) 12%, transparent); box-shadow: inset 2px 0 0 var(--agent-accent); }
 .ide-shell .project-action-row > button[data-family] > strong::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px;
   border-radius: 50%; background: var(--agent-accent); vertical-align: middle; }
+
+/* Collapsible Artifacts group nested cleanly inside a project's expanded branch. */
+.ide-shell .project-artifacts-group { margin: 2px 0 4px; }
+.ide-shell .project-artifacts-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 8px 3px 16px;
+  border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.ide-shell .project-artifacts-toggle:hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+.ide-shell .project-artifacts-label { font-weight: 500; }
+.ide-shell .project-artifacts-count { margin-inline-start: auto; font-size: 11px; color: var(--muted); }
+.ide-shell .project-artifacts-list { padding-inline-start: 10px; }

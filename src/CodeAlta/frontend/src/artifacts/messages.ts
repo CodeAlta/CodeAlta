@@ -361,4 +361,6 @@ export const artifactMessages = {
     "Das Artefakt wurde ohne Sitzung geöffnet: Für {kind} ist kein Autoren-Prompt verfügbar.",
     "セッションなしでアーティファクトを開きました。{kind} に使える作成プロンプトがありません。",
     "已无会话打开工件：没有可用于 {kind} 的创作提示词。"],
+  "Send comments to": ["Enviar comentarios a", "Envoyer les commentaires à", "Kommentare senden an", "コメントの送信先", "发送评论至"],
+  "Send to {session}": ["Enviar a {session}", "Envoyer à {session}", "An {session} senden", "{session} に送信", "发送到 {session}"],
 } as const;

@@ -15,7 +15,7 @@ namespace CodeAlta.Desktop.Rpc;
 /// </content>
 internal sealed partial class ArtifactsService
 {
-    private const int MaximumBannerPreviewBytes = 512 * 1024;
+    private const int MaximumBannerPreviewBytes = 1024 * 1024;
     private const int MaximumExcerptReadBytes = 16 * 1024;
     private const int MaximumPreviewLines = 5;
     private const int MaximumPreviewLineLength = 120;
@@ -237,9 +237,16 @@ internal sealed partial class ArtifactsService
             if (read.Manifest is not { } manifest || read.State == ArtifactManifestState.Invalid) return new("invalid");
 
             string? bannerDataUrl = null;
-            if (manifest.Card?.Banner is { Length: > 0 } bannerPath && ArtifactPath.IsSafe(bannerPath))
+            string? candidateBanner = manifest.Card?.Banner is { Length: > 0 } declared && ArtifactPath.IsSafe(declared)
+                ? declared
+                : File.Exists(Path.Combine(folder, "card", "banner.jpg"))
+                    ? ArtifactService.AutoBannerPath
+                    : File.Exists(Path.Combine(folder, "card", "banner.png"))
+                        ? "card/banner.png"
+                        : null;
+            if (candidateBanner is not null)
             {
-                if (ArtifactContent.Resolve(folder, bannerPath, plain: false) is { } bannerFile
+                if (ArtifactContent.Resolve(folder, candidateBanner, plain: false) is { } bannerFile
                     && bannerFile.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
                     && !bannerFile.ContentType.Contains("svg", StringComparison.OrdinalIgnoreCase))
                 {

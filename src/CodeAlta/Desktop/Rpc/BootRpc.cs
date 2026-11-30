@@ -991,6 +991,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(ArtifactInvokeResponse))]
 [JsonSerializable(typeof(ArtifactCaptureRequest))]
 [JsonSerializable(typeof(ArtifactCaptureResponse))]
+[JsonSerializable(typeof(ArtifactBannerCaptureResponse))]
 [JsonSerializable(typeof(ArtifactPictureResponse))]
 [JsonSerializable(typeof(ArtifactDownloadRequest))]
 [JsonSerializable(typeof(ArtifactDownloadResponse))]

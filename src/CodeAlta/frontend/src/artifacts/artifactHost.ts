@@ -145,6 +145,7 @@ export type ArtifactsApi = Readonly<{
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string; picture?: string | null }): Promise<ThreadsReply>;
   capture(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number }): Promise<Readonly<{ status: string; id?: string | null }>>;
+  captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number }): Promise<Readonly<{ status: string }>>;
   picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
@@ -206,6 +207,8 @@ export type ArtifactsHost = Readonly<{
   comment(view: ArtifactViewOpened, anchor: ArtifactCommentAnchor | null, body: string, picture?: string | null): Promise<ArtifactThreadsResult>;
   /** Takes a picture of a part of the page of the window, for the comment the person writes next: what names it, or null when none was taken. */
   capture(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number }>): Promise<string | null>;
+  /** Captures and saves an automatic preview thumbnail (`card/banner.jpg`) for the artifact's catalog card. */
+  captureBanner?(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number }>): Promise<boolean>;
   /** The picture of what a thread is about, as the address of an image; null when the thread has none that can be read. */
   picture(view: ArtifactViewOpened, thread: string): Promise<string | null>;
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
@@ -296,6 +299,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         const reply = await api.capture({ expectedEpoch: epoch, token: view.token, ...region });
         return reply.status === "ok" && reply.id ? reply.id : null;
       } catch { return null; }
+    },
+    async captureBanner(view, region) {
+      if (!api.captureBanner) return false;
+      try {
+        const reply = await api.captureBanner({ expectedEpoch: epoch, token: view.token, ...region });
+        return reply.status === "ok";
+      } catch { return false; }
     },
     async picture(view, thread) {
       try {

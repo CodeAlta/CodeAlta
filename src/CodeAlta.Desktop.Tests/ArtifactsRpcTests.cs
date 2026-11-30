@@ -1714,6 +1714,42 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual(0, _trust.List().Count);
     }
 
+    [TestMethod]
+    public async Task CaptureBanner_SavesAutoThumbnailWithoutChangingStamp_AndRespectsCustomBanner()
+    {
+        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01 };
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            CaptureBannerPicture = (_, _, _, _, _, _) => Task.FromResult<byte[]?>(jpegBytes),
+        };
+
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "shaders"), "Shaders");
+        var stampBefore = ArtifactService.GetStamp(folder);
+        var view = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+
+        var captured = await service.CaptureBannerAsync(new(Epoch, view.Token, 10, 20, 400, 300), "main", CancellationToken.None);
+        Assert.AreEqual("ok", captured.Status);
+
+        var bannerPath = Path.Combine(folder, "card", "banner.jpg");
+        Assert.IsTrue(File.Exists(bannerPath));
+        CollectionAssert.AreEqual(jpegBytes, await File.ReadAllBytesAsync(bannerPath));
+        Assert.AreEqual(stampBefore, ArtifactService.GetStamp(folder), "Saving the automatic preview banner must not trigger a viewer reload.");
+
+        // CardPreview picks up the auto-captured card/banner.jpg even when artifact.json omits card.banner.
+        var preview = service.CardPreview(new(Epoch, folder));
+        Assert.AreEqual("ok", preview.Status);
+        Assert.IsNotNull(preview.BannerDataUrl);
+        StringAssert.StartsWith(preview.BannerDataUrl, "data:image/jpeg;base64,");
+
+        // When manifest declares a custom banner, automatic capture leaves it untouched.
+        File.WriteAllText(Path.Combine(folder, "artifact.json"),
+            """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "index.html", "card": { "title": "Shaders", "banner": "card/custom.png" } }""");
+        var customResult = await service.CaptureBannerAsync(new(Epoch, view.Token, 10, 20, 400, 300), "main", CancellationToken.None);
+        Assert.AreEqual("custom", customResult.Status);
+    }
+
     // Stands for the person at the computer.
     private sealed class Person : IArtifactConfirmer
     {

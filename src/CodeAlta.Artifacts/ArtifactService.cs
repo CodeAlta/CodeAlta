@@ -1792,6 +1792,9 @@ public sealed partial class ArtifactService
     /// holds, without its review. It reads no file: it says that something changed, not what, and costs little enough
     /// to be asked again and again while a page is shown.
     /// </summary>
+    /// <summary>Relative path of the automatically captured preview thumbnail of an artifact.</summary>
+    public const string AutoBannerPath = "card/banner.jpg";
+
     /// <param name="folder">The folder of the artifact.</param>
     /// <returns>The stamp.</returns>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
@@ -1799,16 +1802,17 @@ public sealed partial class ArtifactService
     public static string GetStamp(string folder)
     {
         var full = FullPath(folder);
-        return TreeStamp(full, Path.Combine(full, ArtifactArchive.ReviewFolderOf(full)));
+        return TreeStamp(full, Path.Combine(full, ArtifactArchive.ReviewFolderOf(full)), Path.Combine(full, "card", "banner.jpg"));
     }
 
     // Everything a folder holds, as its names, sizes and dates tell it: every file and folder, the ones a pack leaves
     // out and the links too, but what is in the folder that is left out. It says that something changed, not what.
     // A link is an entry, never a folder to walk: it leads where the stamp has nothing to say. A folder that holds
     // more than an artifact ever does is walked that far, and the stamp says there is more.
-    private static string TreeStamp(string folder, string? without = null)
+    private static string TreeStamp(string folder, string? without = null, string? withoutAutoBanner = null)
     {
         const int MaximumEntries = 20_000;
+        var autoBannerDir = withoutAutoBanner is null ? null : Path.GetDirectoryName(withoutAutoBanner);
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         var count = 0;
         Walk(new DirectoryInfo(folder));
@@ -1819,6 +1823,18 @@ public sealed partial class ArtifactService
             foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
             {
                 if (without is not null && string.Equals(entry.FullName, without, StringComparison.Ordinal)) continue;
+                if (withoutAutoBanner is not null)
+                {
+                    if (entry is FileInfo && string.Equals(entry.FullName, withoutAutoBanner, PathComparison)) continue;
+                    // Saving the automatic preview into a newly created card/ folder should not trigger a viewer reload.
+                    if (entry is DirectoryInfo cardDir && autoBannerDir is not null
+                        && string.Equals(cardDir.FullName, autoBannerDir, PathComparison)
+                        && cardDir.LinkTarget is null && !cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                        && !cardDir.EnumerateFileSystemInfos().Any(child => !string.Equals(child.FullName, withoutAutoBanner, PathComparison)))
+                    {
+                        continue;
+                    }
+                }
                 if (++count > MaximumEntries)
                 {
                     hash.AppendData("more\n"u8);

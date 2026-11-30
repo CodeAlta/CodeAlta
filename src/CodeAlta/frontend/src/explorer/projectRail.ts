@@ -134,6 +134,10 @@ export const repositoryGroupId = (projectId: string): string => `repository:${pr
 /** Whether a project is a sub-project of a repository. */
 export const isSubProject = (project: WorkspaceProject): boolean => !!project.parentId && !!project.subPath;
 
+/** Whether a project is an artifact sub-project whose parent project is also listed (nested under its parent's Artifacts section). */
+export const isNestedArtifact = (project: WorkspaceProject, listed: ReadonlySet<string>): boolean =>
+  !!project.artifact && isSubProject(project) && listed.has(project.parentId!);
+
 /**
  * The name of a project with its repository before it, for the one list and the composer: `contoso › Billing`. A
  * project that is no sub-project, or whose repository is not listed, is named alone.
@@ -180,17 +184,21 @@ export function projectRailGroups(projects: readonly WorkspaceProject[], favorit
   // The labels of the user make the tree; those of the map of a repository nest in the group of that repository.
   const labels = allLabels.filter(label => !label.repository);
   const listed = new Set(projects.map(project => project.id));
-  // A repository is a group when one of its sub-projects is listed with it.
+  // Artifact sub-projects live inside their parent project's collapsible Artifacts section, never turning a
+  // normal repository into a monorepo group or crowding top-level sibling projects.
+  const isNested = (project: WorkspaceProject) => isNestedArtifact(project, listed);
+  // A repository is a group when one of its non-artifact sub-projects is listed with it.
   const subProjects = new Map<string, WorkspaceProject[]>();
   for (const project of projects) {
-    if (!isSubProject(project) || !listed.has(project.parentId!)) continue;
+    if (!isSubProject(project) || !listed.has(project.parentId!) || isNested(project)) continue;
     subProjects.set(project.parentId!, [...subProjects.get(project.parentId!) ?? [], project]);
   }
   if (!labels.length && !subProjects.size) return [];
-  const first = projects.slice(0, favorites), rest = projects.slice(favorites);
+  const first = projects.slice(0, favorites).filter(project => !isNested(project));
+  const rest = projects.slice(favorites).filter(project => !isNested(project));
   const groups: RailGroup[] = [];
   if (first.length) groups.push({ kind: "favorites", projects: first });
-  const repositories = projects.filter(project => subProjects.has(project.id));
+  const repositories = projects.filter(project => !isNested(project) && subProjects.has(project.id));
   const grouped = new Set(repositories.flatMap(repository => subProjects.get(repository.id)!.map(project => project.id)));
   // A repository that is a sub-project of a listed one (its map is inside a sub-project) is a group nested in that one's.
   const nested = (repository: WorkspaceProject) => isSubProject(repository) && listed.has(repository.parentId!);

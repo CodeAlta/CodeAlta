@@ -1612,6 +1612,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                                 : null, token).ConfigureAwait(false);
                             return capturing is null ? null : (await capturing.ConfigureAwait(false)).Data.ToArray();
                         },
+                        CaptureBannerPicture = async (label, x, y, width, height, token) =>
+                        {
+                            if (label is null) return null;
+                            var capturing = await application.Dispatcher.InvokeAsync(() => application.TryGetView(label, out var shown) && shown is not null
+                                ? shown.CaptureAsync(new NeoCaptureOptions { Format = NeoCaptureFormat.Jpeg, Quality = 82, Region = new NeoRect(x, y, width, height) }, token).AsTask()
+                                : null, token).ConfigureAwait(false);
+                            return capturing is null ? null : (await capturing.ConfigureAwait(false)).Data.ToArray();
+                        },
                     });
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)

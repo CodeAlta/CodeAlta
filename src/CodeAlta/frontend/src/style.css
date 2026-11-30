@@ -1881,7 +1881,7 @@ dialog > .app-window .file-dialog-summary > span:first-child { padding: 1px 8px;
 /* A prompt's tags (scope, spaces, editor button) go under its name when both do not fit on one line, so the name is not cut short. */
 .prompt-settings .settings-editor-list.bp6-card-list > .bp6-card { flex-wrap: wrap; row-gap: 6px; }
 .prompt-settings .settings-editor-list .settings-editor-name { flex: 1 1 10em; }
-.prompt-settings .settings-editor-list .settings-editor-tags { flex-wrap: wrap; gap: 6px; min-width: 0; }
+.prompt-settings .settings-editor-list .settings-editor-tags { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 6px; min-width: 0; margin-inline-start: 0; }
 @media (max-width: 900px) { .settings-editor-layout { grid-template-columns: minmax(0, 1fr); } }
 /* A list beside the detail of its selected item (providers, MCP servers, agent prompts, pull requests): side by side, the page
    fits the dialog under its heading, the list and the detail scroll each on their own, and the detail keeps its title and its
@@ -3378,6 +3378,9 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .prompt-surface button.workspace-chip-part:is([data-worktree="yes"], .workspace-chip-work-place[data-worktree]):is(:hover, :focus-visible, [aria-expanded="true"]) { background: color-mix(in srgb, var(--worktree) 24%, transparent); }
 .workspace-chip-part:is([data-worktree="yes"], .workspace-chip-work-place[data-worktree]) > svg:first-child { color: var(--worktree); }
 .workspace-chip-part[data-worktree="missing"] > svg:first-child { color: var(--worktree-missing); }
+.prompt-surface button.workspace-chip-part.workspace-chip-artifact { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }
+.prompt-surface button.workspace-chip-part.workspace-chip-artifact:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.workspace-chip-part.workspace-chip-artifact > svg:first-child { color: var(--accent); }
 .workspace-chip-caret { opacity: .65; }
 .workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
 /* The counts that are not a button: the window cannot show the changes. */

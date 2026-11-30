@@ -613,6 +613,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [zoom, setZoom] = useState(1);
   const box = artifactFrameBox(artifactViewports.find(candidate => candidate.id === viewport)?.width ?? null, zoom);
   const shell = useContext(ArtifactShellContext);
+  const shellRef = useRef(shell);
+  shellRef.current = shell;
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [openingChat, setOpeningChat] = useState(false);
@@ -621,6 +623,31 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const trust = view ? trustLook(view.trust) : null;
   // A plain file of a project is shown, and that is all: it has no review, and nothing to export.
   const plain = !!view?.document;
+  // Automatically capture a preview thumbnail (`card/banner.jpg`) once a rendered artifact settles without errors.
+  const capturedBanner = useRef<string | null>(null);
+  useEffect(() => {
+    if (!host?.captureBanner || !view || !visible || plain || view.fromOutside || kept || errors.length > 0 || !ran) return;
+    const key = `${view.folder}\n${view.stamp}`;
+    if (capturedBanner.current === key) return;
+    const timer = setTimeout(() => {
+      if (!shows.current || !good.current || open.current?.token !== view.token) return;
+      const shown = frame.current, rect = shown?.getBoundingClientRect();
+      const stage = shown?.closest(".artifact-stage"), clip = stage?.getBoundingClientRect();
+      if (!shown || !rect) return;
+      const left = Math.max(0, rect.left + shown.clientLeft, clip ? clip.left + stage!.clientLeft : 0);
+      const top = Math.max(0, rect.top + shown.clientTop, clip ? clip.top + stage!.clientTop : 0);
+      const right = Math.min(window.innerWidth, rect.left + shown.clientLeft + shown.clientWidth, clip ? clip.left + stage!.clientLeft + stage!.clientWidth : window.innerWidth);
+      const bottom = Math.min(window.innerHeight, rect.top + shown.clientTop + shown.clientHeight, clip ? clip.top + stage!.clientTop + stage!.clientHeight : window.innerHeight);
+      const width = right - left, rawHeight = bottom - top;
+      if (width < 64 || rawHeight < 64) return;
+      const height = Math.min(rawHeight, Math.max(240, Math.round(width * 0.75)));
+      capturedBanner.current = key;
+      void host.captureBanner!(view, { x: left, y: top, width, height }).then(ok => {
+        if (ok) shellRef.current?.invalidatePreview?.(view.folder);
+      });
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [host, view, visible, plain, kept, errors.length, ran]);
   const shownPath = view ? targetOfView(view) : folder;
   const openChatBeside = () => {
     if (!shell || openingChat || plain) return;
@@ -647,6 +674,9 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       {!plain && shell && !view?.fromOutside && <Button variant="minimal" size="small" className="artifact-edit-ai-btn" loading={openingChat} disabled={!view}
         icon={<AppIcon name="newSession" size={15} />} aria-label={t("Edit with AI")} title={t("Open AI session side by side in Artifact Mode")}
         onClick={openChatBeside}><span className="artifact-edit-ai-label">{t("Edit with AI")}</span></Button>}
+      {!plain && shell?.openArtifactFiles && !view?.fromOutside && <Button variant="minimal" size="small" disabled={!view}
+        icon={<AppIcon name="code" size={15} />} aria-label={t("Open files in editor")} title={t("Open files in editor")}
+        onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
       {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
         onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
@@ -674,7 +704,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       {!plain && shell && <PopoverNext placement="bottom-end" arrow={false} content={<Menu>
         {!view?.fromOutside && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(true)} />}
         {shell.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
-          onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null)} />}
+          onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
         <MenuDivider />
         <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(true)} />
       </Menu>}>

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
@@ -92,8 +92,6 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [sortBy, setSortBy] = useState<CatalogSortBy>(() => readPref(sortStorageKey, ["recent", "title", "type"] as const, "recent"));
   const [groupBy, setGroupBy] = useState<CatalogGroupBy>(() => readPref(groupStorageKey, ["none", "project", "type"] as const, "none"));
   const [filterOpen, setFilterOpen] = useState(false);
-  const [activeTypeTile, setActiveTypeTile] = useState<string | null>(null);
-
   // Fallback inline creation form when rendered standalone without ArtifactShellContext (e.g. unit/browser tests).
   const [fallbackDraft, setFallbackDraft] = useState<Readonly<{ type: CatalogType; title: string; name: string | null; projectId: string }> | null>(null);
   const [creating, setCreating] = useState(false);
@@ -179,15 +177,19 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   }, [api, visible, version]);
 
   // Load lightweight card previews lazily when in Cards view.
+  const previewsVersion = useRef(shellVersion);
   useEffect(() => {
     if (!visible || viewMode !== "cards" || !shell || !artifacts?.length) return;
     let alive = true;
-    const missing = artifacts.slice(0, 48).map(item => item.path).filter(path => !(path in previews));
+    const refreshAll = previewsVersion.current !== shellVersion;
+    const paths = artifacts.slice(0, 48).map(item => item.path);
+    const missing = refreshAll ? paths : paths.filter(path => !(path in previews));
     if (missing.length === 0) return;
+    previewsVersion.current = shellVersion;
     void Promise.all(missing.map(async path => [path, await shell.cardPreview(path)] as const)).then(entries => {
       if (!alive) return;
       setPreviews(current => {
-        const next = { ...current };
+        const next = refreshAll ? {} : { ...current };
         for (const [path, value] of entries) next[path] = value;
         return next;
       });
@@ -239,12 +241,11 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     }
   };
 
-  // Start a new artifact of the chosen type (via custom NewArtifactDialog -> Artifact Mode when shell is present).
-  const startNew = (chosen: CatalogType, blank = false) => {
-    setActiveTypeTile(null);
+  // Start a new artifact of the chosen type (via NewArtifactDialog -> Artifact Mode when shell is present).
+  const startNew = (chosen: CatalogType) => {
     const explicitProject = holders.some(p => p.id === projectId) ? projectId : (contextProjectId && holders.some(p => p.id === contextProjectId) ? contextProjectId : null);
     if (shell) {
-      shell.startNewArtifact({ typeId: chosen.id, projectId: explicitProject, blank });
+      shell.startNewArtifact({ typeId: chosen.id, projectId: explicitProject });
       return;
     }
     if (creating) return;
@@ -587,37 +588,23 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           {installProblem && <p className="artifact-catalog-problem" role="alert">{t("The copy could not be installed.")} <span>{installProblem}</span></p>}
         </form>}
 
-        {/* "Make something new" horizontal tile strip — Claude-inspired with floating "Start with a prompt" popover */}
+        {/* "Make something new" horizontal tile strip — 1-click into New Artifact dialog -> Artifact Mode */}
         <section className="artifact-catalog-create-strip" aria-label={t("Make something new")}>
           <h2 className="artifact-catalog-section-label">{t("Make something new")}</h2>
           <div className="artifact-type-tiles">
             {types.map(card => {
               const accent = card.color ?? "#2d72d2";
-              const isOpen = activeTypeTile === card.id;
-              return <PopoverNext key={card.id} isOpen={isOpen} onInteraction={next => setActiveTypeTile(next ? card.id : null)}
-                placement="bottom-start" arrow={false} popoverClassName="artifact-type-popover"
-                content={<div className="artifact-type-popover-body">
-                  <div className="artifact-type-popover-head">
-                    <strong>{card.name}</strong>
-                    {card.command && <code>{card.command}</code>}
-                  </div>
-                  <p>{card.description}</p>
-                  <div className="artifact-type-popover-actions">
-                    <Button intent="primary" size="small" icon={<AppIcon name="prompt" size={13} />}
-                      onClick={() => startNew(card, false)}>{t("Start with a prompt")}</Button>
-                    <Button variant="minimal" size="small" onClick={() => startNew(card, true)}>{t("Create blank")}</Button>
-                  </div>
-                </div>}>
-                <button type="button" className="artifact-type-tile" data-active={isOpen || undefined}
-                  aria-expanded={isOpen} style={{ "--tile-accent": accent } as React.CSSProperties}>
-                  <span className="artifact-type-tile-surface">
-                    <span className="artifact-type-tile-icon" style={{ color: accent }}>
-                      <PluginIcon icon={card.icon ?? "panel-top"} pluginKey={pluginKey} size={26} />
-                    </span>
+              return <button key={card.id} type="button" className="artifact-type-tile"
+                title={card.description}
+                style={{ "--tile-accent": accent } as React.CSSProperties}
+                onClick={() => startNew(card)}>
+                <span className="artifact-type-tile-surface">
+                  <span className="artifact-type-tile-icon" style={{ color: accent }}>
+                    <PluginIcon icon={card.icon ?? "panel-top"} pluginKey={pluginKey} size={26} />
                   </span>
-                  <span className="artifact-type-tile-label">{card.name}</span>
-                </button>
-              </PopoverNext>;
+                </span>
+                <span className="artifact-type-tile-label">{card.name}</span>
+              </button>;
             })}
             {types.length === 0 && <p className="artifact-catalog-empty">{t("No type of artifact is available here.")}</p>}
           </div>
@@ -697,8 +684,8 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
                   <p>{hasAnyFilter ? t("No artifact matches.") : t("No artifact here yet.")}</p>
                   {hasAnyFilter
                     ? <Button variant="outlined" size="small" onClick={() => { setWords(""); clearAllFilters(); }}>{t("Reset filters")}</Button>
-                    : types[0] && <Button intent="primary" size="small" icon={<AppIcon name="prompt" size={14} />}
-                        onClick={() => startNew(types[0], false)}>{t("Start with a prompt")}</Button>}
+                    : types[0] && <Button intent="primary" size="small" icon={<AppIcon name="plus" size={14} />}
+                        onClick={() => startNew(types[0])}>{t("New {type}", { type: types[0].name })}</Button>}
                 </div>
               : groups.map(group => <div key={group.key} className="artifact-catalog-group">
                   {group.heading && <h3 className="artifact-catalog-group-heading">{group.heading} <span>{group.artifacts.length}</span></h3>}

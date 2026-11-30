@@ -215,14 +215,21 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
           </article>;
         })}
     </div>
-    <footer>
-      {sessions.length === 0 ? <p>{t("Open a session of this project to send it the comments.")}</p> : <>
-        <HTMLSelect fill aria-label={t("The session that gets the comments")} value={target} onChange={event => setTo(event.currentTarget.value)}>
-          {sessions.map(session => <option key={session.id} value={session.id}>{session.title}</option>)}
-        </HTMLSelect>
-        <Button intent="primary" icon={<AppIcon name="send" size={14} />} disabled={busy || open === 0 || !target} onClick={() => onSend(target)}
-          title={t("Send the open comments to this session")}>{t(open === 1 ? "Send {count} comment" : "Send {count} comments", { count: open })}</Button>
-      </>}
-    </footer>
+    {open > 0 && <footer>
+      {sessions.length === 0 ? <p>{t("Open a session of this project to send it the comments.")}</p>
+        : sessions.length === 1 ? <>
+          <span className="artifact-comments-target">{t("Send to {session}", { session: sessions[0].title })}</span>
+          <Button intent="primary" icon={<AppIcon name="send" size={14} />} disabled={busy || !target} onClick={() => onSend(target)}
+            title={t("Send the open comments to this session")}>{t(open === 1 ? "Send {count} comment" : "Send {count} comments", { count: open })}</Button>
+        </>
+        : <>
+          <label className="artifact-comments-target">{t("Send comments to")}</label>
+          <HTMLSelect fill aria-label={t("The session that gets the comments")} value={target} onChange={event => setTo(event.currentTarget.value)}>
+            {sessions.map(session => <option key={session.id} value={session.id}>{session.title}</option>)}
+          </HTMLSelect>
+          <Button intent="primary" icon={<AppIcon name="send" size={14} />} disabled={busy || !target} onClick={() => onSend(target)}
+            title={t("Send the open comments to this session")}>{t(open === 1 ? "Send {count} comment" : "Send {count} comments", { count: open })}</Button>
+        </>}
+    </footer>}
   </aside>;
 }

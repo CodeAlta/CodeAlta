@@ -19,6 +19,9 @@ internal sealed partial class ArtifactsService
     // The bytes a PNG file starts with.
     private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
+    // The bytes a JPEG file starts with.
+    private static ReadOnlySpan<byte> JpegSignature => [0xFF, 0xD8, 0xFF];
+
     private readonly List<(string Id, string Token, byte[] Bytes)> _waitingPictures = [];
 
     /// <summary>
@@ -27,6 +30,11 @@ internal sealed partial class ArtifactsService
     /// a host that takes none.
     /// </summary>
     internal Func<string?, int, int, int, int, CancellationToken, Task<byte[]?>>? CapturePicture { get; init; }
+
+    /// <summary>
+    /// Gets what takes a JPEG preview thumbnail of an artifact view's visible region for its catalog card.
+    /// </summary>
+    internal Func<string?, int, int, int, int, CancellationToken, Task<byte[]?>>? CaptureBannerPicture { get; init; }
 
     /// <summary>
     /// Takes a picture of a part of the window for a view: what the person points at in the page of the artifact. The
@@ -76,6 +84,76 @@ internal sealed partial class ArtifactsService
         catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or NeoAstra.NeoAstraException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A picture of what a comment is about could not be taken.");
+            return new("unavailable");
+        }
+    }
+
+    /// <summary>
+    /// Captures a JPEG preview thumbnail of the artifact view and saves it to <c>card/banner.jpg</c> unless the
+    /// manifest declares a different custom banner image.
+    /// </summary>
+    [NeoRpcMethod("captureBanner", TimeoutMilliseconds = 15_000)]
+    public Task<ArtifactBannerCaptureResponse> CaptureBannerAsync(ArtifactCaptureRequest request, NeoRpcContext context, CancellationToken cancellationToken)
+        => CaptureBannerAsync(request, context.ViewLabel, cancellationToken);
+
+    internal async Task<ArtifactBannerCaptureResponse> CaptureBannerAsync(ArtifactCaptureRequest request, string? label, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (view.FromOutside || view.Document is not null) return new("read_only");
+        if (CaptureBannerPicture is not { } capture) return new("unavailable");
+        if (!IsPageRect(request.X, request.Y, request.Width, request.Height) || request.X < 0 || request.Y < 0 || request.Width < 32 || request.Height < 32
+            || request.Width > MaximumPictureSide || request.Height > MaximumPictureSide || request.X > 100_000 || request.Y > 100_000)
+        {
+            return new("invalid");
+        }
+
+        try
+        {
+            var manifest = ArtifactService.ReadManifest(view.Folder);
+            if (manifest.Manifest is null || manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
+            if (manifest.Manifest.Card?.Banner is { Length: > 0 } declared
+                && !string.Equals(declared.Replace('\\', '/'), ArtifactService.AutoBannerPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return new("custom");
+            }
+
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            bounded.CancelAfter(TimeSpan.FromSeconds(8));
+            var bytes = await capture(label, (int)Math.Floor(request.X), (int)Math.Floor(request.Y), (int)Math.Ceiling(request.Width), (int)Math.Ceiling(request.Height), bounded.Token).ConfigureAwait(false);
+            if (bytes is null) return new("unavailable");
+            if (bytes.Length > MaximumBannerPreviewBytes) return new("too_large");
+            if (!bytes.AsSpan().StartsWith(JpegSignature)) return new("failed");
+
+            var targetPath = ArtifactPath.Combine(view.Folder, ArtifactService.AutoBannerPath);
+            var cardDirPath = Path.GetDirectoryName(targetPath)!;
+            var cardDir = new DirectoryInfo(cardDirPath);
+            if (cardDir.Exists && (cardDir.LinkTarget is not null || cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
+            if (!cardDir.Exists) Directory.CreateDirectory(cardDirPath);
+            var targetInfo = new FileInfo(targetPath);
+            if (targetInfo.Exists && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
+
+            var tempPath = Path.Combine(cardDirPath, $".banner-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await File.WriteAllBytesAsync(tempPath, bytes, cancellationToken).ConfigureAwait(false);
+                File.Move(tempPath, targetPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best-effort cleanup */ }
+                throw;
+            }
+
+            return new("ok");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new("unavailable");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or UnauthorizedAccessException or NeoAstra.NeoAstraException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A preview banner of an artifact could not be captured.");
             return new("unavailable");
         }
     }
@@ -162,6 +240,10 @@ internal sealed record ArtifactCaptureRequest(string ExpectedEpoch, string Token
 /// <param name="Status"><c>ok</c>; <c>unavailable</c> (no picture can be taken now); <c>too_large</c>; <c>invalid</c>; <c>failed</c>; or why the view is not there.</param>
 /// <param name="Id">What names the picture for the comment; null unless the status is <c>ok</c>.</param>
 internal sealed record ArtifactCaptureResponse(string Status, string? Id = null);
+
+/// <summary>Outcome of capturing an automatic preview banner thumbnail for an artifact view.</summary>
+/// <param name="Status"><c>ok</c>; <c>custom</c> (manifest specifies a custom banner); <c>read_only</c>; <c>unavailable</c>; <c>too_large</c>; <c>invalid</c>; <c>refused</c>; <c>failed</c>; or why the view is not there.</param>
+internal sealed record ArtifactBannerCaptureResponse(string Status);
 
 /// <summary>The picture of what a thread is about.</summary>
 /// <param name="Status"><c>ok</c>; <c>not_found</c> (the thread has none); <c>invalid</c>; <c>invalid_review</c>; <c>failed</c>; or why the view is not there.</param>

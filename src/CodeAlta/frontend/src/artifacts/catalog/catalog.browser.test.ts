@@ -116,10 +116,8 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`![...document.querySelectorAll(".artifact-catalog-empty")].some(element => element.textContent.includes("more artifacts"))`);
     });
 
-    await t.test("a type tile opens its Start with a prompt popover and creates an artifact in standalone fallback", async () => {
+    await t.test("a type tile opens the create form directly in standalone fallback", async () => {
       await page.evaluate(`document.querySelector(".artifact-type-tile").click()`);
-      await page.until(`!!document.querySelector(".artifact-type-popover-body")`);
-      await page.evaluate(`[...document.querySelectorAll(".artifact-type-popover-body button")].find(b => b.textContent.includes("Start with a prompt")).click()`);
       await page.until(`document.querySelector(".artifact-catalog-draft")`);
       const form = ".artifact-catalog-draft";
       const create = `document.querySelector('${form} button[type="submit"]')`;
@@ -331,7 +329,11 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
     });
 
     await t.test("the Explorer draws a project whose folder is an artifact as one, with an action that shows it", async () => {
+      // Artifacts belonging to a project nest under a collapsible Artifacts (N) group inside their parent project.
+      await page.until("!!document.querySelector('.project-artifacts-toggle')");
+      await page.evaluate("document.querySelector('.project-artifacts-toggle').click()");
       const row = (id: string) => `document.querySelector('#project-list button[data-scope="${id}"], button[data-scope="${id}"]')`;
+      await page.until(`!!${row("report")}`);
       const inspect = (id: string) => `(() => { const button = ${row(id)}, line = button.parentElement; return {
         artifact: button.querySelector("[data-artifact]")?.getAttribute("data-artifact") ?? null, title: button.querySelector("[data-artifact]")?.getAttribute("title") ?? null,
         show: !!line.querySelector(".project-artifact-trigger"), open: line.querySelector(".project-artifact-trigger")?.getAttribute("data-open") ?? null,

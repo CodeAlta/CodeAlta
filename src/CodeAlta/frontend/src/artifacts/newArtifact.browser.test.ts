@@ -4,26 +4,18 @@ import { browserExecutable } from "../browserTarget";
 import { openReviewPage } from "../review/reviewBrowserHarness";
 import { testLimit } from "../testTime";
 
-test("changing artifact type reloads the Agent chip and discards a choice of the previous type", { skip: !browserExecutable, timeout: testLimit(60_000) }, async () => {
-  const chip = 'document.querySelector(".new-artifact-agent-chip button.composer-selection")';
-  const select = 'document.querySelector("#composer-agent-new-artifact")';
-  const page = await openReviewPage(new URL("./newArtifact.mount.tsx", import.meta.url), `${chip}?.title.includes("page-agent")`,
+test("NewArtifactDialog switches types and creates an artifact with the matching sessionKind without a duplicate prompt box", { skip: !browserExecutable, timeout: testLimit(60_000) }, async () => {
+  const page = await openReviewPage(new URL("./newArtifact.mount.tsx", import.meta.url), `document.querySelectorAll(".new-artifact-type-pill").length === 2`,
     new URL("./newArtifact.neoastra.mount.ts", import.meta.url));
   try {
-    await page.evaluate(`${chip}.click()`);
-    await page.until(`${select}?.options.length === 2`);
-    await page.evaluate(`${select}.value = "custom-page"; ${select}.dispatchEvent(new Event("change", { bubbles: true })); ${chip}.click()`);
-    await page.until(`${chip}.title.includes("custom-page")`);
-    await page.evaluate('document.querySelectorAll(".new-artifact-type-pill")[1].click()');
-    await page.until(`${chip}.title.includes("board-author")`);
-    await page.evaluate(`${chip}.click()`);
-    await page.until(`${select}?.value === "board-author"`);
-    assert.deepEqual(await page.value(`[...${select}.options].map(option => option.value)`), ["board-author"]);
-    assert.deepEqual(await page.value("[...new Set(window.artifactDraft.scopes)]"), ["artifact/page", "artifact/acme.board"]);
-    await page.evaluate(`${chip}.click(); document.querySelector(".new-artifact-footer-actions button:last-child").click()`);
+    assert.equal(await page.value(`!!document.querySelector(".new-artifact-prompt-input")`), false, "Prompt box is written in the opened session composer instead.");
+    assert.equal(await page.value(`!!document.querySelector(".new-artifact-agent-chip")`), false, "Model/provider/prompt are chosen in the opened session composer instead.");
+    await page.evaluate(`document.querySelectorAll(".new-artifact-type-pill")[1].click()`);
+    await page.until(`document.querySelector(".new-artifact-type-summary")?.textContent.includes("board")`);
+    await page.evaluate(`document.querySelector(".new-artifact-footer-actions button:last-child").click()`);
     await page.until("!!window.artifactDraft.result");
-    assert.deepEqual(await page.value("[window.artifactDraft.result.sessionKind, window.artifactDraft.result.sessionSettings.agentPromptId]"),
-      ["artifact/acme.board", "board-author"]);
+    assert.deepEqual(await page.value("[window.artifactDraft.result.sessionKind, window.artifactDraft.result.type.id]"),
+      ["artifact/acme.board", "acme.board"]);
     assert.deepEqual(page.errors, []);
   } finally { await page.close(); }
 });

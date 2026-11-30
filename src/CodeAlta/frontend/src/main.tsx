@@ -3936,16 +3936,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : undefined;
     const sessionProject = targetProject ?? fallbackProject ?? null;
 
-    // Resolve the artifact type's dedicated agent prompt (e.g. `artifact-page`) and optional shared Agent chip settings.
+    // Resolve the artifact type's dedicated agent prompt (e.g. `artifact-page`).
     const matchedType = request.typeId ? globalArtifactTypes.find(candidate => candidate.id === request.typeId) : undefined;
-    const chosen = request.sessionSettings ?? null;
     const sessionKind = request.sessionKind ?? (request.typeId ? `artifact/${request.typeId}` : "artifact");
-    let agentPromptId = chosen?.agentPromptId ?? request.agentPromptId ?? matchedType?.agentPrompt ?? null;
+    let agentPromptId = request.agentPromptId ?? matchedType?.agentPrompt ?? null;
 
-    // When opening an existing artifact in Artifact Mode without an explicit initial prompt, reuse an active
-    // session already attached to that artifact sub-project if one exists.
+    // When opening an artifact in Artifact Mode, reuse an active session already attached to that artifact sub-project.
     let targetSessionId: string | null = null;
-    if (targetProject && !request.initialPrompt && !chosen) {
+    if (targetProject) {
       const existing = current?.sessions.find(s => !s.archived && s.projectId === targetProject!.id && s.sessionKind === sessionKind);
       if (existing) targetSessionId = existing.id;
     }
@@ -3967,48 +3965,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }
       if (!draft.prompts.some(p => p.id === agentPromptId)) agentPromptId = draft.defaultPromptId ?? draft.prompts[0].id;
       const created = await createSession(epoch, target, request.title?.trim() || null, mutation.capability,
-        chosen?.providerId ?? null, null, spaceId, undefined, chosen?.permissionMode ?? null, null, chosen?.options ?? null, agentPromptId, sessionKind);
+        null, null, spaceId, undefined, null, null, null, agentPromptId, sessionKind);
       if (!creationAlive.current) return false;
       if (created.kind !== "created") {
         showToast({ message: sessionCreationMessage(created.code), intent: "danger", icon: "error", timeout: 6000 });
         return false;
       }
       targetSessionId = created.id;
-
-      // Apply review, sandbox, tier/adaptive, and model/reasoning selection chosen via the shared Agent chip.
-      if (chosen?.reviewBeforeCommit != null) {
-        await sessionOperations.setReviewBeforeCommit({ expectedEpoch: epoch, sessionId: targetSessionId, reviewBeforeCommit: chosen.reviewBeforeCommit }, { timeoutMilliseconds: 30_000 }).catch(() => null);
-        if (!creationAlive.current) return false;
-      }
-      if (chosen?.sandbox != null) {
-        await sandboxSettings.setSession({ expectedEpoch: epoch, sessionId: targetSessionId, value: chosen.sandbox }, { timeoutMilliseconds: 30_000 }).catch(() => null);
-        if (!creationAlive.current) return false;
-      }
-      if (chosen && (chosen.tier || chosen.modelId || chosen.reasoningEffort || chosen.agentPromptId)) {
-        try {
-          const choices = await sessionOperations.choices({ expectedEpoch: epoch, sessionId: targetSessionId }, { timeoutMilliseconds: 15_000 });
-          mutation.capability.observe(choices);
-          if (creationAlive.current && choices.status === "ok" && choices.epoch === epoch && choices.sessionId === targetSessionId && choices.current) {
-            if (chosen.tier) {
-              if (readAdaptiveTier(chosen.tier).adaptive) {
-                await sessionOperations.setAdaptive({ expectedEpoch: epoch, sessionId: targetSessionId, level: readAdaptiveTier(chosen.tier).level }, { timeoutMilliseconds: 15_000 }).catch(() => null);
-              } else {
-                void sessionOperations.setTier({ expectedEpoch: epoch, sessionId: targetSessionId, tier: chosen.tier }, { timeoutMilliseconds: 15_000 }).catch(() => null);
-              }
-            } else {
-              const nextSel = {
-                providerKey: chosen.providerId ?? choices.current.providerKey,
-                agentPromptId: agentPromptId ?? choices.current.agentPromptId,
-                modelId: chosen.modelId ?? choices.current.modelId,
-                reasoningEffort: chosen.reasoningEffort ?? choices.current.reasoningEffort,
-                permissionMode: null,
-              };
-              if (validSelection(choices, nextSel)) nextSendSelections.set(epoch, targetSessionId, choices, nextSel);
-            }
-          }
-        } catch { /* Session opens with host defaults if choices cannot be read. */ }
-        if (!creationAlive.current) return false;
-      }
 
       try {
         const fresh = await workspace.snapshot({}, { timeoutMilliseconds: 30_000 });
@@ -4032,22 +3995,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     });
     // Open the artifact tab in the right split pane while keeping the session pane active on the left.
     setFileTabs(state => activateFileTab(openFileTab(state, artTab), null));
-
-    const promptText = request.initialPrompt?.trim();
-    if (promptText) {
-      // Wait briefly for the newly mounted session composer to attach, then send the initial prompt!
-      const deadline = Date.now() + 3000;
-      const trySend = () => {
-        if (!creationAlive.current) return;
-        const probe = askPluginComposer("state", targetSessionId);
-        if (probe.handled) {
-          askPluginComposer("send", targetSessionId, promptText, agentPromptId);
-          return;
-        }
-        if (Date.now() < deadline) setTimeout(trySend, 60);
-      };
-      setTimeout(trySend, 40);
-    }
     return true;
   }, [owned, mutation, globalArtifactTypes, spaceId, createSession, t]);
 
@@ -4063,9 +4010,25 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         const tab = artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null, beside: request.beside });
         openFileLatest.current(tab);
       },
-      openArtifactFiles: (folder, title, projId) => {
-        const existing = currentSnapshot.current?.projects.find(p => !p.archived && (p.path.replace(/[\\/]+$/u, "").toLowerCase() === folder.replace(/[\\/]+$/u, "").toLowerCase() || (projId && p.id === projId)));
-        if (existing) openEditorLatest.current({ id: existing.id, path: existing.path }, { path: null, line: null, column: null, explorer: true });
+      openArtifactFiles: (folder, _title, projId, entry) => {
+        const projects = currentSnapshot.current?.projects ?? [];
+        const norm = (value: string) => value.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLowerCase();
+        const targetFolder = norm(folder);
+        const exact = projects.find(p => !p.archived && norm(p.path) === targetFolder);
+        const existing = exact ?? (projId ? projects.find(p => !p.archived && p.id === projId) : undefined);
+        if (!existing) return;
+        const cleanEntry = entry?.replace(/^\/+/u, "") || null;
+        let filePath = cleanEntry;
+        if (cleanEntry && !exact) {
+          const root = norm(existing.path);
+          if (targetFolder.startsWith(`${root}/`)) {
+            const relFolder = folder.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").slice(existing.path.replace(/[\\/]+$/u, "").length + 1);
+            filePath = `${relFolder}/${cleanEntry}`;
+          } else {
+            filePath = null;
+          }
+        }
+        openEditorLatest.current({ id: existing.id, path: existing.path }, { path: filePath, line: null, column: null, explorer: true });
       },
       renameArtifact: async (folder, title, description) => {
         const reply = await artifactsApi.rename({ expectedEpoch: epoch, folder, title, description: description ?? null });
@@ -4099,6 +4062,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           artifactPreviewCache.current.set(folder, preview);
           return preview;
         } catch { return null; }
+      },
+      invalidatePreview: folder => {
+        artifactPreviewCache.current.delete(folder);
+        setArtifactShellVersion(v => v + 1);
       },
       typesFor: artifactTypes,
     };
@@ -7154,8 +7121,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onOpenLink={url => { openMessageLink(url, null); return true; }}
                 onShowSession={id => showHostSession.current(id)}
                 sessionId={selectedSession && !selectedSession.archived ? selectedSession.id : null}
-                sessionsOf={projectId => !snapshot ? [] : projectId ? reviewSessions(snapshot.sessions, projectId, null, selectedSession?.id ?? null)
-                  : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : []} />
+                sessionsOf={projectId => {
+                  if (!snapshot) return [];
+                  const norm = (value: string) => value.replace(/[\\/]+$/u, "").toLowerCase();
+                  const folderKey = tab.key ? norm(tab.key) : "";
+                  const artProject = folderKey ? snapshot.projects.find(p => !p.archived && norm(p.path) === folderKey) : undefined;
+                  const dedicated = artProject ? reviewSessions(snapshot.sessions, artProject.id, null, selectedSession?.id ?? null) : [];
+                  if (dedicated.length > 0) return dedicated;
+                  if (selectedSession && !selectedSession.archived && selectedSession.sessionKind?.startsWith("artifact/")) {
+                    return [{ id: selectedSession.id, title: selectedSession.title }];
+                  }
+                  return projectId ? reviewSessions(snapshot.sessions, projectId, null, selectedSession?.id ?? null)
+                    : selectedSession && !selectedSession.archived ? [{ id: selectedSession.id, title: selectedSession.title }] : [];
+                }} />
               : isBrowserTab(tab)
               ? <BrowserTab key={fileTabKey(tab)} hub={browserHub} occlusion={viewOcclusion} sessionId={tab.sessionId ?? ""}
                 // Settings is a modal dialog over the workspace: the browser under it shows its picture, as under any dialog.
@@ -7547,7 +7525,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       settings={secondary ? undefined : settingEntries} onSetting={(page, setting) => { dismissSearch(); settingsNavigation.open({ page, setting }); }}
       onClose={dismissSearch} />}
     {newArtifactRequest && owned && status?.hostEpoch && artifactTypes && <NewArtifactDialog
-      epoch={status.hostEpoch} spaceId={spaceId}
+      epoch={status.hostEpoch}
       projects={(catalog.current ?? snapshot)?.projects.filter(project => !project.archived && !project.parentId && !project.machineId && !project.artifact) ?? []}
       favoriteProjectIds={new Set((catalog.current ?? snapshot)?.projects.filter(p => isFavorite(projectTree, p.id)).map(p => p.id) ?? [])}
       recentProjectIds={(() => {
@@ -7571,9 +7549,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       })()}
       initialProjectId={newArtifactRequest.projectId ?? (selectedSessionId.current && selectedProject && !selectedProject.archived ? (selectedProject.parentId ?? selectedProject.id) : null)}
       initialTypeId={newArtifactRequest.typeId ?? null}
-      blank={newArtifactRequest.blank}
-      providers={runProviders}
-      sessionSettings={sessionSettingsFor}
       typesSource={artifactTypes}
       onCreated={async created => {
         setArtifactShellVersion(v => v + 1);
@@ -7584,9 +7559,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           subProjectId: created.subProjectId,
           typeId: created.type.id,
           sessionKind: created.sessionKind,
-          agentPromptId: created.sessionSettings?.agentPromptId ?? created.type.agentPrompt ?? null,
-          sessionSettings: created.sessionSettings,
-          initialPrompt: created.prompt || null,
+          agentPromptId: created.type.agentPrompt ?? null,
         });
       }}
       onClose={() => setNewArtifactRequest(null)} />}
@@ -7820,6 +7793,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
   const openTerminal = useContext(OpenTerminalContext);
   const openEditor = useContext(OpenEditorContext);
   const openBrowser = useContext(OpenBrowserContext);
+  const artifactShell = useContext(ArtifactShellContext);
   const refreshSessions = useContext(SessionListRefreshContext);
   const switchFolder = useContext(SessionFolderSwitchContext);
   const newSessionBeside = useContext(NewSessionBesideContext);
@@ -7845,6 +7819,8 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
       onWorktreeGone={refreshSessions ?? undefined} branches={!!showChanges && !archived && !noRepository}
       onShowChanges={showChanges && !archived && !noRepository ? () => showChanges({ id, path }, shown ?? joined) : undefined}
       onOpenTerminal={openTerminal && !archived ? () => openTerminal(id, sessionId) : undefined}
+      // The linked artifact of an artifact session, restored or focused beside it.
+      onOpenArtifact={artifactShell && project?.artifact && !archived ? () => artifactShell.openArtifactTab({ folder: path, title: name, projectId: id, beside: true }) : undefined}
       // The code editor where the session works: the worktree while its folder is there.
       onOpenEditor={openEditor && !archived ? () => openEditor({ id, path }, worktreeRoot && !worktreeMissing && sessionId ? worktreeRoot : null) : undefined}
       // The built-in browser of a session that exists, beside it.
@@ -7856,7 +7832,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
     {sessionId && !archived && <ReviewComposerStatus epoch={epoch} projectId={id ?? null} checkout={shown} sessionId={sessionId} running={running} />}
     <ComposerStatus epoch={epoch} projectId={id ?? null} sessionId={sessionId} read={composerStatus.read} readMcp={composerStatus.readMcp} /></> : undefined,
   footer: epoch && regions ? <PluginRegionSlot items={regionItems} projectId={id ?? null} sessionId={sessionId} region="footer" /> : undefined });
-  }, [epoch, id, name, path, project?.repositoryName, project?.subPath, archived, sessionId, regions, regionItems, showChanges, openTerminal, openEditor, openBrowser, refreshSessions, switchFolder, newSessionBeside, openPullRequestSettings, worktreePath, worktreeName, worktreeRoot, worktreeMissing, place, running, remote, noRepository]);
+  }, [epoch, id, name, path, project?.repositoryName, project?.subPath, project?.artifact, archived, sessionId, regions, regionItems, showChanges, openTerminal, openEditor, openBrowser, artifactShell, refreshSessions, switchFolder, newSessionBeside, openPullRequestSettings, worktreePath, worktreeName, worktreeRoot, worktreeMissing, place, running, remote, noRepository]);
 }
 
 // The composer of a session, as a prompt given back to it sees it: the one shown, else the draft stored for the session.

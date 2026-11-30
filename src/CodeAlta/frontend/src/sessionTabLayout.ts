@@ -156,22 +156,6 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
     const node = model.getNodeById(id);
     if (node instanceof TabNode) {
       if (node.getName() !== name) model.doAction(Actions.renameTab(id, name));
-      // When an already-open artifact tab enters Artifact Mode (`beside`) while sharing the same pane as the active
-      // session, split it cleanly to the right so session and artifact sit side-by-side.
-      if (isArtifactTab(file) && file.origin === "beside" && state.active) {
-        const sessionNode = model.getNodeById(sessionNodeId(state.active));
-        const sessionPane = sessionNode instanceof TabNode ? sessionNode.getParent() : undefined;
-        if (sessionPane instanceof TabSetNode && node.getParent() === sessionPane) {
-          model.doAction(Actions.moveNode(id, sessionPane.getId(), DockLocation.RIGHT, -1, false));
-          const pane = model.getNodeById(id)?.getParent();
-          const row = pane?.getParent();
-          if (pane instanceof TabSetNode && row instanceof RowNode && row.getChildren().length === 2) {
-            model.doAction(Actions.adjustWeights(row.getId(), row.getChildren().map(child => child === pane ? 56 : 44)));
-          }
-        } else if (node.getParent() instanceof TabSetNode && node.getParent() !== sessionPane && !node.isSelected()) {
-          model.doAction(Actions.selectTab(id));
-        }
-      }
       continue;
     }
     // The browser of a session that left this window waits for its session, out of the layout.
