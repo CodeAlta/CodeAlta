@@ -60,7 +60,9 @@ export async function openReviewPage(entry: URL, ready: string, neoastra?: URL) 
     await new Promise<void>((resolve, reject) => { opened.addEventListener("open", () => resolve(), { once: true }); opened.addEventListener("error", reject, { once: true }); });
     // What the page threw or wrote as an error: a test ends with none.
     const errors: string[] = [];
+    let onLoaded: (() => void) | null = null;
     const command = browserCommands(browser, opened, value => {
+      if (value.method === "Page.loadEventFired") { const done = onLoaded; onLoaded = null; done?.(); }
       if (value.method === "Runtime.exceptionThrown") errors.push(value.params.exceptionDetails.exception?.description ?? value.params.exceptionDetails.text);
       if (value.method === "Runtime.consoleAPICalled" && value.params.type === "error")
         errors.push(value.params.args.map((arg: { description?: string; value?: unknown }) => arg.description ?? String(arg.value)).join(" "));
@@ -118,7 +120,20 @@ export async function openReviewPage(entry: URL, ready: string, neoastra?: URL) 
     await command("Runtime.enable");
     await command("Page.enable");
     await command("Emulation.setDeviceMetricsOverride", { width: 1200, height: 1100, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href });
+    // Wait for the fixture document to commit and load before evaluating `ready`, so `until(ready)` never runs on
+    // `about:blank` or while `#root` is still being parsed.
+    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    const loaded = new Promise<void>((resolve, reject) => {
+      onLoaded = resolve;
+      loadTimer = setTimeout(() => reject(new Error(`fixture page did not load within ${testLimit(20_000)} ms`)), testLimit(20_000));
+    });
+    try {
+      await command("Page.navigate", { url: pathToFileURL(page).href });
+      await loaded;
+    } finally {
+      onLoaded = null;
+      clearTimeout(loadTimer);
+    }
     await until(ready, "null", testLimit(20_000));
     await frames();
     return { command, evaluate, value, until, frames, mouse, click, clickOn, key, type, errors, close };

@@ -14,7 +14,7 @@ const drawn = `[...(${overlay}?.children ?? [])]`;
 const boxOf = (element: string) => `(() => { const box = ${element}.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)]; })()`;
 // The helper the host serves with every document of an artifact: the real one.
 const helper = readFileSync(new URL("../../../Desktop/Artifacts/artifactHelper.js", import.meta.url), "utf8");
-const ready = `document.getElementById("root").dataset.ready === "true"`;
+const ready = `document.getElementById("root")?.dataset.ready === "true"`;
 const pause = () => new Promise(resolve => setTimeout(resolve, 150));
 // A page as an agent writes one: it declares a control of its own when it starts, shows what it is given, and has a
 // control of its own for the same value.
