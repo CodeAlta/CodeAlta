@@ -19,7 +19,7 @@
     <!-- Reads the enterprise managed settings of Copilot accounts; its runtime is pinned in CopilotPinnedRuntime, bumped with it. -->
     <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.4" />
     <PackageVersion Include="MinVer" Version="8.0.0" />
-    <PackageVersion Include="NeoAstra" Version="1.15.0" />
+    <PackageVersion Include="NeoAstra" Version="1.15.1" />
     <PackageVersion Include="MSTest" Version="4.5.3" />
     <PackageVersion Include="Markdig" Version="1.6.0" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />

@@ -252,6 +252,14 @@ public sealed class DesktopArtifactViewsTests
         Assert.AreEqual(NeoDecisionAction.Cancel, Decide(view.UrlOf(string.Empty)));
         // Without views, the window decides as it did.
         Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(view.UrlOf(string.Empty)), false)).Action);
+
+        // An open MCP App view is also allowed in a frame, and refused once closed or on the main frame.
+        var mcpApps = new DesktopMcpAppViews();
+        var mcpView = mcpApps.Open("session-1", "demo", "tool", null, new CodeAlta.Plugin.Mcp.McpAppView("<html></html>", new CodeAlta.Plugin.Mcp.McpAppResourceMeta(), null));
+        Assert.AreEqual(NeoDecisionAction.Allow, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(mcpView.FrameUrl), false), _views, mcpApps).Action);
+        Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(mcpView.FrameUrl), true), _views, mcpApps).Action);
+        mcpApps.Close(mcpView.Token);
+        Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(mcpView.FrameUrl), false), _views, mcpApps).Action);
     }
 
     private NeoResourceResponse Get(string url)

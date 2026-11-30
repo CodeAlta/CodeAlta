@@ -92,6 +92,10 @@ test("what a trust would cover is told thing by thing, and a trust that was not 
   // Everything is named, however long the list: a person trusts what they could read.
   assert.equal(String(lines[2].values?.list).split(", ").length, 8);
   assert.ok(String(lines[2].values?.list).endsWith("https://cdn7.example.com"));
+  // A copy with one plugin file uses singular wording.
+  const oneFile = asksLines({ ...asks, pluginFiles: ["plugin/plugin.cs"], packages: [], network: [], downloads: false, sessions: false });
+  assert.deepEqual(oneFile, [{ message: "code that runs on this computer with your rights (1 file): {list}", values: { list: "plugin/plugin.cs" } }]);
+  assert.ok(oneFile[0].message in messages);
   // A copy that only asks for the network has one line.
   assert.deepEqual(asksLines({ ...asks, pluginFiles: [], packages: [], downloads: false, sessions: false }).map(line => line.message), ["the network: {list}"]);
 

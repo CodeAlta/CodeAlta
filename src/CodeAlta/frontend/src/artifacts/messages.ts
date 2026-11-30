@@ -209,6 +209,10 @@ export const artifactMessages = {
     "Dieses Artefakt kam von außerhalb Ihrer Projekte. Seine Seite wird angezeigt; Folgendes wartet auf Ihre Entscheidung:",
     "このアーティファクトはあなたのプロジェクトの外から来ました。ページは表示されています。次の項目はあなたの判断を待っています:",
     "此工件来自您的项目之外。其页面已显示；以下内容等待您的决定："],
+  "code that runs on this computer with your rights (1 file): {list}": [
+    "código que se ejecuta en este equipo con sus derechos (1 archivo): {list}", "du code qui s’exécute sur cet ordinateur avec vos droits (1 fichier) : {list}",
+    "Code, der auf diesem Computer mit Ihren Rechten läuft (1 Datei): {list}", "このコンピューターであなたの権限で実行されるコード (1 ファイル): {list}",
+    "以您的权限在此计算机上运行的代码（1 个文件）：{list}"],
   "code that runs on this computer with your rights ({count} files): {list}": [
     "código que se ejecuta en este equipo con sus derechos ({count} archivos): {list}", "du code qui s’exécute sur cet ordinateur avec vos droits ({count} fichiers) : {list}",
     "Code, der auf diesem Computer mit Ihren Rechten läuft ({count} Dateien): {list}", "このコンピューターであなたの権限で実行されるコード ({count} ファイル): {list}",
