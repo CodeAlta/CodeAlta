@@ -40,7 +40,8 @@ jobs:
           - os: ubuntu-latest
           - { os: windows-latest, platform: true }
           - { os: macos-latest, platform: true }
-    runs-on: ${{ matrix.os }}
+    # Keep ARM64 coverage on the first attempt. A retry can still run the macOS tests when that pool has no capacity.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.run_attempt != '1' && 'macos-26-intel' || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
