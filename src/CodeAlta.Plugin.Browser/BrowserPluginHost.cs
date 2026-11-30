@@ -90,6 +90,39 @@ public sealed class BrowserPluginHost
     public string Root => Path.Combine(StateRoot, "browser");
 
     /// <summary>
+    /// Gets or sets the browser built into the application, or null where it has none: what opens its connection. The
+    /// desktop application sets it before any session asks for a browser.
+    /// </summary>
+    internal Func<CancellationToken, ValueTask<CodeAlta.Browser.Drivers.IBrowserConnection>>? Embedded { get; set; }
+
+    /// <summary>
+    /// Gets or sets what shows the browser built into the application for a session: its tab beside the session, in the
+    /// window. Null where there is none.
+    /// </summary>
+    internal Action<string>? ShowEmbedded { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether a window shows the browser built into the application for a session, which the user opened
+    /// there: an agent of the session that names no browser takes it. Null where there is none.
+    /// </summary>
+    internal Func<string, bool>? EmbeddedShown { get; set; }
+
+    /// <summary>
+    /// Gets whether the browser built into the application keeps the cookies and sign-ins of each session when it ends,
+    /// as the settings say and the system allows. The plugin sets it once it has read its settings.
+    /// </summary>
+    internal Func<bool>? EmbeddedKeepsSignIns { get; set; }
+
+    /// <summary>
+    /// Gets whether this system can keep the data of the built-in browser apart for each session: WebKit uses a data
+    /// folder of its own from macOS 14 on only, and shares the store of the application before.
+    /// </summary>
+    internal static bool EmbeddedCanKeepSignIns => !OperatingSystem.IsMacOS() || OperatingSystem.IsMacOSVersionAtLeast(14);
+
+    /// <summary>The id of the browser built into the application, in the browser choice and in Settings.</summary>
+    public const string EmbeddedId = "codealta";
+
+    /// <summary>
     /// Gets whether a user is there to see the browser and answer its requests. Without one (<c>altacli</c>), the
     /// browser runs headless and the user's own browser is never used.
     /// </summary>

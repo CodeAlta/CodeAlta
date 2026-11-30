@@ -273,17 +273,21 @@ public sealed class DesktopMcpTests
     public void Guard_RefusesEveryRequestOfAPage_WhateverItsOriginAndPort()
     {
         // Fetch Metadata: every browser of the sessions marks the requests of its pages, and no script removes the marks.
-        Assert.IsTrue(DesktopMcpGuard.FromPage("same-origin", null, null, "127.0.0.1:51234", 51234));
-        Assert.IsTrue(DesktopMcpGuard.FromPage("same-site", null, "http://127.0.0.1:5173", "127.0.0.1:51234", 51234));
-        Assert.IsTrue(DesktopMcpGuard.FromPage(null, "empty", null, "127.0.0.1:2582", 2582));
+        Assert.IsTrue(DesktopMcpGuard.FromPage("same-origin", null, null, "127.0.0.1:51234", 51234, null));
+        Assert.IsTrue(DesktopMcpGuard.FromPage("same-site", null, "http://127.0.0.1:5173", "127.0.0.1:51234", 51234, null));
+        Assert.IsTrue(DesktopMcpGuard.FromPage(null, "empty", null, "127.0.0.1:2582", 2582, null));
         // An older browser: a page loaded from the address of the server itself, which no program sends.
-        Assert.IsTrue(DesktopMcpGuard.FromPage(null, null, "http://127.0.0.1:51234", "127.0.0.1:51234", 51234));
-        Assert.IsTrue(DesktopMcpGuard.FromPage(null, null, "http://localhost:51234", "localhost:51234", 51234));
+        Assert.IsTrue(DesktopMcpGuard.FromPage(null, null, "http://127.0.0.1:51234", "127.0.0.1:51234", 51234, null));
+        Assert.IsTrue(DesktopMcpGuard.FromPage(null, null, "http://localhost:51234", "localhost:51234", 51234, null));
         // The programs of this computer: no mark, no origin, or the origin of a tool of their own.
-        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, null, "127.0.0.1:2582", 2582));
-        Assert.IsFalse(DesktopMcpGuard.FromPage("", "", "", "127.0.0.1:2582", 2582));
-        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, "http://localhost:6274", "127.0.0.1:2582", 2582));
-        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, "null", "127.0.0.1:2582", 2582));
+        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, null, "127.0.0.1:2582", 2582, null));
+        Assert.IsFalse(DesktopMcpGuard.FromPage("", "", "", "127.0.0.1:2582", 2582, null));
+        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, "http://localhost:6274", "127.0.0.1:2582", 2582, null));
+        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, "null", "127.0.0.1:2582", 2582, null));
+        // Chromium and WebView2 send the handshake of a WebSocket without Fetch Metadata, with the origin of the page.
+        Assert.IsTrue(DesktopMcpGuard.FromPage(null, null, "http://127.0.0.1:8770", "127.0.0.1:2582", 2582, "websocket"));
+        Assert.IsTrue(DesktopMcpGuard.FromPage(null, null, "http://localhost:5173", "127.0.0.1:2582", 2582, "WebSocket"));
+        Assert.IsFalse(DesktopMcpGuard.FromPage(null, null, null, "127.0.0.1:2582", 2582, "websocket"), "a program that names no page");
     }
 
     [TestMethod]

@@ -32,6 +32,20 @@ export const browserSettingsMessages = {
   "Persistent: {name}": ["Persistente: {name}", "Persistant : {name}", "Dauerhaft: {name}", "永続: {name}", "持久：{name}"],
   "Your own browser": ["Tu propio navegador", "Votre propre navigateur", "Ihr eigener Browser", "自分のブラウザー", "你自己的浏览器"],
   "Without a window": ["Sin ventana", "Sans fenêtre", "Ohne Fenster", "ウィンドウなし", "无窗口"],
+  "Keep the sign-ins of the built-in browser": ["Conservar los inicios de sesión del navegador integrado", "Conserver les connexions du navigateur intégré",
+    "Anmeldungen des eingebauten Browsers behalten", "内蔵ブラウザーのサインインを保持", "保留内置浏览器的登录"],
+  "Each session keeps its own cookies and sign-ins when CodeAlta ends. Off, each start begins without them.": [
+    "Cada sesión conserva sus propias cookies e inicios de sesión al cerrar CodeAlta. Desactivado, cada inicio empieza sin ellos.",
+    "Chaque session garde ses propres cookies et connexions quand CodeAlta se ferme. Désactivé, chaque démarrage commence sans eux.",
+    "Jede Sitzung behält ihre eigenen Cookies und Anmeldungen, wenn CodeAlta endet. Aus: Jeder Start beginnt ohne sie.",
+    "CodeAlta の終了後も、各セッションが自分の Cookie とサインインを保持します。オフにすると、起動のたびにそれらなしで始まります。",
+    "CodeAlta 退出时，每个会话都保留自己的 Cookie 和登录。关闭时，每次启动都不带它们。"],
+  "This macOS cannot keep them apart for each session: the built-in browser starts without sign-ins. That takes macOS 14 or later.": [
+    "Esta versión de macOS no puede mantenerlos separados por sesión: el navegador integrado empieza sin inicios de sesión. Se necesita macOS 14 o posterior.",
+    "Cette version de macOS ne peut pas les séparer par session : le navigateur intégré démarre sans connexions. Il faut macOS 14 ou ultérieur.",
+    "Dieses macOS kann sie nicht pro Sitzung trennen: Der eingebaute Browser startet ohne Anmeldungen. Dafür ist macOS 14 oder neuer nötig.",
+    "この macOS ではセッションごとに分けて保持できないため、内蔵ブラウザーはサインインなしで起動します。macOS 14 以降が必要です。",
+    "此 macOS 无法按会话分开保存：内置浏览器启动时不带登录。需要 macOS 14 或更高版本。"],
   "Scripts in pages": ["Scripts en las páginas", "Scripts dans les pages", "Skripte in Seiten", "ページ内のスクリプト", "页面中的脚本"],
   "Gives sessions evaluate_script, which runs JavaScript in the page.": [
     "Da a las sesiones evaluate_script, que ejecuta JavaScript en la página.",

@@ -270,6 +270,7 @@ h1, h2, h3, p { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { .logo-alta { animation: none; } }
 @media (forced-colors: active) { .logo-alta { background: none; color: CanvasText; animation: none; } }
 .session-timeline-area { position: relative; flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
+/* The browser of the session, at the top left of its timeline: the notes are at the top right. */
 .session-notes-overlay { position: absolute; inset: 8px 14px calc(8px + var(--session-proposals-reserved, 0px)) 8px; z-index: 4; pointer-events: none; }
 .session-notes-overlay[data-collapsed="false"] .session-notes-window { pointer-events: auto; }
 /* Hidden by its command: still laid out, so the notes stay loaded and keep their place. */
@@ -2498,6 +2499,8 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 
 /* Toasts appear below the title bar, clear of the window controls. */
 /* The toasts that stay until closed can outgrow a short window: the list scrolls under the wheel. */
+/* Toasts stay beside a native view (nativeViewOcclusion.ts sets these properties on the toasters): one over it would keep the view hidden. */
+.app-toaster.bp6-toast-container, .app-update-toaster.bp6-toast-container { left: var(--native-view-toast-left, 0); right: var(--native-view-toast-right, 0); width: auto; }
 .app-toaster.bp6-toast-container { box-sizing: border-box; max-height: 100%; padding-top: var(--app-toaster-top, 46px); overflow-y: auto; }
 /* The popover of the toasts (appToaster.ts): only a layer, the toast container places them in the window. */
 .app-toaster-layer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; pointer-events: none; }
@@ -3403,6 +3406,10 @@ span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-it
 .composer-plugin-status-item.bp6-button .bp6-button-text { display: inline-flex; align-items: center; gap: 6px; }
 .composer-plugin-status-item.bp6-button:hover { background: var(--panel-3); color: var(--text); }
 .composer-plugin-status-item strong { color: var(--text); font-weight: 600; }
+/* A status item with other ways to run it: the item and a caret, joined as one split button. */
+.composer-plugin-status-split { display: inline-flex; align-items: stretch; }
+.composer-plugin-status-split > .composer-plugin-status-item.bp6-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.composer-plugin-status-split .composer-plugin-status-caret.bp6-button { min-width: 0; padding: 0 5px; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .composer-plugin-status-text { font-variant-numeric: tabular-nums; }
 .composer-plugin-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .composer-plugin-status-item[data-tone="success"] .composer-plugin-status-dot { background: var(--green); }

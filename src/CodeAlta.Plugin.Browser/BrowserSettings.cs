@@ -30,6 +30,14 @@ internal sealed record BrowserSettings
     [JsonPropertyName("evaluateScript")]
     public bool EvaluateScript { get; init; } = true;
 
+    /// <summary>
+    /// Gets whether the browser built into CodeAlta Desktop keeps the cookies and sign-ins of each session when CodeAlta
+    /// ends. Off, each start begins without them. A system that cannot keep them apart for each session ignores it
+    /// (<see cref="BrowserPluginHost.EmbeddedCanKeepSignIns"/>).
+    /// </summary>
+    [JsonPropertyName("embeddedKeepsSignIns")]
+    public bool EmbeddedKeepsSignIns { get; init; }
+
     /// <summary>Gets the settings of the user's own browser.</summary>
     [JsonPropertyName("userProfile")]
     public BrowserUserProfileSettings UserProfile { get; init; } = new();

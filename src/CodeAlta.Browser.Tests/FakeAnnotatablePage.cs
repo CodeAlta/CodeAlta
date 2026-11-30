@@ -123,9 +123,25 @@ internal sealed class FakeAnnotatablePage(string url) : IBrowserPage, IAnnotatab
 
     public Task EmulateAsync(EmulationSettings settings, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task BringToFrontAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    /// <summary>Gets how many times the tab was brought to the front.</summary>
+    public int BroughtToFront => _broughtToFront;
 
-    public Task CloseAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    private int _broughtToFront;
+
+    public Task BringToFrontAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _broughtToFront);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>How many times the tab was closed.</summary>
+    public int Closed { get; private set; }
+
+    public Task CloseAsync(CancellationToken cancellationToken)
+    {
+        Closed++;
+        return Task.CompletedTask;
+    }
 
     private sealed class Registration : IAsyncDisposable
     {

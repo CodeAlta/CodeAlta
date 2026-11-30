@@ -133,6 +133,13 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
         notice={<p className="settings-field-help">{t("Gives sessions evaluate_script, which runs JavaScript in the page.")}</p>}>
         <Switch id="browser-settings-script" className="settings-checkbox" checked={settings.evaluateScript} disabled={busy} onChange={event => void change({ evaluateScript: event.currentTarget.checked })} />
       </Field>
+      {settings.embeddedKeepsSignIns === null ? null : <Field label={t("Keep the sign-ins of the built-in browser")} htmlFor="browser-settings-embedded-sign-ins"
+        notice={<p className="settings-field-help">{t(settings.embeddedPrivateOnly
+          ? "This macOS cannot keep them apart for each session: the built-in browser starts without sign-ins. That takes macOS 14 or later."
+          : "Each session keeps its own cookies and sign-ins when CodeAlta ends. Off, each start begins without them.")}</p>}>
+        <Switch id="browser-settings-embedded-sign-ins" className="settings-checkbox" checked={settings.embeddedKeepsSignIns && !settings.embeddedPrivateOnly} disabled={busy || settings.embeddedPrivateOnly}
+          onChange={event => void change({ embeddedKeepsSignIns: event.currentTarget.checked })} />
+      </Field>}
     </Card>
     <Card className="appearance-settings" aria-labelledby="browser-settings-profiles-title">
       <h2 id="browser-settings-profiles-title">{t("Persistent profiles")}</h2>

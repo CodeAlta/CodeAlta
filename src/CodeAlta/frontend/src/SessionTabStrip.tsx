@@ -12,9 +12,9 @@ import { UnreadMark } from "./UnreadMark";
 import { ElsewhereBadge } from "./sessionLeases/ElsewhereBadge";
 import type { ElsewhereKind } from "./sessionLeases/sessionLeases";
 import { createSessionTabModel, draftNodeId, draftTabAction, fileTabAction, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, shownDraftNodeId, tabMiddleClickAction,
-  type SessionTabView as Tabs } from "./sessionTabLayout";
+  type BrowserPlace, type SessionTabView as Tabs } from "./sessionTabLayout";
 import { FileTabIcon, fileTabLook } from "./fileTabLook";
-import { emptyFileTabs, fileNodeId, isArtifactTab, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs } from "./fileTabs";
+import { emptyFileTabs, fileNodeId, isArtifactTab, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs, isBrowserTab } from "./fileTabs";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { terminalTabLabel } from "./terminal/terminals";
 import { useSessionTabDrag } from "./useSessionTabDrag";
@@ -100,6 +100,11 @@ export function FileTabLabel({ tab, project, dirty, terminal, status }: {
   status?: string;
 }) {
   const { t } = useShellLanguage();
+  if (isBrowserTab(tab)) {
+    // The browser of a session is named after its session: `project` is the title of that session here.
+    const label = `${t("Browser")} · ${project}`;
+    return <span className="session-tab-title"><span className="session-tab-label" title={label}>{label}</span></span>;
+  }
   if (isTerminalTab(tab)) {
     // The title a terminal was given, or the folder it is in; a mark when it has ended or asks for attention.
     const label = terminal ? terminalTabLabel(terminal, t("Terminal")) : t("Terminal");
@@ -251,9 +256,12 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   const label = (tab: SessionTab | null) => tab ? `${plainTitle(snapshot && resolveSessionTab(snapshot, tab)?.title || t("Unavailable session"))} - ${
     tab.projectId === null ? t("Chat") : snapshot?.projects.find(project => project.id === tab.projectId)?.name ?? t("Unavailable project")}` : newSessionLabel ?? t("New session");
   // The name of a canvas tab is its title: the project is the one of the catalog.
-  const projectName = (file: FileTab) => (isCanvasTab(file) ? undefined : file.name) ?? snapshot?.projects.find(project => project.id === file.projectId)?.name ?? t("Unavailable project");
+  const projectName = (file: FileTab) => isBrowserTab(file)
+    ? plainTitle(snapshot?.sessions.find(session => session.id === file.sessionId)?.title || file.name || t("Unavailable session"))
+    : (isCanvasTab(file) ? undefined : file.name) ?? snapshot?.projects.find(project => project.id === file.projectId)?.name ?? t("Unavailable project");
   const shownTerminal = (file: FileTab) => isTerminalTab(file) && file.terminalId ? terminal?.(file.terminalId) : undefined;
   const fileLabel = (file: FileTab) => {
+    if (isBrowserTab(file)) return `${t("Browser")} · ${projectName(file)}`;
     if (isAutomationsTab(file)) return t("Automations");
     if (isWorkflowsTab(file)) return t("Workflows");
     if (isWorkflowRunTab(file)) return `${file.name ?? file.key ?? ""} · ${t("Workflows")}`;
@@ -281,7 +289,9 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     model.addChangeListener(save);
     return () => model.removeChangeListener(save);
   }, [model]);
-  useLayoutEffect(() => { reconcileSessionTabModel(model, state, label, files, fileLabel, promptLabel); });
+  // The browsers of sessions that left this window, waiting for their session to come back.
+  const [parkedBrowsers] = useState(() => new Map<string, BrowserPlace>());
+  useLayoutEffect(() => { reconcileSessionTabModel(model, state, label, files, fileLabel, promptLabel, parkedBrowsers); });
   useLayoutEffect(() => { if (menu && !menu.current()) setMenu(null); });
   function guard() {
     const current = capture();
