@@ -145,3 +145,26 @@ test("a steering key whose receipt the host no longer keeps is a definite answer
   assert.deepEqual(published, ["expired"]);
   assert.equal(store.pending("session"), undefined);
 });
+
+test("taking back a steering prompt names its steer, and says whether the agent has it", async () => {
+  const asked: unknown[] = [];
+  let status = "withdrawn";
+  const store = createSteeringSubmissions(async () => { throw new Error("no steering here"); }, async value => {
+    asked.push(value);
+    if (status === "lost") throw new Error("transport");
+    return { status, epoch: "epoch", sessionId: value.sessionId };
+  });
+  const capability = createMutationCapability("epoch");
+  const original = request();
+  assert.equal(await store.withdraw(original, capability), "withdrawn");
+  assert.deepEqual(asked, [{ expectedEpoch: "epoch", sessionId: "session", clientRequestId: "key" }]);
+  const outcomes: string[] = [];
+  // Neither an unavailable node nor a lost reply establishes delivery to the agent.
+  for (status of ["taken", "unavailable", "closed", "lost"]) outcomes.push(await store.withdraw(original, capability));
+  assert.deepEqual(outcomes, ["taken", "failed", "failed", "failed"]);
+  status = "stale_epoch";
+  assert.equal(await store.withdraw(original, capability), "failed");
+  assert.equal(capability.canMutate(), false, "a stale host epoch revokes the window's authority");
+  assert.equal(await store.withdraw(original, capability), "failed");
+  assert.equal(asked.length, 6, "nothing is asked without authority");
+});

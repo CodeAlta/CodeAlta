@@ -1066,7 +1066,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const tabDrafts = useMemo(() => ({ indicators: draftIndicators, selectedId: sessionId }), [draftIndicators, sessionId]);
   const [nextSendSelections] = useState(() => createNextSendSelectionStore(
     key => localStorage.getItem(key), (key, value) => localStorage.setItem(key, value)));
-  const [steering] = useState(() => createSteeringSubmissions(sessionOperations.steer));
+  const [steering] = useState(() => createSteeringSubmissions(sessionOperations.steer, sessionOperations.withdrawSteer));
   const [compaction] = useState(() => createCompactionSubmissions(sessionOperations.compact));
   const [abortRuns] = useState(() => createAbortRunSubmissions(sessionOperations.abortRun));
   const [queue] = useState(() => createComposerQueue());

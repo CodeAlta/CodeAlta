@@ -112,6 +112,7 @@ Focus on the parser only. Do not refactor unrelated files.
 
 - When no turn runs, steering is a normal send.
 - When the provider cannot steer, the prompt waits in the queue for the next turn.
+- A steering prompt shows **Steer pending** until the agent reads it, after its current step. In CodeAlta Desktop, its delete button takes it back before then. If no matching prompt is pending, the delete button only removes the row. If the host cannot confirm the withdrawal, press delete again to retry.
 - Steering takes text only. A prompt with pictures stays in the queue, and its **Steer now** button is disabled: send a separate text prompt to adjust the running turn.
 
 ## Compaction

@@ -92,7 +92,10 @@ public sealed record OwnedSessionSelection(string ProviderKey, string AgentPromp
 public sealed record OwnedAbortRequest(string ClientRequestId, Guid TargetOperationId);
 
 /// <summary>Immutable text steering for one observed runtime attachment and run; never retargeted.</summary>
-/// <param name="ClientRequestId">Ordinal owner-lifetime retry key.</param>
+/// <param name="ClientRequestId">
+/// Ordinal owner-lifetime retry key, also the identifier the run holds the text under until it gives it to the model
+/// (<see cref="OwnedSessionCommandService.TryWithdrawSteerAsync"/>).
+/// </param>
 /// <param name="SessionId">Durable session identity without surrounding whitespace.</param>
 /// <param name="ExpectedRuntimeInstanceId">Observed runtime instance identity.</param>
 /// <param name="ExpectedAttachmentGeneration">Observed positive attachment generation.</param>

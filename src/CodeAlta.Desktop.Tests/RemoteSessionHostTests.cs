@@ -1,10 +1,12 @@
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
+using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Tests;
@@ -447,6 +449,63 @@ public sealed class RemoteSessionHostTests
         var state = await host.ReadRuntimeStateAsync(created.SessionId, token);
 
         Assert.AreEqual((null, null), (state.PromptSuggestion, state.PromptSuggestionRunId), "A host made without the option shows none.");
+    }
+
+    [TestMethod]
+    [DataRow("busy", true)]
+    [DataRow("conflict", true)]
+    [DataRow("expired", false)]
+    [DataRow(FleetErrorCodes.TransportError, false)]
+    [DataRow(FleetErrorCodes.ConnectionClosed, false)]
+    [DataRow(RemoteSessionHost.MachineOfflineCode, false)]
+    public void RemoteHost_OnlyAConfirmedSteerRefusalCanSkipWithdrawalOnTheNode(string code, bool refused)
+    {
+        Assert.AreEqual(refused, RemoteSessionHost.SteerAdmissionRefused(new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Failed, null, code)));
+    }
+
+    [TestMethod]
+    public async Task RemoteHost_TakesBackASteerTheRunOfTheNodeHolds_AndSaysWhenTheAgentHasIt()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartWithReadsAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Steered session"), "create-steered", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        var gate = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        fixture.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(gate.Task, "Working.", started));
+        var send = host.AdmitSend(new OwnedTextSendRequest("send-steered", created.SessionId, "Start working"), token);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await send.Receipt!.Completion.WithinAsync(Patience, token)).Outcome);
+        await started.Task.WithinAsync(Patience, token);
+        var state = await host.ReadRuntimeStateAsync(created.SessionId, token);
+        OwnedTextSteerRequest Steer(string key, string text) => new(key, created.SessionId, state.RuntimeInstanceId, state.Entry!.AttachmentGeneration, state.Entry.ActiveRunId!, text);
+
+        // Taken back at once: the steer still on its way to the node is waited for, so it does not reach the run afterwards.
+        var withdrawn = host.AdmitSteer(Steer("steer-back", "Taken back steer"), token);
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Accepted, withdrawn.Kind);
+        Assert.AreEqual("withdrawn", await host.TryWithdrawSteerAsync(created.SessionId, "steer-back", token).WithinAsync(Patience, token));
+        Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-back", token).WithinAsync(Patience, token), "It was taken back already.");
+        var kept = host.AdmitSteer(Steer("steer-kept", "Kept steer"), token);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await kept.Receipt!.Completion.WithinAsync(Patience, token)).Outcome);
+
+        // Two steers can be drained into the same model request; inspecting only its last user prompt misses the first.
+        var nextRequest = new TaskCompletionSource<AgentTurnRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.Turns.Enqueue((request, _) =>
+        {
+            nextRequest.TrySetResult(request);
+            return Task.FromResult(ScriptedFleetProvider.Answer("Done."));
+        });
+        gate.SetResult();
+        var input = (await nextRequest.Task.WithinAsync(Patience, token)).Conversation.Where(message => message.Role == AgentConversationRole.User)
+            .SelectMany(message => message.Parts.OfType<AgentMessagePart.Text>()).Select(part => part.Value).ToArray();
+        CollectionAssert.Contains(input, "Kept steer");
+        CollectionAssert.DoesNotContain(input, "Taken back steer", "The model never got what was taken back.");
+        await WaitForAsync(async () => (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry?.ActiveRunId is null, "the run to end", token);
+        Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-kept", token).WithinAsync(Patience, token), "The model has it.");
     }
 
     [TestMethod]

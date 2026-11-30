@@ -129,6 +129,10 @@ internal sealed class LocalSessionHost : ISessionHost
     public OwnedSessionCommandAdmission AdmitSteer(OwnedTextSteerRequest request, CancellationToken cancellationToken) => Commands.AdmitSteer(request, cancellationToken);
 
     /// <inheritdoc />
+    public Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken)
+        => Commands.TryWithdrawSteerAsync(sessionId, clientRequestId, cancellationToken);
+
+    /// <inheritdoc />
     public OwnedSessionCommandAdmission AdmitCompact(OwnedCompactRequest request, CancellationToken cancellationToken) => Commands.AdmitCompact(request, cancellationToken);
 
     /// <inheritdoc />
