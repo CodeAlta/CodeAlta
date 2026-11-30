@@ -22,7 +22,7 @@ test("a gesture of CodeAlta is the chord NeoAstra writes, when it is a chord", (
 });
 
 test("the browser takes the chords of the window once, but the finds of its page", () => {
-  assert.deepEqual(shortcutChords(["ctrl+p", "ctrl+p", "ctrl+f", "f3", "shift+f3", "ctrl+g", "?"]), ["Ctrl+G", "Ctrl+P"]);
+  assert.deepEqual(shortcutChords(["ctrl+p", "ctrl+p", "ctrl+f", "cmd+f", "f3", "shift+f3", "ctrl+g", "?"]), ["Ctrl+G", "Ctrl+P"]);
 });
 
 test("a chord taken is pressed again as the key of the gesture", () => {
@@ -78,5 +78,20 @@ test("the shortcuts are given to the host until the window stops, and again when
   stop();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(calls, [["Ctrl+P"], ["Ctrl+P"], []], "stopped, the window takes its shortcuts back");
+});
+
+test("a stale epoch or permanent refusal does not retry shortcuts", async () => {
+  for (const status of ["stale_epoch", "unavailable", "invalid"]) {
+    let scheduled = false;
+    const stop = setBrowserShortcuts(
+      { shortcuts: async () => ({ status }) },
+      "epoch",
+      ["Ctrl+P"],
+      { set: () => { scheduled = true; return 1; }, clear: () => { } },
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(scheduled, false, `${status} must not schedule retries`);
+    stop();
+  }
 });
 

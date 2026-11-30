@@ -423,12 +423,161 @@ public sealed class DesktopBrowsersTests
     [DataRow("http://localhost:2583/", true)]
     [DataRow("http://[::1]:2582/", true)]
     [DataRow("http://0.0.0.0:2582/", true)]
+    [DataRow("http://[::]:2582/", true)]
+    [DataRow("http://[::ffff:127.0.0.1]:2582/", true)]
+    [DataRow("http://[::ffff:0.0.0.0]:2582/", true)]
     [DataRow("http://app.localhost:2582/", true)]
     [DataRow("http://localhost:5173/", false)]
     [DataRow("http://192.168.1.20:2582/", false)]
     [DataRow("https://example.com:2582/", false)]
     public void ThePortsOfCodeAltaOnThisComputer_AreReachedByNoPage(string address, bool reserved)
         => Assert.AreEqual(reserved, BrowserAddress.IsReserved(new Uri(address), [2582, 2583]));
+
+    [TestMethod]
+    [DataRow("https://example.com/embed", true)]
+    [DataRow("http://localhost:5173/frame", true)]
+    [DataRow("about:blank", true)]
+    [DataRow("about:srcdoc", true)]
+    [DataRow("blob:https://example.com/1234", true)]
+    [DataRow("data:text/html,<h1>hi</h1>", true)]
+    [DataRow("javascript:void(0)", true)]
+    [DataRow("file:///C:/Windows/win.ini", false)]
+    [DataRow("app://codealta/index.html", false)]
+    [DataRow("artifact://abc/index.html", false)]
+    [DataRow("ms-appx://app/index.html", false)]
+    [DataRow("vscode://file/tmp/a", false)]
+    public void ASubframe_LoadsOnlyWebAndInlineSchemes(string address, bool allowed)
+        => Assert.AreEqual(allowed, BrowserAddress.IsAllowedFrame(new Uri(address)));
+
+    [TestMethod]
+    public async Task ReservedCodeAltaPorts_AreRefusedOnOpenNavigateAndRestore()
+    {
+        var views = new FakeViews { ReservedPorts = [2582] };
+        var store = new MemoryStore();
+        store.Save(Session, new BrowserSessionRecord([
+            new BrowserPageRecord("p1", "http://127.0.0.1:2582/mcp", "MCP"),
+            new BrowserPageRecord("p2", "https://example.com/", "Example"),
+        ], "p1"));
+        await using var browsers = new DesktopBrowsers(views, store);
+
+        var restored = await browsers.GetAsync(Session);
+        Assert.AreEqual("ok", restored.Status);
+        Assert.HasCount(1, restored.Session!.Pages, "a saved tab pointing at a reserved port is dropped on restore");
+        Assert.AreEqual("p2", restored.Session.ActivePageId);
+
+        Assert.AreEqual("invalid", (await browsers.OpenAsync(Session, "http://127.0.0.1:2582/mcp")).Status);
+        Assert.AreEqual("invalid", (await browsers.OpenAsync(Session, "http://[::ffff:127.0.0.1]:2582/mcp")).Status);
+        Assert.AreEqual("invalid", (await browsers.NavigateAsync(Session, "p2", "http://localhost:2582/mcp")).Status);
+        Assert.AreEqual(0, views.All.Count, "no view was created for reserved addresses");
+    }
+
+    [TestMethod]
+    public async Task EnablingASandbox_HidesAndRevokesAnAlreadyPlacedView_AndAllowsExplicitHide()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        var page = (await browsers.OpenAsync(Session, "example.com")).PageId!;
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(Session, Main, Place(Main))).Status);
+        Assert.AreEqual(Place(Main), views.Of(page).Placement);
+
+        // Session becomes sandboxed while its native view is already placed and visible.
+        browsers.Sandboxed = (sessionId, _) => ValueTask.FromResult(sessionId == Session);
+
+        // Explicit hide must succeed (not be refused with "sandboxed") and hide/revoke the live view.
+        var hidden = await browsers.PlaceAsync(Session, Main, null);
+        Assert.AreEqual("ok", hidden.Status);
+        Assert.IsNull(hidden.Session!.Window);
+        Assert.IsNull(views.Of(page).Placement);
+        Assert.IsTrue(views.Of(page).Disposed, "revoked when sandboxing took effect");
+        CollectionAssert.Contains(views.Focused, Main, "keyboard focus returned to window");
+
+        // Also test a placed view being revoked on a refused PlaceAsync(non-null) before any hide arrives.
+        const string other = "01a1aaa3-0f76-722b-820e-491d20e5d5d9";
+        var otherPage = (await browsers.OpenAsync(other, "example.org")).PageId!;
+        Assert.AreEqual("ok", (await browsers.PlaceAsync(other, Main, Place(Main))).Status);
+        browsers.Sandboxed = (sessionId, _) => ValueTask.FromResult(sessionId is Session or other);
+        var refused = await browsers.PlaceAsync(other, Main, Place(Main, 10));
+        Assert.AreEqual("sandboxed", refused.Status);
+        Assert.IsNull(views.Of(otherPage).Placement);
+        Assert.IsTrue(views.Of(otherPage).Disposed);
+    }
+
+    [TestMethod]
+    public async Task AnsweringADialogWithAStaleDialogId_DoesNotAnswerANewerDialog()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        var page = (await browsers.OpenAsync(Session, "example.com")).PageId!;
+        var view = views.Of(page);
+
+        view.Ask(new BrowserDialog("confirm", "First?", null, Id: 1, Origin: "https://a.example/"));
+        // Agent answers dialog 1 and dialog 2 opens before the user's answer for dialog 1 arrives.
+        view.AnswerDialog(true, null);
+        view.Ask(new BrowserDialog("confirm", "Second?", null, Id: 2, Origin: "https://b.example/"));
+
+        var stale = await browsers.AnswerDialogAsync(Session, page, accept: false, text: null, dialogId: 1);
+        Assert.AreEqual("not_found", stale.Status);
+        Assert.AreEqual(2, stale.Session!.Pages[0].Dialog?.Id, "dialog 2 stays open untouched");
+        Assert.AreEqual("https://b.example/", stale.Session.Pages[0].Dialog?.Origin);
+        Assert.HasCount(1, view.Answers, "only dialog 1 was answered");
+
+        var matched = await browsers.AnswerDialogAsync(Session, page, accept: true, text: null, dialogId: 2);
+        Assert.AreEqual("ok", matched.Status);
+        Assert.IsNull(matched.Session!.Pages[0].Dialog);
+        Assert.HasCount(2, view.Answers);
+    }
+
+    [TestMethod]
+    public async Task SlowNativeViewCreation_PublishesTabBeforePageOpened_SoEmbeddedPageDoesNotSelfDispose()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var views = new FakeViews { CreateGate = gate.Task };
+        await using var browsers = new DesktopBrowsers(views);
+        CodeAlta.Desktop.Browser.Embedded.EmbeddedPage? createdPage = null;
+        browsers.PageOpened += (sid, pid) =>
+        {
+            Assert.IsNotNull(browsers.Peek(sid), "session must already be published before PageOpened fires");
+            Assert.IsTrue(browsers.Peek(sid)!.Pages.Any(p => p.Id == pid), "page must already be published before PageOpened fires");
+            createdPage = new CodeAlta.Desktop.Browser.Embedded.EmbeddedPage(browsers, sid, pid);
+        };
+
+        var opening = browsers.OpenAsync(Session, "example.com");
+        // Wait longer than EmbeddedPage.LogInterval (500 ms) while native view creation is still blocked.
+        await Task.Delay(700);
+        Assert.IsNotNull(createdPage);
+        Assert.IsFalse(createdPage.IsClosed, "EmbeddedPage must stay alive while slow first view is creating");
+
+        gate.SetResult();
+        var result = await opening;
+        Assert.AreEqual("ok", result.Status);
+        Assert.IsFalse(createdPage.IsClosed);
+        await createdPage.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task OverlappingBackgroundOpens_RespectTheLiveViewBudget()
+    {
+        var firstGate = new TaskCompletionSource();
+        var secondGate = new TaskCompletionSource();
+        var views = new FakeViews();
+        views.CreateGates.Enqueue(firstGate.Task);
+        views.CreateGates.Enqueue(secondGate.Task);
+        await using var browsers = new DesktopBrowsers(views, liveViews: 1);
+
+        // Both opens start before either native view finishes creating.
+        var first = browsers.OpenAsync(Session, "a.example", background: true);
+        var second = browsers.OpenAsync(Session, "b.example", background: true);
+        Assert.AreEqual(0, views.All.Count, "both view creations are overlapping in-flight");
+
+        // Complete on the caller thread in order, matching the single-threaded UI SynchronizationContext.
+        firstGate.SetResult();
+        await first;
+        secondGate.SetResult();
+        await second;
+
+        var liveCount = views.All.Count(v => !v.Disposed);
+        Assert.AreEqual(1, liveCount, "overlapping opens must not retain more views than LiveViews");
+    }
 
     private static BrowserPlacement Place(string window, double x = 0) => new(window, x, 40, 600, 700);
 
@@ -438,6 +587,14 @@ public sealed class DesktopBrowsersTests
         private readonly List<FakeView> _all = [];
 
         public bool IsSupported { get; init; } = true;
+
+        public IReadOnlyCollection<int> ReservedPorts { get; init; } = [];
+
+        public Task? CreateGate { get; set; }
+
+        public Queue<Task> CreateGates { get; } = new();
+
+        public bool IsReserved(Uri address) => BrowserAddress.IsReserved(address, ReservedPorts);
 
         public IReadOnlyList<FakeView> All
         {
@@ -454,11 +611,14 @@ public sealed class DesktopBrowsersTests
 
         public void FocusWindow(string window) => Focused.Add(window);
 
-        public ValueTask<IBrowserView> CreateAsync(string sessionId, string pageId, Action<Uri> openPage, CancellationToken cancellationToken)
+        public async ValueTask<IBrowserView> CreateAsync(string sessionId, string pageId, Action<Uri> openPage, CancellationToken cancellationToken)
         {
+            Task? gate;
+            lock (_gate) gate = CreateGates.Count > 0 ? CreateGates.Dequeue() : CreateGate;
+            if (gate is not null) await gate;
             var view = new FakeView(pageId, openPage) { SessionId = sessionId };
             lock (_gate) _all.Add(view);
-            return ValueTask.FromResult<IBrowserView>(view);
+            return view;
         }
 
         public ValueTask ReleaseSessionAsync(string sessionId)

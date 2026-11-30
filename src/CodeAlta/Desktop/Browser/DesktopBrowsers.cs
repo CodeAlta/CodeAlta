@@ -222,7 +222,7 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
     internal async Task<BrowserResult> OpenAsync(string sessionId, string? address, bool background)
     {
         var target = string.IsNullOrWhiteSpace(address) ? new Uri(BrowserAddress.Blank) : BrowserAddress.Parse(address);
-        if (target is null) return new("invalid");
+        if (target is null || _views.IsReserved(target)) return new("invalid");
         string? opened = null;
         var result = await RunAsync(sessionId, async session =>
         {
@@ -231,6 +231,9 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
             session.Pages.Add(page);
             if (!background || session.Active is null) session.Active = page;
             opened = page.Id;
+            // Publish before raising PageOpened so subscribers that check Peek() (such as EmbeddedPage's log clock)
+            // immediately see the new tab while a slow first native view is still being created.
+            Publish(session);
             PageOpened?.Invoke(session.Id, page.Id);
             // The page loads at once, also in a session that is not shown.
             var view = await LiveAsync(page);
@@ -284,7 +287,7 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
     /// <param name="address">What was typed as the address.</param>
     internal Task<BrowserResult> NavigateAsync(string sessionId, string pageId, string? address)
     {
-        if (BrowserAddress.Parse(address) is not { } target) return Task.FromResult(new BrowserResult("invalid"));
+        if (BrowserAddress.Parse(address) is not { } target || _views.IsReserved(target)) return Task.FromResult(new BrowserResult("invalid"));
         return RunAsync(sessionId, async session =>
         {
             if (Find(session, pageId) is not { } page) return "not_found";
@@ -321,22 +324,25 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
 
     /// <summary>
     /// Answers the JavaScript dialog a page has open. Whoever answers first is the one who answered: a dialog that a
-    /// tool of the session answered meanwhile is gone, and the request is taken all the same.
+    /// tool of the session answered meanwhile is gone, and the request is taken all the same unless another dialog took
+    /// its place (in which case a caller naming <paramref name="dialogId"/> gets <c>not_found</c> without answering the
+    /// newer dialog).
     /// </summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="pageId">The page.</param>
     /// <param name="accept">Whether the dialog is accepted, or dismissed.</param>
     /// <param name="text">The text of a prompt that is accepted; null for an empty one.</param>
-    internal Task<BrowserResult> AnswerDialogAsync(string sessionId, string pageId, bool accept, string? text)
+    /// <param name="dialogId">The dialog identifier the caller saw, or null to answer whichever dialog is open.</param>
+    internal Task<BrowserResult> AnswerDialogAsync(string sessionId, string pageId, bool accept, string? text, int? dialogId = null)
     {
         if (text is { Length: > BrowserDialog.MaximumTextLength }) return Task.FromResult(new BrowserResult("invalid"));
         return RunAsync(sessionId, session =>
         {
             if (Find(session, pageId) is not { } page) return Task.FromResult("not_found");
-            page.View?.AnswerDialog(accept, text);
+            var answered = page.View?.AnswerDialog(accept, text, dialogId) == true;
             // What was answered is not shown any longer, whoever answered it.
             page.Dialog = page.View?.State.Dialog;
-            return Task.FromResult("ok");
+            return Task.FromResult(dialogId is not null && !answered && page.Dialog is not null ? "not_found" : "ok");
         }, refuseSandboxed: false);
     }
 
@@ -363,7 +369,7 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
             if (before is { Parked: false } && placement is null or { Parked: true } && session.Active is not null)
                 _views.FocusWindow(before.Window);
             return "ok";
-        });
+        }, refuseSandboxed: placement is not null);
     }
 
     /// <summary>
@@ -517,6 +523,7 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         public Page? Active { get; set; }
         public BrowserPlacement? Placement { get; set; }
         public BrowserSessionRecord? Saved { get; set; }
+        public int SandboxGeneration { get; set; }
     }
 
     private sealed class Page(string id, Session session)
@@ -561,17 +568,24 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         }
     }
 
-    // A request that may create a view is refused to a sandboxed session (refuseSandboxed).
+    // A request that may create or show a view is refused to a sandboxed session (refuseSandboxed), and any already-live
+    // or placed views of a session that became sandboxed are revoked immediately.
     private async Task<BrowserResult> RunAsync(string sessionId, Func<Session, Task<string>> body, bool refuseSandboxed = true)
     {
         if (!_views.IsSupported) return new("unsupported");
         if (!IsIdentifier(sessionId)) return new("invalid");
-        if (refuseSandboxed && Sandboxed is { } sandboxed && await sandboxed(sessionId, CancellationToken.None).ConfigureAwait(false)) return new("sandboxed");
+        var isSandboxed = Sandboxed is { } sandboxed && await sandboxed(sessionId, CancellationToken.None).ConfigureAwait(false);
         try
         {
             return await _views.RunAsync(async () =>
             {
                 if (_closed) return new BrowserResult("closed");
+                if (isSandboxed)
+                {
+                    await RevokeSandboxedAsync(sessionId);
+                    if (refuseSandboxed) return new BrowserResult("sandboxed", Peek(sessionId));
+                }
+
                 var session = await SessionAsync(sessionId);
                 var status = await body(session);
                 return new BrowserResult(status, Publish(session));
@@ -581,6 +595,28 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         {
             return new("closed");
         }
+    }
+
+    private async Task RevokeSandboxedAsync(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var loading)) return;
+        var session = await loading;
+        session.SandboxGeneration++;
+        var before = session.Placement;
+        var changed = before is not null;
+        session.Placement = null;
+        foreach (var page in session.Pages)
+        {
+            if (page.View is not null)
+            {
+                changed = true;
+                page.View.Place(null);
+                Discard(page);
+            }
+        }
+
+        if (before is { Parked: false } && session.Active is not null) _views.FocusWindow(before.Window);
+        if (changed) Publish(session);
     }
 
     private Task<Session> SessionAsync(string sessionId)
@@ -600,7 +636,7 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         foreach (var kept in record.Pages.Take(MaximumPages))
         {
             if (kept is null || !IsIdentifier(kept.Id) || session.Pages.Any(page => page.Id == kept.Id)) continue;
-            if (!Uri.TryCreate(kept.Address, UriKind.Absolute, out var address) || !BrowserAddress.IsAllowed(address)) continue;
+            if (!Uri.TryCreate(kept.Address, UriKind.Absolute, out var address) || !BrowserAddress.IsAllowed(address) || _views.IsReserved(address)) continue;
             session.Pages.Add(new Page(kept.Id, session) { Address = address.AbsoluteUri, Title = Shorten(kept.Title) });
         }
 
@@ -626,7 +662,8 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
 
     private async Task CreateAsync(Page page)
     {
-        MakeRoom(page);
+        var sandboxGeneration = page.Session.SandboxGeneration;
+        MakeRoom(page, pendingSelf: true);
         IBrowserView view;
         try
         {
@@ -637,14 +674,15 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
             return; // The page stays without a view, and says so.
         }
 
-        // The page was closed, or the application ended, while its view was created.
-        if (page.Closed || _closed)
+        // The page was closed, sandboxed, or the application ended while its view was created.
+        if (page.Closed || _closed || page.Session.SandboxGeneration != sandboxGeneration)
         {
             await view.DisposeAsync();
             return;
         }
 
         page.View = view;
+        MakeRoom(page, pendingSelf: false);
         view.ChordTaken = chord => TakeChord(page.Session, chord);
         page.Handler = () => Changed(page);
         view.Changed += page.Handler;
@@ -653,16 +691,22 @@ internal sealed class DesktopBrowsers : IAsyncDisposable
         if (page.Address != BrowserAddress.Blank && Uri.TryCreate(page.Address, UriKind.Absolute, out var address)) view.Navigate(address);
     }
 
-    // Lets the view go that was shown longest ago, when there are as many as are kept. A view that is shown stays.
-    private void MakeRoom(Page arriving)
+    // Lets the view go that was shown longest ago, when live + in-flight views would exceed LiveViews. A view that is shown stays.
+    private void MakeRoom(Page arriving, bool pendingSelf)
     {
         var live = new List<Page>();
+        var pending = pendingSelf ? 1 : 0;
         foreach (var loading in _sessions.Values)
         {
-            if (loading.IsCompletedSuccessfully) live.AddRange(loading.Result.Pages.Where(static page => page.View is not null));
+            if (!loading.IsCompletedSuccessfully) continue;
+            foreach (var page in loading.Result.Pages)
+            {
+                if (page.View is not null) live.Add(page);
+                else if (page.Creating is not null && !ReferenceEquals(page, arriving)) pending++;
+            }
         }
 
-        while (live.Count >= LiveViews)
+        while (live.Count + pending > LiveViews)
         {
             var oldest = live.Where(page => !ReferenceEquals(page, arriving) && !(page.Session.Placement is not null && ReferenceEquals(page.Session.Active, page))).MinBy(static page => page.Shown);
             if (oldest is null) return;

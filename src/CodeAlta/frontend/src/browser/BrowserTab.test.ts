@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileTabLook } from "../fileTabLook";
+import { browserTab } from "../fileTabs";
+import { dialogOrigin } from "./BrowserDialog";
 import { browserNotice, browserPlace } from "./BrowserTab";
 
 const box = { x: 10, y: 20, width: 300, height: 200 };
@@ -18,4 +21,18 @@ test("a reply that is not ok says what kept the browser from doing it, but one t
   assert.equal(browserNotice("invalid"), "This address cannot be opened. The browser opens http and https addresses.");
   assert.equal(browserNotice("sandboxed"), "A sandboxed session cannot use the built-in browser. Use Chrome, Edge or Firefox.");
   assert.equal(browserNotice("closed"), "The browser is not available right now.");
+});
+
+test("the tab of the built-in browser uses the globe icon", () => {
+  assert.deepEqual(fileTabLook(browserTab({ id: "s1", title: "Session" })), { icon: "globe", tone: "azure" });
+});
+
+test("dialogOrigin uses only the initiating web origin host, else neutral null", () => {
+  assert.equal(dialogOrigin("https://sub.example.com:8443/frame"), "sub.example.com:8443");
+  assert.equal(dialogOrigin("http://127.0.0.1:5173/"), "127.0.0.1:5173");
+  assert.equal(dialogOrigin(null), null);
+  assert.equal(dialogOrigin(""), null);
+  assert.equal(dialogOrigin("about:blank"), null);
+  assert.equal(dialogOrigin("data:text/html,<script>alert(1)</script>"), null);
+  assert.equal(dialogOrigin("not a url"), null);
 });

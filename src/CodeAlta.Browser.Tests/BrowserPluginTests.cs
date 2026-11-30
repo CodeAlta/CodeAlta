@@ -242,6 +242,24 @@ public sealed class BrowserPluginTests
         Assert.AreEqual(0, page.Closed, "the tabs of the built-in browser are the user's");
     }
 
+    [TestMethod]
+    public async Task ExplicitClose_ClosesSharedBuiltInBrowserTabsThroughThePool()
+    {
+        using var folder = new TempFolder();
+        var page = new FakeAnnotatablePage("https://example.com/");
+        var context = new EmbeddedContext([page]);
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
+        host.Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedConnection(context));
+        host.EmbeddedShown = _ => true;
+        await using var plugin = await StartAsync(host, new BrowserSettings());
+
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, BrowserPluginHost.EmbeddedId, null, CancellationToken.None));
+        var (exit, _) = await RunAsync(plugin, folder, "s1", ["browser", "close"]);
+        Assert.AreEqual(0, exit);
+        Assert.AreEqual(1, context.ClosedTabsCalls, "BrowserPool must preserve ISharedTabsContext so explicit close closes built-in tabs");
+        Assert.AreEqual(1, page.Closed);
+    }
+
     private static readonly InstalledBrowser EmbeddedBrowser = new(BrowserPluginHost.EmbeddedId, "CodeAlta (built-in)", BrowserEngine.Embedded, string.Empty, null, null, []);
 
     private sealed class EmbeddedConnection(IBrowserContext context) : IBrowserConnection
@@ -255,7 +273,7 @@ public sealed class BrowserPluginTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class EmbeddedContext(IReadOnlyList<IBrowserPage> pages) : IBrowserContext
+    private sealed class EmbeddedContext(IReadOnlyList<IBrowserPage> pages) : IBrowserContext, ISharedTabsContext
     {
         public InstalledBrowser Browser => EmbeddedBrowser;
 
@@ -265,11 +283,19 @@ public sealed class BrowserPluginTests
 
         public bool IsClosed => false;
 
+        public int ClosedTabsCalls { get; private set; }
+
         public event Action<IBrowserPage>? PageOpened { add { } remove { } }
 
         public Task<IBrowserPage> NewPageAsync(bool background, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<IReadOnlyList<IBrowserPage>> FrontPagesAsync(CancellationToken cancellationToken) => Task.FromResult(pages);
+
+        public async Task CloseTabsAsync(CancellationToken cancellationToken)
+        {
+            ClosedTabsCalls++;
+            foreach (var page in pages) await page.CloseAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

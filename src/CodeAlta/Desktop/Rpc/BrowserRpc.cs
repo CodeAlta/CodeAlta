@@ -138,7 +138,7 @@ internal sealed class BrowserService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused);
-        return Reply(await _browsers!.AnswerDialogAsync(request.SessionId ?? string.Empty, request.PageId ?? string.Empty, request.Accept, request.Text).ConfigureAwait(false));
+        return Reply(await _browsers!.AnswerDialogAsync(request.SessionId ?? string.Empty, request.PageId ?? string.Empty, request.Accept, request.Text, request.DialogId).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -199,7 +199,7 @@ internal sealed class BrowserService
     private static BrowserSessionItem Item(BrowserSessionInfo session)
         => new(session.SessionId,
             [.. session.Pages.Select(static page => new BrowserPageItem(page.Id, page.Address, page.Title, page.Loading, page.CanGoBack, page.CanGoForward, page.Live,
-                page.Dialog is { } dialog ? new BrowserDialogItem(dialog.Kind, dialog.Message, dialog.DefaultText) : null))],
+                page.Dialog is { } dialog ? new BrowserDialogItem(dialog.Kind, dialog.Message, dialog.DefaultText, dialog.Id, dialog.Origin) : null))],
             session.ActivePageId, session.Window);
 }
 
@@ -247,11 +247,12 @@ internal sealed record BrowserCommandRequest(string? ExpectedEpoch, string? Sess
 /// <param name="PageId">The browser tab.</param>
 /// <param name="Accept">Whether the dialog is accepted, or dismissed.</param>
 /// <param name="Text">The text of a prompt that is accepted.</param>
-internal sealed record BrowserDialogRequest(string? ExpectedEpoch, string? SessionId, string? PageId, bool Accept, string? Text);
+/// <param name="DialogId">The dialog instance being answered, or null to answer whichever dialog is open.</param>
+internal sealed record BrowserDialogRequest(string? ExpectedEpoch, string? SessionId, string? PageId, bool Accept, string? Text, int? DialogId = null);
 
 /// <summary>The shortcuts of the window that calls, which its browser takes from its page.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page read.</param>
-/// <param name="Chords">The key chords, as NeoAstra writes them: at most <see cref="BrowserRpc.MaximumShortcuts"/>.</param>
+/// <param name="Chords">The key chords, as NeoAstra writes them: at most <see cref="BrowserService.MaximumShortcuts"/>.</param>
 internal sealed record BrowserShortcutsRequest(string? ExpectedEpoch, string[]? Chords);
 
 /// <summary>Where the window that calls shows the browser of a session.</summary>
@@ -280,7 +281,9 @@ internal sealed record BrowserPageItem(string Id, string Address, string Title, 
 /// <param name="Kind"><c>alert</c>, <c>confirm</c>, <c>prompt</c> or <c>beforeunload</c>.</param>
 /// <param name="Message">Its text, from the page.</param>
 /// <param name="DefaultText">The text a prompt proposes, or null.</param>
-internal sealed record BrowserDialogItem(string Kind, string Message, string? DefaultText);
+/// <param name="Id">Identifies each dialog instance so consecutive identical dialogs are told apart.</param>
+/// <param name="Origin">The initiating frame's address reported by the engine, or null when unavailable.</param>
+internal sealed record BrowserDialogItem(string Kind, string Message, string? DefaultText, int Id = 0, string? Origin = null);
 
 /// <summary>The browser of a session.</summary>
 /// <param name="SessionId">The session.</param>

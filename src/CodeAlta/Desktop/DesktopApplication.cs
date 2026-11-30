@@ -401,7 +401,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         IDisposable? fileDropsLifetime = null;
         IAsyncDisposable? environmentLifetime = null, rpcLifetime = null, viewLifetime = null, bindingLifetime = null, chromeLifetime = null, instanceLifetime = null;
         IAsyncDisposable? uiLifetime = null;
-        // The built-in browser of the sessions: native views above the pages of the windows (macOS).
+        // The built-in browser of the sessions: native views above the pages of the windows.
         Browser.DesktopBrowsers? browsers = null;
         IAsyncDisposable? browserViewsLifetime = null;
         IAsyncDisposable? sessionTaskbarProgress = null;

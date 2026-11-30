@@ -29,7 +29,9 @@ internal sealed record BrowserPlacement(string Window, double X, double Y, doubl
 /// <param name="Kind"><c>alert</c>, <c>confirm</c>, <c>prompt</c>, or <c>beforeunload</c> for the question before a document is left.</param>
 /// <param name="Message">The text of the page; at most <see cref="MaximumTextLength"/> UTF-16 units of it.</param>
 /// <param name="DefaultText">The text a prompt proposes, or null.</param>
-internal sealed record BrowserDialog(string Kind, string Message, string? DefaultText)
+/// <param name="Id">A number that tells consecutive dialogs of the same view apart, even when their text matches.</param>
+/// <param name="Origin">The initiating frame's address reported by the engine, or null when unavailable.</param>
+internal sealed record BrowserDialog(string Kind, string Message, string? DefaultText, int Id = 0, string? Origin = null)
 {
     /// <summary>The longest text that is shown of a dialog, or taken as the answer to a prompt, in UTF-16 units.</summary>
     internal const int MaximumTextLength = 4000;
@@ -152,6 +154,14 @@ internal interface IBrowserView : IAsyncDisposable
     /// <returns>Whether there was a dialog.</returns>
     bool AnswerDialog(bool accept, string? text);
 
+    /// <summary>Answers the JavaScript dialog only when it still matches <paramref name="expectedDialogId"/> (or any dialog when null).</summary>
+    /// <param name="accept">Whether the dialog is accepted, or dismissed.</param>
+    /// <param name="text">The text of a prompt that is accepted.</param>
+    /// <param name="expectedDialogId">The dialog identifier the caller saw, or null to answer whichever dialog is open.</param>
+    /// <returns>Whether a matching dialog was answered.</returns>
+    bool AnswerDialog(bool accept, string? text, int? expectedDialogId)
+        => expectedDialogId is { } id && State.Dialog?.Id != id ? false : AnswerDialog(accept, text);
+
     /// <summary>Takes a picture of what the view shows, also while it is hidden.</summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The picture, or null when the view could not be captured.</returns>
@@ -163,6 +173,10 @@ internal interface IBrowserViews
 {
     /// <summary>Gets whether this system can show a browser view inside a window of the application.</summary>
     bool IsSupported { get; }
+
+    /// <summary>Whether an address is a reserved port of CodeAlta itself, which the browser refuses to open or navigate to.</summary>
+    /// <param name="address">The address.</param>
+    bool IsReserved(Uri address) => false;
 
     /// <summary>Gives the keyboard to the page of a window, by the label of its view. Called on the thread of the windows.</summary>
     /// <param name="window">The label of the view of the window.</param>

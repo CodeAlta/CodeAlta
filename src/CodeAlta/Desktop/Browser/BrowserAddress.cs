@@ -40,6 +40,19 @@ internal static class BrowserAddress
         return (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps) && address.Host.Length > 0 && address.AbsoluteUri.Length <= MaximumLength;
     }
 
+    /// <summary>Whether a frame inside a page may load an address: web pages and inline documents, never files or application schemes.</summary>
+    /// <param name="address">The address.</param>
+    internal static bool IsAllowedFrame(Uri? address)
+    {
+        if (address is null || !address.IsAbsoluteUri) return false;
+        return address.Scheme switch
+        {
+            "http" or "https" => address.Host.Length > 0 && address.AbsoluteUri.Length <= MaximumLength,
+            "about" or "blob" or "data" or "javascript" => true,
+            _ => false,
+        };
+    }
+
     /// <summary>
     /// Whether an address is a port of CodeAlta itself on this computer, to which the browser navigates no document or
     /// frame: its MCP server and the one of the developer instance. The other requests of a page are not checked here:
@@ -52,8 +65,10 @@ internal static class BrowserAddress
         ArgumentNullException.ThrowIfNull(reservedPorts);
         if (address is null || !address.IsAbsoluteUri || address.Port < 0 || !reservedPorts.Contains(address.Port)) return false;
         var host = address.Host.Trim('[', ']');
-        return address.IsLoopback || host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
-            || (System.Net.IPAddress.TryParse(host, out var ip) && (System.Net.IPAddress.IsLoopback(ip) || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any)));
+        if (address.IsLoopback || host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!System.Net.IPAddress.TryParse(host, out var ip)) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        return System.Net.IPAddress.IsLoopback(ip) || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any);
     }
 
     // A host that is reached without TLS as a rule: this computer, a private network, a name of the local network.
@@ -62,6 +77,7 @@ internal static class BrowserAddress
         if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return true;
         if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var address))
         {
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
             if (System.Net.IPAddress.IsLoopback(address)) return true;
             if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6) return address.IsIPv6LinkLocal || address.IsIPv6UniqueLocal;
             var bytes = address.GetAddressBytes();

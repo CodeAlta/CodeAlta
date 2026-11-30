@@ -141,7 +141,7 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
   }, [hub, sessionId, visible, frontId, frontLoading, !!asking]);
 
   const sessionLabel = sessionTitle ? t("Show the session “{title}”", { title: sessionTitle }) : t("Show the session of this browser");
-  const editing =draft && draft.page === frontId ? draft.text : null;
+  const editing = draft && draft.page === frontId ? draft.text : null;
   const address = editing ?? shownAddress(front);
 
   async function go() {
@@ -159,6 +159,7 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
   async function openTab() {
     const reply = await hub.open(sessionId, null);
     setNotice(browserNotice(reply.status));
+    if (reply.status !== "ok") return;
     setDraft({ page: reply.pageId ?? null, text: "" });
     setTimeout(() => addressField.current?.focus(), 0);
   }
@@ -168,8 +169,8 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
     setNotice(browserNotice(reply.status));
   }
 
-  async function answerDialog(page: string, accept: boolean, text: string | null): Promise<boolean> {
-    const reply = await hub.answerDialog(sessionId, page, accept, text);
+  async function answerDialog(page: string, dialogId: number, accept: boolean, text: string | null): Promise<boolean> {
+    const reply = await hub.answerDialog(sessionId, page, accept, text, dialogId);
     setNotice(browserNotice(reply.status));
     if (reply.status !== "ok") return false;
     // The page that asked takes the keyboard back, as in a browser.
@@ -184,7 +185,7 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
 
   if (supported === false) {
     return <section className="browser-tab" onFocus={onActivate}>
-      <NonIdealState icon={<AppIcon name="browse" size={32} />} title={t("Built-in browser")} description={t("This system cannot show a browser inside the window.")} />
+      <NonIdealState icon={<AppIcon name="globe" size={32} />} title={t("Built-in browser")} description={t("This system cannot show a browser inside the window.")} />
     </section>;
   }
 
@@ -232,12 +233,12 @@ export function BrowserTab({ hub, occlusion, sessionId, visible, onActivate, ses
         {covered && still && still.page === frontId ? <img className="browser-still" src={still.image} alt="" draggable={false} /> : null}
         {front && asking
           ? <div className="browser-asking">
-            <BrowserDialog key={`${front.id} ${asking.kind} ${asking.message}`} dialog={asking} address={front.address}
-              onAnswer={(accept, text) => answerDialog(front.id, accept, text)} />
+            <BrowserDialog key={`${front.id} ${asking.id}`} dialog={asking}
+              onAnswer={(accept, text) => answerDialog(front.id, asking.id, accept, text)} />
           </div>
           : null}
         {session && pages.length === 0
-          ? <NonIdealState className="browser-empty" icon={<AppIcon name="browse" size={32} />} title={t("Built-in browser")}
+          ? <NonIdealState className="browser-empty" icon={<AppIcon name="globe" size={32} />} title={t("Built-in browser")}
             description={t("Type an address above, such as the one of your application on localhost.")} />
           : null}
       </div>

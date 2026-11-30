@@ -74,6 +74,9 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
     public bool IsSupported => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux();
 
     /// <inheritdoc />
+    public bool IsReserved(Uri address) => BrowserAddress.IsReserved(address, _reservedPorts());
+
+    /// <inheritdoc />
     public Task<T> RunAsync<T>(Func<Task<T>> body)
     {
         ArgumentNullException.ThrowIfNull(body);
@@ -272,6 +275,7 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         private long _placing;
         private NeoWindow? _followed;
         private TaskCompletionSource<NeoScriptDialogDecision>? _dialogAnswer;
+        private int _dialogId;
         // The address of the document the last navigation that completed left the view with.
         private string? _documentAddress;
         private bool _disposed;
@@ -280,12 +284,13 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         {
             (_owner, SessionId, _view, AgentWorld, ToolbarWorld) = (owner, sessionId, view, agentWorld, toolbarWorld);
             State = Read();
-            // A document may go where the browser may be sent; a frame of it loads what a frame loads. Neither is loaded
-            // from a port of CodeAlta. The other requests of a page do not come here (its pictures, its fetch, and on
-            // Windows the navigations of its frames): the server of those ports refuses them (DesktopMcpGuard.FromPage).
+            // A document may go where the browser may be sent; a frame of it loads web and inline documents only. Neither
+            // is loaded from a port of CodeAlta. The other requests of a page (pictures, fetch) do not come here: the
+            // server of those ports refuses them (DesktopMcpGuard.FromPage).
             view.NavigationRequested = request =>
             {
-                var allowed = (!request.IsMainFrame || BrowserAddress.IsAllowed(request.Uri)) && !BrowserAddress.IsReserved(request.Uri, owner._reservedPorts());
+                var allowed = (request.IsMainFrame ? BrowserAddress.IsAllowed(request.Uri) : BrowserAddress.IsAllowedFrame(request.Uri))
+                    && !BrowserAddress.IsReserved(request.Uri, owner._reservedPorts());
                 // Counted from its start, so that a wait after a click knows one began; a download that leaves the
                 // document as it was counts too, and loads nothing.
                 if (allowed && request.IsMainFrame) Navigations++;
@@ -294,11 +299,13 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
             // A new window is a new page of the same session.
             view.NewWindowRequested = request =>
             {
-                if (request.TargetUri is { } target && BrowserAddress.IsAllowed(target) && target.AbsoluteUri != BrowserAddress.Blank) openPage(target);
+                if (request.TargetUri is { } target && BrowserAddress.IsAllowed(target) && !BrowserAddress.IsReserved(target, owner._reservedPorts())
+                    && target.AbsoluteUri != BrowserAddress.Blank) openPage(target);
                 return ValueTask.FromResult(NeoNewWindowDecision.Cancel);
             };
             view.PermissionRequested = static _ => ValueTask.FromResult(NeoPermissionDecision.DenyOnce);
             view.DownloadRequested = static _ => ValueTask.FromResult(NeoDownloadDecision.Cancel);
+            view.FileChooserRequested = static _ => ValueTask.FromResult(NeoFileChooserDecision.Cancel);
             // The shortcuts of CodeAlta reach CodeAlta while the page holds the keyboard; every other key is the page's.
             try
             {
@@ -352,9 +359,12 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
 
         public event Action? Loaded;
 
-        public bool AnswerDialog(bool accept, string? text)
+        public bool AnswerDialog(bool accept, string? text) => AnswerDialog(accept, text, expectedDialogId: null);
+
+        public bool AnswerDialog(bool accept, string? text, int? expectedDialogId)
         {
             if (_dialogAnswer is not { } answer) return false;
+            if (expectedDialogId is { } id && id != _dialogId) return false;
             var kind = Dialog?.Kind;
             _dialogAnswer = null;
             Dialog = null;
@@ -368,7 +378,7 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
 
         public void Forget(string key) => _done.Remove(key);
 
-        // A dialog of the page: answered at once by who drives the page, or kept open until someone answers it.
+        // A dialog of the page: answered at once by who drives the page, or kept open until someone answers it or the deadline expires.
         private async ValueTask<NeoScriptDialogDecision> OnDialogAsync(NeoScriptDialogRequest request)
         {
             NeoScriptDialogDecision decision;
@@ -381,9 +391,18 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
             {
                 _dialogAnswer?.TrySetResult(NeoScriptDialogDecision.Cancel);
                 var answer = new TaskCompletionSource<NeoScriptDialogDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _dialogId = unchecked(_dialogId + 1);
                 (_dialogAnswer, Dialog) = (answer, request);
                 Refresh();
+                using var limit = new CancellationTokenSource(DecisionTimeout);
+                using var expired = limit.Token.Register(static state => ((TaskCompletionSource<NeoScriptDialogDecision>)state!).TrySetResult(NeoScriptDialogDecision.Cancel), answer);
                 decision = await answer.Task.ConfigureAwait(true);
+                if (ReferenceEquals(_dialogAnswer, answer))
+                {
+                    _dialogAnswer = null;
+                    Dialog = null;
+                    Refresh();
+                }
             }
 
             // Staying on the page ends the navigation it asked about: the document was not replaced.
@@ -532,7 +551,8 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
                     NeoScriptDialogKind.Prompt => "prompt",
                     NeoScriptDialogKind.BeforeUnload => "beforeunload",
                     _ => "alert",
-                }, BrowserDialog.Shorten(dialog.Message), dialog.DefaultText is null ? null : BrowserDialog.Shorten(dialog.DefaultText)) : null);
+                }, BrowserDialog.Shorten(dialog.Message), dialog.DefaultText is null ? null : BrowserDialog.Shorten(dialog.DefaultText), _dialogId,
+                dialog.Origin?.AbsoluteUri is { } origin ? BrowserDialog.Shorten(origin) : null) : null);
 
         private void Do(Action action)
         {

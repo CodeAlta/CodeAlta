@@ -3,9 +3,14 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import type { BrowserDialogItem } from "#neoastra";
 import { useShellLanguage } from "../shellLanguage";
 
-/** Who asks, as browsers name it: the host of the address of a page, or the address when it has none. */
-export function dialogOrigin(address: string): string {
-  try { return new URL(address).host || address; } catch { return address; }
+/** Who asks, as browsers name it: the host of the initiating frame's web origin, or null when unavailable or opaque. */
+export function dialogOrigin(origin: string | null | undefined): string | null {
+  if (!origin) return null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.host || null;
+  } catch { return null; }
 }
 
 /**
@@ -14,8 +19,8 @@ export function dialogOrigin(address: string): string {
  * session. The message and the default text are text of the page; the answer is the user's. Enter accepts and
  * Escape dismisses.
  */
-export function BrowserDialog({ dialog, address, onAnswer }: {
-  dialog: BrowserDialogItem; address: string; onAnswer: (accept: boolean, text: string | null) => Promise<boolean>;
+export function BrowserDialog({ dialog, onAnswer }: {
+  dialog: BrowserDialogItem; onAnswer: (accept: boolean, text: string | null) => Promise<boolean>;
 }) {
   const { t } = useShellLanguage();
   const [text, setText] = useState(dialog.defaultText ?? "");
@@ -53,8 +58,9 @@ export function BrowserDialog({ dialog, address, onAnswer }: {
     else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); answer(false); }
   };
 
+  const sender = dialogOrigin(dialog.origin);
   return <form ref={form} className="browser-dialog" role="alertdialog" aria-labelledby="browser-dialog-origin" aria-describedby="browser-dialog-message" onSubmit={submit} onKeyDown={key}>
-    <strong id="browser-dialog-origin">{t("{origin} says", { origin: dialogOrigin(address) })}</strong>
+    <strong id="browser-dialog-origin">{sender ? t("{origin} says", { origin: sender }) : t("This page says")}</strong>
     <p id="browser-dialog-message">{leaving && !dialog.message ? t("Leave this page? Changes you made may not be saved.") : dialog.message}</p>
     {prompt && <input ref={field} className="browser-dialog-text bp6-input bp6-small" type="text" spellCheck={false} autoComplete="off" maxLength={4000}
       aria-label={t("Answer for the page")} value={text} onChange={event => setText(event.target.value)} />}

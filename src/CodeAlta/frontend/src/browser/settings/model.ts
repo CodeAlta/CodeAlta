@@ -3,7 +3,7 @@
 
 /** A browser of this computer, with the evidence of its use. */
 export type BrowserFound = Readonly<{
-  id: string; name: string; version: string | null; engine: "chromium" | "firefox" | "safari"; path: string;
+  id: string; name: string; version: string | null; engine: "chromium" | "firefox" | "safari" | "embedded"; path: string;
   isDefault: boolean;
   /** When it was last used, as an ISO date; null when there is no evidence. */
   lastUsed: string | null;
@@ -54,7 +54,7 @@ export type BrowserSettingsChange = Partial<Readonly<{
 const text = (value: unknown, limit: number): string | null => typeof value === "string" && value.length <= limit ? value : null;
 const texts = (value: unknown, limit: number): string[] | null =>
   Array.isArray(value) && value.length <= 1000 && value.every(item => text(item, limit) !== null) ? [...value] : null;
-const engines = ["chromium", "firefox", "safari"] as const;
+const engines = ["chromium", "firefox", "safari", "embedded"] as const;
 
 function readChoice(value: unknown): BrowserChoice | null {
   if (!value || typeof value !== "object") return null;
@@ -68,7 +68,7 @@ function readBrowser(value: unknown): BrowserFound | null {
   const record = value as Record<string, unknown>;
   const id = text(record.id, 128), name = text(record.name, 256), path = text(record.path, 2048);
   const engine = engines.find(item => item === record.engine);
-  if (!id || !name || !path || !engine || typeof record.isDefault !== "boolean" || typeof record.measurable !== "boolean" || typeof record.supportsUserProfile !== "boolean") return null;
+  if (!id || !name || !engine || path === null || (engine !== "embedded" && !path) || typeof record.isDefault !== "boolean" || typeof record.measurable !== "boolean" || typeof record.supportsUserProfile !== "boolean") return null;
   const lastUsed = text(record.lastUsed, 64);
   return {
     id, name, version: text(record.version, 64) || null, engine, path, isDefault: record.isDefault,

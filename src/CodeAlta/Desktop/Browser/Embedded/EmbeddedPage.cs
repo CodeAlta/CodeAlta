@@ -250,8 +250,10 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
         }
 
         // A script that is no expression does not parse in the one above, which then runs nothing: it runs alone, and its
-        // last value is the answer, a promise of it not awaited.
+        // last value is the answer, a promise of it not awaited. A function that did not start (for example a syntax error
+        // on WebView2, which returns "null" rather than throwing) fails at once instead of waiting out CallTimeout.
         if (!isFunction && ran != "true") return await DriveAsync(driver => Evaluate(driver, source, cancellationToken)).ConfigureAwait(false) ?? "null";
+        if (isFunction && ran != "true") throw new BrowserToolException("script-error", "The function could not be evaluated.");
         var started = DateTime.UtcNow;
         while (true)
         {
@@ -361,16 +363,24 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
     public IDisposable AnswerDialogs(Func<PageDialog, (bool Accept, string? Text)?> policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        _ = DriveAsync(driver =>
+        _ = SetDialogPolicyAsync(request => policy(Of(request)));
+        return new Releaser(() => _ = SetDialogPolicyAsync(null));
+    }
+
+    private async Task SetDialogPolicyAsync(Func<NeoScriptDialogRequest, (bool Accept, string? Text)?>? policy)
+    {
+        try
         {
-            driver.DialogPolicy = request => policy(Of(request));
-            return Task.FromResult(true);
-        });
-        return new Releaser(() => _ = DriveAsync(driver =>
+            await DriveAsync(driver =>
+            {
+                driver.DialogPolicy = policy;
+                return Task.FromResult(true);
+            }, quiet: true).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is BrowserToolException or ObjectDisposedException)
         {
-            driver.DialogPolicy = null;
-            return Task.FromResult(true);
-        }));
+            // The tab or its browser ended before the policy could be changed.
+        }
     }
 
     /// <inheritdoc />

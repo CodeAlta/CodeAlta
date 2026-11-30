@@ -97,13 +97,58 @@ test("a dialog of a page is news, and its answer goes to the host with the page 
   await tick();
   const before = hub.session("s1");
 
-  shown = session({ kind: "prompt", message: "Your name?", defaultText: "Ada" });
+  shown = session({ id: 1, kind: "prompt", message: "Your name?", defaultText: "Ada", origin: "https://frame.example/" });
   hub.ensure("s1");
   await tick();
-  assert.notEqual(hub.session("s1"), before);
-  assert.equal(hub.session("s1")?.pages[0].dialog?.message, "Your name?");
+  const asked = hub.session("s1");
+  assert.notEqual(asked, before);
+  assert.equal(asked?.pages[0].dialog?.message, "Your name?");
+  assert.equal(asked?.pages[0].dialog?.origin, "https://frame.example/");
 
-  assert.equal((await hub.answerDialog("s1", "a", true, "Grace")).status, "ok");
-  assert.deepEqual(answers, [{ expectedEpoch: "epoch-1", sessionId: "s1", pageId: "a", accept: true, text: "Grace" }]);
+  // A second dialog with identical text gets a new id and is still reported as a change.
+  shown = session({ id: 2, kind: "prompt", message: "Your name?", defaultText: "Ada", origin: "https://frame.example/" });
+  hub.ensure("s1");
+  await tick();
+  assert.notEqual(hub.session("s1"), asked);
+  assert.equal(hub.session("s1")?.pages[0].dialog?.id, 2);
+
+  assert.equal((await hub.answerDialog("s1", "a", true, "Grace", 2)).status, "ok");
+  assert.deepEqual(answers, [{ expectedEpoch: "epoch-1", sessionId: "s1", pageId: "a", accept: true, text: "Grace", dialogId: 2 }]);
   assert.equal(hub.session("s1")?.pages[0].dialog, null);
+});
+
+test("a transient hide or show failure is not cached as acknowledged and retries on the next poll", async () => {
+  const places: BrowserPlaceRequest[] = [];
+  let failNextHide = true;
+  const pending: { poll: (() => void) | null } = { poll: null };
+  const api = {
+    ...fakeHost().api,
+    place: async (request: BrowserPlaceRequest) => {
+      places.push(request);
+      if (!request.visible && failNextHide) {
+        failNextHide = false;
+        throw new Error("transient hide failure");
+      }
+      return ok;
+    },
+  } as unknown as BrowserApi;
+  const hub = createBrowserHub(api, { set: run => { pending.poll = run; return 1; }, clear: () => { pending.poll = null; } });
+  const disconnect = hub.connect("epoch-1");
+  await tick();
+
+  hub.place("s1", { x: 10, y: 20, width: 300, height: 200 });
+  await tick();
+  // First hide fails transiently: it must be retried on the next poll.
+  hub.place("s1", null);
+  await tick();
+  assert.deepEqual(places.map(p => p.visible), [true, false]);
+  assert.ok(pending.poll);
+  pending.poll();
+  await tick();
+  assert.deepEqual(places.map(p => p.visible), [true, false, false], "failed hide retried on next poll");
+  // Once acknowledged, another poll does not resend hide.
+  pending.poll?.();
+  await tick();
+  assert.deepEqual(places.map(p => p.visible), [true, false, false]);
+  disconnect();
 });

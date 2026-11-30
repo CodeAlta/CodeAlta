@@ -46,7 +46,7 @@ function sameSession(a: BrowserSessionItem | undefined, b: BrowserSessionItem): 
     const other = b.pages[index];
     return page.id === other.id && page.address === other.address && page.title === other.title && page.loading === other.loading
       && page.canGoBack === other.canGoBack && page.canGoForward === other.canGoForward && page.live === other.live
-      && page.dialog?.kind === other.dialog?.kind && page.dialog?.message === other.dialog?.message && page.dialog?.defaultText === other.dialog?.defaultText;
+      && page.dialog?.id === other.dialog?.id && page.dialog?.kind === other.dialog?.kind && page.dialog?.message === other.dialog?.message && page.dialog?.defaultText === other.dialog?.defaultText && page.dialog?.origin === other.dialog?.origin;
   });
 }
 
@@ -62,10 +62,12 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
   const listeners = new Set<() => void>();
   // The sessions whose browser this window shows.
   const asked = new Set<string>();
-  // Where this window wants the browser of a session (absent: nowhere), what the host was last told, and who is being told.
+  // Where this window wants the browser of a session (absent: nowhere), what the host last acknowledged, who is being told,
+  // and which sessions had a transient placement failure to retry on the next poll.
   const wanted = new Map<string, BrowserPlace>();
   const told = new Map<string, BrowserPlace | null>();
   const placing = new Set<string>();
+  const retryPlace = new Set<string>();
 
   const notify = () => { for (const listener of [...listeners]) listener(); };
 
@@ -105,26 +107,38 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
     placing.add(id);
     try {
       for (let host = epoch; host; host = epoch) {
+        retryPlace.delete(id);
         const place = wanted.get(id) ?? null;
         if (told.has(id) && samePlace(told.get(id) ?? null, place)) break;
-        told.set(id, place);
         let status: string;
         try {
           status = (await api.place(place ? { expectedEpoch: host, sessionId: id, visible: true, ...place.box, parked: place.parked } : hidden(host, id), { timeoutMilliseconds: callMilliseconds })).status;
         } catch { status = "failed"; }
         // A host of another epoch started meanwhile: the place is told to it, as nothing told it yet.
         if (epoch !== host) continue;
-        if (status === "ok") continue;
-        // The host did not take the place, and where it shows the browser is not known: it is asked to hide it.
-        if (place) void api.place(hidden(host, id)).catch(() => { /* The host is gone, and its views with it. */ });
+        if (status === "ok") {
+          told.set(id, place);
+          continue;
+        }
+        // Only transient failures are retried on the next poll; permanent refusals (unsupported, sandboxed, invalid) wait
+        // for the desired placement to change. Never mark an unacknowledged placement as told.
+        const transient = status === "failed" || status === "stale_epoch";
+        if (transient) retryPlace.add(id);
+        if (place) {
+          try {
+            const hid = (await api.place(hidden(host, id), { timeoutMilliseconds: callMilliseconds })).status;
+            if (epoch === host && hid === "ok") told.set(id, null);
+          } catch { retryPlace.add(id); }
+        }
         break;
       }
     } finally { placing.delete(id); }
   }
 
   function tellAll() {
-    const ids = new Set([...told.keys(), ...wanted.keys()]);
+    const ids = new Set([...told.keys(), ...wanted.keys(), ...retryPlace.keys()]);
     told.clear();
+    retryPlace.clear();
     for (const id of ids) void tell(id);
   }
 
@@ -149,6 +163,7 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
       }, () => { /* Asked again at the next start. */ });
       async function poll() {
         for (const id of [...asked]) await ask(id);
+        for (const id of [...retryPlace]) void tell(id);
         if (!stopped) timer = timers.set(() => void poll(), pollMilliseconds);
       }
       void poll();
@@ -158,8 +173,10 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
         timers.clear(timer);
         if (epoch !== hostEpoch) return;
         // The page stops asking while its host may still run: no view stays where nothing draws its frame.
-        for (const [id, place] of told) if (place) void api.place(hidden(hostEpoch, id)).catch(() => { /* The host is gone. */ });
+        const hideIds = new Set([...told.keys(), ...wanted.keys(), ...retryPlace.keys()]);
+        for (const id of hideIds) if (told.get(id) || wanted.has(id) || retryPlace.has(id)) void api.place(hidden(hostEpoch, id)).catch(() => { /* The host is gone. */ });
         told.clear();
+        retryPlace.clear();
         epoch = null;
       };
     },
@@ -189,8 +206,8 @@ export function createBrowserHub(api: BrowserApi, timers: Timers = { set: (run, 
     navigate: (sessionId: string, pageId: string, address: string) => call(sessionId, expectedEpoch => api.navigate({ expectedEpoch, sessionId, pageId, address }, { timeoutMilliseconds: callMilliseconds })),
     command: (sessionId: string, pageId: string, command: BrowserCommand) => call(sessionId, expectedEpoch => api.command({ expectedEpoch, sessionId, pageId, command }, { timeoutMilliseconds: callMilliseconds })),
     /** Answers the JavaScript dialog a browser tab has open; `text` is the answer to a prompt that is accepted. */
-    answerDialog: (sessionId: string, pageId: string, accept: boolean, text: string | null = null) =>
-      call(sessionId, expectedEpoch => api.answerDialog({ expectedEpoch, sessionId, pageId, accept, text }, { timeoutMilliseconds: callMilliseconds })),
+    answerDialog: (sessionId: string, pageId: string, accept: boolean, text: string | null = null, dialogId: number | null = null) =>
+      call(sessionId, expectedEpoch => api.answerDialog({ expectedEpoch, sessionId, pageId, accept, text, dialogId }, { timeoutMilliseconds: callMilliseconds })),
 
     /** A picture of a browser tab, or null when there is none. */
     async capture(sessionId: string, pageId: string): Promise<BrowserStill | null> {

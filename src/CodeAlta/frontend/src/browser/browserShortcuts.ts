@@ -19,7 +19,7 @@ const eventKeys: Readonly<Record<string, string>> = {
 };
 
 /** The finds of a page stay the page's: its own find bar, or its next and previous match. */
-const keptByThePage: ReadonlySet<string> = new Set(["Ctrl+F", "F3", "Shift+F3"]);
+const keptByThePage: ReadonlySet<string> = new Set(["Ctrl+F", "Meta+F", "F3", "Shift+F3"]);
 
 /**
  * The chord of NeoAstra for a gesture of CodeAlta, written as `normalize` writes it (`ctrl+shift+f`, `cmd+,`, `f1`):
@@ -76,7 +76,7 @@ export function setBrowserShortcuts(api: BrowserShortcutsApi, hostEpoch: string,
   let stopped = false;
   let timer: unknown = null;
   const tell = () => api.shortcuts({ expectedEpoch: hostEpoch, chords }).then(
-    reply => { if (reply.status !== "ok" && reply.status !== "stale" && !stopped) timer = timers.set(tell, 5_000); },
+    reply => { if (reply.status !== "ok" && reply.status !== "stale_epoch" && reply.status !== "unavailable" && reply.status !== "invalid" && !stopped) timer = timers.set(tell, 5_000); },
     () => { if (!stopped) timer = timers.set(tell, 5_000); });
   void tell();
   return () => {

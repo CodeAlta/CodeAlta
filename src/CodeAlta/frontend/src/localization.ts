@@ -3202,6 +3202,7 @@ export const messages = dictionary({
   "Show the session of this browser": ["Mostrar la sesión de este navegador", "Afficher la session de ce navigateur", "Sitzung dieses Browsers anzeigen", "このブラウザーのセッションを表示", "显示此浏览器的会话"],
   "Built-in browser": ["Navegador integrado", "Navigateur intégré", "Eingebauter Browser", "内蔵ブラウザー", "内置浏览器"],
   "{origin} says": ["{origin} dice", "{origin} indique", "{origin} meldet", "{origin} の表示", "{origin} 显示"],
+  "This page says": ["Esta página dice", "Cette page indique", "Diese Seite meldet", "このページの表示", "此页面显示"],
   "Leave this page? Changes you made may not be saved.": ["¿Salir de esta página? Es posible que no se guarden los cambios que hiciste.", "Quitter cette page ? Les modifications que vous avez apportées ne seront peut-être pas enregistrées.", "Diese Seite verlassen? Ihre Änderungen werden möglicherweise nicht gespeichert.", "このページを離れますか？行った変更は保存されない可能性があります。", "要离开此页面吗？你所做的更改可能不会保存。"],
   "Answer for the page": ["Respuesta para la página", "Réponse pour la page", "Antwort für die Seite", "ページへの回答", "对页面的回答"],
   "Stay": ["Quedarse", "Rester", "Bleiben", "留まる", "留下"],
