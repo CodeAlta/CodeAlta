@@ -89,11 +89,14 @@ body.session-row-dragging, body.session-row-dragging * { cursor: grabbing !impor
 .ide-shell .project-action-row > button[data-family] > strong::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px;
   border-radius: 50%; background: var(--agent-accent); vertical-align: middle; }
 
-/* Collapsible Artifacts group nested cleanly inside a project's expanded branch. */
+/* Collapsible Artifacts group nested right below its parent project, before sessions. */
 .ide-shell .project-artifacts-group { margin: 2px 0 4px; }
-.ide-shell .project-artifacts-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 8px 3px 16px;
-  border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
-.ide-shell .project-artifacts-toggle:hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+.ide-shell .project-artifacts-row { display: flex; align-items: center; gap: 2px; padding: 0 8px 0 14px; border-radius: 4px; }
+.ide-shell .project-artifacts-row:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.ide-shell .project-artifacts-twist { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.ide-shell .project-artifacts-twist:hover { background: color-mix(in srgb, var(--text) 13%, transparent); color: var(--text); }
+.ide-shell .project-artifacts-open { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.ide-shell .project-artifacts-row:hover .project-artifacts-open { color: var(--text); }
 .ide-shell .project-artifacts-label { font-weight: 500; }
-.ide-shell .project-artifacts-count { margin-inline-start: auto; font-size: 11px; color: var(--muted); }
-.ide-shell .project-artifacts-list { padding-inline-start: 10px; }
+.ide-shell .project-artifacts-count { margin-inline-start: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ide-shell .project-artifacts-list { margin: 2px 0 2px 22px; padding-inline-start: 10px; border-inline-start: 1px solid var(--line); }

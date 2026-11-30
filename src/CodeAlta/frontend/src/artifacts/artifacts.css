@@ -139,35 +139,24 @@
 .artifact-type-popover-actions { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px; margin-top: 2px; }
 .artifact-type-popover-actions .bp6-button { white-space: nowrap; }
 
-/* Calm gallery toolbar: scope pills + accessible search + Filter popover + View switcher */
+/* Calm gallery toolbar: immediate BlueprintJS Project picker + search + BlueprintJS Filter/Sort Menu + View switcher */
 .artifact-catalog-list { display: flex; flex-direction: column; gap: 14px; }
-.artifact-catalog-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.artifact-catalog-scope-pills { display: inline-flex; align-items: center; gap: 4px; }
-.artifact-scope-pill { padding: 5px 11px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background 120ms, color 120ms; }
-.artifact-scope-pill:hover { background: var(--panel); color: var(--text); }
-.artifact-scope-pill[data-active] { background: var(--panel-2); border-color: var(--line); color: var(--text); }
+.artifact-catalog-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.artifact-project-picker-btn.bp6-button { max-width: 220px; border-radius: 7px; }
+.artifact-project-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.artifact-project-picker-popover { display: flex; flex-direction: column; min-width: 210px; max-width: 280px; }
+.artifact-project-picker-search { padding: 6px 6px 2px; }
+.artifact-project-menu.bp6-menu { max-height: 300px; overflow-y: auto; min-width: 210px; }
 
 .artifact-catalog-search { flex: 1 1 220px; max-width: 360px; }
-.artifact-catalog-search .bp6-input { border-radius: 8px; }
+.artifact-catalog-search .bp6-input { border-radius: 7px; }
 .artifact-catalog-toolbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.artifact-toolbar-icon-btn { position: relative; min-width: 30px; min-height: 30px; border-radius: 7px !important; }
-.artifact-filter-badge { display: inline-grid; place-items: center; min-width: 16px; height: 16px; margin-left: 4px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 1; }
-
-/* Segmented Card / List view switcher */
-.artifact-view-switcher { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.artifact-view-btn { display: grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; outline: none; transition: background 120ms, color 120ms; }
-.artifact-view-btn:hover { color: var(--text); }
-.artifact-view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.artifact-view-btn[data-active] { background: var(--panel-2); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-
-/* Structured Claude-inspired Filter / Sort / Group popover */
-.artifact-filter-popover { display: flex; flex-direction: column; gap: 4px; width: 274px; padding: 10px 10px; font-size: 12.5px; }
-.artifact-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; padding: 0 6px; border-radius: 6px; transition: background 100ms; }
-.artifact-filter-row:hover { background: var(--panel); }
-.artifact-filter-row > span { color: var(--text); font-weight: 500; white-space: nowrap; }
-.artifact-filter-row .bp6-html-select { max-width: 158px; }
-.artifact-filter-row .bp6-html-select select { padding: 0 24px 0 8px; color: var(--muted); font-size: 12.5px; text-align: right; }
-.artifact-filter-divider { height: 1px; margin: 4px 2px; background: var(--line); }
+.artifact-toolbar-filter-btn.bp6-button { border-radius: 7px; gap: 4px; }
+.artifact-toolbar-icon-btn { position: relative; min-width: 28px; min-height: 28px; border-radius: 7px !important; }
+.artifact-filter-badge { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 1; }
+.artifact-filter-menu.bp6-menu { min-width: 228px; }
+.artifact-filter-menu .bp6-menu-item-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.artifact-view-group.bp6-button-group .bp6-button { min-width: 28px; }
 
 .artifact-active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 

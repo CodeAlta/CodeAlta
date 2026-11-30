@@ -57,8 +57,8 @@ internal sealed partial class WorkspaceService
                 ? project with { Secure = true } : project)],
         };
 
-    // Gives the row of each artifact the icon and the color of its card, which the Explorer draws it with.
-    internal static WorkspaceSnapshot WithArtifactCards(WorkspaceSnapshot snapshot, Func<string, (string? Icon, string? Color)> card)
+    // Gives the row of each artifact its manifest type, icon and color, which the Explorer and draft prompts use.
+    internal static WorkspaceSnapshot WithArtifactCards(WorkspaceSnapshot snapshot, Func<string, (string? Type, string? Icon, string? Color)> card)
     {
         if (snapshot.Projects.All(static project => project.Artifact is null)) return snapshot;
         return snapshot with { Projects = [.. snapshot.Projects.Select(Drawn)] };
@@ -66,8 +66,10 @@ internal sealed partial class WorkspaceService
         WorkspaceProject Drawn(WorkspaceProject project)
         {
             if (project.Artifact is null || project.Archived || project.MachineId is not null) return project;
-            var (icon, color) = card(project.Path);
-            return icon is null && color is null ? project : project with { ArtifactIcon = icon, ArtifactColor = color };
+            var (type, icon, color) = card(project.Path);
+            return type is null && icon is null && color is null
+                ? project
+                : project with { ArtifactType = type, ArtifactIcon = icon, ArtifactColor = color };
         }
     }
 
@@ -757,6 +759,10 @@ internal sealed record WorkspaceProject(string Id, string Name, string Path, boo
     // Absent for any other project.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Artifact { get; init; }
+
+    // For an artifact project, the manifest type identifier (for example "page") so draft sessions propose its authoring prompt.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactType { get; init; }
 
     // For such a project, the icon of the card of the artifact (the name of an icon) and its color (#rgb or #rrggbb),
     // else those of its type; each absent when there is none, and the Explorer then draws the artifact as any.

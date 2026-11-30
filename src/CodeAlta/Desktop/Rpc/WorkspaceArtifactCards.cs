@@ -27,13 +27,14 @@ internal sealed partial class WorkspaceArtifactCards
         _types = types;
     }
 
-    /// <summary>Gives the icon and the color of the artifact in a folder.</summary>
+    /// <summary>Gives the type, icon and color of the artifact in a folder.</summary>
     /// <param name="folder">The folder of the artifact.</param>
     /// <returns>
-    /// The name of an icon and a color as <c>#rgb</c> or <c>#rrggbb</c>, each null when neither the card nor the type gives
-    /// one the row can draw: an icon that is a file is not one. Both are null for a folder whose manifest cannot be read.
+    /// The manifest type id, the name of an icon and a color as <c>#rgb</c> or <c>#rrggbb</c>, each null when neither
+    /// the card nor the type gives one the row can draw: an icon that is a file is not one. All are null for a folder
+    /// whose manifest cannot be read.
     /// </returns>
-    internal (string? Icon, string? Color) Of(string folder)
+    internal (string? Type, string? Icon, string? Color) Of(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         Known? card;
@@ -69,10 +70,10 @@ internal sealed partial class WorkspaceArtifactCards
             return default;
         }
 
-        if ((card.Icon is not null && card.Color is not null) || card.Type is null) return (card.Icon, card.Color);
+        if ((card.Icon is not null && card.Color is not null) || card.Type is null) return (card.Type, card.Icon, card.Color);
         // The types are asked each time: a plugin that starts later brings the look of the artifacts of its type.
         var type = _types(folder).FirstOrDefault(type => string.Equals(type.Contribution.Id, card.Type, StringComparison.Ordinal))?.Contribution;
-        return (card.Icon ?? NameOf(type?.Icon), card.Color ?? ColorOf(type?.Color));
+        return (card.Type, card.Icon ?? NameOf(type?.Icon), card.Color ?? ColorOf(type?.Color));
     }
 
     private static string? NameOf(string? icon) => icon is { Length: > 0 and <= 64 } && IconName().IsMatch(icon) ? icon : null;

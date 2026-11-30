@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
+import { Button, ButtonGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
@@ -92,6 +92,8 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [sortBy, setSortBy] = useState<CatalogSortBy>(() => readPref(sortStorageKey, ["recent", "title", "type"] as const, "recent"));
   const [groupBy, setGroupBy] = useState<CatalogGroupBy>(() => readPref(groupStorageKey, ["none", "project", "type"] as const, "none"));
   const [filterOpen, setFilterOpen] = useState(false);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [projectSearch, setProjectSearch] = useState("");
   // Fallback inline creation form when rendered standalone without ArtifactShellContext (e.g. unit/browser tests).
   const [fallbackDraft, setFallbackDraft] = useState<Readonly<{ type: CatalogType; title: string; name: string | null; projectId: string }> | null>(null);
   const [creating, setCreating] = useState(false);
@@ -111,6 +113,16 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const [previews, setPreviews] = useState<Record<string, ArtifactCardPreview | null>>({});
 
   const shellVersion = shell?.version ?? 0;
+  const shellFilter = shell?.catalogFilter ?? null;
+  const appliedFilterRequest = useRef<number | null>(null);
+
+  // When the user clicks a project's "Artifacts" link in the Explorer, switch to the Artifacts tab and filter to that project.
+  useEffect(() => {
+    if (!shellFilter || appliedFilterRequest.current === shellFilter.requestId) return;
+    appliedFilterRequest.current = shellFilter.requestId;
+    setTab("artifacts");
+    setProjectId(shellFilter.projectId);
+  }, [shellFilter]);
 
   useEffect(() => {
     if (!visible) return;
@@ -121,8 +133,8 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       setProjects(known);
       const ctxRepo = repositoryOf(known, context.projectId)?.id ?? null;
       setContextProjectId(ctxRepo);
-      setProjectId(chosen => chosen !== null ? chosen : (ctxRepo ?? allProjects));
-    }, () => { if (current) setProjectId(chosen => chosen ?? allProjects); });
+      setProjectId(chosen => chosen !== null ? chosen : (shellFilter?.projectId ?? ctxRepo ?? allProjects));
+    }, () => { if (current) setProjectId(chosen => chosen ?? shellFilter?.projectId ?? allProjects); });
     return () => { current = false; };
   }, [api, visible, version, shellVersion]);
 
@@ -337,16 +349,13 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
 
   // Active filter tracking for badge + removable filter chips.
   const activeFilters: { key: string; label: string; clear: () => void }[] = [];
-  if (projectId && projectId !== allProjects && projectId !== contextProjectId) {
-    activeFilters.push({ key: "project", label: `${t("Project")}: ${projectNames.get(projectId) ?? projectId}`, clear: () => setProjectId(allProjects) });
-  }
   if (type) activeFilters.push({ key: "type", label: `${t("Type")}: ${typeOf(type)?.name ?? type}`, clear: () => setType("") });
   if (origin) activeFilters.push({ key: "origin", label: origin === "outside" ? t("From outside") : t("Of a project"), clear: () => setOrigin("") });
   if (store) activeFilters.push({ key: "store", label: t("Kept in {store}", { store: stores.find(s => s.id === store)?.name ?? store }), clear: () => setStore("") });
   if (space) activeFilters.push({ key: "space", label: `${t("Space")}: ${spaces.find(s => s.id === space)?.name ?? space}`, clear: () => setSpace("") });
 
   const filterCount = (type ? 1 : 0) + (origin ? 1 : 0) + (store ? 1 : 0) + (space ? 1 : 0) + (groupBy !== "none" ? 1 : 0);
-  const hasAnyFilter = !!(query || type || origin || store || space);
+  const hasAnyFilter = !!(query || type || origin || store || space || (projectId && projectId !== allProjects));
 
   const clearAllFilters = () => {
     setType(""); setOrigin(""); setStore(""); setSpace("");
@@ -354,7 +363,37 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     setGroupBy("none"); writePref(groupStorageKey, "none");
   };
 
-  const contextProjectName = contextProjectId ? (projectNames.get(contextProjectId) ?? null) : null;
+  const sortLabel = sortBy === "title" ? t("Name") : sortBy === "type" ? t("Type") : t("Last updated");
+  const groupLabel = groupBy === "project" ? t("Project") : groupBy === "type" ? t("Type") : t("None");
+  const typeLabel = type ? (typeOf(type)?.name ?? type) : t("All types");
+  const originLabel = origin === "project" ? t("Of a project") : origin === "outside" ? t("From outside") : t("From anywhere");
+  const storeLabel = store ? (stores.find(s => s.id === store)?.name ?? store) : t("Kept anywhere");
+  const spaceLabel = space ? (spaces.find(s => s.id === space)?.name ?? space) : t("Every space");
+  const currentProjectLabel = projectId && projectId !== allProjects ? (projectNames.get(projectId) ?? projectId) : t("All projects");
+  const filteredHolders = useMemo(() => {
+    const q = projectSearch.trim().toLowerCase();
+    return q ? holders.filter(project => project.name.toLowerCase().includes(q)) : holders;
+  }, [holders, projectSearch]);
+
+  const projectPickerMenu = <div className="artifact-project-picker-popover">
+    {holders.length > 6 && <div className="artifact-project-picker-search">
+      <InputGroup size="small" type="search" autoFocus
+        leftIcon={<AppIcon name="search" size={13} className="bp6-icon" />}
+        rightElement={projectSearch ? <Button variant="minimal" size="small" icon={<AppIcon name="close" size={11} />}
+          aria-label={t("Clear search")} onClick={() => setProjectSearch("")} /> : undefined}
+        placeholder={t("Filter projects…")} aria-label={t("Filter projects…")} value={projectSearch} onValueChange={setProjectSearch} />
+    </div>}
+    <Menu className="artifact-project-menu" aria-label={t("Project")}>
+      <MenuItem roleStructure="listoption" selected={(projectId ?? allProjects) === allProjects}
+        icon={<AppIcon name="grid" size={14} />} text={t("All projects")}
+        onClick={() => { setProjectId(allProjects); setProjectPickerOpen(false); setProjectSearch(""); }} />
+      {holders.length > 0 && <MenuDivider />}
+      {filteredHolders.map(project => <MenuItem key={project.id} roleStructure="listoption" selected={projectId === project.id}
+        icon={<AppIcon name="folder" size={14} />} text={project.name}
+        onClick={() => { setProjectId(project.id); setProjectPickerOpen(false); setProjectSearch(""); }} />)}
+      {filteredHolders.length === 0 && projectSearch.trim() && <MenuItem disabled text={t("No project matches.")} />}
+    </Menu>
+  </div>;
 
   const renderArtifactMenu = (artifact: CatalogArtifact) => {
     const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
@@ -371,65 +410,65 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     </Menu>;
   };
 
-  const filterPopover = <div className="artifact-filter-popover" role="region" aria-label={t("Filter and sort")}>
-    <div className="artifact-filter-row">
-      <span>{t("Sort by")}</span>
-      <HTMLSelect minimal aria-label={t("Sort by")} value={sortBy} onChange={event => changeSortBy(event.currentTarget.value as CatalogSortBy)}>
-        <option value="recent">{t("Last updated")}</option>
-        <option value="title">{t("Name")}</option>
-        <option value="type">{t("Type")}</option>
-      </HTMLSelect>
-    </div>
-    <div className="artifact-filter-row">
-      <span>{t("Group by")}</span>
-      <HTMLSelect minimal aria-label={t("Group by")} value={groupBy} onChange={event => changeGroupBy(event.currentTarget.value as CatalogGroupBy)}>
-        <option value="none">{t("None")}</option>
-        <option value="project">{t("Project")}</option>
-        <option value="type">{t("Type")}</option>
-      </HTMLSelect>
-    </div>
-    <div className="artifact-filter-divider" />
-    <div className="artifact-filter-row">
-      <span>{t("Project")}</span>
-      <HTMLSelect minimal aria-label={t("Project")} value={projectId ?? allProjects} onChange={event => setProjectId(event.currentTarget.value)}>
-        <option value={allProjects}>{t("All projects")}</option>
-        {holders.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-      </HTMLSelect>
-    </div>
-    <div className="artifact-filter-row">
-      <span>{t("Type")}</span>
-      <HTMLSelect minimal aria-label={t("Type")} value={type} onChange={event => setType(event.currentTarget.value)}>
-        <option value="">{t("All types")}</option>
-        {types.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-      </HTMLSelect>
-    </div>
-    <div className="artifact-filter-row">
-      <span>{t("Origin")}</span>
-      <HTMLSelect minimal aria-label={t("Where it came from")} value={origin} onChange={event => setOrigin(event.currentTarget.value)}>
-        <option value="">{t("From anywhere")}</option>
-        <option value="project">{t("Of a project")}</option>
-        <option value="outside">{t("From outside")}</option>
-      </HTMLSelect>
-    </div>
-    {stores.length > 0 && <div className="artifact-filter-row">
-      <span>{t("Store")}</span>
-      <HTMLSelect minimal aria-label={t("Where it is kept")} value={store} onChange={event => setStore(event.currentTarget.value)}>
-        <option value="">{t("Kept anywhere")}</option>
-        {stores.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-      </HTMLSelect>
-    </div>}
-    {spaces.length > 1 && <div className="artifact-filter-row">
-      <span>{t("Space")}</span>
-      <HTMLSelect minimal aria-label={t("Space")} value={space} onChange={event => setSpace(event.currentTarget.value)}>
-        <option value="">{t("Every space")}</option>
-        {spaces.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-      </HTMLSelect>
-    </div>}
-    {(filterCount > 0 || projectId !== allProjects) && <>
-      <div className="artifact-filter-divider" />
-      <Button variant="minimal" size="small" fill onClick={clearAllFilters}>{t("Reset filters")}</Button>
+  const filterMenu = <Menu className="artifact-filter-menu" aria-label={t("Filter and sort")}>
+    <MenuItem icon={<AppIcon name="sort" size={14} />} text={t("Sort by")} label={sortLabel} shouldDismissPopover={false}
+      submenuProps={{ "aria-label": t("Sort by") }}>
+      <MenuItem roleStructure="listoption" selected={sortBy === "recent"} icon={<AppIcon name="reminder" size={14} />} text={t("Last updated")}
+        onClick={() => changeSortBy("recent")} />
+      <MenuItem roleStructure="listoption" selected={sortBy === "title"} icon={<AppIcon name="caseSensitive" size={14} />} text={t("Name")}
+        onClick={() => changeSortBy("title")} />
+      <MenuItem roleStructure="listoption" selected={sortBy === "type"} icon={<AppIcon name="artifact" size={14} />} text={t("Type")}
+        onClick={() => changeSortBy("type")} />
+    </MenuItem>
+    <MenuItem icon={<AppIcon name="grid" size={14} />} text={t("Group by")} label={groupLabel} shouldDismissPopover={false}
+      submenuProps={{ "aria-label": t("Group by") }}>
+      <MenuItem roleStructure="listoption" selected={groupBy === "none"} icon={<AppIcon name="minus" size={14} />} text={t("None")}
+        onClick={() => changeGroupBy("none")} />
+      <MenuItem roleStructure="listoption" selected={groupBy === "project"} icon={<AppIcon name="folder" size={14} />} text={t("Project")}
+        onClick={() => changeGroupBy("project")} />
+      <MenuItem roleStructure="listoption" selected={groupBy === "type"} icon={<AppIcon name="artifact" size={14} />} text={t("Type")}
+        onClick={() => changeGroupBy("type")} />
+    </MenuItem>
+    <MenuDivider />
+    <MenuItem icon={<AppIcon name="artifact" size={14} />} text={t("Type")} label={typeLabel} shouldDismissPopover={false}
+      submenuProps={{ "aria-label": t("Type") }}>
+      <MenuItem roleStructure="listoption" selected={type === ""} icon={<AppIcon name="grid" size={14} />} text={t("All types")}
+        onClick={() => setType("")} />
+      {types.length > 0 && <MenuDivider />}
+      {types.map(candidate => <MenuItem key={candidate.id} roleStructure="listoption" selected={type === candidate.id}
+        icon={<span style={candidate.color ? { color: candidate.color } : undefined}><PluginIcon icon={candidate.icon ?? "panel-top"} pluginKey={pluginKey} size={14} /></span>}
+        text={candidate.name} onClick={() => setType(candidate.id)} />)}
+    </MenuItem>
+    <MenuItem icon={<AppIcon name="globe" size={14} />} text={t("Origin")} label={originLabel} shouldDismissPopover={false}
+      submenuProps={{ "aria-label": t("Where it came from") }}>
+      <MenuItem roleStructure="listoption" selected={origin === ""} icon={<AppIcon name="globe" size={14} />} text={t("From anywhere")}
+        onClick={() => setOrigin("")} />
+      <MenuItem roleStructure="listoption" selected={origin === "project"} icon={<AppIcon name="folder" size={14} />} text={t("Of a project")}
+        onClick={() => setOrigin("project")} />
+      <MenuItem roleStructure="listoption" selected={origin === "outside"} icon={<AppIcon name="download" size={14} />} text={t("From outside")}
+        onClick={() => setOrigin("outside")} />
+    </MenuItem>
+    {stores.length > 0 && <MenuItem icon={<AppIcon name="cloud" size={14} />} text={t("Store")} label={storeLabel} shouldDismissPopover={false}
+      submenuProps={{ "aria-label": t("Where it is kept") }}>
+      <MenuItem roleStructure="listoption" selected={store === ""} icon={<AppIcon name="cloud" size={14} />} text={t("Kept anywhere")}
+        onClick={() => setStore("")} />
+      <MenuDivider />
+      {stores.map(candidate => <MenuItem key={candidate.id} roleStructure="listoption" selected={store === candidate.id}
+        icon={<AppIcon name="archive" size={14} />} text={candidate.name} onClick={() => setStore(candidate.id)} />)}
+    </MenuItem>}
+    {spaces.length > 1 && <MenuItem icon={<AppIcon name="space" size={14} />} text={t("Space")} label={spaceLabel} shouldDismissPopover={false}
+      submenuProps={{ "aria-label": t("Space") }}>
+      <MenuItem roleStructure="listoption" selected={space === ""} icon={<AppIcon name="space" size={14} />} text={t("Every space")}
+        onClick={() => setSpace("")} />
+      <MenuDivider />
+      {spaces.map(candidate => <MenuItem key={candidate.id} roleStructure="listoption" selected={space === candidate.id}
+        icon={<AppIcon name="tag" size={14} />} text={candidate.name} onClick={() => setSpace(candidate.id)} />)}
+    </MenuItem>}
+    {(filterCount > 0 || (projectId && projectId !== allProjects)) && <>
+      <MenuDivider />
+      <MenuItem icon={<AppIcon name="reset" size={14} />} text={t("Reset filters")} onClick={clearAllFilters} />
     </>}
-  </div>;
+  </Menu>;
 
   const renderCard = (artifact: CatalogArtifact) => {
     const typeInfo = typeOf(artifact.typeId);
@@ -627,13 +666,16 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         {/* Gallery Section: Clean Toolbar + Card Grid / List View */}
         <section className="artifact-catalog-list" aria-label={t("Artifacts")}>
           <header className="artifact-catalog-toolbar">
-            <div className="artifact-catalog-scope-pills" role="group" aria-label={t("Scope")}>
-              <button type="button" className="artifact-scope-pill" data-active={(projectId ?? allProjects) === allProjects || undefined}
-                onClick={() => setProjectId(allProjects)}>{t("All")}</button>
-              {contextProjectId && contextProjectName && <button type="button" className="artifact-scope-pill"
-                data-active={projectId === contextProjectId || undefined}
-                onClick={() => setProjectId(contextProjectId)}>{contextProjectName}</button>}
-            </div>
+            <PopoverNext isOpen={projectPickerOpen} onInteraction={next => { setProjectPickerOpen(next); if (!next) setProjectSearch(""); }}
+              placement="bottom-start" arrow={false} content={projectPickerMenu}>
+              <Button variant="outlined" size="small" className="artifact-project-picker-btn"
+                active={projectPickerOpen || (!!projectId && projectId !== allProjects)}
+                icon={<AppIcon name={projectId && projectId !== allProjects ? "folder" : "grid"} size={14} />}
+                endIcon={<AppIcon name="chevronDown" size={12} />}
+                aria-label={t("Project")} title={t("Project")}>
+                <span className="artifact-project-picker-label">{currentProjectLabel}</span>
+              </Button>
+            </PopoverNext>
 
             <InputGroup className="artifact-catalog-search" type="search"
               leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />}
@@ -642,25 +684,22 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
               placeholder={t("Find an artifact")} aria-label={t("Find an artifact")} value={words} onValueChange={setWords} />
 
             <div className="artifact-catalog-toolbar-right">
-              <PopoverNext isOpen={filterOpen} onInteraction={setFilterOpen} placement="bottom-end" arrow={false} content={filterPopover}>
-                <Button variant="minimal" size="small" className="artifact-toolbar-icon-btn" active={filterOpen || filterCount > 0}
-                  icon={<AppIcon name="filter" size={15} />} aria-label={t("Filter and sort")} title={t("Filter and sort")}>
+              <PopoverNext isOpen={filterOpen} onInteraction={setFilterOpen} placement="bottom-end" arrow={false} content={filterMenu}>
+                <Button variant="outlined" size="small" className="artifact-toolbar-filter-btn" active={filterOpen || filterCount > 0}
+                  icon={<AppIcon name="filter" size={14} />} endIcon={<AppIcon name="chevronDown" size={12} />}
+                  aria-label={t("Filter and sort")} title={t("Filter and sort")}>
                   {filterCount > 0 ? <span className="artifact-filter-badge">{filterCount}</span> : undefined}
                 </Button>
               </PopoverNext>
 
-              <div className="artifact-view-switcher" role="group" aria-label={t("View mode")}>
-                <button type="button" className="artifact-view-btn" data-active={viewMode === "cards" || undefined}
+              <ButtonGroup className="artifact-view-group" role="group" aria-label={t("View mode")}>
+                <Button variant="outlined" size="small" active={viewMode === "cards"}
                   aria-pressed={viewMode === "cards"} aria-label={t("Card view")} title={t("Card view")}
-                  onClick={() => changeViewMode("cards")}>
-                  <AppIcon name="grid" size={14} />
-                </button>
-                <button type="button" className="artifact-view-btn" data-active={viewMode === "list" || undefined}
+                  icon={<AppIcon name="grid" size={14} />} onClick={() => changeViewMode("cards")} />
+                <Button variant="outlined" size="small" active={viewMode === "list"}
                   aria-pressed={viewMode === "list"} aria-label={t("List view")} title={t("List view")}
-                  onClick={() => changeViewMode("list")}>
-                  <AppIcon name="list" size={14} />
-                </button>
-              </div>
+                  icon={<AppIcon name="list" size={14} />} onClick={() => changeViewMode("list")} />
+              </ButtonGroup>
 
               <Button variant="minimal" size="small" className="artifact-toolbar-icon-btn" icon={<AppIcon name="refresh" size={14} />}
                 aria-label={t("Refresh")} title={t("Refresh")} onClick={() => setVersion(value => value + 1)} />

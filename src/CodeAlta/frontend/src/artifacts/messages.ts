@@ -363,4 +363,8 @@ export const artifactMessages = {
     "已无会话打开工件：没有可用于 {kind} 的创作提示词。"],
   "Send comments to": ["Enviar comentarios a", "Envoyer les commentaires à", "Kommentare senden an", "コメントの送信先", "发送评论至"],
   "Send to {session}": ["Enviar a {session}", "Envoyer à {session}", "An {session} senden", "{session} に送信", "发送到 {session}"],
+  "Collapse artifacts": ["Contraer artefactos", "Replier les artefacts", "Artefakte einklappen", "アーティファクトを折りたたむ", "折叠工件"],
+  "Expand artifacts": ["Expandir artefactos", "Déplier les artefacts", "Artefakte aufklappen", "アーティファクトを展開", "展开工件"],
+  "Open Artifacts filtered to {name}": ["Abrir Artefactos filtrado por {name}", "Ouvrir Artefacts filtré sur {name}", "Artefakte gefiltert nach {name} öffnen", "{name} でフィルターしたアーティファクトを開く", "打开按 {name} 筛选的工件"],
+  "Filter projects…": ["Filtrar proyectos…", "Filtrer les projets…", "Projekte filtern…", "プロジェクトを絞り込み…", "筛选项目…"],
 } as const;

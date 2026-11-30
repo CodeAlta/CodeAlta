@@ -1,5 +1,5 @@
 import type { WorkspaceProject } from "#neoastra";
-import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AppIcon } from "../AppIcon";
 import type { ArtifactTypeCard } from "../artifacts/ArtifactTypeChoice";
 import { machineRowState, machineStateLabel } from "../machines/machines";
@@ -108,6 +108,7 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   artifacts?: ProjectTabs & Readonly<{
     types?: readonly ArtifactTypeCard[];
     create?: (project: WorkspaceProject, typeId: string) => void;
+    browse?: (project: WorkspaceProject) => void;
   }>;
   /** The terminals of the projects: how many a project has, and how a new one is opened in its folder. */
   terminals?: Readonly<{ count: (id: string) => number; create: (project: WorkspaceProject) => void }>;
@@ -132,9 +133,8 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   const [otherMenu, setOtherMenu] = useState(false);
   // The `+` menu of a project row: offers `New session` and `New artifact` (one entry per registered artifact type).
   const [plusMenu, setPlusMenu] = useState<{ project: WorkspaceProject; anchor: HTMLButtonElement } | null>(null);
-  // Collapsible per-project Artifacts groups, keyed by parent project id.
-  const [openArtifacts, setOpenArtifacts] = useState<ReadonlySet<string>>(() => new Set());
   const projectIds = new Set(projects.map(project => project.id));
+  const projectById = new Map(projects.map(project => [project.id, project]));
   const artifactsByParent = new Map<string, WorkspaceProject[]>();
   for (const project of projects) {
     if (!isNestedArtifact(project, projectIds)) continue;
@@ -142,7 +142,19 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
     artifactsByParent.set(parentId, [...artifactsByParent.get(parentId) ?? [], project]);
   }
   const selectedArtifactParent = selectedId ? projects.find(p => p.id === selectedId && isNestedArtifact(p, projectIds))?.parentId ?? null : null;
-  const artifactsOpen = (parentId: string) => openArtifacts.has(parentId) || selectedArtifactParent === parentId;
+  // Collapsible per-project Artifacts groups, keyed by parent project id. Auto-expands once when selecting a nested artifact,
+  // while still allowing the user to collapse it freely even while that artifact stays selected.
+  const [openArtifacts, setOpenArtifacts] = useState<ReadonlySet<string>>(() => selectedArtifactParent ? new Set([selectedArtifactParent]) : new Set());
+  useEffect(() => {
+    if (!selectedArtifactParent) return;
+    setOpenArtifacts(current => {
+      if (current.has(selectedArtifactParent)) return current;
+      const next = new Set(current);
+      next.add(selectedArtifactParent);
+      return next;
+    });
+  }, [selectedArtifactParent]);
+  const artifactsOpen = (parentId: string) => openArtifacts.has(parentId);
   const toggleArtifacts = (parentId: string) => setOpenArtifacts(current => {
     const next = new Set(current);
     if (next.has(parentId)) next.delete(parentId);
@@ -168,19 +180,29 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
     const items = artifactsByParent.get(id);
     if (!items?.length) return null;
     const expanded = artifactsOpen(id);
+    const parentProject = projectById.get(id) ?? null;
     return <div className="project-artifacts-group">
-      <button type="button" className="project-artifacts-toggle" aria-expanded={expanded} onClick={() => toggleArtifacts(id)}>
-        <span className="tree-twist"><AppIcon name="chevronDown" size={12} className={expanded ? "tree-chevron expanded" : "tree-chevron"} /></span>
-        <span className="project-icon" data-file-tone="blue"><AppIcon name="artifact" size={14} /></span>
-        <span className="project-artifacts-label">{t("Artifacts")}</span>
-        <span className="project-artifacts-count">{items.length}</span>
-      </button>
+      <div className="project-artifacts-row">
+        <button type="button" className="tree-twist project-artifacts-twist" aria-expanded={expanded}
+          aria-label={t(expanded ? "Collapse artifacts" : "Expand artifacts")}
+          onClick={event => { event.stopPropagation(); toggleArtifacts(id); }}>
+          <AppIcon name="chevronDown" size={12} className={expanded ? "tree-chevron expanded" : "tree-chevron"} />
+        </button>
+        <button type="button" className="project-artifacts-open"
+          title={parentProject && artifacts?.browse ? t("Open Artifacts filtered to {name}", { name: parentProject.name }) : t("Artifacts")}
+          onClick={() => { if (parentProject && artifacts?.browse) artifacts.browse(parentProject); else toggleArtifacts(id); }}>
+          <span className="project-icon" data-file-tone="blue"><AppIcon name="artifact" size={14} /></span>
+          <span className="project-artifacts-label">{t("Artifacts")}</span>
+          <span className="project-artifacts-count">{items.length}</span>
+        </button>
+      </div>
       {expanded && <ul className="nav-list project-artifacts-list">{items.map(artifact => row(artifact, `artifact:${id}`, null, true))}</ul>}
     </div>;
   };
   // The sessions of the selected scope stay in the page while it is closed: what is being typed there is kept.
-  const branch = (id: string | null) => id === selectedId ? <li className="project-session-branch" hidden={!open(id)}>{children}{tree?.after?.(id)}{artifactGroup(id)}</li>
-    : tree && open(id) ? <li className="project-session-branch">{tree.sessions(id)}{tree.after?.(id)}{artifactGroup(id)}</li> : null;
+  // Project artifacts appear right below the project row, before its sessions.
+  const branch = (id: string | null) => id === selectedId ? <li className="project-session-branch" hidden={!open(id)}>{artifactGroup(id)}{children}{tree?.after?.(id)}</li>
+    : tree && open(id) ? <li className="project-session-branch">{artifactGroup(id)}{tree.sessions(id)}{tree.after?.(id)}</li> : null;
   // The form of a new session closes on a press outside it, also on the button that opened it: the click of that
   // press must not open it again.
   const closing = useRef(false);
@@ -288,7 +310,7 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
       {primary && renaming?.id === project.id && renaming.form}
       {primary && asking?.id === project.id && asking.form}
       {primary && creating?.id === project.id && creating.form}
-    </ProjectRowActions>{primary ? branch(project.id) : tree && open(project.id) ? <li className="project-session-branch">{tree.sessions(project.id)}{tree.after?.(project.id)}{artifactGroup(project.id)}</li> : null}</Fragment>;
+    </ProjectRowActions>{primary ? branch(project.id) : tree && open(project.id) ? <li className="project-session-branch">{artifactGroup(project.id)}{tree.sessions(project.id)}{tree.after?.(project.id)}</li> : null}</Fragment>;
   };
   const title = (key: "Favorites" | "Other projects", icon: boolean, dropTarget = false) => <li key={key} className="project-section" role="presentation"
     {...dropTarget ? { "data-label-drop": "", "data-drop": labels?.otherDrop } : {}}>

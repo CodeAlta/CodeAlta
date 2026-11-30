@@ -11,7 +11,9 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
   capability: ReturnType<typeof createMutationCapability> | undefined,
   /** The space the new session is created in: its providers, its agent prompts and its tiers are those of the space. */
   spaceId: string | null = null,
-  providerSpaces: ((key: string) => readonly string[]) | null = null) {
+  providerSpaces: ((key: string) => readonly string[]) | null = null,
+  /** The session kind of the draft (e.g. rtifact/page for an artifact project); null for a normal coding session. */
+  sessionKind: string | null = null) {
   // A new session is in the space shown: it starts with a provider of that space.
   const providers = inventory?.providerRuntimeAvailable ? providersInSpace(inventory.providers.filter(provider => provider.enabled), spaceId, providerSpaces) : [];
   // What the user chose for the new sessions of this project (or of the chats), kept with the window.
@@ -27,7 +29,7 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
   const standard = tiers?.choices.standard ?? null;
   const provider = newSessionTierProvider(saved, providers, standard) ?? newSessionProvider(saved, providers);
   // A new session is in the space shown: its agent prompts, and the one its new sessions start with.
-  const key = JSON.stringify([epoch, projectId, projectPath, provider, spaceId]);
+  const key = JSON.stringify([epoch, projectId, projectPath, provider, spaceId, sessionKind]);
   const [revision, setRevision] = useState(0);
   const [prompts, setPrompts] = useState<{ key: string; rows: readonly SessionPromptChoice[]; defaultId: string | null; loading: boolean; failed: boolean }>();
   const [models, setModels] = useState<{ key: string; rows: readonly ModelCatalogModel[]; order?: string | null; loading: boolean; failed: boolean }>();
@@ -35,7 +37,7 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
     if (!enabled || !epoch || !capability?.canMutate()) return;
     const controller = new AbortController();
     setPrompts({ key, rows: [], defaultId: null, loading: true, failed: false });
-    void workspace.draftPrompts({ expectedHostEpoch: epoch, projectId, projectPath, spaceId }, { signal: controller.signal, timeoutMilliseconds: 15000 })
+    void workspace.draftPrompts({ expectedHostEpoch: epoch, projectId, projectPath, spaceId, sessionKind }, { signal: controller.signal, timeoutMilliseconds: 15000 })
       .then(reply => {
         capability.observe({ status: reply.status, epoch: reply.hostEpoch });
         if (controller.signal.aborted || !capability.canMutate()) return;
@@ -43,7 +45,7 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
         setPrompts({ key, rows: valid ? reply.prompts : [], defaultId: valid ? reply.defaultPromptId : null, loading: false, failed: !valid });
       }).catch(() => { if (!controller.signal.aborted) setPrompts({ key, rows: [], defaultId: null, loading: false, failed: true }); });
     return () => controller.abort();
-  }, [epoch, projectId, projectPath, spaceId, key, enabled, capability, revision]);
+  }, [epoch, projectId, projectPath, spaceId, sessionKind, key, enabled, capability, revision]);
   // The reads of the models, the first one and those the list asks for again (refreshModels): only the latest may apply
   // its rows or end the turning of the button.
   const modelReads = useRef<{ generation: number; refresh: AbortController | null }>({ generation: 0, refresh: null });

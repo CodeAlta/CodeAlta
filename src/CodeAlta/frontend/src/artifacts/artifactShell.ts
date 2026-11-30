@@ -46,6 +46,8 @@ export type ArtifactShellApi = Readonly<{
   cardPreview(folder: string): Promise<ArtifactCardPreview | null>;
   invalidatePreview?(folder: string): void;
   typesFor(projectPath: string | null): Promise<readonly ArtifactTypeCard[]>;
+  /** Requests that the open Artifacts catalog focus and filter to a specific project. */
+  catalogFilter?: Readonly<{ projectId: string; requestId: number }> | null;
   /** Fires whenever an artifact was created, renamed, deleted, or its banner updated via the shell so open catalog tabs refresh. */
   version: number;
 }>;

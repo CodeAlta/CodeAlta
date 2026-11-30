@@ -19,69 +19,97 @@ const type = (selector: string, value: string) => `(() => {
 test("the catalog of artifacts, the choice of a type and the rows of the Explorer", { skip: !browserExecutable, timeout: testLimit(120_000) }, async t => {
   const page = await openReviewPage(new URL("./catalog.mount.tsx", import.meta.url), `${cardTitles}.length > 0`);
   try {
+    const openProjectPicker = async () => {
+      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-project-menu")`);
+      if (!shown) {
+        await page.evaluate(`document.querySelector('button[aria-label="Project"]').click()`);
+        await page.until(`!!document.querySelector(".artifact-project-menu")`);
+      }
+    };
+    const pickProject = async (label: string) => {
+      await openProjectPicker();
+      await page.evaluate(`[...document.querySelectorAll(".artifact-project-menu .bp6-menu-item")].find(item => item.textContent.trim() === ${JSON.stringify(label)}).click()`);
+      await page.until(`!document.querySelector(".artifact-project-menu")`);
+    };
     const openFilters = async () => {
-      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-filter-popover")`);
+      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-filter-menu")`);
       if (!shown) {
         await page.evaluate(`document.querySelector('button[aria-label="Filter and sort"]').click()`);
-        await page.until(`!!document.querySelector(".artifact-filter-popover")`);
+        await page.until(`!!document.querySelector(".artifact-filter-menu")`);
       }
     };
     const closeFilters = async () => {
-      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-filter-popover")`);
+      const shown = await page.value<boolean>(`!!document.querySelector(".artifact-filter-menu")`);
       if (shown) {
         await page.evaluate(`document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))`);
-        await page.until(`!document.querySelector(".artifact-filter-popover")`);
+        await page.until(`!document.querySelector(".artifact-filter-menu")`);
       }
     };
+    const openSubmenu = async (parentText: string, submenuAriaLabel: string) => {
+      await openFilters();
+      await page.evaluate(`(() => {
+        const item = [...document.querySelectorAll(".artifact-filter-menu > li .bp6-menu-item")].find(el => el.querySelector(".bp6-text-overflow-ellipsis")?.textContent?.trim() === ${JSON.stringify(parentText)});
+        const target = item.closest(".bp6-popover-target") ?? item;
+        target.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+        target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      })()`);
+      await page.until(`!!document.querySelector('.bp6-menu[aria-label=${JSON.stringify(submenuAriaLabel)}]')`);
+    };
+    const pickFilterOption = async (parentText: string, submenuAriaLabel: string, optionText: string) => {
+      await openSubmenu(parentText, submenuAriaLabel);
+      await page.evaluate(`[...document.querySelectorAll('.bp6-menu[aria-label=${JSON.stringify(submenuAriaLabel)}] .bp6-menu-item')].find(item => item.textContent.trim() === ${JSON.stringify(optionText)}).click()`);
+      await page.until(`!document.querySelector(".artifact-filter-menu")`);
+    };
 
-    await t.test("the catalog lists artifacts in card & list views, filters via popover, groups, and opens them", async () => {
+    await t.test("the catalog lists artifacts in card & list views, filters via Blueprint menus, groups, and opens them", async () => {
       // Defaults to Cards view scoped to the repository of the active sub-project (`contoso`).
       assert.deepEqual(await page.value(cardTitles), ["Q3 report"]);
 
-      // Open Filter & Sort popover and inspect project options.
-      await openFilters();
-      assert.equal(await page.value(`document.querySelector('.artifact-filter-popover select[aria-label="Project"]').value`), "contoso");
-      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-filter-popover select[aria-label="Project"] option')].map(option => option.textContent)`),
+      // Immediate toolbar Project picker shows current project and lists only project holders.
+      assert.equal(await page.value(`document.querySelector('button[aria-label="Project"]').textContent.trim()`), "Contoso");
+      await openProjectPicker();
+      assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-project-menu .bp6-menu-item")].map(item => item.textContent.trim())`),
         ["All projects", "Contoso", "Fabrikam"], "A folder a map declares holds no artifact of its own.");
+      assert.equal(await page.value(`document.querySelector('.artifact-project-menu li[aria-selected="true"] .bp6-menu-item.bp6-selected').textContent.trim()`), "Contoso");
 
-      // Switch to All projects and group by project.
-      await page.evaluate(type('.artifact-filter-popover select[aria-label="Project"]', ""));
+      // Switch to All projects and group by project via Blueprint submenu.
+      await pickProject("All projects");
       await page.until(`${cardTitles}.length === 3`, cardTitles);
-      await page.evaluate(type('.artifact-filter-popover select[aria-label="Group by"]', "project"));
+      await pickFilterOption("Group by", "Group by", "Project");
       await page.until(`document.querySelectorAll(".artifact-catalog-group-heading").length === 2`);
       assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-group-heading")].map(el => el.firstChild.textContent.trim())`), ["Contoso", "Fabrikam"]);
 
       // Switch to List view and verify tags & rows.
-      await closeFilters();
       await page.evaluate(`document.querySelector('button[aria-label="List view"]').click()`);
       await page.until(`${rowTitles}.length === 3`, rowTitles);
       assert.deepEqual(await page.value(`[...document.querySelectorAll(".artifact-catalog-row")].map(row => [...row.querySelectorAll(".bp6-tag")].map(tag => tag.textContent))`),
         [["finance", "Kept in Folder of zips"], ["Needs an upgrade"], ["Came from outside"]]);
 
-      // Filter by origin, store, and space inside the Filter popover.
-      await openFilters();
-      const narrow = (label: string, value: string) => page.evaluate(type(`.artifact-filter-popover select[aria-label="${label}"]`, value));
-      await page.until(`document.querySelectorAll('.artifact-filter-popover select[aria-label="Where it is kept"] option').length > 2 && !!document.querySelector('.artifact-filter-popover select[aria-label="Space"]')`);
-      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-filter-popover select[aria-label="Where it is kept"] option')].slice(0, 3).map(option => option.textContent)`),
+      // Filter by origin, store, and space inside BlueprintJS submenus.
+      await openSubmenu("Store", "Where it is kept");
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.bp6-menu[aria-label="Where it is kept"] .bp6-menu-item')].slice(0, 3).map(item => item.textContent.trim())`),
         ["Kept anywhere", "Folder of zips", "Acme Drive"]);
-      assert.deepEqual(await page.value(`[...document.querySelectorAll('.artifact-filter-popover select[aria-label="Space"] option')].map(option => option.textContent)`), ["Every space", "Default", "Work"]);
-      await narrow("Where it came from", "outside");
+      await openSubmenu("Space", "Space");
+      assert.deepEqual(await page.value(`[...document.querySelectorAll('.bp6-menu[aria-label="Space"] .bp6-menu-item')].map(item => item.textContent.trim())`),
+        ["Every space", "Default", "Work"]);
+      await closeFilters();
+
+      await pickFilterOption("Origin", "Where it came from", "From outside");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Vendor deck"`, rowTitles);
-      await narrow("Where it came from", "project");
+      await pickFilterOption("Origin", "Where it came from", "Of a project");
       await page.until(`${rowTitles}.length === 2`, rowTitles);
-      await narrow("Where it is kept", "zip");
+      await pickFilterOption("Store", "Where it is kept", "Folder of zips");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
       assert.deepEqual(await page.value(`${calls("list")}.at(-1)`), { projectId: null, type: null, query: null, origin: "project", store: "zip", space: null });
-      await narrow("Where it came from", "");
-      await narrow("Where it is kept", "");
-      await narrow("Space", "work");
+      await pickFilterOption("Origin", "Where it came from", "From anywhere");
+      await pickFilterOption("Store", "Where it is kept", "Kept anywhere");
+      await pickFilterOption("Space", "Space", "Work");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
-      await narrow("Where it came from", "outside");
+      await pickFilterOption("Origin", "Where it came from", "From outside");
       await page.until(`${rowTitles}.length === 0 && [...document.querySelectorAll(".artifact-catalog-empty-state p")].some(element => element.textContent === "No artifact matches.")`);
-      await narrow("Where it came from", "");
-      await narrow("Space", "");
+      await pickFilterOption("Origin", "Where it came from", "From anywhere");
+      await pickFilterOption("Space", "Space", "Every space");
       await page.until(`${rowTitles}.length === 3`, rowTitles);
-      await closeFilters();
 
       // Directly accessible search box narrows the list.
       await page.evaluate(type(".artifact-catalog-search input", "road"));
@@ -90,14 +118,14 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       await page.until(`${rowTitles}.length === 3`, rowTitles);
 
       // A project whose plugins bring a type of their own lists it; back in a project without it, that type is no longer asked for.
-      await openFilters();
-      await page.evaluate(type('.artifact-filter-popover select[aria-label="Project"]', "fabrikam"));
+      await pickProject("Fabrikam");
       await page.until(`document.querySelectorAll(".artifact-type-tile").length === 2`);
-      await page.evaluate(type('.artifact-filter-popover select[aria-label="Type"]', "acme.board"));
+      await pickFilterOption("Type", "Type", "Board");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Roadmap"`, rowTitles);
-      await page.evaluate(type('.artifact-filter-popover select[aria-label="Project"]', "contoso"));
+      await pickProject("Contoso");
       await page.until(`${rowTitles}.length === 1 && ${rowTitles}[0] === "Q3 report"`, rowTitles);
-      assert.equal(await page.value(`document.querySelector('.artifact-filter-popover select[aria-label="Type"]').value`), "");
+      await openFilters();
+      assert.equal(await page.value(`[...document.querySelectorAll(".artifact-filter-menu > li .bp6-menu-item")].find(el => el.querySelector(".bp6-text-overflow-ellipsis")?.textContent?.trim() === "Type").querySelector(".bp6-menu-item-label").textContent.trim()`), "All types");
       await closeFilters();
 
       // A row opens its artifact.
@@ -329,10 +357,12 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
     });
 
     await t.test("the Explorer draws a project whose folder is an artifact as one, with an action that shows it", async () => {
-      // Artifacts belonging to a project nest under a collapsible Artifacts (N) group inside their parent project.
-      await page.until("!!document.querySelector('.project-artifacts-toggle')");
-      await page.evaluate("document.querySelector('.project-artifacts-toggle').click()");
+      // Artifacts belonging to a project nest under a collapsible Artifacts (N) group right below their parent project.
+      await page.until("!!document.querySelector('.project-artifacts-twist')");
       const row = (id: string) => `document.querySelector('#project-list button[data-scope="${id}"], button[data-scope="${id}"]')`;
+      if (!(await page.value<boolean>(`!!${row("report")}`))) {
+        await page.evaluate("document.querySelector('.project-artifacts-twist').click()");
+      }
       await page.until(`!!${row("report")}`);
       const inspect = (id: string) => `(() => { const button = ${row(id)}, line = button.parentElement; return {
         artifact: button.querySelector("[data-artifact]")?.getAttribute("data-artifact") ?? null, title: button.querySelector("[data-artifact]")?.getAttribute("title") ?? null,
@@ -353,6 +383,11 @@ test("the catalog of artifacts, the choice of a type and the rows of the Explore
       assert.notEqual(plain.color, "rgb(143, 63, 113)");
       await page.evaluate(`${row("deck")}.parentElement.querySelector(".project-artifact-trigger").click()`);
       assert.deepEqual(await page.value(`${fixture}.shows`), ["deck"]);
+      // Collapsing the Artifacts group works even while one of its artifacts is open.
+      await page.evaluate("document.querySelector('.project-artifacts-twist').click()");
+      await page.until(`!${row("report")}`);
+      await page.evaluate("document.querySelector('.project-artifacts-twist').click()");
+      await page.until(`!!${row("report")}`);
     });
 
     assert.deepEqual(page.errors, [], "The page threw nothing and wrote no error.");

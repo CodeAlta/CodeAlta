@@ -3667,10 +3667,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       .then(result => { if (!controller.signal.aborted && result.status === "ok") setReviewSetting(result.beforeCommit); }).catch(() => { /* No row then. */ });
     return () => controller.abort();
   }, [status?.hostEpoch, creatingVisible, settingsSection]);
+  const draftSessionKind = selectedProject?.artifact
+    ? (selectedProject.artifactType ? `artifact/${selectedProject.artifactType}` : "artifact")
+    : null;
   const draftChoices = useNewSessionChoices(status?.hostEpoch, projectId, selectedProject?.path ?? null,
     configurationState.snapshot, owned && (sessionId === null || creatingVisible) && view === "workspace" && !settingsOpen
       && !!snapshot?.configured && (projectId === null || !!selectedProject && !selectedProject.archived), mutation?.capability,
-    spacesState.available ? spaceId : null, providerSpaces);
+    spacesState.available ? spaceId : null, providerSpaces, draftSessionKind);
   // A session that runs in the cloud runs with an account of Claude Code: the prompt moves to one, the account last
   // used for the cloud, else the first one of the space.
   const draftProviderKey = draftChoices.value.providerKey;
@@ -3908,6 +3911,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }, [artifactTypes]);
   const [newArtifactRequest, setNewArtifactRequest] = useState<StartNewArtifactRequest | null>(null);
   const [artifactShellVersion, setArtifactShellVersion] = useState(0);
+  const [catalogFilterRequest, setCatalogFilterRequest] = useState<Readonly<{ projectId: string; requestId: number }> | null>(null);
   const artifactPreviewCache = useRef(new Map<string, ArtifactCardPreview | null>());
   useEffect(() => { artifactPreviewCache.current.clear(); }, [artifactTypesEpoch, artifactShellVersion]);
 
@@ -4067,9 +4071,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         artifactPreviewCache.current.delete(folder);
         setArtifactShellVersion(v => v + 1);
       },
+      catalogFilter: catalogFilterRequest,
       typesFor: artifactTypes,
     };
-  }, [owned, artifactTypesEpoch, artifactTypes, artifactShellVersion, openArtifactMode]);
+  }, [owned, artifactTypesEpoch, artifactTypes, artifactShellVersion, catalogFilterRequest, openArtifactMode]);
   const skillChoices = useMemo<SkillChoices | null>(() => skillEpoch ? {
     skills: searchSkills?.key === skillsKey ? searchSkills.skills : null, refresh: () => setSkillsRequest(value => value + 1), mentions: promptSkillMentions, canBegin: promptSkillCanBegin,
   } : null, [skillEpoch, skillsKey, searchSkills]);
@@ -6057,7 +6062,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     })();
     try {
       const result = await createSession(epoch, target, title, capability, providerId, place, spacesState.available ? spaceId : null, requestId,
-        creationPermissionMode, preparedWorktreeId, draftOptions).finally(() => { creating = false; });
+        creationPermissionMode, preparedWorktreeId, draftOptions, creationSelection.agentPromptId, draftSessionKind).finally(() => { creating = false; });
       // The options were for this session: the next one starts with the defaults.
       if (result.kind === "created") setDraftOptions(null);
       // The session took the worktree, or it is still free for the next one.
@@ -6788,7 +6793,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             artifacts={owned ? { open: id => { const folder = snapshot?.projects.find(project => project.id === id)?.path; return !!folder && fileTabs.open.some(tab => isArtifactTab(tab) && tab.key === folder); },
               show: project => openFileLatest.current(artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path } })),
               types: globalArtifactTypes,
-              create: (project, typeId) => setNewArtifactRequest({ projectId: project.parentId ?? project.id, typeId }) } : undefined}
+              create: (project, typeId) => setNewArtifactRequest({ projectId: project.parentId ?? project.id, typeId }),
+              browse: project => {
+                setCatalogFilterRequest(prev => ({ projectId: project.parentId ?? project.id, requestId: (prev?.requestId ?? 0) + 1 }));
+                const item = canvasCatalog.find(candidate => candidate.pluginKey === "builtin:artifacts" && candidate.id === "catalog");
+                if (item) openCanvas(item, { project: null, sessionId: null });
+              } } : undefined}
             changes={owned ? { open: id => fileTabs.open.some(tab => isChangesTab(tab) && tab.projectId === id), show: project => showChanges(project) } : undefined}
             unfoldable={projectUnfoldable}
             activity={id => <><WaitingBadge count={spacesState.sessions.reduce((count, session) => count + (session.waiting && session.projectId === id ? 1 : 0), 0)} />
