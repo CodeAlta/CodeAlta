@@ -356,6 +356,7 @@ public sealed class ArtifactsRpcTests
         // A change of what its page loads is a change of its stamp; what starts with a dot is not looked at.
         Assert.AreEqual(("ok", view.Stamp), (service.Stamp(new(Epoch, view.Token)).Status, service.Stamp(new(Epoch, view.Token)).Stamp));
         File.WriteAllText(Path.Combine(site, ".env"), "KEY=22");
+        File.WriteAllText(Path.Combine(site, "css", ".env"), "KEY=23");
         Assert.AreEqual(view.Stamp, service.Stamp(new(Epoch, view.Token)).Stamp);
         File.WriteAllText(Path.Combine(site, "css", "app.css"), "h1 { color: tomato }");
         Assert.AreNotEqual(view.Stamp, service.Stamp(new(Epoch, view.Token)).Stamp);

@@ -1,10 +1,13 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
 namespace CodeAlta.Core.IO;
 
 /// <summary>
 /// The path the system reaches through a path: every link along it (a symbolic link, a junction) replaced by what it
 /// points to, as far as the path exists. Two paths that name the same folder through links have the same physical path.
 /// </summary>
-public static class PhysicalPath
+public static partial class PhysicalPath
 {
     // The most links one path is followed through.
     private const int MaximumLinks = 40;
@@ -62,10 +65,10 @@ public static class PhysicalPath
 
             // The short name Windows may give a folder (`ALTA~1` for `.alta`) is the folder under its own name.
             if (OperatingSystem.IsWindows() && segments[index].Contains('~')
-                && new DirectoryInfo(current).EnumerateFileSystemInfos(segments[index]).FirstOrDefault() is { } named)
+                && TryGetWindowsStoredName(current, segments[index], out var expanded))
             {
-                next = named.FullName;
-                info = named;
+                next = Path.Combine(current, expanded);
+                info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
             }
 
             if (info.LinkTarget is not null)
@@ -114,7 +117,7 @@ public static class PhysicalPath
         try
         {
             // The short name Windows may give a folder (`ALTA~1` for `.alta`) is the folder under its own name.
-            if (OperatingSystem.IsWindows() && name.Contains('~') && new DirectoryInfo(parent).EnumerateFileSystemInfos(name).FirstOrDefault() is { } named) return named.Name;
+            if (OperatingSystem.IsWindows() && name.Contains('~') && TryGetWindowsStoredName(parent, name, out var expanded)) return expanded;
             string? folded = null;
             var key = Fold(name);
             foreach (var entry in Directory.EnumerateFileSystemEntries(parent))
@@ -136,4 +139,54 @@ public static class PhysicalPath
     }
 
     private static string Fold(string name) => name.Normalize(System.Text.NormalizationForm.FormC).ToUpperInvariant();
+
+    // .NET's DirectoryInfo.EnumerateFileSystemInfos matches against long names only and misses Windows 8.3 short names
+    // (`SOURCE~1.JSO` for `.source.json`, `ALTA~1` for `.alta`). Win32 FindFirstFileW queries the directory entry
+    // directly without following symlinks and returns the stored long name.
+    [SupportedOSPlatform("windows")]
+    private static unsafe bool TryGetWindowsStoredName(string parent, string name, out string stored)
+    {
+        stored = name;
+        if (name.IndexOfAny(['*', '?']) >= 0) return false;
+        var path = Path.Combine(parent, name);
+        if (path.Length >= 248 && !path.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            path = path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+        }
+
+        var handle = FindFirstFileW(path, out var data);
+        if (handle == -1) return false;
+        _ = FindClose(handle);
+        var span = new ReadOnlySpan<char>(data.FileName, 260);
+        var length = span.IndexOf('\0');
+        var found = new string(length < 0 ? span : span[..length]);
+        if (found is "" or "." or "..") return false;
+        stored = found;
+        return true;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct Win32FindData
+    {
+        public uint FileAttributes;
+        public uint CreationTimeLow;
+        public uint CreationTimeHigh;
+        public uint LastAccessTimeLow;
+        public uint LastAccessTimeHigh;
+        public uint LastWriteTimeLow;
+        public uint LastWriteTimeHigh;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint Reserved0;
+        public uint Reserved1;
+        public fixed char FileName[260];
+        public fixed char AlternateFileName[14];
+    }
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint FindFirstFileW(string fileName, out Win32FindData findFileData);
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FindClose(nint handle);
 }

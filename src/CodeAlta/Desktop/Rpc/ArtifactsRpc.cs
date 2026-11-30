@@ -445,7 +445,10 @@ internal sealed partial class ArtifactsService
             string line;
             try
             {
-                line = $"{name}|{(entry is FileInfo { Exists: true } file ? file.Length : -1)}|{(entry.Exists ? entry.LastWriteTimeUtc.Ticks : 0)}|{entry.LinkTarget}\n";
+                // Directory mtimes update lazily in NTFS parent indices and also move on ignored dotfiles; every visible child is hashed itself.
+                var size = entry is FileInfo { Exists: true } file ? file.Length : -1;
+                var ticks = entry is FileInfo { Exists: true } ? entry.LastWriteTimeUtc.Ticks : 0;
+                line = $"{name}|{size}|{ticks}|{entry.LinkTarget}\n";
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
