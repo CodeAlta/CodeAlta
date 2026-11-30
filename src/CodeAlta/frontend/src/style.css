@@ -3339,31 +3339,35 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .prompt-surface { --prompt-chip-height: 26px; --prompt-editor-background: color-mix(in srgb, var(--bg) 45%, var(--panel)); }
 .ide-shell .owned-session.prompt-surface { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px 7px; border-radius: 10px; }
 .prompt-surface-top { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 28px; }
-.prompt-surface-top > .composer-status-line { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 4px; color: var(--muted); font-size: 12px; }
-.composer-foreground-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.prompt-surface-top > .composer-status-line { flex: 1 1000 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 4px; color: var(--muted); font-size: 12px; }
+.composer-foreground-status { flex: 0 10 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-foreground-status > svg { flex: none; }
 .composer-foreground-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-status-line[data-busy="true"] .composer-foreground-status { color: var(--accent); font-weight: 500; }
 .composer-foreground-status[data-tone="danger"] { color: var(--red); }
 .composer-foreground-status[data-tone="danger"] .composer-foreground-text,
 .composer-foreground-status[data-tone="notice"] .composer-foreground-text { white-space: normal; }
 .prompt-surface-top .observation-status { padding: 0; font-size: 12px; }
-.prompt-surface .background-tasks-status.bp6-button { gap: 5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); font-size: 12px; }
+.prompt-surface .background-tasks-status.bp6-button { flex: none; gap: 5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); font-size: 12px; white-space: nowrap; }
 .prompt-surface .background-tasks-status.bp6-button[data-running="true"] { background: color-mix(in srgb, var(--green) 14%, transparent); font-weight: 400; }
-.prompt-surface .background-tasks-status .bp6-button-text { display: inline-flex; align-items: center; gap: 4px; }
+.prompt-surface .background-tasks-status .bp6-button-text { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .background-tasks-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 .background-tasks-icon { display: inline-flex; align-items: center; }
 .background-tasks-icon[data-running] .background-tasks-glyph { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-icon[data-running] .background-tasks-spinner { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-icon[data-running] .background-tasks-glyph { display: inline-block; }
-.prompt-surface .composer-provider-alert.bp6-button { height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; color: var(--yellow); font-size: 12px; }
+.prompt-surface .composer-provider-alert.bp6-button { flex: none; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; color: var(--yellow); font-size: 12px; white-space: nowrap; }
+.prompt-surface .composer-provider-alert .bp6-button-text { white-space: nowrap; }
 .prompt-surface .composer-provider-alert.bp6-button svg { color: var(--yellow); }
+.composer-provider-alert-short { display: none; font-weight: 600; font-variant-numeric: tabular-nums; }
 .prompt-surface-place { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; margin-left: auto; }
 .prompt-surface-place > .composer-status-end { flex: none; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 
 /* The Workspace chip: project, worktree or branch with the lines changed, and a terminal. */
 .workspace-chip { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; height: var(--prompt-chip-height); border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); overflow: hidden; }
-.workspace-chip > .bp6-popover-target { display: inline-flex; align-items: stretch; min-width: 0; }
-.prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.workspace-chip > .bp6-popover-target { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; }
+.prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser { flex: none; }
 .prompt-surface button.workspace-chip-part:not(.workspace-chip-project) { border-left: 1px solid var(--line); }
 .prompt-surface button.workspace-chip-part:hover, .prompt-surface button.workspace-chip-part:focus-visible, .prompt-surface button.workspace-chip-part[aria-expanded="true"] { background: var(--panel-3); color: var(--text); outline: none; }
 .workspace-chip-part svg { flex: none; }
@@ -3382,7 +3386,7 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .prompt-surface button.workspace-chip-part.workspace-chip-artifact:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .workspace-chip-part.workspace-chip-artifact > svg:first-child { color: var(--accent); }
 .workspace-chip-caret { opacity: .65; }
-.workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
+.workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The counts that are not a button: the window cannot show the changes. */
 span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-items: center; padding: 0 8px; border-left: 1px solid var(--line); font-size: 12px; }
 .workspace-chip-counts [data-change="added"] { color: var(--green); }
@@ -3605,6 +3609,9 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 
 /* Narrower surfaces: labels shorten, then become icons; at last the sub-agents fold into the `⋯` menu. */
 .prompt-surface[data-density="medium"] .workspace-chip-name { max-width: 14ch; }
+/* Below wide, drop the repository prefix and the Artifact label so the project name, branch and diff counts keep room. */
+.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-repository,
+.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-artifact > span { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .workspace-chip-project .workspace-chip-name { display: none; }
 .prompt-surface[data-density="narrow"] .workspace-chip-place .workspace-chip-name { max-width: 10ch; }
 /* "Worktree" is said in words where there is room; the tone and the icon say it elsewhere. The place of a new session
@@ -3614,10 +3621,14 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .prompt-surface[data-density="narrow"] .workspace-chip-work-place:not([data-worktree]) .workspace-chip-name,
 .prompt-surface[data-density="tiny"] .workspace-chip-work-place .workspace-chip-name { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-word { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert-full { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert-short { display: inline; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert.bp6-button { padding: 0 6px; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-selection-agent > span { display: none; }
 /* Its icon alone, the agent prompt keeps its room: the provider gives way before it. */
 .prompt-surface[data-density="narrow"] .composer-selection-agent { flex-shrink: 0; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .context-usage-text { display: none; }
+.prompt-surface[data-density="tiny"] button.workspace-chip-part { padding: 0 6px; }
 .prompt-surface[data-density="tiny"] .workspace-chip-place .workspace-chip-name, .prompt-surface[data-density="tiny"] .workspace-chip-caret { display: none; }
 .prompt-surface[data-density="tiny"] .composer-plugin-status-item strong { display: none; }
 /* The tiniest surface keeps the icon of the changes; the code editor stays in the Workspace popover. */
@@ -3642,7 +3653,7 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 /* Nor does the ring of the context: its tokens stay, colored by its intent, and the model name keeps room in a wider font
    (San Francisco on macOS) than Segoe UI. */
 .prompt-surface[data-density="tiny"] .context-usage-ring { display: none; }
-.prompt-surface[data-density="tiny"] .composer-status-line[data-busy="false"] .composer-foreground-status:not([data-tone]) .composer-foreground-text { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-status-line[data-busy="false"] .composer-foreground-status:not([data-tone]) .composer-foreground-text { display: none; }
 
 /* The search in a rendered page (Ctrl+F): a box over the top of the page, and the places found marked in it, the one
    shown brighter. Its host is positioned and places the box. */

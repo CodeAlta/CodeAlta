@@ -1662,24 +1662,33 @@ ${value}` : value);
     {!expanded && attachmentStrip}
     <ComposerSurface busy={composerBusy || compacting} place={shell.button} status={<>
       {shell.mode && !pending && !invalidEpoch ? shell.status
-      : <span className="composer-foreground-status" data-tone={stopShown || !composerBusy && !compacting && (invalidEpoch || sendFailure || compactFailure || spaceProblem) || !compacting && !invalidEpoch && pluginOutcome?.cancelled ? "danger"
-        : !compacting && !invalidEpoch && pluginOutcome ? "notice" : undefined}>
-        {stopShown ? <AppIcon name="error" size={14} /> : composerBusy || compacting || checkingModel ? <ActivitySpinner size={14} /> : <AppIcon name={invalidEpoch || sendFailure || compactFailure || spaceProblem || pluginOutcome?.cancelled ? "error" : pluginOutcome ? "plugin" : "prompt"} size={14} />}
-        {/* A steering prompt a plugin answered says so while its turn goes on. */}
-        <span className="composer-foreground-text">{stopShown ? t(stopShown.key, stopShown.parameters) : composerBusy && !invalidEpoch && !compacting && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
+      : (() => {
+        const foregroundText = stopShown ? t(stopShown.key, stopShown.parameters) : composerBusy && !invalidEpoch && !compacting && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
           : composerBusy ? thinkingSeconds > 0 ? t("Thinking · {elapsed}", { elapsed: formatThinkingElapsed(thinkingSeconds) }) : t("Thinking…")
           : compacting ? t("Compacting…")
           : checkingModel ? t("Checking the models of {provider}…", { provider: activeChoices?.providerName ?? activeChoices?.current?.providerKey ?? t("the provider") })
           : !invalidEpoch && (sendFailure || spaceProblem) ? sendFailure || spaceProblem
           : !invalidEpoch && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
-          : !invalidEpoch && compactFailure ? t(compactFailure.key, compactFailure.parameters) : t(invalidEpoch ? "Reload required." : pending ? "Exact-request waiter pending" : currentLive && !liveConnected ? "Run status unavailable" : draft.editGeneration !== null ? "Draft edited..." : suggestion ? "Tab or → takes the suggestion" : "Prompt ready")}</span></span>}
+          : !invalidEpoch && compactFailure ? t(compactFailure.key, compactFailure.parameters) : t(invalidEpoch ? "Reload required." : pending ? "Exact-request waiter pending" : currentLive && !liveConnected ? "Run status unavailable" : draft.editGeneration !== null ? "Draft edited..." : suggestion ? "Tab or → takes the suggestion" : "Prompt ready");
+        return <span className="composer-foreground-status" title={foregroundText ?? undefined} data-tone={stopShown || !composerBusy && !compacting && (invalidEpoch || sendFailure || compactFailure || spaceProblem) || !compacting && !invalidEpoch && pluginOutcome?.cancelled ? "danger"
+          : !compacting && !invalidEpoch && pluginOutcome ? "notice" : undefined}>
+          {stopShown ? <AppIcon name="error" size={14} /> : composerBusy || compacting || checkingModel ? <ActivitySpinner size={14} /> : <AppIcon name={invalidEpoch || sendFailure || compactFailure || spaceProblem || pluginOutcome?.cancelled ? "error" : pluginOutcome ? "plugin" : "prompt"} size={14} />}
+          {/* A steering prompt a plugin answered says so while its turn goes on. */}
+          <span className="composer-foreground-text">{foregroundText}</span></span>;
+      })()}
       {/* A prompt that waits for a reload offers it: the window would otherwise have no way out. */}
       {invalidEpoch && !composerBusy && !compacting && <Button variant="minimal" size="small" intent="danger" className="composer-reload"
         icon={<AppIcon name="refresh" size={13} />} onClick={() => window.location.reload()}>{t("Reload")}</Button>}
       <BackgroundTasksStatus tasks={background} disabled={invalidEpoch} onStop={stopBackgroundTask} onReveal={revealBackground}
         renderOutput={props => <BackgroundJobDialog key={props.task.id} {...props} outputs={toolOutputs} readJob={readBackgroundJob} />} />
-      {providerState.errors > 0 && <Button variant="minimal" size="small" className="composer-provider-alert" icon={<AppIcon name="warning" size={13} />}
-        onClick={() => onOpenCatalog?.("providers")} title={t("Providers")}>{t(providerState.errors === 1 ? "{count} provider error" : "{count} provider errors", { count: providerState.errors })}</Button>}
+      {providerState.errors > 0 && (() => {
+        const alertLabel = t(providerState.errors === 1 ? "{count} provider error" : "{count} provider errors", { count: providerState.errors });
+        return <Button variant="minimal" size="small" className="composer-provider-alert" icon={<AppIcon name="warning" size={13} />}
+          onClick={() => onOpenCatalog?.("providers")} aria-label={alertLabel} title={`${alertLabel} — ${t("Providers")}`}>
+          <span className="composer-provider-alert-full">{alertLabel}</span>
+          <span className="composer-provider-alert-short" aria-hidden="true">{providerState.errors}</span>
+        </Button>;
+      })()}
       <ObservationStatus unavailable={!invalidEpoch && (receiptUnavailable || runtimeState?.kind === "error")} /></>}
     expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
     editor={{ id: active ? "session-prompt" : `session-prompt-${sessionId}`, ref: promptInput, onPaste: pastePrompt, onType: shell.takeText, label: t("Message"), value: pending?.request.text ?? text, disabled: !!pending || invalidEpoch || expanded,
