@@ -152,7 +152,8 @@ public sealed class ArtifactPluginHostTests
         Directory.CreateDirectory(Path.Combine(folder, "plugin"));
         await File.WriteAllTextAsync(Path.Combine(folder, "artifact.json"), """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "card": { "title": "Report" } }""");
         await File.WriteAllTextAsync(Path.Combine(folder, "index.html"), "<h1>Report</h1>");
-        await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "plugin.cs"), PluginSource.Replace("#:include helper.cs\n", string.Empty, StringComparison.Ordinal));
+        await File.WriteAllTextAsync(Path.Combine(folder, "plugin", "plugin.cs"),
+            PluginSource.Replace("#:include helper.cs\r\n", string.Empty, StringComparison.Ordinal).Replace("#:include helper.cs\n", string.Empty, StringComparison.Ordinal));
 
         var code = await host.Artifacts.GetCodeAsync(folder, ofProject: true, CancellationToken.None);
 

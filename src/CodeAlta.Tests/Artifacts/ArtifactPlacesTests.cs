@@ -131,4 +131,34 @@ public sealed class ArtifactPlacesTests
         Assert.AreEqual(File.Exists(written) ? file : written, CodeAlta.Core.IO.PhysicalPath.AsStored(written));
         Assert.AreEqual(file, CodeAlta.Core.IO.PhysicalPath.AsStored(file));
     }
+
+    [TestMethod]
+    public async Task AnInstalledCopyReachedThroughAWindowsShortName_IsStillNotOfTheProject()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var temp = TestTempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(temp.Path, "home") };
+        var projects = new ProjectCatalog(options);
+        var contoso = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(temp.Path, "code", "contoso")).FullName);
+        var places = new ArtifactPlaces(projects, options);
+        var installed = Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, ".alta", "artifacts", "untrusted")).FullName;
+        var altaShort = GetShortPathName(Path.Combine(contoso.ProjectPath, ".alta"));
+        if (altaShort is null || !Path.GetFileName(altaShort).Contains('~')) Assert.Inconclusive("8.3 short names are disabled on the temporary volume.");
+
+        var viaShort = Path.Combine(contoso.ProjectPath, Path.GetFileName(altaShort), "artifacts", "untrusted");
+        Assert.AreEqual(installed, CodeAlta.Core.IO.PhysicalPath.AsStored(viaShort));
+        Assert.AreEqual(installed, CodeAlta.Core.IO.PhysicalPath.Resolve(viaShort));
+        var place = await places.LocateAsync(viaShort, CancellationToken.None);
+        Assert.AreEqual((ArtifactCatalogScopes.Installed, contoso.Id, false, true), (place.Scope, place.Repository?.Id, place.OfProject, place.FromOutside));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", ExactSpelling = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint GetShortPathNameW(string lpszLongPath, char[] lpszShortPath, uint cchBuffer);
+
+    private static string? GetShortPathName(string path)
+    {
+        var buffer = new char[1024];
+        var length = GetShortPathNameW(path, buffer, (uint)buffer.Length);
+        return length is > 0 and < 1024 ? new string(buffer, 0, (int)length) : null;
+    }
 }

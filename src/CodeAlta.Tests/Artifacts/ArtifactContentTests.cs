@@ -169,6 +169,40 @@ public sealed class ArtifactContentTests
         Assert.IsNull(ArtifactContent.Resolve(_folder, "index.html"));
     }
 
+    [TestMethod]
+    public void WindowsShortNamesOfHiddenOrForbiddenFiles_AreNotServed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Write(".source.json", """{"kind":"store"}""");
+        Write(".env", "SECRET=1");
+        Write("AGENTS.override.md", "Do not read.");
+        var names = new[] { ".source.json", ".env", "AGENTS.override.md" };
+        var probed = 0;
+        foreach (var name in names)
+        {
+            var full = Path.Combine(_folder, name);
+            var shortPath = GetShortPathName(full);
+            if (shortPath is null) continue;
+            var shortName = Path.GetFileName(shortPath);
+            if (!shortName.Contains('~')) continue;
+            probed++;
+            Assert.IsNull(ArtifactContent.Resolve(_folder, shortName), $"{name} via short name {shortName} must not be served.");
+            Assert.IsNull(ArtifactContent.Resolve(_folder, shortName, plain: true), $"{name} via short name {shortName} must not be served in plain mode.");
+        }
+
+        if (probed == 0) Assert.Inconclusive("8.3 short names are disabled on the temporary volume.");
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", ExactSpelling = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint GetShortPathNameW(string lpszLongPath, char[] lpszShortPath, uint cchBuffer);
+
+    private static string? GetShortPathName(string path)
+    {
+        var buffer = new char[1024];
+        var length = GetShortPathNameW(path, buffer, (uint)buffer.Length);
+        return length is > 0 and < 1024 ? new string(buffer, 0, (int)length) : null;
+    }
+
     private void Write(string path, string content)
     {
         var full = Path.Combine(_folder, path.Replace('/', Path.DirectorySeparatorChar));

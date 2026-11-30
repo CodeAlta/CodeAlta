@@ -212,14 +212,8 @@ public sealed class PluginRuntimeEndToEndTests
             Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.Message)));
 
             // Verify .NET 11 Runtime Async is active in both the dynamically built plugin and CodeAlta itself.
-            Assert.IsNotNull(activePlugin.Instance);
-            var formatterType = activePlugin.Instance.GetType().Assembly.GetType("MultiFileFormatter");
-            Assert.IsNotNull(formatterType);
-            var formatMethod = formatterType.GetMethod("FormatGreetingAsync", BindingFlags.Public | BindingFlags.Static);
-            Assert.IsNotNull(formatMethod);
-            Assert.IsTrue((formatMethod.MethodImplementationFlags & MethodImplAttributes.Async) != 0,
-                $"Expected Runtime Async on plugin method, got {formatMethod.MethodImplementationFlags}.");
-            Assert.IsNull(formatMethod.GetCustomAttribute<AsyncStateMachineAttribute>());
+            // Inspect plugin reflection metadata in a non-inlined helper so Debug JIT does not keep the plugin ALC rooted through finally.
+            AssertPluginRuntimeAsync(activePlugin);
 
             var hostMethod = typeof(PluginBuildService).GetMethod(nameof(PluginBuildService.BuildAsync), BindingFlags.Public | BindingFlags.Instance);
             Assert.IsNotNull(hostMethod);
@@ -232,6 +226,19 @@ public sealed class PluginRuntimeEndToEndTests
             var deactivationDiagnostics = await activePlugin.DeactivateAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(0, deactivationDiagnostics.Count, string.Join(Environment.NewLine, deactivationDiagnostics.Select(static diagnostic => diagnostic.Message)));
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AssertPluginRuntimeAsync(ActivePluginInstance activePlugin)
+    {
+        Assert.IsNotNull(activePlugin.Instance);
+        var formatterType = activePlugin.Instance.GetType().Assembly.GetType("MultiFileFormatter");
+        Assert.IsNotNull(formatterType);
+        var formatMethod = formatterType.GetMethod("FormatGreetingAsync", BindingFlags.Public | BindingFlags.Static);
+        Assert.IsNotNull(formatMethod);
+        Assert.IsTrue((formatMethod.MethodImplementationFlags & MethodImplAttributes.Async) != 0,
+            $"Expected Runtime Async on plugin method, got {formatMethod.MethodImplementationFlags}.");
+        Assert.IsNull(formatMethod.GetCustomAttribute<AsyncStateMachineAttribute>());
     }
 
     [TestMethod]

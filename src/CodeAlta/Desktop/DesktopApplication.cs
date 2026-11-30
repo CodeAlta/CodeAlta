@@ -149,17 +149,25 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     /// <summary>Decides a navigation as <see cref="DecideNavigation(NeoNavigationRequest)"/> does, with the views of artifacts the window shows.</summary>
     /// <param name="request">The navigation the view asks for.</param>
     /// <param name="artifacts">The views of artifacts; null for none.</param>
-    /// <remarks>
-    /// A frame that shows an artifact loads its first document and goes from one document of the artifact to another:
-    /// both stay under the token of its view. The window itself never goes to an artifact, and a frame goes nowhere
-    /// else. WebView2 does not ask about the navigations of a frame: there, the <c>frame-src</c> of the application
-    /// keeps a frame on the schemes of the views, and a token that is not open is answered by nothing.
-    /// </remarks>
     internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts)
+        => DecideNavigation(request, artifacts, null);
+
+    /// <summary>Decides a navigation as <see cref="DecideNavigation(NeoNavigationRequest)"/> does, with the views of artifacts and MCP Apps the window shows.</summary>
+    /// <param name="request">The navigation the view asks for.</param>
+    /// <param name="artifacts">The views of artifacts; null for none.</param>
+    /// <param name="mcpApps">The views of MCP Apps; null for none.</param>
+    /// <remarks>
+    /// A frame that shows an artifact or an MCP App loads its open view document (and, for an artifact, goes from one
+    /// document of the artifact to another under the token of its view). The window itself never goes to a frame view,
+    /// and a frame goes nowhere else.
+    /// </remarks>
+    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts, DesktopMcpAppViews? mcpApps)
     {
         ArgumentNullException.ThrowIfNull(request);
         // The window is the application, and a frame is a view: neither goes where the other does.
-        return (request.IsMainFrame ? IsApplicationDocument(request.Uri) : artifacts?.IsOfOpenView(request.Uri) == true)
+        return (request.IsMainFrame
+            ? IsApplicationDocument(request.Uri)
+            : artifacts?.IsOfOpenView(request.Uri) == true || mcpApps?.IsOfOpenView(request.Uri) == true)
             ? NeoNavigationDecision.Allow
             : NeoNavigationDecision.Cancel;
     }
@@ -762,7 +770,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             view.NavigationRequested = request =>
             {
                 if (request.IsMainFrame && IsApplicationDocument(request.Uri)) retention?.BeforeMainFrameNavigation(request.Uri);
-                return ValueTask.FromResult(DecideNavigation(request, artifactViews));
+                return ValueTask.FromResult(DecideNavigation(request, artifactViews, mcpAppViews));
             };
             view.ProcessFailed += (_, _) => retention?.ProtectionRpc.InvalidatePage();
             view.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
@@ -1659,7 +1667,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         void ConfigureSecondaryView(NeoWindow secondary, global::NeoAstra.NeoAstra secondaryView)
                         {
                             DesktopWindowFocus.Follow(secondary, secondaryView, application.Dispatcher);
-                            secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request, artifactViews));
+                            secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request, artifactViews, mcpAppViews));
                             secondaryView.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
                             secondaryView.FileChooserRequested = request => DesktopFileChooser.ChooseAsync(secondary, shell.Dialogs, request,
                                 problem => shell.NotifyDialogProblem(secondaryView.ViewLabel ?? Windows.DesktopWindows.MainLabel, "files", problem));

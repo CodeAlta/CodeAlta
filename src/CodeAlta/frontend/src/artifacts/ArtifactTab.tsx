@@ -54,7 +54,11 @@ export function trustLook(trust: string): Readonly<{ label: MessageKey; detail: 
 export function asksLines(asks: ArtifactViewAsks): readonly Readonly<{ message: MessageKey; values?: Readonly<Record<string, string | number>> }>[] {
   const list = (values: readonly string[]) => values.join(", ");
   return [
-    ...asks.pluginFiles.length > 0 ? [{ message: "code that runs on this computer with your rights ({count} files): {list}" as const, values: { count: asks.pluginFiles.length, list: list(asks.pluginFiles) } }] : [],
+    ...asks.pluginFiles.length === 1
+      ? [{ message: "code that runs on this computer with your rights (1 file): {list}" as const, values: { list: list(asks.pluginFiles) } }]
+      : asks.pluginFiles.length > 1
+        ? [{ message: "code that runs on this computer with your rights ({count} files): {list}" as const, values: { count: asks.pluginFiles.length, list: list(asks.pluginFiles) } }]
+        : [],
     ...asks.packages.length > 0 ? [{ message: "packages its code brings in: {list}" as const, values: { list: list(asks.packages) } }] : [],
     ...asks.network.length > 0 ? [{ message: "the network: {list}" as const, values: { list: list(asks.network) } }] : [],
     ...asks.downloads ? [{ message: "saving files on this computer" as const }] : [],

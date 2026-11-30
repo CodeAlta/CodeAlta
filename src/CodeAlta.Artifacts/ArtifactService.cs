@@ -1825,7 +1825,10 @@ public sealed partial class ArtifactService
                     return;
                 }
 
-                var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{(entry is FileInfo file ? file.Length : -1)}|{entry.LastWriteTimeUtc.Ticks}|{entry.LinkTarget}\n";
+                // Directory mtimes update lazily in NTFS parent indices and also move when excluded entries change; every walked child is hashed itself.
+                var size = entry is FileInfo file ? file.Length : -1;
+                var ticks = entry is FileInfo ? entry.LastWriteTimeUtc.Ticks : 0;
+                var line = $"{Path.GetRelativePath(folder, entry.FullName)}|{size}|{ticks}|{entry.LinkTarget}\n";
                 hash.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
                 if (entry is DirectoryInfo below && below.LinkTarget is null && !below.Attributes.HasFlag(FileAttributes.ReparsePoint)) Walk(below);
                 if (count > MaximumEntries) return;
