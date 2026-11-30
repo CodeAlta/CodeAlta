@@ -77,6 +77,7 @@ internal sealed class BrowserTestHost : IAsyncDisposable
             OpenContext = cancellationToken => Connection.CreateContextAsync(options, cancellationToken),
             Files = _ => ValueTask.FromResult(files),
             CheckNavigation = checkNavigation,
+            NavigationTimeout = BrowserToolTesting.Deadline,
             FollowFrontTab = followFrontTab ? static () => true : null,
             SignIn = signIn,
         });

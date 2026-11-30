@@ -21,7 +21,7 @@ internal sealed partial class CdpPage : IAgentActivityPage
     public async Task ShowAgentActivityAsync(CancellationToken cancellationToken)
     {
         if (!ShowsAgent || Dialog is not null) return;
-        await CallOverlayAsync($"activity({Milliseconds(AgentOverlayScript.ActivityDuration)})", create: true, AgentOverlayScript.CallLimit, cancellationToken).ConfigureAwait(false);
+        await CallOverlayAsync($"activity({Milliseconds(_owner.Options.AgentActivityDuration)})", create: true, AgentOverlayScript.CallLimit, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The state of the overlay of the document, as the tests read it, or null when it has none.</summary>
@@ -33,7 +33,7 @@ internal sealed partial class CdpPage : IAgentActivityPage
     private async Task PointAgentAsync(double x, double y, bool wait, CancellationToken cancellationToken)
     {
         if (!ShowsAgent || Dialog is not null) return;
-        var options = $$"""{"wait":{{(wait ? "true" : "false")}},"duration":{{Milliseconds(AgentOverlayScript.ActivityDuration)}}}""";
+        var options = $$"""{"wait":{{(wait ? "true" : "false")}},"duration":{{Milliseconds(_owner.Options.AgentActivityDuration)}}}""";
         await CallOverlayAsync($"move({FormatNumber(x)}, {FormatNumber(y)}, {options})", create: true,
             wait ? AgentOverlayScript.ArrivalLimit : AgentOverlayScript.CallLimit, cancellationToken).ConfigureAwait(false);
     }

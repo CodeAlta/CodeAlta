@@ -293,6 +293,9 @@ internal sealed record BrowserContextOptions
     /// with a window, never for a headless one, where nobody looks. Chromium browsers only.
     /// </summary>
     public bool ShowAgent { get; init; }
+
+    /// <summary>How long the overlay stays visible after the last agent action in this context.</summary>
+    public TimeSpan AgentActivityDuration { get; init; } = TimeSpan.FromSeconds(15);
 }
 
 /// <summary>A browser CodeAlta drives: one it started, or the user's own it attached to.</summary>

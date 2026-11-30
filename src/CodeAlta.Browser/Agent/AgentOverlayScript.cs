@@ -14,12 +14,6 @@ internal static class AgentOverlayScript
     public const string GlobalName = "__codealtaAgentOverlay";
 
     /// <summary>
-    /// How long the glow and the label stay after the last action of the agent: they span the time an agent thinks
-    /// between two steps, and leave a page soon after it is done.
-    /// </summary>
-    public static readonly TimeSpan ActivityDuration = TimeSpan.FromSeconds(15);
-
-    /// <summary>
     /// How long an input waits at most for the cursor to arrive where it acts: the overlay itself resolves within 600 ms,
     /// and a page too busy to answer is not waited for longer.
     /// </summary>
