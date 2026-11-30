@@ -336,40 +336,55 @@ internal sealed class DiskUsageService : IAsyncDisposable
     /// <remarks>It takes no token: once asked, a clean is not stopped by its caller.</remarks>
     internal Task<DiskUsageCleanResponse> CleanAsync(DiskUsageCleanRequest request) => CleanAsync(request, null);
 
-    private async Task<DiskUsageCleanResponse> CleanAsync(DiskUsageCleanRequest request, IProgress<CleanProgress>? progress)
+    private Task<DiskUsageCleanResponse> CleanAsync(DiskUsageCleanRequest request, IProgress<CleanProgress>? progress)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (Refuse(request.ExpectedEpoch) is { } refused) return Refusal(refused);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return Task.FromResult(Refusal(refused));
         if (request is not
             {
                 ProjectId: { Length: > 0 and <= CheckoutSessions.MaximumIdLength } projectId, Checkout: { } checkoutPath,
                 MeasureId: { Length: > 0 and <= CheckoutSessions.MaximumIdLength } measureId,
             }
             || !CheckoutSessions.ValidPath(checkoutPath) || ConfirmedPaths(request.Paths) is not { } confirmed)
-            return Refusal("invalid_request");
+            return Task.FromResult(Refusal("invalid_request"));
 
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<DiskUsageCleanResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         DiskUsageMeasurement? last;
         KeptMeasure? kept;
         lock (_gate)
         {
-            if (_disposed) return Refusal("unavailable");
+            if (_disposed) return Task.FromResult(Refusal("unavailable"));
             // A clean during a measure would give wrong figures, also while a stopped scan still ends; a scan asked during a
             // clean waits for it.
-            if (_running is { } scan && (!scan.Ended || scan.Worker is { IsCompleted: false })) return Refusal("scanning");
-            if (_cleaning is not null) return Refusal("cleaning");
+            if (_running is { } scan && (!scan.Ended || scan.Worker is { IsCompleted: false })) return Task.FromResult(Refusal("scanning"));
+            if (_cleaning is not null) return Task.FromResult(Refusal("cleaning"));
             _cleaning = ended.Task;
             (last, kept) = (_last, _lastMeasures.GetValueOrDefault(checkoutPath));
         }
 
-        try
+        _ = RunAsync();
+        return reply.Task;
+
+        async Task RunAsync()
         {
-            return await CleanCheckoutAsync(projectId, checkoutPath, measureId, confirmed, last, kept, progress).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_gate) _cleaning = null;
-            ended.SetResult();
+            try
+            {
+                var response = await CleanCheckoutAsync(projectId, checkoutPath, measureId, confirmed, last, kept, progress).ConfigureAwait(false);
+                // Clear _cleaning before completing the caller's task (so an immediate follow-up clean does not see "cleaning"),
+                // and complete the caller's task before signaling ended (so DisposeAsync never finishes before cleaning.IsCompleted).
+                lock (_gate) _cleaning = null;
+                reply.SetResult(response);
+            }
+            catch (Exception exception)
+            {
+                lock (_gate) _cleaning = null;
+                reply.SetException(exception);
+            }
+            finally
+            {
+                ended.SetResult();
+            }
         }
     }
 
