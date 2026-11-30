@@ -22,7 +22,7 @@ function matches(request: SessionSteerRequest, row: SessionReceiptView): boolean
   return row.kind === "Steer" && row.clientRequestId === request.clientRequestId && row.sessionId === request.sessionId;
 }
 
-/** What became of taking back a steering prompt: the agent never gets it, it has it already, or the host did not answer. */
+/** The steer was withdrawn, is no longer available to withdraw, or the host did not confirm either outcome. */
 export type SteeringWithdrawal = "withdrawn" | "taken" | "failed";
 
 type Withdraw = (request: SessionWithdrawSteerRequest, options: { timeoutMilliseconds: number }) => Promise<SessionWithdrawSteerResult>;
@@ -90,15 +90,15 @@ export function createSteeringSubmissions(invoke: (request: SessionSteerRequest,
     },
     /**
      * Takes back a steering prompt the host accepted, by the key of its request, while the run has not given it to the
-     * model. A host that cannot take it back leaves it to the agent; one that could not be asked fails, to be tried again.
+     * model. An unavailable host gives no answer about delivery; the caller can retry.
      */
     async withdraw(request: SessionSteerRequest, capability: Capability): Promise<SteeringWithdrawal> {
-      if (!capability.canMutate()) return "failed";
+      if (!capability.canSubmit(request)) return "failed";
       try {
         const result = await withdraw({ expectedEpoch: request.expectedEpoch, sessionId: request.sessionId, clientRequestId: request.clientRequestId },
           { timeoutMilliseconds: 15_000 });
-        capability.observe(result);
-        return result.status === "withdrawn" ? "withdrawn" : result.status === "taken" || result.status === "unavailable" ? "taken" : "failed";
+        if (!capability.observe(result) || result.epoch !== request.expectedEpoch || result.sessionId !== request.sessionId) return "failed";
+        return result.status === "withdrawn" || result.status === "taken" ? result.status : "failed";
       } catch {
         return "failed";
       }

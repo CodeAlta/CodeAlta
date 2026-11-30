@@ -135,9 +135,19 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (await RefuseSessionOfOtherSpaceAsync(context, session.SessionId, "takes back the prompts of").ConfigureAwait(false) is { } otherSpace) return otherSpace;
 
         // A steer the command owner admitted (one of a paired machine) may still be on its way to the run: the owner waits for it.
-        var withdrawn = context.Services.Get<OwnedSessionCommandService>() is { } commands
-            ? await commands.TryWithdrawSteerAsync(session.SessionId, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false) == "withdrawn"
-            : await runtime.TryWithdrawSteerAsync(session, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
+        bool withdrawn;
+        if (context.Services.Get<OwnedSessionCommandService>() is { } commands)
+        {
+            var status = await commands.TryWithdrawSteerAsync(session.SessionId, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
+            if (status is not ("withdrawn" or "taken"))
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable,
+                    "The session owner could not confirm the withdrawal.");
+                return AltaExitCodes.ServiceUnavailable;
+            }
+            withdrawn = status == "withdrawn";
+        }
+        else withdrawn = await runtime.TryWithdrawSteerAsync(session, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type = "alta.session.unsteered",

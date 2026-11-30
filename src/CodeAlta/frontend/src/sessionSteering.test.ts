@@ -159,9 +159,9 @@ test("taking back a steering prompt names its steer, and says whether the agent 
   assert.equal(await store.withdraw(original, capability), "withdrawn");
   assert.deepEqual(asked, [{ expectedEpoch: "epoch", sessionId: "session", clientRequestId: "key" }]);
   const outcomes: string[] = [];
-  // A host that cannot take it back (another machine) leaves it to the agent; a lost answer can be tried again.
+  // Neither an unavailable node nor a lost reply establishes delivery to the agent.
   for (status of ["taken", "unavailable", "closed", "lost"]) outcomes.push(await store.withdraw(original, capability));
-  assert.deepEqual(outcomes, ["taken", "taken", "failed", "failed"]);
+  assert.deepEqual(outcomes, ["taken", "failed", "failed", "failed"]);
   status = "stale_epoch";
   assert.equal(await store.withdraw(original, capability), "failed");
   assert.equal(capability.canMutate(), false, "a stale host epoch revokes the window's authority");

@@ -79,7 +79,8 @@ function QueueRow({ item, owner, disabled, running, retry, withdraw, position, e
     : item.state === "uncertain" ? t("Not confirmed")
     : item.state === "failed" ? t("Not sent")
     : item.withdrawal === "asking" ? t("Taking back…")
-    : item.withdrawal === "taken" ? t("The agent already has it")
+    : item.withdrawal === "failed" ? t("Not confirmed")
+    : item.withdrawal === "taken" ? t("No matching pending prompt")
     : steer ? t(item.state === "delivering" ? "Steer pending" : "Steering…")
     : null;
   return <li className="composer-queue-row" data-kind={item.kind} data-state={item.state}>
@@ -90,7 +91,7 @@ function QueueRow({ item, owner, disabled, running, retry, withdraw, position, e
     <span className="composer-queue-preview" title={item.text}>{preview || t("Prompt")}</span>
     {images > 0 && <span className="composer-queue-images"><AppIcon name="fileImage" size={13} />{images}</span>}
     {status && <span className="composer-queue-status" title={item.code && item.state !== "delivering" ? item.code : undefined}>
-      {(item.state === "sending" || steer && item.state !== "uncertain" && item.state !== "failed") && <ActivitySpinner size={12} />}{status}</span>}
+      {(item.state === "sending" || steer && item.state !== "uncertain" && item.state !== "failed" && item.withdrawal !== "failed" && item.withdrawal !== "taken") && <ActivitySpinner size={12} />}{status}</span>}
     <span className="composer-queue-actions">
       {!steer && <RepeatCount value={item.count} disabled={!editable} onChange={count => owner.edit(item, item.text, count)} />}
       <Button size="small" variant="minimal" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />}
@@ -105,7 +106,7 @@ function QueueRow({ item, owner, disabled, running, retry, withdraw, position, e
         aria-label={t("Try again")} title={t("Try again")} disabled={disabled} onClick={() => retry(item)} />}
       <Button size="small" variant="minimal" className="composer-queue-delete" icon={<AppIcon name="trash" size={14} />}
         aria-label={t(steer ? "Delete steering prompt" : "Delete queued prompt")}
-        title={t(!steer ? "Delete queued prompt" : item.withdrawal === "taken" ? "Remove from this list (the agent already has it)"
+        title={t(!steer ? "Delete queued prompt" : item.withdrawal === "taken" ? "Remove from this list"
           : withdrawable ? "Take back from the agent" : "Delete steering prompt")}
         disabled={disabled || item.state === "sending" || item.state === "uncertain" || item.withdrawal === "asking"}
         onClick={() => withdrawable ? withdraw(item) : owner.remove(item)} />
