@@ -1595,6 +1595,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
                     }, artifactContexts)
                     {
+                        Projects = host.ProjectCatalog,
+                        RunAlta = async (arguments, token) =>
+                        {
+                            var result = await altaCommands.InvokeAsync(arguments, caller: AltaCallerIdentity.Host, cancellationToken: token).ConfigureAwait(false);
+                            return (result.ExitCode, result.Stdout, result.Stderr);
+                        },
                         ChooseSavePath = shell.ChooseSavePathAsync, PublishEditor = canvases is null ? null : canvases.PublishScriptOf,
                         // A picture of what the person points at in the page of an artifact: a part of the page of their
                         // window. A capture begins on the thread of the windows, which is where the window is looked up too.

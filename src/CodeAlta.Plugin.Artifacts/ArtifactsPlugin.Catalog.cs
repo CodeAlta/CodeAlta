@@ -116,6 +116,8 @@ public sealed partial class ArtifactsPlugin
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.install", async (call, token) =>
             listed.Artifacts(await RunAsync(listed.HoldsProject(call.ProjectId) ? InstallArguments(call) : [], token).ConfigureAwait(false)));
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.open", (call, token) => RunAsync(listed.HoldsArtifact(call.Folder) ? OpenArguments(call) : [], token));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.rename", (call, token) => RunAsync(listed.HoldsArtifact(call.Folder) ? RenameArguments(call) : [], token));
+        canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.delete", (call, token) => RunAsync(listed.HoldsArtifact(call.Folder) ? DeleteArguments(call) : [], token));
         // The stores: a place is connected to, or forgotten of, a store this tab listed, and the place forgotten is one it listed.
         canvas.Rpc.Handle<ArtifactCatalogCall, ArtifactCatalogAnswer>("artifacts.stores", async (_, token) => listed.Stores(await RunAsync(StoresArguments, token).ConfigureAwait(false)));
         // Connecting a drive waits for the person in a web browser, longer than a call may last: the answer is the one item of a stream.
@@ -171,15 +173,40 @@ public sealed partial class ArtifactsPlugin
     internal static IReadOnlyList<string> CreateArguments(ArtifactCatalogCall call)
     {
         if (!Text(call.Name, out var name) || !Text(call.Type, out var type) || !Text(call.ProjectId, out var project) || !Text(call.Title, out var title) || !Text(call.Description, out var description)
-            || name is null || type is null || project is null || !CodeAlta.Artifacts.ArtifactName.IsValid(name) || !CodeAlta.Artifacts.ArtifactManifest.IsTypeId(type))
+            || !Text(call.Path, out var path)
+            || name is null || type is null || project is null || !CodeAlta.Artifacts.ArtifactName.IsValid(name) || !CodeAlta.Artifacts.ArtifactManifest.IsTypeId(type)
+            || (path is not null && !CodeAlta.Artifacts.ArtifactPath.IsSafe(path)))
         {
             return [];
         }
 
         var arguments = new List<string> { "artifact", "create", name, "--type", type, "--project", project };
+        if (path is not null) arguments.AddRange(["--path", path]);
         if (title is not null) arguments.AddRange(["--title", title]);
         if (description is not null) arguments.AddRange(["--description", description]);
         return arguments;
+    }
+
+    /// <summary>The arguments of <c>alta artifact update</c> to rename an artifact (and optionally update its description).</summary>
+    internal static IReadOnlyList<string> RenameArguments(ArtifactCatalogCall call)
+    {
+        if (!Text(call.Folder, out var folder) || folder is null || !Path.IsPathFullyQualified(folder)
+            || !Text(call.Title, out var title) || title is null || title.Length > CodeAlta.Artifacts.ArtifactCard.MaximumTitleLength
+            || (call.Description is not null && !Text(call.Description, out _)))
+        {
+            return [];
+        }
+
+        var arguments = new List<string> { "artifact", "update", folder, "--title", title };
+        if (call.Description is not null) arguments.AddRange(["--description", call.Description.Trim()]);
+        return arguments;
+    }
+
+    /// <summary>The arguments of <c>alta artifact delete</c> to remove an artifact from its project map, and optionally delete its folder.</summary>
+    internal static IReadOnlyList<string> DeleteArguments(ArtifactCatalogCall call)
+    {
+        if (!Text(call.Folder, out var folder) || folder is null || !Path.IsPathFullyQualified(folder)) return [];
+        return call.DeleteFiles == true ? ["artifact", "delete", folder, "--delete-files"] : ["artifact", "delete", folder];
     }
 
     /// <summary>
@@ -430,7 +457,13 @@ internal sealed record ArtifactCatalogCall
 
     public string? Description { get; init; }
 
+    /// <summary>Gets the optional project-relative folder path for <c>create</c>.</summary>
+    public string? Path { get; init; }
+
     public string? Folder { get; init; }
+
+    /// <summary>Gets whether <c>delete</c> also removes the artifact folder from disk.</summary>
+    public bool? DeleteFiles { get; init; }
 
     /// <summary>Gets the full path of the zip of an artifact to install.</summary>
     public string? Zip { get; init; }

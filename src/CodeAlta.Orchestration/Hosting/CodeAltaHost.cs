@@ -141,6 +141,15 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 .FirstOrDefault(state => state.ProviderId == provider && state.Descriptor.IsEnabled
                     && state.Availability == ModelProviderAvailability.Ready)?.Models ?? [],
             ModelOptions = modelProviderInitializationService.SetModelOptionAsync,
+            DefaultPromptOf = (project, spaceId) =>
+            {
+                if (project.Kind != ProjectKind.Artifact) return null;
+                var typeId = ArtifactService.ReadManifest(project.ProjectPath).Manifest?.Type;
+                if (string.IsNullOrEmpty(typeId)) return null;
+                return Artifacts.InSpace(spaceId).GetTypes(project.ProjectPath)
+                    .FirstOrDefault(candidate => string.Equals(candidate.Contribution.Id, typeId, StringComparison.Ordinal))
+                    ?.Contribution.AgentPromptName;
+            },
         };
         Commands.Fallback.ProviderStates = () => modelProviderInitializationService.CurrentStates;
         // A run that failed because its provider no longer has the model: the models of that provider are read again, so that
@@ -682,8 +691,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 builtInSkillRootProvider,
                 new PluginSkillRootProvider(() => pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)),
             ]);
+            Func<IReadOnlyList<string>> pluginPromptRoots = () => [.. pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)
+                .Where(static resource => resource.Kind == PluginResourceKind.AgentDefinitionRoot && !string.IsNullOrWhiteSpace(resource.Path))
+                .Select(static resource => resource.Path)];
             var instructionTemplateProvider = new AgentInstructionTemplateProvider(skillCatalog, catalogOptions, contentLocator: null, configStore: null, discoveryScope: options.DiscoveryScope)
             {
+                PluginPromptRoots = pluginPromptRoots,
                 AppliesSpaceIdentities = options.AppliesSpaceIdentities,
                 SkillPromptCatalog = options.SkillPromptCatalog,
                 PreferredSkills = options.PreferredSkills,
@@ -784,6 +797,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 : options.ReviewOwnedPermissionsPolicy is { } live
                     ? () => !live()
                     : () => options.AutoApproveOwnedPermissions && !options.ReviewOwnedCommandPermissions;
+            var promptCatalog = new Runtime.SystemPrompts.AgentPromptCatalog(contentLocator: null, pluginPromptRoots: pluginPromptRoots);
             runtimeService = new SessionRuntimeService(
                 agentHub,
                 agentSessionCatalog,
@@ -794,6 +808,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 skillCatalog,
                 autoApproveOwnedPermissions)
             {
+                PromptCatalog = promptCatalog,
                 FileSearchCache = projectFileSnapshotCache,
                 PluginEventObserver = eventObserver,
                 PluginEventCurrentProjectId = currentProject.Id,

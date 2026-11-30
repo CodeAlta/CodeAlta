@@ -93,7 +93,7 @@ internal sealed partial class ArtifactsService
         // The types of the space the window shows: a plugin brings its types to the spaces it is assigned to.
         var types = _artifacts.InSpace(request.Space).GetTypes(project);
         return new("ok", [.. types.Take(MaximumListedTypes).Select(static type => type.Contribution).Select(static type =>
-            new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName))]) { More = types.Count > MaximumListedTypes };
+            new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName, type.AgentPromptName))]) { More = types.Count > MaximumListedTypes };
     }
 
     /// <summary>The most types of artifact the window is told of.</summary>
@@ -182,7 +182,8 @@ internal sealed record ArtifactTypesResponse(string Status, IReadOnlyList<Artifa
 /// <param name="Color">Its color, as <c>#rgb</c> or <c>#rrggbb</c>; null for none.</param>
 /// <param name="Command">Its command, without the slash.</param>
 /// <param name="Skill">The skill an agent activates before it writes an artifact of the type; null for none.</param>
-internal sealed record ArtifactTypeCard(string Id, string Name, string Description, string? Icon, string? Color, string Command, string? Skill);
+/// <param name="AgentPrompt">The id of the dedicated agent prompt that drives sessions authoring this artifact type; null for the default agent prompt.</param>
+internal sealed record ArtifactTypeCard(string Id, string Name, string Description, string? Icon, string? Color, string Command, string? Skill, string? AgentPrompt = null);
 
 /// <summary>The editor of the type of an artifact: the script of its plugin the window shows beside the page.</summary>
 /// <param name="Path">The path of its module on the origin of the application.</param>

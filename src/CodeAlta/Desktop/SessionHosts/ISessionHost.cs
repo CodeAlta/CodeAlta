@@ -184,4 +184,9 @@ internal interface ISessionHost
     /// <param name="options">The options of the session, or null for the defaults.</param>
     Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
         string? spaceId, string? permissionMode, AgentSessionOptions? options);
+
+    /// <summary>Creates a session on the host with an explicit agent prompt identifier, before its first prompt.</summary>
+    Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId)
+        => CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options);
 }

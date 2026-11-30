@@ -15,14 +15,26 @@ public sealed class AgentPromptCatalog
     public const string DefaultPromptName = "default";
 
     private readonly ISystemPromptContentLocator _contentLocator;
+    private readonly Func<IReadOnlyList<string>>? _pluginPromptRoots;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentPromptCatalog"/> class.
     /// </summary>
     /// <param name="contentLocator">Optional content locator used to resolve prompt roots.</param>
     public AgentPromptCatalog(ISystemPromptContentLocator? contentLocator = null)
+        : this(contentLocator, pluginPromptRoots: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AgentPromptCatalog"/> class with optional plugin prompt roots.
+    /// </summary>
+    /// <param name="contentLocator">Optional content locator used to resolve prompt roots.</param>
+    /// <param name="pluginPromptRoots">Optional callback supplying plugin-contributed agent prompt root folders.</param>
+    public AgentPromptCatalog(ISystemPromptContentLocator? contentLocator, Func<IReadOnlyList<string>>? pluginPromptRoots)
     {
         _contentLocator = contentLocator ?? new FileSystemPromptContentLocator();
+        _pluginPromptRoots = pluginPromptRoots;
     }
 
     /// <summary>
@@ -35,7 +47,7 @@ public sealed class AgentPromptCatalog
     {
         ArgumentNullException.ThrowIfNull(query);
         var roots = ResolveRoots(query);
-        var prompts = EnumeratePromptRoots(roots)
+        var prompts = EnumeratePromptRoots(roots, ResolvePluginPromptRoots(query))
             .SelectMany(static root => LoadAgentPromptResources(root))
             .OrderBy(static prompt => prompt.SourceKind.IsExternal())
             .ThenBy(static prompt => prompt.Precedence)
@@ -101,7 +113,7 @@ public sealed class AgentPromptCatalog
     public IReadOnlyList<AgentPromptDescriptor> ListEffectivePrompts(AgentPromptCatalogQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var chains = LoadChains(ResolveRoots(query));
+        var chains = LoadChains(ResolveRoots(query), ResolvePluginPromptRoots(query));
         return chains.Values
             .Select(chain => ComposeEffectivePrompt(chain, Linearize(chains, chain.Applied[^1].PromptName, chain.Inherits)))
             .OrderBy(static prompt => prompt.IsExternal)
@@ -124,7 +136,7 @@ public sealed class AgentPromptCatalog
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(inherits);
-        var chains = LoadChains(ResolveRoots(query));
+        var chains = LoadChains(ResolveRoots(query), ResolvePluginPromptRoots(query));
         var self = NormalizePromptName(promptName) ?? string.Empty;
         var linear = Linearize(chains, self, inherits);
         var prompts = linear.Order
@@ -267,7 +279,15 @@ public sealed class AgentPromptCatalog
         });
     }
 
-    private static IEnumerable<GlobalPromptRoot> EnumeratePromptRoots(SystemPromptContentRoots roots)
+    private IReadOnlyList<string> ResolvePluginPromptRoots(AgentPromptCatalogQuery query)
+    {
+        var extra = _pluginPromptRoots?.Invoke();
+        if (query.PluginPromptRoots.Count == 0) return extra ?? [];
+        if (extra is null || extra.Count == 0) return query.PluginPromptRoots;
+        return [.. extra, .. query.PluginPromptRoots];
+    }
+
+    private static IEnumerable<GlobalPromptRoot> EnumeratePromptRoots(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
     {
         // The agents of GitHub Copilot and Claude Code come first: a prompt of CodeAlta with the same id replaces one.
         foreach (var (kind, precedence, folder) in ExternalAgentFiles.Folders(roots))
@@ -278,6 +298,17 @@ public sealed class AgentPromptCatalog
         if (Directory.Exists(Path.Combine(roots.ShippedPromptRoot, "agents")))
         {
             yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, Path.Combine(roots.ShippedPromptRoot, "agents"));
+        }
+
+        if (pluginPromptRoots is { Count: > 0 })
+        {
+            foreach (var pluginRoot in pluginPromptRoots)
+            {
+                if (string.IsNullOrWhiteSpace(pluginRoot)) continue;
+                var agentsDir = Path.Combine(pluginRoot, "agents");
+                if (Directory.Exists(agentsDir)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, agentsDir);
+                else if (Directory.Exists(pluginRoot)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, pluginRoot);
+            }
         }
 
         if (Directory.Exists(Path.Combine(roots.GlobalPromptRoot, "agents")))
@@ -441,8 +472,8 @@ public sealed class AgentPromptCatalog
     }
 
     // The files of each agent prompt id that are in effect: the last one that replaces, then the ones that add to it.
-    private static Dictionary<string, PromptChain> LoadChains(SystemPromptContentRoots roots)
-        => EnumeratePromptRoots(roots)
+    private static Dictionary<string, PromptChain> LoadChains(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
+        => EnumeratePromptRoots(roots, pluginPromptRoots)
             .SelectMany(static root => LoadAgentPromptResources(root))
             .GroupBy(static prompt => prompt.PromptName, StringComparer.OrdinalIgnoreCase)
             .Select(static group =>
@@ -722,6 +753,9 @@ public sealed class AgentPromptCatalogQuery
 
     /// <summary>Gets or initializes a value indicating whether project-local prompt resources are trusted.</summary>
     public bool ProjectPromptResourcesTrusted { get; init; }
+
+    /// <summary>Gets or initializes optional plugin-contributed agent prompt root folders.</summary>
+    public IReadOnlyList<string> PluginPromptRoots { get; init; } = [];
 }
 
 /// <summary>

@@ -472,6 +472,14 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     public Task<SessionViewDescriptor> CreateDraftSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title,
         AltaActorProvenance? createdBy, string? worktreeDirectory, string? spaceId, string? permissionMode, string? sessionId, string? parentSessionId,
         AgentSessionOptions? sessionOptions)
+        => CreateDraftSessionAsync(project, provider, title, createdBy, worktreeDirectory, spaceId, permissionMode, sessionId, parentSessionId, sessionOptions, agentPromptId: null);
+
+    /// <summary>
+    /// Creates a draft session with an optional dedicated agent prompt (such as an artifact type's prompt).
+    /// </summary>
+    public Task<SessionViewDescriptor> CreateDraftSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title,
+        AltaActorProvenance? createdBy, string? worktreeDirectory, string? spaceId, string? permissionMode, string? sessionId, string? parentSessionId,
+        AgentSessionOptions? sessionOptions, string? agentPromptId)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (!provider.IsEnabled) throw new ArgumentException("An enabled provider is required.", nameof(provider));
@@ -483,8 +491,9 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             throw new ArgumentException($"The provider '{provider.ProviderId.Value}' does not offer the permission mode '{permissionMode}'.", nameof(permissionMode));
         lock (_gate) { if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService)); }
         var directory = project?.ProjectPath ?? _catalog.GlobalRoot;
+        var resolvedPrompt = !string.IsNullOrWhiteSpace(agentPromptId) ? agentPromptId.Trim() : project is not null ? DefaultPromptOf?.Invoke(project, spaceId) : null;
         var policy = SessionExecutionPolicy.CapturePreferred(provider.ProviderId, directory,
-            project is null ? [] : [directory], project, provider.DefaultModelId, provider.DefaultReasoningEffort, null);
+            project is null ? [] : [directory], project, provider.DefaultModelId, provider.DefaultReasoningEffort, resolvedPrompt);
         var options = SessionExecutionPolicy.BuildOptions(policy, ToolsFor(null, project, worktreeDirectory ?? directory, provider.ProviderId.Value, provider.DefaultModelId, sessionOptions),
             _runtime.Permissions.OwnedDefaultPermissionHandler, _runtime.Permissions.OwnedDefaultUserInputHandler, permissionMode, AgentSessionOptions.Stored(sessionOptions));
         return Plugins is null ? Create(options) : CreateWithPluginsAsync(Plugins, options);

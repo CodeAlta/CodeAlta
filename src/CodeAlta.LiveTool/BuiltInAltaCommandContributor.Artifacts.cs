@@ -1027,8 +1027,29 @@ internal sealed partial class BuiltInAltaCommandContributor
             // Declared by a project map, installed from outside, kept apart by a session, or a folder nothing declares.
             ["scope"] = target.ScopeName,
         };
+        if (manifest?.Card?.Icon is { Length: > 0 } icon) record["icon"] = icon;
+        if (manifest?.Card?.Color is { Length: > 0 } color) record["color"] = color;
+        if (manifest?.Card?.Banner is { Length: > 0 } banner) record["banner"] = banner;
+        if (manifest?.Entry is { Length: > 0 } entry) record["entry"] = entry;
+        if (UpdatedAtOf(target.Folder, manifest) is { } updatedAt) record["updatedAt"] = updatedAt;
         if (manifest?.Labels is { Count: > 0 } labels) record["labels"] = labels;
         return record;
+    }
+
+    private static DateTimeOffset? UpdatedAtOf(string folder, ArtifactManifest? manifest)
+    {
+        if (manifest?.Provenance?.UpdatedAt is { } recorded) return recorded;
+        try
+        {
+            var manifestFile = new FileInfo(Path.Combine(folder, ArtifactManifest.FileName));
+            if (manifestFile.Exists) return new DateTimeOffset(manifestFile.LastWriteTimeUtc, TimeSpan.Zero);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Ignore unreadable timestamps.
+        }
+
+        return null;
     }
 
     private static Dictionary<string, object?> ArtifactDetailRecord(AltaCommandContext context, string type, ArtifactTarget target, ArtifactSnapshot artifact)
@@ -1138,6 +1159,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["color"] = type.Color,
                 ["command"] = "/" + type.Command,
                 ["skill"] = type.SkillName,
+                ["agentPrompt"] = type.AgentPromptName,
                 ["typeVersion"] = type.CurrentTypeVersion,
                 ["minTypeVersion"] = type.MinTypeVersion,
                 ["pluginId"] = registration.PluginId,
@@ -1303,6 +1325,11 @@ internal sealed partial class BuiltInAltaCommandContributor
                     ["repositoryId"] = item.ProjectId,
                     ["scope"] = item.Scope,
                 };
+                if (item.Icon is { Length: > 0 }) record["icon"] = item.Icon;
+                if (item.Color is { Length: > 0 }) record["color"] = item.Color;
+                if (item.Banner is { Length: > 0 }) record["banner"] = item.Banner;
+                if (item.UpdatedAt is { } itemUpdatedAt) record["updatedAt"] = itemUpdatedAt;
+                else if (UpdatedAtOf(folder, null) is { } fileUpdatedAt) record["updatedAt"] = fileUpdatedAt;
                 if (item.Labels.Count > 0) record["labels"] = item.Labels;
                 if (keptIn is not null) record["store"] = keptIn;
                 AltaJsonlWriter.WriteRecord(context.Stdout, record);

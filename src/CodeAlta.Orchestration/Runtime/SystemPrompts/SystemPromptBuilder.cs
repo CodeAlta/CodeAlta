@@ -69,11 +69,11 @@ public sealed class SystemPromptBuilder
         WarnForIgnoredFiles(roots, diagnostics);
 
         var composition = ResolveCompositionRequest(request);
-        var promptResolution = ResolveResource(roots, "agents", ".prompt.md", composition.AgentPromptName, diagnostics, SystemPromptResourceKind.AgentPrompt);
+        var promptResolution = ResolveResource(roots, "agents", ".prompt.md", composition.AgentPromptName, diagnostics, SystemPromptResourceKind.AgentPrompt, pluginPromptRoots: request.PluginPromptRoots);
         if (promptResolution.Selected is null && !string.Equals(composition.AgentPromptName, DefaultName, StringComparison.OrdinalIgnoreCase))
         {
             diagnostics.Add(SystemPromptDiagnostic.Warning("agent_prompt_fallback_default", $"Agent prompt 'agents/{composition.AgentPromptName}.prompt.md' was not found; using the default agent prompt.", null));
-            promptResolution = ResolveResource(roots, "agents", ".prompt.md", DefaultName, diagnostics, SystemPromptResourceKind.AgentPrompt);
+            promptResolution = ResolveResource(roots, "agents", ".prompt.md", DefaultName, diagnostics, SystemPromptResourceKind.AgentPrompt, pluginPromptRoots: request.PluginPromptRoots);
             composition = composition with { AgentPromptName = DefaultName, AgentPromptReason = "fallback-default" };
         }
 
@@ -445,9 +445,9 @@ public sealed class SystemPromptBuilder
     }
 
     private static ResourceResolution ResolveResource(SystemPromptContentRoots roots, string folder, string suffix, string name, List<SystemPromptDiagnostic> diagnostics, SystemPromptResourceKind resourceKind,
-        bool required = true)
+        bool required = true, IReadOnlyList<string>? pluginPromptRoots = null)
     {
-        var candidates = EnumerateExistingRoots(roots)
+        var candidates = EnumerateExistingRoots(roots, resourceKind == SystemPromptResourceKind.AgentPrompt ? pluginPromptRoots : null)
             .Select(root => LoadResource(root, folder, suffix, name, diagnostics, resourceKind))
             .Concat(resourceKind == SystemPromptResourceKind.AgentPrompt ? ExternalAgents(roots, name) : [])
             .Where(static resource => resource is not null)
@@ -983,6 +983,7 @@ public sealed class SystemPromptBuilder
             ProjectRoot = projectRoot,
             InheritedProjectRoots = ProjectResourceRoots.Inherited(request.Project),
             ProjectPromptResourcesTrusted = projectRoot is not null,
+            PluginPromptRoots = request.PluginPromptRoots,
         });
         // The prompts of the session's space, and the one it runs with, which it keeps.
         prompts = [.. prompts.Where(prompt => request.SpaceResources is not { } space
@@ -1294,11 +1295,22 @@ public sealed class SystemPromptBuilder
         return files;
     }
 
-    private static IEnumerable<PromptRoot> EnumerateExistingRoots(SystemPromptContentRoots roots)
+    private static IEnumerable<PromptRoot> EnumerateExistingRoots(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
     {
         if (Directory.Exists(roots.ShippedPromptRoot))
         {
             yield return new PromptRoot("built-in", 0, roots.ShippedPromptRoot);
+        }
+
+        if (pluginPromptRoots is { Count: > 0 })
+        {
+            foreach (var pluginRoot in pluginPromptRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(pluginRoot) && Directory.Exists(pluginRoot))
+                {
+                    yield return new PromptRoot("built-in", 0, pluginRoot);
+                }
+            }
         }
 
         if (Directory.Exists(roots.GlobalPromptRoot))
@@ -1533,6 +1545,9 @@ public sealed class SystemPromptBuildRequest
 
     /// <summary>Gets an optional selected agent prompt name override.</summary>
     public string? SelectedPromptName { get; init; }
+
+    /// <summary>Gets optional plugin-contributed agent prompt root folders.</summary>
+    public IReadOnlyList<string> PluginPromptRoots { get; init; } = [];
 
     /// <summary>Gets the optional user profile root used to resolve <c>~/.alta</c>.</summary>
     public string? UserProfileRoot { get; init; }

@@ -23,6 +23,7 @@ public sealed class PageArtifactTypeTests
     {
         Assert.IsNull(PageArtifactType.Contribution.Validate());
         Assert.AreEqual("page", PageArtifactType.Contribution.Command);
+        Assert.AreEqual("artifact-page", PageArtifactType.Contribution.AgentPromptName);
         CollectionAssert.AreEqual(new[] { "write-file", "delete-file", "set-entry", "set-tweaks" }, PageArtifactType.Contribution.Handler.Operations.Select(static operation => operation.Name).ToArray());
         foreach (var operation in PageArtifactType.Contribution.Handler.Operations) JsonDocument.Parse(operation.InputSchema!).Dispose();
         Assert.AreSame(PageArtifactType.Contribution, new ArtifactsPlugin().GetArtifactTypes().Single());

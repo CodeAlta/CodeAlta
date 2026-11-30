@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using CodeAlta.Agent;
+using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 namespace CodeAlta.Orchestration.Runtime;
@@ -141,6 +142,9 @@ public sealed partial class OwnedSessionCommandService
     /// </summary>
     internal const int MaximumPromptChoices = 1024;
 
+    /// <summary>Gets the optional resolver that supplies a default agent prompt for specialized sub-projects such as artifacts.</summary>
+    public Func<ProjectDescriptor, string?, string?>? DefaultPromptOf { get; init; }
+
     /// <summary>Reads effective prompt choices for a draft's exact catalog scope without creating a session or provider.</summary>
     /// <param name="scope">Exact project identity/path, or null for a global draft.</param>
     /// <param name="cancellationToken">Cancels the catalog read.</param>
@@ -174,7 +178,11 @@ public sealed partial class OwnedSessionCommandService
         cancellationToken.ThrowIfCancellationRequested();
         var prompts = _runtime.ListOwnedPrompts(project, _runtime.LoadSpaceFilter(space.Id)).Where(p => p.PromptName.Length <= 256).Take(MaximumPromptChoices)
             .Select(p => new OwnedPromptChoice(p.PromptName, Bound(p.DisplayName))).ToArray();
-        return new(prompts, AgentPromptCatalog.ResolveNewSessionPromptId(null, [.. prompts.Select(static p => p.Id)], space), space.Id);
+        var preferred = project is not null && DefaultPromptOf?.Invoke(project, space.Id) is { } candidate
+            && prompts.Any(p => string.Equals(p.Id, candidate, StringComparison.OrdinalIgnoreCase))
+            ? candidate
+            : null;
+        return new(prompts, AgentPromptCatalog.ResolveNewSessionPromptId(preferred, [.. prompts.Select(static p => p.Id)], space), space.Id);
     }
 
     /// <summary>Reads bounded choices for an existing session, probing its configured provider if needed.</summary>

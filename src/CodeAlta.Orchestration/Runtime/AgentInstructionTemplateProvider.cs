@@ -88,6 +88,9 @@ public sealed class AgentInstructionTemplateProvider
     // When the headless run of the runtime ends (SessionRuntimeService.RunDeadline); null without a runtime or a limit.
     internal Func<DateTimeOffset?>? RunDeadline { get; set; }
 
+    /// <summary>Gets an optional provider of plugin-contributed agent prompt root folders.</summary>
+    public Func<IReadOnlyList<string>>? PluginPromptRoots { get; init; }
+
     /// <summary>
     /// Gets how the prompt lists the skills of a session of a project and a space: <c>full</c> (every skill with its
     /// description), <c>compact</c> (names and titles) or <c>auto</c> (full while there are few). Null, or a host whose
@@ -306,6 +309,7 @@ public sealed class AgentInstructionTemplateProvider
             WorkingDirectory = session.WorkingDirectory,
             ProjectRoots = projectRoots,
             SelectedPromptName = selectedPromptName ?? session.AgentPromptId,
+            PluginPromptRoots = PluginPromptRoots?.Invoke() ?? [],
             UserProfileRoot = UserHomeRoot,
             ReadsUserHome = ReadsUserHome,
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
@@ -355,6 +359,7 @@ public sealed class AgentInstructionTemplateProvider
             ProjectPromptResourcesTrusted = project is not null,
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
             UserProfileRoot = UserHomeRoot,
+            PluginPromptRoots = PluginPromptRoots?.Invoke() ?? [],
         }, agentPromptId);
         disabled.UnionWith(prompt?.DisabledTools ?? []);
         disabled.UnionWith(SessionPatternTools(session.SessionId));

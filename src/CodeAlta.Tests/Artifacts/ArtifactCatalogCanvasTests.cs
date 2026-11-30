@@ -26,9 +26,17 @@ public sealed class ArtifactCatalogCanvasTests
 
         CollectionAssert.AreEqual(new[] { "artifact", "create", "q4-metrics", "--type", "page", "--project", "contoso", "--title", "Q4 metrics", "--description", "Numbers." },
             ArtifactsPlugin.CreateArguments(new() { Name = "q4-metrics", Type = "page", ProjectId = "contoso", Title = "Q4 metrics", Description = "Numbers." }).ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact", "create", "q4-metrics", "--type", "page", "--project", "contoso", "--path", "docs/reports", "--title", "Q4 metrics" },
+            ArtifactsPlugin.CreateArguments(new() { Name = "q4-metrics", Type = "page", ProjectId = "contoso", Path = "docs/reports", Title = "Q4 metrics" }).ToArray());
         // (A full path of the system the test runs on.)
         var folder = OperatingSystem.IsWindows() ? @"C:\code\contoso\artifacts\q4-metrics" : "/code/contoso/artifacts/q4-metrics";
         CollectionAssert.AreEqual(new[] { "artifact", "open", folder }, ArtifactsPlugin.OpenArguments(new() { Folder = folder }).ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact", "update", folder, "--title", "Q4 renamed", "--description", "Updated." },
+            ArtifactsPlugin.RenameArguments(new() { Folder = folder, Title = "Q4 renamed", Description = "Updated." }).ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact", "delete", folder },
+            ArtifactsPlugin.DeleteArguments(new() { Folder = folder }).ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact", "delete", folder, "--delete-files" },
+            ArtifactsPlugin.DeleteArguments(new() { Folder = folder, DeleteFiles = true }).ToArray());
         // A copy somebody gave the person is installed from its zip, in a project.
         var zip = OperatingSystem.IsWindows() ? @"C:\Users\me\Downloads\Vendor deck\vendor-deck.alta-artifact.zip" : "/Users/me/Downloads/Vendor deck/vendor-deck.alta-artifact.zip";
         // (Its file may be named anything: the copy gets a name made from it.)
@@ -63,6 +71,11 @@ public sealed class ArtifactCatalogCanvasTests
         Assert.AreEqual(0, ArtifactsPlugin.CreateArguments(new() { Name = "nul", Type = "page", ProjectId = "contoso" }).Count);
         Assert.AreEqual(0, ArtifactsPlugin.CreateArguments(new() { Name = "q4", Type = "Page!", ProjectId = "contoso" }).Count);
         Assert.AreEqual(0, ArtifactsPlugin.OpenArguments(new() { Folder = "artifacts/q4" }).Count);
+        Assert.AreEqual(0, ArtifactsPlugin.CreateArguments(new() { Name = "q4", Type = "page", ProjectId = "contoso", Path = "--all" }).Count);
+        Assert.AreEqual(0, ArtifactsPlugin.RenameArguments(new() { Folder = "artifacts/q4", Title = "Renamed" }).Count);
+        Assert.AreEqual(0, ArtifactsPlugin.RenameArguments(new() { Folder = OperatingSystem.IsWindows() ? @"C:\code\a" : "/code/a", Title = "--help" }).Count);
+        Assert.AreEqual(0, ArtifactsPlugin.RenameArguments(new() { Folder = OperatingSystem.IsWindows() ? @"C:\code\a" : "/code/a", Title = " " }).Count);
+        Assert.AreEqual(0, ArtifactsPlugin.DeleteArguments(new() { Folder = "artifacts/q4" }).Count);
         // What is installed is the zip of an artifact, named by its full path, in a project: nothing else is given to the command.
         var downloads = OperatingSystem.IsWindows() ? @"C:\Users\me\Downloads\" : "/Users/me/Downloads/";
         foreach (var bad in new ArtifactCatalogCall[]
@@ -178,7 +191,7 @@ public sealed class ArtifactCatalogCanvasTests
         var view = await plugin.OpenCatalogAsync(new Canvas(rpc), CancellationToken.None);
         Assert.IsNotNull(view.Script);
         CollectionAssert.AreEquivalent(
-            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.spaces", "artifacts.list", "artifacts.create", "artifacts.install", "artifacts.open", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
+            new[] { "artifacts.context", "artifacts.projects", "artifacts.types", "artifacts.spaces", "artifacts.list", "artifacts.create", "artifacts.install", "artifacts.open", "artifacts.rename", "artifacts.delete", "artifacts.stores", "artifacts.store-connect", "artifacts.store-disconnect", "artifacts.store-signout" },
             rpc.Names.ToArray());
 
         // Nothing of a store is changed before the tab listed it: a connection is answered as a command that failed, and nothing ran.

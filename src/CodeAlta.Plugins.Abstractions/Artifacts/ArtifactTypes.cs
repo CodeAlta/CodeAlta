@@ -59,6 +59,9 @@ public sealed record ArtifactTypeContribution
     /// <summary>Gets the name of the skill that teaches an agent to write an artifact of the type; null for none.</summary>
     public string? SkillName { get; init; }
 
+    /// <summary>Gets the id of the dedicated agent prompt that drives sessions authoring an artifact of the type (such as <c>artifact-page</c>); null for the default agent prompt.</summary>
+    public string? AgentPromptName { get; init; }
+
     /// <summary>Gets a JSON Schema, as text, of what a caller gives to start an artifact of the type (<see cref="ArtifactCreateContext.Input"/>), or <see langword="null"/> for a type that takes nothing.</summary>
     public string? CreateInputSchema { get; init; }
 
@@ -85,6 +88,7 @@ public sealed record ArtifactTypeContribution
         if (Banner is not null && !ArtifactPath.IsSafe(Banner)) return "has a banner that is not the path of a file inside the package of its plugin";
         if (Icon is not null && (string.IsNullOrWhiteSpace(Icon) || Icon.Length > 256 || Icon.Any(char.IsControl) || (Icon.Contains('/') && !ArtifactPath.IsSafe(Icon)))) return "has an icon that is not the name of an icon or the path of a file inside the package of its plugin";
         if (SkillName is not null && !ArtifactName.IsValid(SkillName)) return "names a skill whose name is not lowercase letters, digits and hyphens";
+        if (AgentPromptName is not null && !ArtifactName.IsValid(AgentPromptName)) return "names an agent prompt whose id is not lowercase letters, digits and hyphens";
         if (SchemaProblem(CreateInputSchema) is { } schema) return "has a creation input whose schema " + schema;
         if (!ArtifactName.IsValid(Command) || Command.Length > 32) return $"has a command '{Command}' that is not 1 to 32 lowercase letters, digits and hyphens";
         if (MinTypeVersion < 1 || CurrentTypeVersion < MinTypeVersion) return "has versions that are not 1 or more, the oldest first";
