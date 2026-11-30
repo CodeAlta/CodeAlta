@@ -257,7 +257,7 @@ public static class FleetAgentRequestDocuments
             reason = "a prompt names its session and its text, and no limits";
             return false;
         }
-        else if (read.Floor is not { } floor || !IsName(floor.PermissionMode) || !IsSandboxFloor(floor.Sandbox, floor.Confinement))
+        else if (!IsValidFloor(read.Floor))
         {
             reason = "a prompt names the permission mode of its sender, and its sandbox with what it confines, or none";
             return false;
@@ -305,6 +305,12 @@ public static class FleetAgentRequestDocuments
     }
 
     private static bool IsName([NotNullWhen(true)] string? text) => !string.IsNullOrEmpty(text) && text.Length <= MaxIdLength && !text.Any(char.IsControl);
+
+    /// <summary>Checks the shape and bounds of the floor a calling agent sends to another machine.</summary>
+    /// <param name="floor">The floor on the wire.</param>
+    /// <returns>Whether it names a mode and gives the confinement of any sandbox it names.</returns>
+    public static bool IsValidFloor([NotNullWhen(true)] FleetAgentFloor? floor)
+        => floor is not null && IsName(floor.PermissionMode) && IsSandboxFloor(floor.Sandbox, floor.Confinement);
 
     // A sandbox is named with what it confines, under the same name, or neither is.
     private static bool IsSandboxFloor(string? sandbox, FleetSandboxConfinement? confinement)

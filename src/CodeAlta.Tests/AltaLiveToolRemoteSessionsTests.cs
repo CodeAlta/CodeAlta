@@ -84,6 +84,7 @@ public sealed partial class AltaLiveToolTests
         var queued = await dispatcher.InvokeAsync(["session", "queue", "child-1", "--message", "Then the docs."], caller: agent);
         Assert.AreEqual(AltaExitCodes.Success, queued.ExitCode, queued.Stderr);
         Assert.AreEqual("queue", remote.Sent[^1].Kind);
+        Assert.AreEqual("item-7", ReadJsonLines(queued.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.sent").GetProperty("queueItemId").GetString());
         var changing = await dispatcher.InvokeAsync(["session", "send", "child-1", "--message", "x", "--model", "other"], caller: agent);
         Assert.AreEqual(AltaExitCodes.PolicyDenied, changing.ExitCode, changing.Transcript);
         Assert.AreEqual(2, remote.Sent.Count);
@@ -126,7 +127,7 @@ public sealed partial class AltaLiveToolTests
             (["session", "queued", "child-1"], "session.queued", [], ""),
             (["session", "unqueue", "child-1", "item-7"], "session.unqueue", ["item-7"], ""),
             (["session", "unsteer", "child-1", withdrawalId!], "session.unsteer", [withdrawalId!], ""),
-            (["session", "tail", "child-1", "--last", "5", "--include", "assistant", "--no-tool-output"], "session.tail", [], "include=assistant,last=5,no-tool-output="),
+            (["session", "tail", "child-1", "--last", "5", "--include", "user, assistant", "--no-tool-output"], "session.tail", [], "include=user,assistant,last=5,no-tool-output="),
             (["session", "events", "child-1", "--since", "12"], "session.events", [], "limit=50,since=12"),
             (["session", "turns", "child-1", "--last", "2"], "session.turns", [], "last=2"),
             (["session", "status", "child-1"], "session.status", [], ""),
@@ -157,6 +158,26 @@ public sealed partial class AltaLiveToolTests
         var missing = await dispatcher.InvokeAsync(["session", "queued", "nobody-1"], caller: agent);
         Assert.AreEqual(AltaExitCodes.NotFound, missing.ExitCode, missing.Transcript);
         Assert.AreEqual(commands.Length + 1, remote.Read.Count);
+
+        await runtime.SetOwnedOptionsAsync(parent, new AgentSessionOptions { Private = true });
+        var refused = await dispatcher.InvokeAsync(["session", "tail", "child-1"], caller: agent);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, refused.ExitCode, refused.Transcript);
+        StringAssert.Contains(refused.Transcript, "session.privateMachine");
+        Assert.AreEqual(commands.Length + 1, remote.Read.Count, "A Private session sent nothing.");
+
+        // A move leaves a recoverable, read-only journal here. Only its new owner knows the current state.
+        remote.MovedSessionId = parent.SessionId;
+        var local = await dispatcher.InvokeAsync(["session", "status", parent.SessionId], caller: AltaCallerIdentity.Cli);
+        Assert.AreEqual(AltaExitCodes.Success, local.ExitCode, local.Transcript);
+        Assert.AreEqual(commands.Length + 1, remote.Read.Count, "An owned local session wins over a stale remote listing.");
+        runtime.Relinquishments.Relinquish(parent.SessionId, "move-1", "m1", 1);
+        var moved = await dispatcher.InvokeAsync(["session", "status", parent.SessionId], caller: AltaCallerIdentity.Cli);
+        Assert.AreEqual(AltaExitCodes.Success, moved.ExitCode, moved.Transcript);
+        Assert.AreEqual(parent.SessionId, remote.Read[^1].SessionId);
+        Assert.IsNull(remote.Read[^1].AgentScope, "A person's read is not an agent read.");
+        remote.MovedSessionId = null;
+        var unlisted = await dispatcher.InvokeAsync(["session", "status", parent.SessionId], caller: AltaCallerIdentity.Cli);
+        Assert.AreEqual(AltaExitCodes.NotFound, unlisted.ExitCode, "An unavailable owner does not make the local copy current.");
     }
 
     private sealed class RecordingRemoteChildren : IRemoteChildSessions
@@ -169,7 +190,9 @@ public sealed partial class AltaLiveToolTests
 
         public IReadOnlyList<RemoteMachine> ListMachines() => [new("m1", "mac-mini", "online")];
 
-        public RemoteMachine? FindMachineOf(string sessionId) => sessionId == "child-1" ? new("m1", "mac-mini", "online") : null;
+        public string? MovedSessionId { get; set; }
+
+        public RemoteMachine? FindMachineOf(string sessionId) => sessionId == "child-1" || sessionId == MovedSessionId ? new("m1", "mac-mini", "online") : null;
 
         public string? FindParentOf(string childSessionId) => childSessionId == "child-1" ? Created.FirstOrDefault()?.ParentSessionId : null;
 
@@ -191,7 +214,8 @@ public sealed partial class AltaLiveToolTests
             Sent.Add(request);
             return Task.FromResult(request.Kind == "steer"
                 ? new RemoteMessageResult("steered", null, null, "mac-mini") { RunId = "run-1", WithdrawalId = "fleet:desktop:steer-1" }
-                : new RemoteMessageResult(request.Kind == "queue" ? "queued" : "accepted", null, null, "mac-mini"));
+                : request.Kind == "queue" ? new RemoteMessageResult("queued", null, null, "mac-mini") { QueueItemId = "item-7" }
+                : new RemoteMessageResult("accepted", null, null, "mac-mini"));
         }
 
         public List<RemoteSessionReadRequest> Read { get; } = [];
@@ -200,6 +224,8 @@ public sealed partial class AltaLiveToolTests
         public Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken)
         {
             Read.Add(request);
+            if (FindMachineOf(request.SessionId) is null)
+                return Task.FromResult(new RemoteSessionReadResult("refused", "session_missing", "The session is not listed.", null));
             if (request.Read == "session.unqueue" && request.Arguments is ["gone"])
                 return Task.FromResult(new RemoteSessionReadResult("done", null, "No such prompt.", "mac-mini") { ExitCode = AltaExitCodes.NotFound });
             var json = $$"""{"type":"alta.{{request.Read}}","version":1,"correlationId":"theirs","sessionId":"{{request.SessionId}}","arguments":{{System.Text.Json.JsonSerializer.Serialize(request.Arguments)}}}""";

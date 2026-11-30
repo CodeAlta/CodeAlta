@@ -192,6 +192,11 @@ public sealed record RemoteMessageResult(string Status, string? Code, string? Me
     public string? RunId { get; init; }
 
     /// <summary>
+    /// Gets the id the receiving machine assigned to a queued prompt, for <c>session unqueue</c>.
+    /// </summary>
+    public string? QueueItemId { get; init; }
+
+    /// <summary>
     /// Gets the key a steer is taken back by, as the machine recorded it: the withdrawal id of <c>alta session unsteer</c>
     /// on that machine. Null for a prompt that is not a steer.
     /// </summary>
@@ -214,12 +219,14 @@ public sealed record RemoteSessionReadRequest(string SessionId, string Read)
     /// <summary>Gets its options by name; a flag has an empty value.</summary>
     public IReadOnlyDictionary<string, string> Options { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>
-    /// Gets the space of the calling session: a session of another space is refused, as on this computer. Null when no
-    /// session calls (a person runs the command).
-    /// </summary>
-    public string? SpaceId { get; init; }
+    /// <summary>Gets the limits the receiving machine must check against its session; null for a person's command.</summary>
+    public RemoteSessionReadScope? AgentScope { get; init; }
 }
+
+/// <summary>The effective space and limits of the agent that reads or takes a prompt back.</summary>
+/// <param name="SpaceId">The caller's space.</param>
+/// <param name="Floor">The caller's permission and sandbox floor.</param>
+public sealed record RemoteSessionReadScope(string SpaceId, SessionFleetFloor Floor);
 
 /// <summary>What a machine answered to a <see cref="RemoteSessionReadRequest"/>.</summary>
 /// <param name="Status"><c>done</c> when the machine ran the command, whatever its exit code; <c>refused</c> otherwise.</param>

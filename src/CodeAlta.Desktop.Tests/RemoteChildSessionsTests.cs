@@ -878,11 +878,13 @@ public sealed class RemoteChildSessionsTests
         await started.Task.WithinAsync(Patience, token);
         try
         {
-            await RunAsync(["session", "queue", childId, "--stdin"], "Then the docs.");
+            var queued = OfType(await RunAsync(["session", "queue", childId, "--stdin"], "Then the docs."), "alta.session.sent").Single();
+            var queueItemId = queued.GetProperty("queueItemId").GetString()!;
             var item = OfType(await RunAsync(["session", "queued", childId]), "alta.session.queued.item").Single();
             StringAssert.Contains(item.GetProperty("prompt").GetString(), "Then the docs.");
             Assert.AreEqual("test-node", item.GetProperty("machine").GetString());
-            var unqueued = OfType(await RunAsync(["session", "unqueue", childId, item.GetProperty("queueItemId").GetString()!]), "alta.session.unqueued").Single();
+            Assert.AreEqual(queueItemId, item.GetProperty("queueItemId").GetString());
+            var unqueued = OfType(await RunAsync(["session", "unqueue", childId, queueItemId]), "alta.session.unqueued").Single();
             Assert.AreEqual("removed", unqueued.GetProperty("status").GetString());
             Assert.AreEqual(0, OfType(await RunAsync(["session", "queued", childId]), "alta.session.queued.item").Length);
 

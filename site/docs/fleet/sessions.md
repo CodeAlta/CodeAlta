@@ -82,7 +82,7 @@ What the session may do:
 - **Sandbox** under **Agents of other machines** makes the sessions of agents run in that sandbox at least; the machine refuses one it cannot sandbox. On a node you can also set it with `altanode agents allow --sandbox strict`.
 - Each request is signed by this computer: neither a server nor anyone else can start a session in its name. The machine limits how many sessions and prompts agents send it, and logs each one with the session and the computer that asked.
 
-Turn the space off to stop agents from starting sessions or sending prompts there. On a node you can also run `altanode agents deny --space <id>` or use `--all` to turn off every space. A Private session never starts a session on another machine.
+Turn the space off to stop agents on other machines from starting sessions there or using the prompt and session commands above. On a node you can also run `altanode agents deny --space <id>` or use `--all` to turn off every space. An agent in a Private session cannot use these commands on a remote session.
 
 ## Run your automations on it
 

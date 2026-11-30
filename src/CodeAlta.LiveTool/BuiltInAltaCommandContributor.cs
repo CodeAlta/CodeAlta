@@ -2822,9 +2822,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             var remoteOptions = new Dictionary<string, string>(StringComparer.Ordinal) { [fromTail ? "last" : "limit"] = limit.ToString(CultureInfo.InvariantCulture) };
             if (since is { } after) remoteOptions["since"] = after.ToString(CultureInfo.InvariantCulture);
             if (before is { } until) remoteOptions["before"] = until.ToString(CultureInfo.InvariantCulture);
-            if (NormalizeOptionalText(options.Include) is { } include) remoteOptions["include"] = include;
-            if (NormalizeOptionalText(options.Kind) is { } kind) remoteOptions["kind"] = kind;
-            if (NormalizeOptionalText(options.Fields) is { } remoteFields) remoteOptions["fields"] = remoteFields;
+            foreach (var (name, value) in new[] { ("include", options.Include), ("kind", options.Kind), ("fields", options.Fields) })
+                if (ParseSet(value) is { Count: > 0 } set) remoteOptions[name] = string.Join(',', set);
             if (options.NoToolOutput) remoteOptions["no-tool-output"] = "";
             if (options.ToolImages) remoteOptions["tool-images"] = "";
             return await HandleRemoteSessionReadAsync(context, runtime, remote,
@@ -3905,9 +3904,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         // A session another machine runs takes the prompt there, under the rules of that machine.
-        if (runtime.RemoteChildren is { } remote
-            && await runtime.TryGetRecoverableSessionAsync(targetSessionId, context.CancellationToken).ConfigureAwait(false) is null
-            && remote.FindMachineOf(targetSessionId) is not null)
+        if (await RemoteSessionsOfAsync(context, runtime, targetSessionId).ConfigureAwait(false) is { } remote)
         {
             return await HandleRemoteSessionSendAsync(context, runtime, remote, targetSessionId, options, kind, promptResult.Prompt!).ConfigureAwait(false);
         }

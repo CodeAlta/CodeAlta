@@ -11,18 +11,27 @@ public sealed partial class FleetNodeService
 {
     private void RegisterReads(FleetNodeCaller caller)
     {
-        On(caller, FleetNodeMethods.SessionsRead, Access.View, FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
-            (call, parameters, token) => ReadSessionAsync(call, parameters, acts: false, token));
-        On(caller, FleetNodeMethods.SessionsAct, Access.Drive, FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
-            (call, parameters, token) => Once(call, FleetNodeJsonContext.Default.FleetSessionReadResult, () => ReadSessionAsync(call, parameters, acts: true, CancellationToken.None)));
+        Register(FleetNodeMethods.SessionsRead, FleetNodeMethods.SessionsAct, agent: false);
+        Register(FleetNodeMethods.SessionsAgentRead, FleetNodeMethods.SessionsAgentAct, agent: true);
+
+        void Register(string read, string act, bool agent)
+        {
+            On(caller, read, Access.View, FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
+                (call, parameters, token) => ReadSessionAsync(call, parameters, acts: false, agent, token));
+            On(caller, act, Access.Drive, FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
+                (call, parameters, token) => Once(call, FleetNodeJsonContext.Default.FleetSessionReadResult, () => ReadSessionAsync(call, parameters, acts: true, agent, CancellationToken.None)));
+        }
     }
 
-    private async Task<FleetSessionReadResult> ReadSessionAsync(FleetNodeCall call, FleetSessionReadParams parameters, bool acts, CancellationToken cancellationToken)
+    private async Task<FleetSessionReadResult> ReadSessionAsync(FleetNodeCall call, FleetSessionReadParams parameters, bool acts, bool agent, CancellationToken cancellationToken)
     {
         var alta = _options.Alta ?? throw new FleetException(FleetNodeErrorCodes.Unavailable, null, "This machine answers no read of its sessions.");
         var args = FleetSessionReads.Build(parameters, out var spec);
         if (spec.Acts != acts)
             throw new FleetException(FleetErrorCodes.InvalidParams, null, spec.Acts ? $"'{spec.Name}' changes the session: it goes by sessions.act." : $"'{spec.Name}' is a read: it goes by sessions.read.");
+        if (agent != (parameters.AgentScope is not null) || (agent && spec.Name is not
+            ("session.status" or "session.turns" or "session.events" or "session.tail" or "session.queued" or "session.unqueue" or "session.unsteer")))
+            throw new FleetException(FleetErrorCodes.InvalidParams, null, "An agent call requires a scoped session read or take-back.");
         var ownOnly = call.Device is { OwnSessionsOnly: true };
         if (acts)
         {
@@ -39,8 +48,17 @@ public sealed partial class FleetNodeService
         else
         {
             // A Private session is not shown to exist; one of another person was refused before the handler (RequireOwnSession).
-            _ = await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
+            var session = await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
             if (_host.RuntimeService.Relinquishments.ListRelinquished().Contains(parameters.SessionId!)) throw SessionNotFound(parameters.SessionId!);
+            if (parameters.AgentScope is { } scope)
+            {
+                if (string.IsNullOrWhiteSpace(scope.SpaceId) || !FleetAgentRequestDocuments.IsValidFloor(scope.Floor))
+                    throw new FleetException(FleetErrorCodes.InvalidParams, null, "The agent's space and floor are required.");
+                if (!SameId(scope.SpaceId, await _host.RuntimeService.GetSessionSpaceIdAsync(session.SessionId, cancellationToken).ConfigureAwait(false)))
+                    throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null, "An agent reaches only the sessions of its own space.");
+                RequireAgentSpace(scope.SpaceId);
+                await RequireAgentFloorAsync(session.SessionId, scope.Floor, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         // Archiving the sessions below one reaches sessions the caller may not see on a team machine.

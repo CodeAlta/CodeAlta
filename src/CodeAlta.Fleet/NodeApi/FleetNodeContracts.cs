@@ -34,6 +34,12 @@ public static class FleetNodeMethods
     /// <summary>A small action on a session that starts no work (take a queued prompt back, change the provider, archive, stop a job), of the same list.</summary>
     public const string SessionsAct = "sessions.act";
 
+    /// <summary>A session read restricted to the scope of the calling agent.</summary>
+    public const string SessionsAgentRead = "sessions.agentRead";
+
+    /// <summary>A small session action restricted to the scope of the calling agent.</summary>
+    public const string SessionsAgentAct = "sessions.agentAct";
+
     /// <summary>Creates a session, and sends its first prompt when one is given.</summary>
     public const string SessionsCreate = "sessions.create";
 

@@ -510,9 +510,13 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
     public Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(parameters);
-        return CallAsync(FleetSessionReads.IsAction(parameters) ? FleetNodeMethods.SessionsAct : FleetNodeMethods.SessionsRead, parameters,
-            FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
-            FleetSessionReads.IsAction(parameters) ? parameters.ActionId ?? NewRetryKey() : null, cancellationToken);
+        var acts = FleetSessionReads.IsAction(parameters);
+        // An older node must refuse an agent call, not ignore its scope and run it as the person.
+        var method = parameters.AgentScope is not null
+            ? (acts ? FleetNodeMethods.SessionsAgentAct : FleetNodeMethods.SessionsAgentRead)
+            : (acts ? FleetNodeMethods.SessionsAct : FleetNodeMethods.SessionsRead);
+        return CallAsync(method, parameters, FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
+            acts ? parameters.ActionId ?? NewRetryKey() : null, cancellationToken);
     }
 
     /// <summary>The owner's local control, or a paired device that manages the node: whether the node serves the page of the phones.</summary>

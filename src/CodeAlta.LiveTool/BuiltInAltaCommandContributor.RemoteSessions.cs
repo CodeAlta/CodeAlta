@@ -1,5 +1,4 @@
 using CodeAlta.Agent;
-using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 
@@ -212,16 +211,21 @@ internal sealed partial class BuiltInAltaCommandContributor
             machine = result.MachineName,
             status = result.Status,
             runId = result.RunId,
+            queueItemId = result.QueueItemId,
             withdrawalId = result.WithdrawalId,
             note = "The session runs on another machine. If it is your child, its final answer comes back to you: do not poll it.",
         });
         return AltaExitCodes.Success;
     }
 
-    // The client of the machine that lists a session this computer does not have, whose commands run there; null otherwise.
+    // A completed move leaves a read-only journal here. It is not the owner, even though it remains recoverable.
     private static async Task<IRemoteChildSessions?> RemoteSessionsOfAsync(AltaCommandContext context, SessionRuntimeService runtime, string sessionId)
-        => runtime.RemoteChildren is { } remote && remote.FindMachineOf(sessionId) is not null
-            && await runtime.TryGetRecoverableSessionAsync(sessionId, context.CancellationToken).ConfigureAwait(false) is null ? remote : null;
+    {
+        if (runtime.RemoteChildren is not { } remote) return null;
+        if (runtime.Relinquishments.Read(sessionId) is { IsRelinquished: true }) return remote;
+        return remote.FindMachineOf(sessionId) is not null && await runtime.TryGetRecoverableSessionAsync(sessionId, context.CancellationToken).ConfigureAwait(false) is null
+            ? remote : null;
+    }
 
     // A read of a session another machine lists, or a small action on it, run by that machine as the same command: its
     // records come as it writes them, with the machine named. The calling session reaches that session as it would send it a
@@ -229,16 +233,18 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleRemoteSessionReadAsync(AltaCommandContext context, SessionRuntimeService runtime, IRemoteChildSessions remote,
         RemoteSessionReadRequest request)
     {
-        string? spaceId = null;
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } callerId)
         {
             var floor = await runtime.GetFleetFloorAsync(callerId, context.CancellationToken).ConfigureAwait(false);
             if (floor.Refusal is { } fleetRefusal) return PermissionDenied(context, "sandbox.fleetDenied", fleetRefusal);
             if (await RefuseRemoteSessionToSandboxAsync(context, remote, request.SessionId, callerId, floor).ConfigureAwait(false) is { } notOwn) return notOwn;
-            if (context.Services.Get<SpaceCatalog>() is { } spaces) spaceId = (await CallerSpaceAsync(context, spaces).ConfigureAwait(false))?.Id;
+            if ((await runtime.GetSessionOptionsAsync(callerId, context.CancellationToken).ConfigureAwait(false)).Private)
+                return PermissionDenied(context, "session.privateMachine", "This session is Private: nothing of it reaches another machine.");
+            var spaceId = await runtime.GetSessionSpaceIdAsync(callerId, context.CancellationToken).ConfigureAwait(false);
+            request = request with { AgentScope = new RemoteSessionReadScope(spaceId, floor) };
         }
 
-        var result = await remote.ReadAsync(request with { SpaceId = spaceId }, context.CancellationToken).ConfigureAwait(false);
+        var result = await remote.ReadAsync(request, context.CancellationToken).ConfigureAwait(false);
         if (result.Status == "refused") return MachineRefusal(context, result.Code, result.Message, result.MachineName);
         foreach (var record in result.Records)
         {

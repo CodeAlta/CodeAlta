@@ -22,7 +22,15 @@ public sealed record FleetSessionReadParams(string Read, string? SessionId = nul
 
     /// <summary>Gets the stable id of a small action; null for a fresh action or for a read.</summary>
     public string? ActionId { get; init; }
+
+    /// <summary>Gets the caller's limits for an agent read; null for a person's command.</summary>
+    public FleetAgentReadScope? AgentScope { get; init; }
 }
+
+/// <summary>The calling session's limits, checked by the machine that owns the session being read or changed.</summary>
+/// <param name="SpaceId">The caller's effective space.</param>
+/// <param name="Floor">The caller's permission and sandbox floor.</param>
+public sealed record FleetAgentReadScope(string SpaceId, FleetAgentFloor Floor);
 
 /// <summary>
 /// The result of <c>sessions.read</c> and <c>sessions.act</c>: the records the <c>alta</c> command of the machine wrote, as that

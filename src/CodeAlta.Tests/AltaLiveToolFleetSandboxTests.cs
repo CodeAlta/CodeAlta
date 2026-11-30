@@ -70,7 +70,9 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual(0, fleet.Remote.Read.Count, "Nothing of another session was read.");
         var ownQueue = await fleet.Dispatcher.InvokeAsync(["session", "queued", "child-1"], caller: fleet.Agent);
         Assert.AreEqual(AltaExitCodes.Success, ownQueue.ExitCode, ownQueue.Transcript);
-        Assert.AreEqual("child-1", fleet.Remote.Read.Single().SessionId);
+        var read = fleet.Remote.Read.Single();
+        Assert.AreEqual(("child-1", "default", "workspace"), (read.SessionId, read.AgentScope?.SpaceId, read.AgentScope?.Floor.Sandbox));
+        CollectionAssert.AreEqual(request.Confinement.Hosts.ToArray(), read.AgentScope!.Floor.Confinement!.Hosts.ToArray());
 
         // It works in the folder of its project here: elsewhere, in the project of the same repository only.
         foreach (var where in new[] { new[] { "--project", "other" }, ["--global"] })
