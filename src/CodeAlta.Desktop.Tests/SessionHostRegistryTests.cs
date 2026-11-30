@@ -241,6 +241,8 @@ public sealed class SessionHostRegistryTests
         public Task<OwnedTimelineTail> ReadTimelineTailAsync(string sessionId, string? knownStamp, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<AgentHistorySourceChunk> ReadHistorySourceAsync(AgentHistoryRevision revision, long start, long end, long offset, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OwnedRuntimeObservation> ObserveRuntimeStateAsync(string sessionId, DateTimeOffset createdAt, string scope, string? projectId, string? projectPath,
             CancellationToken cancellationToken) => throw new NotSupportedException();

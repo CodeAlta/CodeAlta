@@ -1514,7 +1514,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddCloudSessionsService(new CloudSessionsService(host.Commands, host.ProjectCatalog, host.ModelProviderRegistry,
                         () => host.ModelProviderInitializationService.CurrentStates, terminals, worktrees, epoch));
                     builder.AddMcpHostService(new McpHostService(mcp, McpTools, epoch));
-                    builder.AddPromptImagesService(new PromptImagesService(host.WorkspaceReads, epoch));
+                    builder.AddPromptImagesService(new PromptImagesService(sessionHosts, epoch));
                     builder.AddToolCallsService(new ToolCallsService(sessionHosts, epoch));
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)

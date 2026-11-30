@@ -92,6 +92,9 @@ internal interface ISessionHost
     /// <summary>Reads the record of a journal at an offset; null when there is none.</summary>
     Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken);
 
+    /// <summary>Reads one image of a user message or of a tool result of a journal, from the files of the machine that owns the session.</summary>
+    Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken);
+
     /// <summary>Reads the system prompt record of a journal at an offset.</summary>
     Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken);
 
