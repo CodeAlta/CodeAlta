@@ -6442,17 +6442,21 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             return null;
         }
 
+        var boundSkills = promptBundle?.BoundSkills is { Count: > 0 } bound ? bound : null;
         var query = PromptQuery(projectRoot, ProjectResourceRoots.Inherited(project));
         var descriptor = PromptCatalog.ResolvePrompt(query, promptName);
         if (descriptor is null)
         {
-            return new AgentPromptUsageInfo(promptName, null, null);
+            return new AgentPromptUsageInfo(promptName, null, null) { BoundSkills = boundSkills };
         }
 
         return new AgentPromptUsageInfo(
             descriptor.PromptName,
             NormalizeOptionalText(descriptor.DisplayName),
-            FormatAgentPromptSourcePathForTimeline(descriptor.SourcePath, projectRoot));
+            FormatAgentPromptSourcePathForTimeline(descriptor.SourcePath, projectRoot))
+        {
+            BoundSkills = boundSkills,
+        };
     }
 
     internal static string? FormatAgentPromptSourcePathForTimeline(string? sourcePath, string? projectRoot)

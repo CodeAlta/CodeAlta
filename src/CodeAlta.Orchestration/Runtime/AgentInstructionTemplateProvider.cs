@@ -325,6 +325,7 @@ public sealed class AgentInstructionTemplateProvider
             AvailableSkillsMarkdown = BuildSkillsDeveloperInstructions(session, project, spaceResources, skills.Available),
             ActiveSkillsMarkdown = skills.Active.Count == 0 ? null : string.Join("\n\n", skills.Active.Select(static activation => activation.Payload)),
             BoundSkillNames = [.. skills.Active.Select(static activation => activation.Descriptor.Name)],
+            BoundSkills = [.. skills.Active.Select(static activation => FormatScopedBoundSkill(activation.Descriptor))],
             SpaceResources = spaceResources,
             DisabledTools = WithSessionPatterns(HostDisabledTools(space), session.SessionId),
             DisabledFeatures = SessionPromptFeatures(DisabledPromptFeatures, session),
@@ -609,6 +610,19 @@ public sealed class AgentInstructionTemplateProvider
         var end = description.IndexOf(". ", StringComparison.Ordinal);
         if (end > 0) description = description[..(end + 1)];
         return description.Length <= 100 ? description : description[..99].TrimEnd() + "…";
+    }
+
+    private static string FormatScopedBoundSkill(SkillDescriptor skill)
+    {
+        var source = skill.SourceKind switch
+        {
+            SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.ProjectCopilot or SkillSourceKind.ProjectFolder => "project",
+            SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder => "user",
+            SkillSourceKind.Builtin => "builtin",
+            SkillSourceKind.Plugin => "plugin",
+            _ => null,
+        };
+        return source is null ? skill.Name : $"{source}/{skill.Name}";
     }
 
     private static string ToLocationLabel(SkillSourceKind sourceKind)

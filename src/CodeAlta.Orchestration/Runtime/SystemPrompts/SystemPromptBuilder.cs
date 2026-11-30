@@ -256,6 +256,7 @@ public sealed class SystemPromptBuilder
             Statistics = statistics,
             Diagnostics = diagnostics,
             BoundSkillNames = composition.PartOptions.Skills ? request.BoundSkillNames : [],
+            BoundSkills = composition.PartOptions.Skills ? request.BoundSkills : [],
             DisabledTools = disabledTools.ToFrozenSet(StringComparer.Ordinal),
         };
     }
@@ -1658,6 +1659,8 @@ public sealed class SystemPromptBuildRequest
 
     internal IReadOnlyList<string> BoundSkillNames { get; init; } = [];
 
+    internal IReadOnlyList<string> BoundSkills { get; init; } = [];
+
     /// <summary>
     /// Gets the space the session belongs to, which the Runtime Context names; null where the catalog has no space
     /// but the default one.
@@ -1786,6 +1789,8 @@ public sealed class SystemPromptBundle
     public IReadOnlySet<string> DisabledTools { get; init; } = FrozenSet<string>.Empty;
 
     internal IReadOnlyList<string> BoundSkillNames { get; init; } = [];
+
+    internal IReadOnlyList<string> BoundSkills { get; init; } = [];
 }
 
 /// <summary>

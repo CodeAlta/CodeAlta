@@ -3363,6 +3363,20 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     writer.WriteString("sourcePath", agentPromptUsage.SourcePath);
                 }
 
+                if (agentPromptUsage.BoundSkills is { Count: > 0 } boundSkills)
+                {
+                    writer.WriteStartArray("boundSkills");
+                    foreach (var skill in boundSkills)
+                    {
+                        if (!string.IsNullOrWhiteSpace(skill))
+                        {
+                            writer.WriteStringValue(skill);
+                        }
+                    }
+
+                    writer.WriteEndArray();
+                }
+
                 writer.WriteEndObject();
             }
 
