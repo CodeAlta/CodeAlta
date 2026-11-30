@@ -170,6 +170,11 @@ internal sealed class CdpConnection : IAsyncDisposable
         catch (OperationCanceledException) when (_closing.IsCancellationRequested)
         {
         }
+        catch (OperationCanceledException exception) when (exception.InnerException is WebSocketException)
+        {
+            // ReceiveAsync can report a broken close handshake as an aborted read before our token is canceled.
+            failure = exception.InnerException;
+        }
         catch (Exception exception) when (exception is WebSocketException or InvalidDataException or JsonException or ObjectDisposedException)
         {
             failure = exception;

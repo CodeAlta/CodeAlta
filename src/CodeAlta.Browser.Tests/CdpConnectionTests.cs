@@ -27,7 +27,7 @@ public sealed class CdpConnectionTests
 
         public Uri Address { get; }
 
-        public static async Task<FakeEndpoint> StartAsync(Func<JsonElement, Func<string, Task>, Task> onMessage)
+        public static async Task<FakeEndpoint> StartAsync(Func<JsonElement, Func<string, Task>, Task> onMessage, bool abortOnClose = false)
         {
             var port = Launch.LaunchHelpers.FreePort();
             var builder = WebApplication.CreateSlimBuilder();
@@ -50,7 +50,12 @@ public sealed class CdpConnectionTests
                 while (socket.State == WebSocketState.Open)
                 {
                     var result = await socket.ReceiveAsync(buffer, CancellationToken.None);
-                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        if (abortOnClose) context.Abort();
+                        else await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+                        break;
+                    }
                     using var document = JsonDocument.Parse(buffer.AsMemory(0, result.Count));
                     if (document.RootElement.GetProperty("method").GetString() == "Test.close")
                     {
@@ -96,6 +101,24 @@ public sealed class CdpConnectionTests
         var failure = await Assert.ThrowsExactlyAsync<CdpException>(() => connection.Browser.Page.NavigateAsync(new PageNavigateParams { Url = "x" }));
         Assert.AreEqual(-32000, failure.Code);
         StringAssert.Contains(failure.Message, "Cannot navigate to invalid URL");
+    }
+
+    [TestMethod]
+    public async Task DisposalSettlesPendingCommandsEvenIfTheBrowserDropsTheCloseHandshake()
+    {
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var endpoint = await FakeEndpoint.StartAsync((_, _) =>
+        {
+            received.TrySetResult();
+            return Task.CompletedTask;
+        }, abortOnClose: true);
+        var connection = await CdpConnection.ConnectAsync(endpoint.Address, CancellationToken.None);
+        var pending = connection.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None);
+        await received.Task.WithinAsync(TestTime.Seconds(10));
+
+        await connection.DisposeAsync().AsTask().WithinAsync(TestTime.Seconds(10));
+        Assert.IsTrue(connection.IsClosed);
+        await Assert.ThrowsExactlyAsync<CdpException>(() => pending.WithinAsync(TestTime.Seconds(10)));
     }
 
     [TestMethod]
