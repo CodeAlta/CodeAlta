@@ -33,8 +33,9 @@ internal sealed class PromptImagesService
     /// <exception cref="ArgumentNullException"><paramref name="hosts"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
     internal PromptImagesService(SessionHostRegistry hosts, string epoch)
-        : this((sessionId, offset, index, token) => (hosts ?? throw new ArgumentNullException(nameof(hosts))).Resolve(sessionId).ReadPromptImageAsync(sessionId, offset, index, token), epoch)
+        : this((sessionId, offset, index, token) => hosts.Resolve(sessionId).ReadPromptImageAsync(sessionId, offset, index, token), epoch)
     {
+        ArgumentNullException.ThrowIfNull(hosts);
     }
 
     /// <summary>Creates the service over a literal image read.</summary>

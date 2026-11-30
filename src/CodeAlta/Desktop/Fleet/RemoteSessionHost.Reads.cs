@@ -62,27 +62,27 @@ internal sealed partial class RemoteSessionHost
     /// <inheritdoc />
     public async Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken)
     {
-        // A forward window that starts at the record: its first event is the one at that offset.
-        for (var attempt = 0; ; attempt++)
+        if (offset < 0) throw new AgentSessionHistoryException("invalid_cursor");
+        if (offset == 0) return await ReadForwardAsync(null).ConfigureAwait(false);
+        if (_revisions.TryGetValue(sessionId, out var cached) && offset < cached.Length)
         {
-            string? cursor = null;
-            if (offset > 0)
-            {
-                if (!_revisions.TryGetValue(sessionId, out var revision) || offset >= revision.Length) throw new AgentSessionHistoryException("invalid_cursor");
-                cursor = Cursor('f', revision.Length, revision.LastWriteUtcTicks, offset);
-            }
+            try { return await ReadForwardAsync(cached).ConfigureAwait(false); }
+            catch (AgentSessionHistoryException exception) when (exception.Code == "history_changed") { }
+        }
 
-            try
-            {
-                var result = await ReadEventsAsync(new FleetHistoryParams(sessionId, cursor, "forward", "events"), cancellationToken).ConfigureAwait(false);
-                return ToPage(sessionId, result, backward: false).Entries.FirstOrDefault(entry => entry.Offset == offset)?.Event
-                    ?? throw new AgentSessionHistoryException("invalid_cursor");
-            }
-            catch (AgentSessionHistoryException exception) when (exception.Code == "history_changed" && attempt == 0)
-            {
-                // The journal grew since the page read it, and offsets stay valid: read its end for the revision it has now, and ask again.
-                _ = await ReadTimelineTailAsync(sessionId, null, cancellationToken).ConfigureAwait(false);
-            }
+        // A live row (or one restored by the page) may be newer than the last revision this host saw.
+        // Refresh once. The tail usually already contains the record; older offsets need a forward read.
+        var tail = await ReadTimelineTailAsync(sessionId, null, cancellationToken).ConfigureAwait(false);
+        if (tail.Page?.Entries.FirstOrDefault(entry => entry.Offset == offset) is { } entry) return entry.Event;
+        if (tail.Page?.Revision is not { } latest || offset >= latest.Length) throw new AgentSessionHistoryException("invalid_cursor");
+        return await ReadForwardAsync(latest).ConfigureAwait(false);
+
+        async Task<AgentEvent> ReadForwardAsync(AgentHistoryRevision? revision)
+        {
+            var cursor = revision is null ? null : Cursor('f', revision.Length, revision.LastWriteUtcTicks, offset);
+            var result = await ReadEventsAsync(new FleetHistoryParams(sessionId, cursor, "forward", "events"), cancellationToken).ConfigureAwait(false);
+            return ToPage(sessionId, result, backward: false).Entries.FirstOrDefault(entry => entry.Offset == offset)?.Event
+                ?? throw new AgentSessionHistoryException("invalid_cursor");
         }
     }
 
