@@ -1,5 +1,6 @@
 import type { SessionReceiptPage, SessionSendRequest, SessionSteerRequest } from "#neoastra";
 import { createOwnerChangeSignal } from "./ownerChangeSignal";
+import type { SteeringWithdrawal } from "./sessionSteering";
 
 type QueueImages = NonNullable<SessionSendRequest["images"]>;
 
@@ -21,6 +22,8 @@ export type ComposerQueueItem = Readonly<{
    * is only ever retried with its own key. failed: refused for a reason that waiting does not solve.
    */
   state: "waiting" | "sending" | "delivering" | "uncertain" | "failed";
+  /** A delivering steering prompt being taken back from the run (asking), or that the agent already had (taken). */
+  withdrawal?: "asking" | "taken";
   /** The request of the current attempt, fixed once claimed: a retry cannot become a second prompt. */
   request?: Readonly<SessionSendRequest | SessionSteerRequest>;
   code?: string;
@@ -75,7 +78,7 @@ export function createComposerQueue() {
   }
   // Steering that cannot reach a turn is not lost: it becomes the next prompt of the queue.
   function requeue(item: ComposerQueueItem) {
-    const next = Object.freeze({ ...item, kind: "Queue" as const, state: "waiting" as const, count: 1, request: undefined, code: undefined });
+    const next = Object.freeze({ ...item, kind: "Queue" as const, state: "waiting" as const, count: 1, request: undefined, code: undefined, withdrawal: undefined });
     items = [next, ...items.filter(value => value !== item)];
     change.changed();
   }
@@ -130,12 +133,27 @@ export function createComposerQueue() {
       replace(item, { ...item, text, count });
       return true;
     },
-    /** A sent steering prompt can only be taken off the list: the agent may already hold it. */
+    /** A sent steering prompt is taken back from the run first (withdraw); once the agent has it, it only leaves the list. */
     remove(item: ComposerQueueItem): boolean {
-      if (!current(item) || item.state === "sending" || item.state === "uncertain") return false;
+      if (!current(item) || item.state === "sending" || item.state === "uncertain"
+        || item.kind === "Steer" && item.state === "delivering" && item.withdrawal !== "taken") return false;
       finishAdmission(item.id, false);
       replace(item, null);
       return true;
+    },
+    /** Starts taking back a sent steering prompt: the request of its steer names it to the host. */
+    withdraw(item: ComposerQueueItem): SessionSteerRequest | null {
+      if (!current(item) || item.kind !== "Steer" || item.state !== "delivering" || item.withdrawal || !item.request) return null;
+      replace(item, { ...item, withdrawal: "asking" });
+      return item.request as SessionSteerRequest;
+    },
+    withdrawn(id: string, outcome: SteeringWithdrawal): void {
+      const item = items.find(value => value.id === id);
+      if (!item) return;
+      // Taken back, it never reaches the agent: it leaves the list, also when a refused steer made it the next queued prompt meanwhile.
+      if (outcome === "withdrawn") {
+        if (item.state !== "sending" && item.state !== "uncertain") { finishAdmission(id, false); replace(item, null); }
+      } else if (item.withdrawal === "asking") replace(item, { ...item, withdrawal: outcome === "taken" ? "taken" : undefined });
     },
     /** Removes every queued prompt that has not left yet; steering stays. */
     clear(epoch: string, sessionId: string): void {

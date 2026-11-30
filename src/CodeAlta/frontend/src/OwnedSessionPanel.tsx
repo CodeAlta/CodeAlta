@@ -670,6 +670,17 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       else queue.requeue(id);
     };
   }
+  // The run holds a steering prompt until the agent's next step: deleting it takes it back from there. Taken back, it
+  // leaves the list; the agent that has it already is said.
+  function withdrawSteering(item: ComposerQueueItem) {
+    if (invalidEpoch) return;
+    const request = queue.withdraw(item);
+    if (!request) return;
+    void steering.withdraw(request, capability).then(outcome => {
+      if (outcome === "withdrawn") steerBaseline.current.delete(item.id);
+      queue.withdrawn(item.id, outcome);
+    });
+  }
   function retryStaged(item: ComposerQueueItem) {
     if (invalidEpoch) return;
     if (item.state === "failed") { queue.release(item.id); return; }
@@ -1634,7 +1645,7 @@ ${value}` : value);
       showSkill={showPermissionSkill} />}
     <WaitingSubSessionsPanel sessions={waitingSubSessions} epoch={epoch} createReviewer={createSubSessionReviewer}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} onAnswered={() => promptInput.current?.focus()} showSkill={showPermissionSkill} />
-    <ComposerQueueStrip owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} commandTarget={active} />
+    <ComposerQueueStrip owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
     {pendingSteer && !staged.some(item => item.request?.clientRequestId === pendingSteer.request.clientRequestId) &&
       <div className="composer-queue-row"><AppIcon name="steer" size={15} /><span className="composer-queue-preview">{pendingSteer.request.text}</span>
         <Button icon={<AppIcon name="refresh" size={14} />} aria-label={t("Retry exact request")} disabled={invalidEpoch || pendingSteer.inFlight} onClick={() => steer()} /></div>}

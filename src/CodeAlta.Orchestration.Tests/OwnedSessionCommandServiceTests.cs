@@ -1940,6 +1940,30 @@ public sealed class OwnedSessionCommandServiceTests
     });
 
     [TestMethod]
+    public Task OwnedSteer_IsTakenBackByItsClientRequestId_WhileTheRunHoldsIt() => Fixture.RunAsync(async f =>
+    {
+        var send = f.Send();
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        var request = await f.SteerRequest();
+        var steer = f.Accept(f.AdmitSteer(request));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "steer");
+        // The desktop deleted its steering prompt, and the run gave it to the model at the next tool result: the run
+        // held it under no identifier the desktop knew.
+        Assert.AreEqual(request.ClientRequestId, f.Provider.SteerOptions!.WithdrawalId);
+        // A steer on its way to the run is waited for: taken back before it arrives, it would arrive afterwards.
+        var early = f.Track(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, request.ClientRequestId));
+        Assert.IsFalse(early.IsCompleted);
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(steer.Completion)).Outcome);
+        Assert.AreEqual("withdrawn", await f.Observe(early));
+        Assert.AreEqual("taken", await f.Observe(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, request.ClientRequestId)), "It was taken back already.");
+        Assert.AreEqual("taken", await f.Observe(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, "unknown")));
+        Assert.AreEqual("unavailable", await f.Observe(f.Host.Commands.TryWithdrawSteerAsync("missing-session", request.ClientRequestId)));
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
     public Task OwnedSteer_IsAdmittedWhileAnotherSessionHoldsTheCatalogReservation() => Fixture.RunAsync(async f =>
     {
         var send = f.Send();
@@ -2849,6 +2873,7 @@ public sealed class OwnedSessionCommandServiceTests
         internal AgentSteerOptions? SteerOptions { get; private set; }
         internal CancellationToken SteerToken { get; private set; }
         internal int SteerDeliveries { get; private set; }
+        private readonly HashSet<string> _heldSteers = new(StringComparer.Ordinal);
         private Action<AgentEvent>? _handler;
         internal void RecordRun(string run, string marker)
         {
@@ -3124,9 +3149,15 @@ public sealed class OwnedSessionCommandServiceTests
                     if (options.ExpectedRunId?.Value != owner.CurrentRun || owner.CurrentRun is null)
                         throw new InvalidOperationException("Exact run no longer active.");
                     owner.SteerDeliveries++;
+                    if (options.WithdrawalId is { } withdrawalId) lock (owner._heldSteers) owner._heldSteers.Add(withdrawalId);
                     return new AgentRunId(owner.WrongSteerResult ? "wrong-returned-run" : owner.CurrentRun);
                 }
                 finally { Interlocked.Decrement(ref owner._active); }
+            }
+            // The run holds what was steered until the test gives it to the model.
+            public Task<bool> TryWithdrawSteerAsync(string withdrawalId, CancellationToken cancellationToken = default)
+            {
+                lock (owner._heldSteers) return Task.FromResult(owner._heldSteers.Remove(withdrawalId));
             }
             public Task CompactAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException("Unexpected compaction.");
             public Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AgentEvent>>([]);

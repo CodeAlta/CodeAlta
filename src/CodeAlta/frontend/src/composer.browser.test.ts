@@ -865,9 +865,20 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     assert.equal(await wait("fixture.rows().length===4 && fixture.rows().at(-1)==='Queue:waiting:1:cannot steer'"), true);
     await evaluate("fixture.steerMode('accept')");
 
-    // A sent steering prompt can be taken off the list; the others leave with their turn, and the queue goes on.
+    // Deleting a sent steering prompt takes it back from the run, by the key of its steer; the others leave with their
+    // turn, and the queue goes on.
     await evaluate(`${row("steer live")}.querySelector('.composer-queue-delete').click()`);
-    assert.equal(await wait("fixture.rows().length===3"), true);
+    assert.equal(await wait("fixture.rows().length===3 && fixture.withdrawCalls.length===1"), true);
+    assert.equal(await evaluate("fixture.withdrawCalls[0].clientRequestId===fixture.steerCalls[0].clientRequestId && fixture.withdrawCalls[0].sessionId===fixture.steerCalls[0].sessionId"), true);
+    // One the agent already has stays, and says so, until it leaves the list.
+    await evaluate("fixture.withdrawMode('taken')");
+    await evaluate(`${row("queued")}.querySelector('.composer-queue-delete').click()`);
+    assert.equal(await wait(`fixture.withdrawCalls.length===2 && ${row("queued")}.querySelector('.composer-queue-status').textContent==='The agent already has it'`), true);
+    assert.equal(await evaluate("fixture.rows().length"), 3);
+    await evaluate(`${row("queued")}.querySelector('.composer-queue-delete').click()`);
+    assert.equal(await wait("fixture.rows().length===2"), true);
+    assert.equal(await evaluate("fixture.withdrawCalls.length"), 2, "only the list is changed");
+    await evaluate("fixture.withdrawMode('withdrawn')");
     const sent = (await sends()).length;
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(`fixture.sendCalls.length===${sent + 1} && fixture.rows().length===0`), true);

@@ -378,6 +378,10 @@ internal sealed partial class RemoteSessionHost
     public Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
 
     /// <inheritdoc />
+    /// <remarks>The machine of the session offers no take-back of a steering message yet.</remarks>
+    public Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
+
+    /// <inheritdoc />
     /// <exception cref="NotSupportedException">Always: a session of another machine is created with <see cref="CreateRemoteSessionAsync"/>.</exception>
     public OwnedPermissionModeChoices GetNewSessionPermissionModes(string providerKey)
         => throw new NotSupportedException("The permission modes of a new session are the ones of its machine.");

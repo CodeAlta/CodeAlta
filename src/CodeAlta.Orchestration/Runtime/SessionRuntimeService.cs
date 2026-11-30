@@ -3500,6 +3500,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             {
                 Input = notes.Count == 0 ? AgentInput.Text(request.Text) : new AgentInput([.. notes, new AgentInputItem.Text(request.Text)]),
                 ExpectedRunId = expectedRun,
+                WithdrawalId = request.ClientRequestId,
             }, token), executionCancellationToken, handleUse!.Attachment.Cancellation.Token).ConfigureAwait(false);
             if (returnedRun != expectedRun)
                 throw new InvalidOperationException("The provider returned a different steering target.");
