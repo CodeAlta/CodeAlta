@@ -10,12 +10,10 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
     private readonly IProjectFileSearchTraversal _traversal;
     private readonly ProjectFileSearchScorer _scorer;
     private ProjectFileSearchState _current;
-    private IReadOnlyList<ProjectFileSearchItem> _latestCandidates;
-    private string _query;
+    // Query changes must use the latest traversal input, which Current may not reflect yet.
+    private RankingRequest _latestRankingRequest;
     private CancellationTokenSource? _refreshCancellation;
-    private long _refreshGeneration;
-    private long _rankingRequestVersion;
-    private RankingRequest? _pendingRankingRequest;
+    private bool _rankingPending;
     private bool _rankingWorkerScheduled;
     private bool _disposed;
 
@@ -43,24 +41,19 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
         _usageStore = usageStore;
         _traversal = traversal;
         _scorer = scorer;
-        _query = options.Query ?? string.Empty;
 
         var recentSeedItems = recentUsage
             .Select(entry => ProjectFilePathUtilities.CreateSeedItem(projectRoot, entry))
             .ToArray();
         var cachedSnapshot = cacheEntry?.Snapshot;
-        _latestCandidates = cachedSnapshot?.Items ?? recentSeedItems;
-        _current = new ProjectFileSearchState
-        {
-            Query = _query,
-            Results = _scorer.Rank(_query, _latestCandidates, Math.Max(1, options.MaximumResults)),
-            IsRefreshing = false,
-            HasSnapshot = cachedSnapshot is not null,
-            RefreshGeneration = 0,
-            SnapshotGeneration = cachedSnapshot?.SnapshotGeneration ?? 0,
-            CandidateCount = _latestCandidates.Count,
-            UpdatedAt = DateTimeOffset.UtcNow,
-        };
+        _latestRankingRequest = new RankingRequest(
+            cachedSnapshot?.Items ?? recentSeedItems,
+            options.Query ?? string.Empty,
+            RefreshGeneration: 0,
+            SnapshotGeneration: cachedSnapshot?.SnapshotGeneration ?? 0,
+            HasSnapshot: cachedSnapshot is not null,
+            IsRefreshing: false);
+        _current = Rank(_latestRankingRequest);
     }
 
     public ProjectFileSearchState Current
@@ -80,21 +73,12 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        IReadOnlyList<ProjectFileSearchItem> candidates;
-        long refreshGeneration;
-        long snapshotGeneration;
-        bool hasSnapshot;
         lock (_gate)
         {
             ThrowIfDisposed();
-            _query = query ?? string.Empty;
-            candidates = _latestCandidates;
-            refreshGeneration = _refreshGeneration;
-            snapshotGeneration = _current.SnapshotGeneration;
-            hasSnapshot = _current.HasSnapshot;
+            QueueRankingLocked(_latestRankingRequest with { Query = query ?? string.Empty });
         }
 
-        ScheduleRanking(candidates, refreshGeneration, snapshotGeneration, hasSnapshot, Current.IsRefreshing);
         return ValueTask.CompletedTask;
     }
 
@@ -102,38 +86,26 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        CancellationTokenSource linkedCancellation;
-        long generation;
-        long snapshotGeneration;
-        bool hasSnapshot;
-        IReadOnlyList<ProjectFileSearchItem> existingCandidates;
+        CancellationToken refreshToken;
+        RankingRequest request;
         lock (_gate)
         {
             ThrowIfDisposed();
             _refreshCancellation?.Cancel();
             _refreshCancellation?.Dispose();
-            linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            _refreshCancellation = linkedCancellation;
-            generation = ++_refreshGeneration;
-            snapshotGeneration = _current.SnapshotGeneration;
-            hasSnapshot = _current.HasSnapshot;
-            existingCandidates = _latestCandidates;
+            _refreshCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            refreshToken = _refreshCancellation.Token;
+            request = _latestRankingRequest with
+            {
+                RefreshGeneration = _latestRankingRequest.RefreshGeneration + 1,
+                IsRefreshing = true,
+            };
+            _latestRankingRequest = request;
+            _rankingPending = false;
         }
 
-        PublishState(
-            new ProjectFileSearchState
-            {
-                Query = _query,
-                Results = _scorer.Rank(_query, existingCandidates, Math.Max(1, _options.MaximumResults)),
-                IsRefreshing = true,
-                HasSnapshot = hasSnapshot,
-                RefreshGeneration = generation,
-                SnapshotGeneration = snapshotGeneration,
-                CandidateCount = existingCandidates.Count,
-                UpdatedAt = DateTimeOffset.UtcNow,
-            });
-
-        _ = RunRefreshAsync(generation, existingCandidates, linkedCancellation.Token);
+        RankAndPublish(request);
+        _ = RunRefreshAsync(request.RefreshGeneration, request.Candidates, refreshToken);
         return ValueTask.CompletedTask;
     }
 
@@ -149,7 +121,6 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
             _disposed = true;
             _refreshCancellation?.Cancel();
             _refreshCancellation?.Dispose();
-            _pendingRankingRequest = null;
         }
 
         return ValueTask.CompletedTask;
@@ -182,7 +153,7 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
                             working[item.RelativePath] = item;
                         }
 
-                        ScheduleRanking(
+                        UpdateCandidates(
                             working.Values.ToArray(),
                             refreshGeneration,
                             snapshotGeneration: 0,
@@ -206,7 +177,7 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
                 Items = traversalSnapshot.Items,
             };
             await _snapshotCache.SetAsync(snapshot, cancellationToken).ConfigureAwait(false);
-            ScheduleRanking(
+            UpdateCandidates(
                 traversalSnapshot.Items,
                 refreshGeneration,
                 snapshot.SnapshotGeneration,
@@ -218,102 +189,82 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
         }
     }
 
-    private void ScheduleRanking(
+    private void UpdateCandidates(
         IReadOnlyList<ProjectFileSearchItem> candidates,
         long refreshGeneration,
         long snapshotGeneration,
         bool hasSnapshot,
         bool isRefreshing)
     {
-        bool shouldStartWorker;
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || refreshGeneration != _latestRankingRequest.RefreshGeneration)
             {
                 return;
             }
 
-            _pendingRankingRequest = new RankingRequest(
-                Candidates: candidates,
-                Query: _query,
-                RefreshGeneration: refreshGeneration,
-                SnapshotGeneration: snapshotGeneration,
-                HasSnapshot: hasSnapshot,
-                IsRefreshing: isRefreshing,
-                RequestVersion: ++_rankingRequestVersion);
-            shouldStartWorker = !_rankingWorkerScheduled;
-            _rankingWorkerScheduled = true;
+            QueueRankingLocked(_latestRankingRequest with
+            {
+                Candidates = candidates,
+                SnapshotGeneration = snapshotGeneration,
+                HasSnapshot = hasSnapshot,
+                IsRefreshing = isRefreshing,
+            });
         }
+    }
 
-        if (!shouldStartWorker)
+    private void QueueRankingLocked(RankingRequest request)
+    {
+        _latestRankingRequest = request;
+        _rankingPending = true;
+        if (_rankingWorkerScheduled)
         {
             return;
         }
 
-        _ = Task.Run(RunRankingLoopAsync);
+        _rankingWorkerScheduled = true;
+        _ = Task.Run(RunRankingLoop);
     }
 
-    private void RunRankingLoopAsync()
+    private void RunRankingLoop()
     {
         while (true)
         {
             RankingRequest request;
             lock (_gate)
             {
-                if (_disposed)
+                if (_disposed || !_rankingPending)
                 {
                     _rankingWorkerScheduled = false;
                     return;
                 }
 
-                if (_pendingRankingRequest is not RankingRequest pendingRequest)
-                {
-                    _rankingWorkerScheduled = false;
-                    return;
-                }
-
-                request = pendingRequest;
-                _pendingRankingRequest = null;
+                request = _latestRankingRequest;
+                _rankingPending = false;
             }
 
-            var ranked = _scorer.Rank(request.Query, request.Candidates, Math.Max(1, _options.MaximumResults));
-
-            lock (_gate)
-            {
-                if (_disposed)
-                {
-                    continue;
-                }
-
-                if (request.RefreshGeneration != _refreshGeneration ||
-                    request.RequestVersion != _rankingRequestVersion)
-                {
-                    continue;
-                }
-
-                _latestCandidates = request.Candidates;
-            }
-
-            PublishState(
-                new ProjectFileSearchState
-                {
-                    Query = request.Query,
-                    Results = ranked,
-                    IsRefreshing = request.IsRefreshing,
-                    HasSnapshot = request.HasSnapshot,
-                    RefreshGeneration = request.RefreshGeneration,
-                    SnapshotGeneration = request.SnapshotGeneration,
-                    CandidateCount = request.Candidates.Count,
-                    UpdatedAt = DateTimeOffset.UtcNow,
-                });
+            RankAndPublish(request);
         }
     }
 
-    private void PublishState(ProjectFileSearchState state)
+    private ProjectFileSearchState Rank(RankingRequest request) => new()
     {
+        Query = request.Query,
+        Results = _scorer.Rank(request.Query, request.Candidates, Math.Max(1, _options.MaximumResults)),
+        IsRefreshing = request.IsRefreshing,
+        HasSnapshot = request.HasSnapshot,
+        RefreshGeneration = request.RefreshGeneration,
+        SnapshotGeneration = request.SnapshotGeneration,
+        CandidateCount = request.Candidates.Count,
+        UpdatedAt = DateTimeOffset.UtcNow,
+    };
+
+    private void RankAndPublish(RankingRequest request)
+    {
+        var state = Rank(request);
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !ReferenceEquals(request, _latestRankingRequest))
             {
                 return;
             }
@@ -332,12 +283,11 @@ internal sealed class ProjectFileSearchSession : IProjectFileSearchSession
         }
     }
 
-    private readonly record struct RankingRequest(
+    private sealed record RankingRequest(
         IReadOnlyList<ProjectFileSearchItem> Candidates,
         string Query,
         long RefreshGeneration,
         long SnapshotGeneration,
         bool HasSnapshot,
-        bool IsRefreshing,
-        long RequestVersion);
+        bool IsRefreshing);
 }
