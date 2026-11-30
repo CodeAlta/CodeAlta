@@ -24,7 +24,10 @@ public sealed partial class AltaLiveToolTests
         StringAssert.Contains(sent.Transcript, "sandbox.fleetDenied");
         var machines = await fleet.Dispatcher.InvokeAsync(["session", "machines"], caller: fleet.Agent);
         Assert.AreEqual(AltaExitCodes.PolicyDenied, machines.ExitCode, machines.Transcript);
-        Assert.AreEqual(0, fleet.Remote.Created.Count + fleet.Remote.Sent.Count, "Nothing reached the machine.");
+        var queued = await fleet.Dispatcher.InvokeAsync(["session", "queued", "child-1"], caller: fleet.Agent);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, queued.ExitCode, queued.Transcript);
+        StringAssert.Contains(queued.Transcript, "sandbox.fleetDenied");
+        Assert.AreEqual(0, fleet.Remote.Created.Count + fleet.Remote.Sent.Count + fleet.Remote.Read.Count, "Nothing reached the machine.");
     }
 
     [TestMethod]
@@ -52,7 +55,11 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual(0, fleet.Remote.Reported.Count);
 
         // Another session of that machine, which it did not start, is out of its reach, as one of this computer is.
-        foreach (var arguments in new[] { new[] { "session", "send", "stranger-1", "--message", "x" }, ["session", "queue", "stranger-1", "--message", "x"], ["session", "steer", "stranger-1", "--message", "x"] })
+        foreach (var arguments in new[]
+        {
+            new[] { "session", "send", "stranger-1", "--message", "x" }, ["session", "queue", "stranger-1", "--message", "x"], ["session", "steer", "stranger-1", "--message", "x"],
+            ["session", "queued", "stranger-1"], ["session", "unsteer", "stranger-1", "fleet:x:y"], ["session", "tail", "stranger-1"],
+        })
         {
             var refused = await fleet.Dispatcher.InvokeAsync(arguments, caller: fleet.Agent);
             Assert.AreEqual(AltaExitCodes.PolicyDenied, refused.ExitCode, string.Join(' ', arguments) + ": " + refused.Transcript);
@@ -60,6 +67,12 @@ public sealed partial class AltaLiveToolTests
         }
 
         Assert.AreEqual(1, fleet.Remote.Sent.Count, "Only the prompt to its own child went out.");
+        Assert.AreEqual(0, fleet.Remote.Read.Count, "Nothing of another session was read.");
+        var ownQueue = await fleet.Dispatcher.InvokeAsync(["session", "queued", "child-1"], caller: fleet.Agent);
+        Assert.AreEqual(AltaExitCodes.Success, ownQueue.ExitCode, ownQueue.Transcript);
+        var read = fleet.Remote.Read.Single();
+        Assert.AreEqual(("child-1", "default", "workspace"), (read.SessionId, read.AgentScope?.SpaceId, read.AgentScope?.Floor.Sandbox));
+        CollectionAssert.AreEqual(request.Confinement.Hosts.ToArray(), read.AgentScope!.Floor.Confinement!.Hosts.ToArray());
 
         // It works in the folder of its project here: elsewhere, in the project of the same repository only.
         foreach (var where in new[] { new[] { "--project", "other" }, ["--global"] })
@@ -215,6 +228,14 @@ public sealed partial class AltaLiveToolTests
             Reported.Add(sessionId);
             return Task.FromResult<RemoteSessionReport?>(new RemoteSessionReport(sessionId, "m1", "mac-mini", "Work", "idle",
                 sessionId == "child-1" ? parentSessionId : "elsewhere", "Done.", DateTimeOffset.UtcNow));
+        }
+
+        public List<RemoteSessionReadRequest> Read { get; } = [];
+
+        public Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken)
+        {
+            Read.Add(request);
+            return Task.FromResult(new RemoteSessionReadResult("done", null, null, "mac-mini"));
         }
     }
 }

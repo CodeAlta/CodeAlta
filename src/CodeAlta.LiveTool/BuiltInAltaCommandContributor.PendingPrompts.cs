@@ -73,6 +73,8 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return UsageError(context, "usage.missingSession", "Session id is required.", "alta session queued");
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime)) return AltaExitCodes.ServiceUnavailable;
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.queued")).ConfigureAwait(false);
         var infoResult = await ResolveSessionInfoAsync(context, sessionId.Trim()).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success) return infoResult.ExitCode;
         var session = infoResult.Info!.Session;
@@ -106,6 +108,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (string.IsNullOrWhiteSpace(sessionId)) return UsageError(context, "usage.missingSession", "Session id is required.", "alta session unqueue");
         if (string.IsNullOrWhiteSpace(itemId)) return UsageError(context, "usage.missingQueueItem", "The id of a queued prompt is required.", "alta session unqueue");
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime)) return AltaExitCodes.ServiceUnavailable;
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.unqueue") { Arguments = [itemId.Trim()] })
+                .ConfigureAwait(false);
         var infoResult = await ResolveSessionInfoAsync(context, sessionId.Trim()).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success) return infoResult.ExitCode;
         var session = infoResult.Info!.Session;
@@ -129,6 +134,10 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (string.IsNullOrWhiteSpace(sessionId)) return UsageError(context, "usage.missingSession", "Session id is required.", "alta session unsteer");
         if (string.IsNullOrWhiteSpace(withdrawalId)) return UsageError(context, "usage.missingWithdrawalId", "The withdrawal id of a steered prompt is required.", "alta session unsteer");
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime)) return AltaExitCodes.ServiceUnavailable;
+        // On another machine, the withdrawal id of the steer is the key that machine holds it under.
+        if (await RemoteSessionsOfAsync(context, runtime, sessionId.Trim()).ConfigureAwait(false) is { } remote)
+            return await HandleRemoteSessionReadAsync(context, runtime, remote, new RemoteSessionReadRequest(sessionId.Trim(), "session.unsteer") { Arguments = [withdrawalId.Trim()] })
+                .ConfigureAwait(false);
         var infoResult = await ResolveSessionInfoAsync(context, sessionId.Trim()).ConfigureAwait(false);
         if (infoResult.ExitCode != AltaExitCodes.Success) return infoResult.ExitCode;
         var session = infoResult.Info!.Session;

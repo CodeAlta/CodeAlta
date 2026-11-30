@@ -90,7 +90,7 @@ public sealed partial class FleetNodeService
                 ? "in Settings > Fleet > Machines > This computer on the desktop itself"
                 : $"with `altanode agents allow --space {spaceId}` on the node, or on its page in Settings > Fleet > Machines from another computer that manages it";
             throw new FleetException(FleetNodeErrorCodes.AgentSessionsOff, null,
-                $"{_options.Name} does not accept sessions or prompts from agents of other machines in the space '{spaceId}': its owner turns it on {where}.");
+                $"{_options.Name} does not accept session requests from agents of other machines in the space '{spaceId}': its owner turns it on {where}.");
         }
 
         return policy;
@@ -379,7 +379,7 @@ public sealed partial class FleetNodeService
         var mode = await _host.RuntimeService.GetPermissionModeAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (SessionPermissionModes.Rank(mode) > SessionPermissionModes.Rank(floor.PermissionMode))
             throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null,
-                $"The session runs in '{mode}', which asks less than the agent that sends the prompt ('{floor.PermissionMode}'): a person sends it from the session.");
+                $"The session runs in '{mode}', which asks less than the calling agent ('{floor.PermissionMode}'): ask the person to run this command.");
         if (floor.Confinement is not { } wire) return mode;
         var sandbox = await _host.RuntimeService.GetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var why = !sandbox.IsSandboxed ? "it runs without a sandbox"
@@ -388,7 +388,7 @@ public sealed partial class FleetNodeService
             : null;
         if (why is not null)
             throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null,
-                $"The agent that sends the prompt is sandboxed (profile '{floor.Sandbox}'), and the session is less confined than it ({why}): a person sends it from the session.");
+                $"The calling agent is sandboxed (profile '{floor.Sandbox}'), and the session is less confined than it ({why}): ask the person to run this command.");
         return mode;
     }
 

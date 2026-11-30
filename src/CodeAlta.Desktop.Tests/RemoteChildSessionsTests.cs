@@ -841,6 +841,76 @@ public sealed class RemoteChildSessionsTests
             "the queued prompt to run once the seat is free", token);
     }
 
+    // An agent reads the queue, the status, the turns and the events of its child on another machine, and takes back what it
+    // queued or steered there: each command runs on that machine, as the same command.
+    [TestMethod]
+    public async Task AnAgent_ReadsItsChildOnAnotherMachine_AndTakesBackWhatItQueuedOrSteeredThere()
+    {
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token, altaReads: true);
+        var parent = await two.CreateParentAsync(token);
+        two.Node.Service.AgentSessions.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        _ = RecordPrompts(two.ParentProvider, 2);
+        var created = await two.Children.CreateAsync(Request(parent.SessionId, "") with { Prompt = null }, token);
+        Assert.AreEqual("created", created.Status, created.Message);
+        var childId = created.SessionId!;
+        await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId), "the machine to list the child", token);
+        var commands = DesktopAltaTools.Attach(two.Desktop, new AltaReminderService(new AltaServiceCollection()));
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = parent.SessionId };
+
+        async Task<JsonElement[]> RunAsync(string[] args, string? stdin = null)
+        {
+            var result = await commands.InvokeAsync(args, stdin: stdin, caller: agent, cancellationToken: token);
+            Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, string.Join(' ', args) + ": " + result.Transcript);
+            return [.. result.Transcript.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(static line =>
+            {
+                using var document = JsonDocument.Parse(line);
+                return document.RootElement.Clone();
+            })];
+        }
+
+        static JsonElement[] OfType(JsonElement[] records, string type) => [.. records.Where(record => record.GetProperty("type").GetString() == type)];
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        two.Node.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(release.Task, "The iOS tests pass.", started));
+        await RunAsync(["session", "send", childId, "--stdin"], "Run the iOS tests.");
+        await started.Task.WithinAsync(Patience, token);
+        try
+        {
+            var queued = OfType(await RunAsync(["session", "queue", childId, "--stdin"], "Then the docs."), "alta.session.sent").Single();
+            var queueItemId = queued.GetProperty("queueItemId").GetString()!;
+            var item = OfType(await RunAsync(["session", "queued", childId]), "alta.session.queued.item").Single();
+            StringAssert.Contains(item.GetProperty("prompt").GetString(), "Then the docs.");
+            Assert.AreEqual("test-node", item.GetProperty("machine").GetString());
+            Assert.AreEqual(queueItemId, item.GetProperty("queueItemId").GetString());
+            var unqueued = OfType(await RunAsync(["session", "unqueue", childId, queueItemId]), "alta.session.unqueued").Single();
+            Assert.AreEqual("removed", unqueued.GetProperty("status").GetString());
+            Assert.AreEqual(0, OfType(await RunAsync(["session", "queued", childId]), "alta.session.queued.item").Length);
+
+            var steered = OfType(await RunAsync(["session", "steer", childId, "--stdin"], "Also run the linter."), "alta.session.sent").Single();
+            var withdrawalId = steered.GetProperty("withdrawalId").GetString()!;
+            StringAssert.StartsWith(withdrawalId, $"fleet:{two.Fleet.DeviceId}:");
+            var unsteered = OfType(await RunAsync(["session", "unsteer", childId, withdrawalId]), "alta.session.unsteered").Single();
+            Assert.IsTrue(unsteered.GetProperty("withdrawn").GetBoolean(), "The run had not given it to the model yet.");
+
+            var status = OfType(await RunAsync(["session", "status", childId]), "alta.session.status").Single();
+            Assert.AreEqual((childId, "test-node"), (status.GetProperty("sessionId").GetString(), status.GetProperty("machine").GetString()));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId && session.State == "idle"), "the child to be idle", token);
+        Assert.IsFalse(two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Then the docs.", StringComparison.Ordinal)
+            || prompt.Contains("Also run the linter.", StringComparison.Ordinal)), "The model never got what was taken back.");
+        var turn = OfType(await RunAsync(["session", "turns", childId, "--last", "1"]), "alta.session.turn").Single();
+        Assert.AreEqual("completed", turn.GetProperty("status").GetString());
+        var tail = await RunAsync(["session", "tail", childId, "--last", "5", "--include", "assistant"]);
+        Assert.IsTrue(tail.Any(static record => record.GetRawText().Contains("The iOS tests pass.", StringComparison.Ordinal)), string.Join('\n', tail.Select(static record => record.GetRawText())));
+    }
+
     private static FleetSandboxConfinement Workspace => FleetSandboxFloors.ToWire(SandboxConfinement.Of(SandboxProfiles.Resolve(SandboxProfiles.Workspace, [])));
 
     private static RemoteChildRequest Request(string parentId, string prompt)
@@ -900,10 +970,11 @@ public sealed class RemoteChildSessionsTests
         public required SessionHostRegistry Registry { get; init; }
 
         // Without startDeliveries, the test takes the deliveries itself (DeliverOnceAsync).
+        // With altaReads, the node answers sessions.read and sessions.act with its alta commands, as the node of the application does.
         public static async Task<TwoHosts> StartAsync(CancellationToken cancellationToken, bool startDeliveries = true,
-            Func<FleetNodeBudgetRun, Action, CancellationToken, Task<CodeAlta.Fleet.Server.FleetBudgetAdmission>>? admitBudget = null)
+            Func<FleetNodeBudgetRun, Action, CancellationToken, Task<CodeAlta.Fleet.Server.FleetBudgetAdmission>>? admitBudget = null, bool altaReads = false)
         {
-            var node = await FleetNodeFixture.StartAsync(cancellationToken, null, admitBudget);
+            var node = await FleetNodeFixture.StartAsync(cancellationToken, null, admitBudget, null, appliesSpaceIdentities: false, null, null, altaReads: altaReads);
             var root = Path.Combine(node.Root, "desktop");
             var global = Path.Combine(root, "global");
             var home = Path.Combine(root, "home");

@@ -236,7 +236,11 @@ public static class SandboxWorker
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
             {
-                await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Exited, Id = message.Id, ExitCode = -1, Error = exception.Message }, CancellationToken.None).ConfigureAwait(false);
+                await _channel.WriteAsync(new SandboxWorkerMessage
+                {
+                    Type = SandboxWorkerMessageTypes.Exited, Id = message.Id, ExitCode = -1,
+                    Error = process is null ? AgentBuiltInToolFactory.DescribeShellStartFailure(exception) : exception.Message,
+                }, CancellationToken.None).ConfigureAwait(false);
             }
             finally
             {

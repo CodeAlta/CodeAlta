@@ -37,6 +37,7 @@ public sealed partial class FleetNodeService
         public async Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken = default)
         {
             owner.RequirePersonalAccess();
+            if (parameters.AgentScope is not null) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A personal page submits the person's read, not an agent request.");
             var args = FleetSessionReads.Build(parameters, out var spec);
             if (spec.Acts)
                 return await owner.PersonalOnce(spec.Name, parameters.ActionId, parameters, FleetNodeJsonContext.Default.FleetSessionReadParams,
