@@ -63,7 +63,7 @@ Use the selected configuration in `dotnet build`, `dotnet test` and executable p
 ## Working on the desktop WebApp
 
 Follow the [developer-instance loop](src/CodeAlta/README.md#developer-instance) and check [which build is in use](#debug-or-release) first.
-Always pass `--dev` when starting or exiting the test instance. Never exit the user's instance or change their real profile, which the developer instance shares.
+Always pass `--dev` when starting or exiting the test instance, and never pass `--wait` (it blocks until the window closes instead of returning control to interact with the dev instance). Never exit the user's instance or change their real profile, which the developer instance shares.
 Drive the developer window through `codealta-dev`, not `alta ui activate`.
 
 ## Documentation

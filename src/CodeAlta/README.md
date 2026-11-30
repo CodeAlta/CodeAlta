@@ -83,9 +83,12 @@ The native window is titled **CodeAlta (dev)** and the page shows a **DEV** tag
 `~/.alta/dev/mcp_url.txt` holds its address while it runs. Starting it again shows the running
 developer window, rather than opening another one.
 
-- On Windows, omit `-Wait`, `-NoNewWindow` and `--wait` from the detached launch. Avoid
-  changing its environment or redirecting output: the window can inherit the shell tool's
-  capture handles and keep it waiting after the launcher exits.
+- Never pass `--wait` when launching the developer instance (it blocks the launcher until the
+  app closes instead of returning control to interact with the dev instance). On Windows, also omit
+  `-Wait` and `-NoNewWindow` from `Start-Process`, and avoid changing its environment or redirecting
+  output: the window can inherit the shell tool's capture handles and keep it waiting after the
+  launcher exits. If your shell tool terminates child processes when a command finishes, launch
+  `Start-Process ... -ArgumentList "--dev"` via `alta job start` so the detached window stays up.
 - For an isolated environment with logs, run a bounded job:
   `alta job start --command "pwsh -NoProfile -File <launcher.ps1>" --title "Launch isolated desktop" --timeout 60`.
   In the launcher, make each captured standard handle non-inheritable
