@@ -1438,6 +1438,59 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    public void ResolveWindowsShell_PassesOverAPwshThatCannotStart_ForWindowsPowerShell()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = Directory.CreateDirectory(Path.Combine(temp.Path, "WindowsApps")).FullName;
+        var powershellDir = Directory.CreateDirectory(Path.Combine(temp.Path, "powershell")).FullName;
+        var alias = Path.Combine(store, "pwsh.exe");
+        File.WriteAllText(alias, string.Empty);
+        File.WriteAllText(Path.Combine(powershellDir, "powershell.exe"), string.Empty);
+        var pathValue = string.Join(Path.PathSeparator, store, powershellDir);
+
+        var shell = AgentBuiltInToolFactory.ResolveWindowsShell(pathValue, path => path == alias);
+
+        Assert.AreEqual(new AgentBuiltInToolFactory.WindowsShell("powershell", PackagedPwshPassedOver: true), shell);
+        Assert.AreEqual(new AgentBuiltInToolFactory.WindowsShell("pwsh", PackagedPwshPassedOver: false), AgentBuiltInToolFactory.ResolveWindowsShell(pathValue, cannotStart: null));
+    }
+
+    [TestMethod]
+    public void ResolveWindowsShell_NamesAPwshFoundAfterOneThatCannotStart_ByItsPath()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = Directory.CreateDirectory(Path.Combine(temp.Path, "WindowsApps")).FullName;
+        var installed = Directory.CreateDirectory(Path.Combine(temp.Path, "PowerShell", "7")).FullName;
+        var alias = Path.Combine(store, "pwsh.exe");
+        File.WriteAllText(alias, string.Empty);
+        File.WriteAllText(Path.Combine(installed, "pwsh.exe"), string.Empty);
+
+        var shell = AgentBuiltInToolFactory.ResolveWindowsShell(string.Join(Path.PathSeparator, store, installed), path => path == alias);
+
+        // Its name alone would start the alias, which comes first in PATH.
+        Assert.AreEqual(new AgentBuiltInToolFactory.WindowsShell(Path.Combine(installed, "pwsh.exe"), PackagedPwshPassedOver: true), shell);
+    }
+
+    [TestMethod]
+    public void WindowsAppExecutionAlias_IsTheAliasOfAPackagedApp_NotAnOrdinaryFile()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("App execution aliases are files of Windows.");
+        using var temp = TestTempDirectory.Create();
+        var file = Path.Combine(temp.Path, "pwsh.exe");
+        File.WriteAllText(file, string.Empty);
+        Assert.IsFalse(WindowsAppExecutionAlias.Is(file));
+        Assert.IsFalse(WindowsAppExecutionAlias.Is(temp.Path));
+        Assert.IsFalse(WindowsAppExecutionAlias.Is(Path.Combine(temp.Path, "missing.exe")));
+
+        // Windows writes the aliases of the packaged apps of the user there; a computer without any has none to read.
+        var store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps");
+        var alias = Directory.Exists(store)
+            ? Directory.EnumerateFiles(store, "*.exe").FirstOrDefault(path => new FileInfo(path) is { Length: 0 } info && info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            : null;
+        if (alias is null) Assert.Inconclusive("This computer has no app execution alias.");
+        Assert.IsTrue(WindowsAppExecutionAlias.Is(alias), alias);
+    }
+
+    [TestMethod]
     public void AgentToolBridge_CreateDeclarations_PreservesSchemasAndUniqueNames()
     {
         AgentToolDefinition[] tools =
