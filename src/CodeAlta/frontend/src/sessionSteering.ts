@@ -90,7 +90,7 @@ export function createSteeringSubmissions(invoke: (request: SessionSteerRequest,
     },
     /**
      * Takes back a steering prompt the host accepted, by the key of its request, while the run has not given it to the
-     * model. A host that cannot take it back (the session runs on another machine) leaves it to the agent.
+     * model. A host that cannot take it back leaves it to the agent; one that could not be asked fails, to be tried again.
      */
     async withdraw(request: SessionSteerRequest, capability: Capability): Promise<SteeringWithdrawal> {
       if (!capability.canMutate()) return "failed";

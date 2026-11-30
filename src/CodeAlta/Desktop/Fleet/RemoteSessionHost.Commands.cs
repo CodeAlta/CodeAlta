@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -378,8 +379,37 @@ internal sealed partial class RemoteSessionHost
     public Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
 
     /// <inheritdoc />
-    /// <remarks>The machine of the session offers no take-back of a steering message yet.</remarks>
-    public Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
+    /// <remarks>
+    /// The node holds the steer under the retry key it recorded, <c>fleet:&lt;device&gt;:&lt;key&gt;</c>, and takes it back
+    /// by <c>session.unsteer</c>. A steer still on its way to the node is waited for first; <see cref="MachineOfflineCode"/>
+    /// when the machine could not be asked.
+    /// </remarks>
+    public async Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientRequestId);
+        if (_ownKey is null) return "unavailable";
+        // Taken back before the node admitted it, it would reach the run afterwards; refused by the node, it never reaches it.
+        // One whose answer was lost may have reached it: the node is asked.
+        if (_receipts.TryGetValue(clientRequestId, out var receipt) && receipt.Kind == OwnedSessionCommandKind.Steer
+            && string.Equals(receipt.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)
+            && await receipt.Completion.WaitAsync(cancellationToken).ConfigureAwait(false) is { Outcome: not OwnedSessionCommandOutcome.Completed, Code: not MachineOfflineCode })
+            return "withdrawn";
+        try
+        {
+            var result = await RequireClient().ReadSessionAsync(new FleetSessionReadParams("session.unsteer", sessionId) { Arguments = [_ownKey + clientRequestId] },
+                cancellationToken).ConfigureAwait(false);
+            if (result.ExitCode != 0) return "unavailable";
+            var withdrawn = result.Records.FirstOrDefault(static record => record.TryGetProperty("type", out var type) && type.ValueEquals("alta.session.unsteered"));
+            return withdrawn.ValueKind == JsonValueKind.Object && withdrawn.TryGetProperty("withdrawn", out var value)
+                && value.ValueKind == JsonValueKind.True ? "withdrawn" : "taken";
+        }
+        catch (FleetException) { return "unavailable"; }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or InvalidOperationException)
+        {
+            return MachineOfflineCode;
+        }
+    }
 
     /// <inheritdoc />
     /// <exception cref="NotSupportedException">Always: a session of another machine is created with <see cref="CreateRemoteSessionAsync"/>.</exception>

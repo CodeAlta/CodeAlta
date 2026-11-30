@@ -134,7 +134,10 @@ internal sealed partial class BuiltInAltaCommandContributor
         var session = infoResult.Info!.Session;
         if (await RefuseSessionOfOtherSpaceAsync(context, session.SessionId, "takes back the prompts of").ConfigureAwait(false) is { } otherSpace) return otherSpace;
 
-        var withdrawn = await runtime.TryWithdrawSteerAsync(session, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
+        // A steer the command owner admitted (one of a paired machine) may still be on its way to the run: the owner waits for it.
+        var withdrawn = context.Services.Get<OwnedSessionCommandService>() is { } commands
+            ? await commands.TryWithdrawSteerAsync(session.SessionId, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false) == "withdrawn"
+            : await runtime.TryWithdrawSteerAsync(session, withdrawalId.Trim(), context.CancellationToken).ConfigureAwait(false);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type = "alta.session.unsteered",

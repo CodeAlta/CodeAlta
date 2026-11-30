@@ -1051,7 +1051,7 @@ internal sealed record SessionSteerRequest(string ExpectedEpoch, string ClientRe
 // The steering message to take back, by the client request id of its steer.
 internal sealed record SessionWithdrawSteerRequest(string ExpectedEpoch, string SessionId, string ClientRequestId);
 // withdrawn: it never reaches the model; taken: the model has it or will have it; unavailable: the host of the session cannot
-// take it back; closed, stale_epoch, invalid_request, unconfigured.
+// take it back; machine_offline: the machine of the session could not be asked; closed, stale_epoch, invalid_request, unconfigured.
 internal sealed record SessionWithdrawSteerResult(string Status, string? Epoch, string SessionId);
 internal sealed record SessionCompactRequest(string ExpectedEpoch, string ClientRequestId, string SessionId,
     string ExpectedRuntimeInstanceId, string ExpectedAttachmentGeneration)
