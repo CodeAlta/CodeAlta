@@ -96,6 +96,69 @@ public sealed partial class AltaLiveToolTests
             item.GetProperty("finalAnswer").GetString()));
     }
 
+    [TestMethod]
+    public async Task SessionReadsAndTakeBacks_OfASessionOnAnotherMachine_RunThere_WithTheirValues()
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        var provider = new StatefulProviderRuntime(new ModelProviderId("remote-read-provider")) { Models = [new AgentModelInfo("synthetic-model")] };
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplaceSessionRuntime(new ModelProviderDescriptor(provider.ProviderId, "Synthetic"), () => provider);
+        await using var runtime = CreateRuntime(options, registry);
+        var parent = await runtime.CreateGlobalSessionAsync(new SessionExecutionOptions
+        {
+            ProviderId = provider.ProviderId, ProviderKey = provider.ProviderId.Value, WorkingDirectory = root.Path, ProjectRoots = [],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        }, "Parent");
+        var remote = new RecordingRemoteChildren();
+        runtime.RemoteChildren = remote;
+        var dispatcher = CreateDispatcher(new AltaServiceCollection().Add(options).Add(runtime).Add(new SessionViewCatalog(options)).Add(new ProjectCatalog(options)));
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = parent.SessionId };
+
+        // A steer there answers the key the machine holds it under, which `unsteer` takes it back by.
+        var steered = await dispatcher.InvokeAsync(["session", "steer", "child-1", "--message", "Stop at the first failure."], caller: agent);
+        Assert.AreEqual(AltaExitCodes.Success, steered.ExitCode, steered.Transcript);
+        var withdrawalId = ReadJsonLines(steered.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.sent").GetProperty("withdrawalId").GetString();
+        Assert.AreEqual("fleet:desktop:steer-1", withdrawalId);
+
+        var commands = new (string[] Args, string Read, string[] Arguments, string Options)[]
+        {
+            (["session", "queued", "child-1"], "session.queued", [], ""),
+            (["session", "unqueue", "child-1", "item-7"], "session.unqueue", ["item-7"], ""),
+            (["session", "unsteer", "child-1", withdrawalId!], "session.unsteer", [withdrawalId!], ""),
+            (["session", "tail", "child-1", "--last", "5", "--include", "assistant", "--no-tool-output"], "session.tail", [], "include=assistant,last=5,no-tool-output="),
+            (["session", "events", "child-1", "--since", "12"], "session.events", [], "limit=50,since=12"),
+            (["session", "turns", "child-1", "--last", "2"], "session.turns", [], "last=2"),
+            (["session", "status", "child-1"], "session.status", [], ""),
+        };
+        foreach (var (args, read, arguments, expectedOptions) in commands)
+        {
+            var result = await dispatcher.InvokeAsync(args, caller: agent);
+            Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, string.Join(' ', args) + ": " + result.Transcript);
+            var request = remote.Read[^1];
+            Assert.AreEqual(("child-1", read), (request.SessionId, request.Read), string.Join(' ', args));
+            CollectionAssert.AreEqual(arguments, request.Arguments.ToArray(), read);
+            Assert.AreEqual(expectedOptions, string.Join(',', request.Options.OrderBy(static option => option.Key, StringComparer.Ordinal).Select(static option => option.Key + "=" + option.Value)), read);
+            // The records are the machine's, with the correlation of this command and the machine named.
+            var record = ReadJsonLines(result.Stdout).Single(line => line.GetProperty("type").GetString() == "alta." + read);
+            Assert.AreEqual(("mac-mini", "child-1"), (record.GetProperty("machine").GetString(), record.GetProperty("sessionId").GetString()), read);
+            Assert.AreNotEqual("theirs", record.GetProperty("correlationId").GetString(), read);
+        }
+
+        Assert.AreEqual(commands.Length, remote.Read.Count, "Each command ran once on the machine.");
+
+        // What fails there fails here, with its exit code and its message.
+        var gone = await dispatcher.InvokeAsync(["session", "unqueue", "child-1", "gone"], caller: agent);
+        Assert.AreEqual(AltaExitCodes.NotFound, gone.ExitCode, gone.Transcript);
+        StringAssert.Contains(gone.Transcript, "machine.commandFailed");
+        StringAssert.Contains(gone.Transcript, "On mac-mini: No such prompt.");
+
+        // A session no machine lists is not found, as before.
+        var missing = await dispatcher.InvokeAsync(["session", "queued", "nobody-1"], caller: agent);
+        Assert.AreEqual(AltaExitCodes.NotFound, missing.ExitCode, missing.Transcript);
+        Assert.AreEqual(commands.Length + 1, remote.Read.Count);
+    }
+
     private sealed class RecordingRemoteChildren : IRemoteChildSessions
     {
         public List<RemoteChildRequest> Created { get; } = [];
@@ -126,7 +189,22 @@ public sealed partial class AltaLiveToolTests
         public Task<RemoteMessageResult> SendAsync(RemoteMessageRequest request, CancellationToken cancellationToken)
         {
             Sent.Add(request);
-            return Task.FromResult(new RemoteMessageResult(request.Kind == "queue" ? "queued" : "accepted", null, null, "mac-mini"));
+            return Task.FromResult(request.Kind == "steer"
+                ? new RemoteMessageResult("steered", null, null, "mac-mini") { RunId = "run-1", WithdrawalId = "fleet:desktop:steer-1" }
+                : new RemoteMessageResult(request.Kind == "queue" ? "queued" : "accepted", null, null, "mac-mini"));
+        }
+
+        public List<RemoteSessionReadRequest> Read { get; } = [];
+
+        // Answers as the machine does: the records its command wrote, with its own correlation; a read it fails, with its error.
+        public Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken)
+        {
+            Read.Add(request);
+            if (request.Read == "session.unqueue" && request.Arguments is ["gone"])
+                return Task.FromResult(new RemoteSessionReadResult("done", null, "No such prompt.", "mac-mini") { ExitCode = AltaExitCodes.NotFound });
+            var json = $$"""{"type":"alta.{{request.Read}}","version":1,"correlationId":"theirs","sessionId":"{{request.SessionId}}","arguments":{{System.Text.Json.JsonSerializer.Serialize(request.Arguments)}}}""";
+            using var record = System.Text.Json.JsonDocument.Parse(json);
+            return Task.FromResult(new RemoteSessionReadResult("done", null, null, "mac-mini") { Records = [record.RootElement.Clone()] });
         }
 
         public Task<RemoteSessionReport?> ReportAsync(string sessionId, CancellationToken cancellationToken)

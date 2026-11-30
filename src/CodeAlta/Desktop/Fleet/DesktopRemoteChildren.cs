@@ -291,9 +291,12 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                 case FleetAgentRequestKinds.Queue:
                     return await QueueAsync().ConfigureAwait(false);
                 case FleetAgentRequestKinds.Steer:
+                    // The machine holds the steer under its retry key, namespaced by this device: `session.unsteer` takes it back by it.
+                    var key = Guid.NewGuid().ToString("N");
                     var steered = await client.SteerAsync(new FleetSteerParams(request.SessionId, request.Text, state!.RuntimeInstanceId, state.AttachmentGeneration!.Value,
-                        state.ActiveRunId!) { Agent = Signed(kind) }, Guid.NewGuid().ToString("N"), cancellationToken).ConfigureAwait(false);
-                    return Admission(steered, name, "steered");
+                        state.ActiveRunId!) { Agent = Signed(kind) }, key, cancellationToken).ConfigureAwait(false);
+                    var admitted = Admission(steered, name, "steered");
+                    return admitted.Status == "steered" ? admitted with { WithdrawalId = $"fleet:{_fleet.DeviceId}:{key}" } : admitted;
                 default:
                     var sent = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text) { Agent = Signed(kind) }, Guid.NewGuid().ToString("N"),
                         cancellationToken).ConfigureAwait(false);
@@ -333,6 +336,40 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
         }
 
         return new RemoteSessionReport(sessionId, host.MachineId!, NameOf(host), summary.Title, summary.State, summary.ParentSessionId, last, summary.UpdatedAt);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The machine runs it as a read or an action of this device (<c>sessions.read</c>, <c>sessions.act</c>), and decides who
+    /// may see the session; a session of another space than the caller's is refused here first, as on this computer.
+    /// </remarks>
+    public async Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_fleet.Hosts.FirstOrDefault(value => value.Lists(request.SessionId)) is not { } host)
+            return new("refused", "session_missing", $"No machine this computer reaches lists the session '{request.SessionId}'.", null);
+        var name = NameOf(host);
+        var summary = host.Listing.Sessions.FirstOrDefault(session => string.Equals(session.Id, request.SessionId, StringComparison.OrdinalIgnoreCase));
+        if (request.SpaceId is { } space && summary?.SpaceId is { } other && !string.Equals(space, other, StringComparison.OrdinalIgnoreCase))
+            return new("refused", "forbidden", $"The session '{request.SessionId}' on {name} is in another space than the calling session.", name);
+        if (await OnlineAsync(host, cancellationToken).ConfigureAwait(false) is not { } client) return new("refused", "machine_offline", $"{name} is {RemoteSessionHost.Describe(host.State)}.", name);
+        try
+        {
+            var result = await client.ReadSessionAsync(new FleetSessionReadParams(request.Read, request.SessionId)
+            {
+                Arguments = request.Arguments.Count == 0 ? null : request.Arguments,
+                Options = request.Options.Count == 0 ? null : request.Options,
+            }, cancellationToken).ConfigureAwait(false);
+            return new("done", null, result.Error, name) { ExitCode = result.ExitCode, Records = result.Records, Truncated = result.Truncated };
+        }
+        catch (FleetException exception)
+        {
+            return new("refused", Code(exception.Error.Code), exception.Error.Message ?? exception.Message, name);
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or IOException or TimeoutException or InvalidOperationException)
+        {
+            return new("refused", "machine_offline", exception.Message, name);
+        }
     }
 
     /// <inheritdoc />

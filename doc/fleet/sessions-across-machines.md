@@ -225,7 +225,11 @@ recoverable:
 `alta session send`, `queue`, `steer`, `message` and `request` reach sessions on other nodes of the same space that the
 person may drive, signed as a start is, and allowed by the same policy of the target. Such a prompt changes no model,
 mode or sandbox; the target attributes it as a peer-agent message unless it goes to the sender's own child, and refuses
-it when the receiving session bypasses permissions and is not that child: a person sends it from the session. An answer comes back by the child's route above. A
+it when the receiving session bypasses permissions and is not that child: a person sends it from the session. An answer comes back by the child's route above.
+`alta session queued`, `unqueue`, `unsteer`, `status`, `turns`, `tail` and `events` on such a session run on its node as
+the same command (`sessions.read`, `sessions.act`), for the person's device; a steer answers the key the node holds it
+under, which `unsteer` takes it back by. The caller reaches that session as it would prompt it: its sandbox and space
+apply. A
 question or a permission request of a remote child marks it, and its parent, as waiting for the person on the parent's
 computer.
 
