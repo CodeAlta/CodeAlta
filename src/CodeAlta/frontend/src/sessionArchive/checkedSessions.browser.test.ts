@@ -184,10 +184,14 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
   { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
   const { command, evaluate, wait, close } = await openFixture();
   try {
+    const rowHeight = 30;
     const scroller = `${dialog}.querySelector('.bp6-table-quadrant-main .bp6-table-quadrant-scroll-container')`;
     const scrollTop = () => evaluate<number>(`${scroller}.scrollTop`);
+    // The height of the rows shown, below the header.
+    const shown = () => evaluate<number>(`${scroller}.clientHeight-${scroller}.querySelector('.bp6-table-top-container').offsetHeight`);
     const selectedTitle = `${dialog}.querySelector('.session-browser-selected.session-browser-title .session-browser-name')?.textContent`;
-    const cell = (title: string) => `${box(title)}.closest('.bp6-table-cell')`;
+    const title = (text: string) => `[...${dialog}.querySelectorAll('.session-browser-name')].find(name=>name.textContent===${JSON.stringify(text)})`;
+    const cell = (text: string) => `${box(text)}.closest('.bp6-table-cell')`;
     // The header as it is shown, over the rows: the main part of the table draws one too, which scrolls away under it.
     const header = (selector: string) => `${dialog}.querySelector('.bp6-table-quadrant-top ${selector}')`;
     type Point = { x: number; y: number };
@@ -203,11 +207,20 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
       await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(resolve,50))))");
       await command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, modifiers, button: "left", buttons: 0, clickCount });
     };
-
+    const doubleClick = async (at: Point) => { await press(at); await press(at, false, 2); };
+    const key = async (name: "ArrowDown" | "Enter") => {
+      const code = { ArrowDown: 40, Enter: 13 }[name];
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code: name, windowsVirtualKeyCode: code });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });
+    };
+    const opened = () => evaluate<string[]>("checkedFixture.state.opened");
     // Twenty-four sessions: more rows than the table shows, and draws, at once.
-    await evaluate("checkedFixture.show(20)");
-    assert.equal(await wait(`${dialog} && !!${box("Older session 2")} && ${scroller}.scrollHeight>${scroller}.clientHeight`), true);
-    assert.equal(await evaluate(selectedTitle), "Write the tests");
+    const show = async () => {
+      await evaluate("checkedFixture.show(20)");
+      assert.equal(await wait(`${dialog} && !!${box("Older session 2")} && ${scroller}.scrollHeight>${scroller}.clientHeight`), true);
+      assert.equal(await evaluate(selectedTitle), "Write the tests");
+    };
+    await show();
 
     // The box of the sixth row checks its session, and the rows stay where they are, the first one still selected.
     const sixth = await point(box("Older session 2"));
@@ -217,34 +230,59 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     assert.equal(await scrollTop(), 0);
     assert.equal(await evaluate(selectedTitle), "Write the tests");
 
-    // Beside the box, in its cell: the same; with Shift, the rows from the one checked last.
+    // Beside the box, in its cell: the same. With Shift, beside a box or on it, the rows from the one checked last.
     const beside = await point(cell("Older session 3"), -13);
     assert.equal(await under(cell("Older session 3"), beside) && !await under(box("Older session 3"), beside), true);
     await press(beside);
     assert.equal(await wait(`${status}==='2 selected'`), true);
     await press(await point(cell("Older session 6"), 13), true);
     assert.equal(await wait(`${status}==='5 selected'`), true);
-    assert.deepEqual(await evaluate(checkedTitles), ["Older session 2", "Older session 3", "Older session 4", "Older session 5", "Older session 6"]);
+    await press(await point(box("Older session 8")), true);
+    assert.equal(await wait(`${status}==='7 selected'`), true);
+    assert.deepEqual(await evaluate(checkedTitles), [2, 3, 4, 5, 6, 7, 8].map(number => `Older session ${number}`));
     assert.equal(await scrollTop(), 0);
     assert.equal(await evaluate(selectedTitle), "Write the tests");
 
-    // A press on the title of a row in view selects it where it is; the arrows scroll to a row out of view.
-    await press(await point(`[...${dialog}.querySelectorAll('.session-browser-name')].find(name=>name.textContent==='Older session 8')`));
-    assert.equal(await wait(`${selectedTitle}==='Older session 8'`), true);
-    assert.equal(await scrollTop(), 0);
-    for (let row = 0; row < 12; row++) {
-      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-    }
-    assert.equal(await wait(`${selectedTitle}==='Older session 20'`), true);
-    assert.equal(await wait(`(()=>{const view=${scroller}.getBoundingClientRect();const row=${cell("Older session 20")}.getBoundingClientRect();return ${scroller}.scrollTop>0&&row.bottom<=view.top+${scroller}.clientHeight+0.5})()`), true,
-      "The last row is scrolled into view.");
+    // A session that cannot be checked is not, from its cell or its box.
+    assert.equal(await evaluate(`${box("Older session 10")}.disabled`), true);
+    await press(await point(cell("Older session 10"), -13));
+    await press(await point(box("Older session 10")));
+    assert.equal(await evaluate(`${box("Older session 10")}.checked`), false);
+    assert.equal(await evaluate(status), "7 selected");
 
-    // The box of the header checks every session shown, then none.
+    // The row cut by the bottom of the table: a press selects or checks it where it is. Checked, its box has the keyboard,
+    // and the arrows move on from the row, scrolling the next one just into view; Enter opens it.
+    const cut = Math.floor(await shown() / rowHeight);
+    assert.equal((cut + 1) * rowHeight > await shown() && cut * rowHeight < await shown(), true, "The table shows part of a row at its bottom.");
+    // The four newest sessions come first, then the older ones in their order.
+    const cutTitle = `Older session ${cut - 3}`, nextTitle = `Older session ${cut - 2}`;
+    assert.equal(await evaluate(`${dialog}.querySelector('.bp6-table-cell-row-${cut} .session-browser-name').textContent`), cutTitle);
+    await press(await point(title(cutTitle)));
+    assert.equal(await wait(`${selectedTitle}===${JSON.stringify(cutTitle)}`), true);
+    assert.equal(await scrollTop(), 0, "A row pressed with the mouse stays under the pointer.");
+    await press(await point(box(cutTitle)));
+    assert.equal(await wait(`${status}==='8 selected'`), true);
+    assert.equal(await scrollTop(), 0);
+    assert.equal(await evaluate(selectedTitle), cutTitle);
+    await key("ArrowDown");
+    assert.equal(await wait(`${selectedTitle}===${JSON.stringify(nextTitle)}`), true, "The arrows move from a box checked with the mouse.");
+    assert.equal(Math.abs(await scrollTop() - ((cut + 2) * rowHeight - await shown())) <= 1, true, `Scrolled to ${await scrollTop()}: the next row just comes into view.`);
+    await key("Enter");
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await opened(), [`older-${cut - 3}`]);
+
+    // A double-click on the cut row opens its session, not the one scrolled under the pointer after the first click.
+    await show();
+    await doubleClick(await point(title(cutTitle)));
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await opened(), [`older-${cut - 3}`, `older-${cut - 4}`]);
+
+    // The box of the header checks every session shown that can be, then none.
+    await show();
     const every = await point(header('input[aria-label="Select every session shown"]'));
     assert.equal(await under(header('input[aria-label="Select every session shown"]'), every), true, "The box of the header is under the pointer, not the header around it.");
     await press(every);
-    assert.equal(await wait(`${status}==='24 selected'`), true);
+    assert.equal(await wait(`${status}==='23 selected'`), true);
     await press(every);
     assert.equal(await wait(`!${status}`), true);
 
@@ -255,13 +293,6 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     assert.equal(await wait(`${header('button.session-browser-sort[data-column="title"]')}.textContent.endsWith('sorted ascending')`), true);
     await evaluate(`${scroller}.scrollTo(0,0)`);
     assert.equal(await wait(`${titles}[0]==='Older session 1'`), true);
-
-    // A double-click on a row in view opens its session, not the one scrolled under the pointer after the first click.
-    const fifteenth = await point(`[...${dialog}.querySelectorAll('.session-browser-name')].find(name=>name.textContent==='Older session 4')`);
-    await press(fifteenth);
-    await press(fifteenth, false, 2);
-    assert.equal(await wait(`!${dialog}`), true);
-    assert.deepEqual(await evaluate("checkedFixture.state.opened"), ["older-3"]);
   } finally {
     await close();
   }
