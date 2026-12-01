@@ -351,11 +351,12 @@ internal sealed class AntigravityAcpQuirks : AcpAgentQuirks
 }
 
 /// <summary>
-/// The Antigravity CLI (<c>agy acp</c>), as of 1.5.14:
+/// The Antigravity CLI (<c>agy acp</c>), as of 1.5.20:
 /// <list type="bullet">
 /// <item>connects to the MCP servers its client gives over HTTP, as the server of the registry does, but does not say
 /// so when it is initialized (no <c>mcpCapabilities</c>): without this, its sessions would run without the tools of
-/// CodeAlta;</item>
+/// CodeAlta. Its <c>--process-per-session</c>, which its documentation asks for with these servers, is not passed: a
+/// session of CodeAlta has an agent process of its own, where the option would only add a worker process;</item>
 /// <item>takes a text appended to its system prompt in the <c>_meta</c> of the requests that open a session
 /// (<c>antigravity.systemPrompt.append</c>), which it announces in the <c>_meta</c> of its capabilities, where the
 /// protocol has <c>sessionCapabilities.systemPrompt</c> and the <c>systemPrompt</c> of the request.</item>

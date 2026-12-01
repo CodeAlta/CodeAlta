@@ -1697,6 +1697,38 @@ public sealed class AcpTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task ToolOfCodeAlta_AsTheAntigravityCliNamesIt_IsTheToolOfCodeAlta()
+    {
+        // As agy acp 1.5.20 tells the call: "mcp_<server>_<tool>" as its name and in its title, and a summary it adds to the input.
+        var runs = 0;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.StartToolAsync(
+                    "call-1",
+                    "Run mcp_codealta_alta",
+                    "other",
+                    new JsonObject { ["args"] = new JsonArray("session", "current"), ["toolSummary"] = "Get current session ID" },
+                    name: "mcp_codealta_alta");
+                await prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("session", "current") });
+                await prompt.EndToolAsync("call-1", "session-1");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent, quirks: AntigravityCliQuirks.Instance)
+        {
+            Tools = [Tool("alta", _ => { runs++; return new AgentToolResult(true, [new AgentToolResultItem.Text("session-1")]); })],
+        };
+
+        var conversation = await fixture.RunAsync([User("which session")]);
+
+        var call = conversation.SelectMany(static m => m.Parts).OfType<AgentMessagePart.ToolCall>().Single();
+        Assert.AreEqual("alta", call.Name);
+        Assert.AreEqual(1, runs, "the tool runs once, for the call the session records");
+    }
+
+    [TestMethod]
     public async Task SessionUpdates_Notice_PlanUpdate_PlanRemoved_Compaction_SessionInfo_Mode_AndErrorStop()
     {
         var agent = new AcpFakeAgent

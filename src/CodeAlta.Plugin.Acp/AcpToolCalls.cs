@@ -204,7 +204,8 @@ internal static class AcpToolCalls
     private static readonly System.Collections.Immutable.ImmutableArray<string> WrappedArgumentKeys = ["arguments", "tool_input", "toolInput", "input"];
 
     // A call of a tool of the MCP server of CodeAlta: its title names the tool, alone or after the name of the server
-    // ("alta", "codealta/alta", "mcp__codealta__alta"), or a tool of the agent that relays calls names it in its input.
+    // ("alta", "codealta/alta", "mcp__codealta__alta", "mcp_codealta_alta"), or a tool of the agent that relays calls
+    // names it in its input.
     // A relayed call must be known as the tool of CodeAlta it is: the call the agent then makes on the MCP server is
     // matched to it and runs with the session's run, where a call matched to none runs by itself, without the run's
     // tools (a script of `exec` would have no `tools`).
@@ -295,7 +296,8 @@ internal static class AcpToolCalls
             return text;
         }
 
-        foreach (var prefix in (string[])["mcp__", ""])
+        // "mcp_codealta_alta" is how the Antigravity CLI names the tool, as of 1.5.20.
+        foreach (var prefix in (string[])["mcp__", "mcp_", ""])
         {
             foreach (var separator in ServerSeparators)
             {
