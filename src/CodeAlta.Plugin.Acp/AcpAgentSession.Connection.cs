@@ -772,12 +772,12 @@ internal sealed partial class AcpAgentSession
             case "completed":
                 var completed = MergeToolCall(connection, update);
                 connection.ToolCalls.TryRemove(callId, out _);
-                _bridge.Complete(callId, AcpToolCalls.CreateResult(completed, success: true));
+                _bridge.Complete(callId, AcpToolCalls.CreateResult(completed, success: true, connection.WorkingDirectory));
                 break;
             case "failed":
                 var failed = MergeToolCall(connection, update);
                 connection.ToolCalls.TryRemove(callId, out _);
-                _bridge.Complete(callId, AcpToolCalls.CreateResult(failed, success: false));
+                _bridge.Complete(callId, AcpToolCalls.CreateResult(failed, success: false, connection.WorkingDirectory));
                 break;
         }
     }

@@ -62,7 +62,7 @@ internal static class AcpToolCalls
             if (path is not null)
             {
                 // The name the file tools of CodeAlta read the path of a change from: the session follows the file.
-                writer.WriteString("file_path", Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(Path.Combine(workingDirectory, path)));
+                writer.WriteString("file_path", FullPath(path, workingDirectory));
             }
 
             if (rawInput.ValueKind == JsonValueKind.Object)
@@ -88,21 +88,91 @@ internal static class AcpToolCalls
         return (name, arguments, false);
     }
 
-    /// <summary>Creates the result of a call from its final update: its content, else its raw output.</summary>
-    public static AgentToolResult CreateResult(JsonElement update, bool success)
+    /// <summary>
+    /// Creates the result of a call from its final update: its content, else its raw output, with the pictures of its
+    /// content. A read of an image file that reports no picture (the Antigravity CLI says only
+    /// <c>Showing binary file of type image/png</c>) has the file as its picture: the session shows what the agent
+    /// looked at.
+    /// </summary>
+    public static AgentToolResult CreateResult(JsonElement update, bool success, string workingDirectory)
     {
-        var text = update.TryGetProperty("content", out var content) ? AcpPrompts.RenderToolContent(content) : string.Empty;
+        var images = new List<AgentToolResultItem>();
+        var text = update.TryGetProperty("content", out var content) ? AcpPrompts.RenderToolContent(content, images) : string.Empty;
         if (string.IsNullOrWhiteSpace(text) && update.TryGetProperty("rawOutput", out var rawOutput) && rawOutput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
         {
             text = rawOutput.ValueKind == JsonValueKind.String ? rawOutput.GetString() ?? string.Empty : rawOutput.GetRawText();
         }
 
-        if (string.IsNullOrWhiteSpace(text))
+        if (success && images.Count == 0 && ReadImageFile(update, workingDirectory) is { } file)
+        {
+            images.Add(file);
+        }
+
+        if (string.IsNullOrWhiteSpace(text) && (!success || images.Count == 0))
         {
             text = success ? NoOutput : "The tool call failed.";
         }
 
-        return new AgentToolResult(success, [new AgentToolResultItem.Text(text)], success ? null : text);
+        return new AgentToolResult(success, string.IsNullOrWhiteSpace(text) ? images : [new AgentToolResultItem.Text(text), .. images], success ? null : text);
+    }
+
+    // The largest image file a session accepts.
+    private const long ImageFileLimit = 64L * 1024 * 1024;
+
+    // The file of a read of an image, known by its extension: the session checks its bytes.
+    private static AgentToolResultItem.Image? ReadImageFile(JsonElement update, string workingDirectory)
+    {
+        if (AcpJson.GetString(update, "kind") != "read")
+        {
+            return null;
+        }
+
+        update.TryGetProperty("rawInput", out var rawInput);
+        if (FirstPath(update, rawInput) is not { } path)
+        {
+            return null;
+        }
+
+        var mediaType = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".bmp" => "image/bmp",
+            _ => null,
+        };
+        if (mediaType is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var file = new FileInfo(FullPath(path, workingDirectory));
+            return file.Exists && file.Length is > 0 and <= ImageFileLimit
+                ? new AgentToolResultItem.Image(Convert.ToBase64String(File.ReadAllBytes(file.FullName)), mediaType, file.Name)
+                : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns the full path of a file a call names: a path that is not rooted is in the working directory, and on
+    /// Windows the path of a file URI (<c>/C:/work/a.png</c>, as the Antigravity CLI names the file of a read that
+    /// ended) is the path on its drive.
+    /// </summary>
+    public static string FullPath(string path, string workingDirectory)
+    {
+        if (OperatingSystem.IsWindows() && path.Length > 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':' && path[3] is '/' or '\\')
+        {
+            path = path[1..];
+        }
+
+        return Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(Path.Combine(workingDirectory, path));
     }
 
     /// <summary>Creates the result of a call the agent went on from without reporting its end.</summary>

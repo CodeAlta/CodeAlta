@@ -47,6 +47,7 @@ An agent that does not start for another reason says **Failed**: its form says s
 - The models are sorted by name, the newest version first: `Claude Fable 5.1` before `Claude Fable 5`. **Model order** in the form of the provider keeps the agent's own order instead (`models_order = "provider"`, see [Models of a provider](configuration.md#models-of-a-provider)).
 - A model that has other options, such as the context size or the fast mode of Cursor's models, shows them in the [Agent chip](../workspace/prompt.md#agent-and-model). CodeAlta sends them with every turn of that model.
 - Its tool calls, plan, thoughts and file changes appear in the timeline, and its usage, when it reports one, in the context usage of the session.
+- A picture the agent reads or a tool gives it shows under its tool call: the image the agent reports, or the image file it read when it reports none, as Google Antigravity does.
 - The agent keeps its own context and compacts it itself. After a restart, the session goes on in the same session of the agent when the agent can resume one; otherwise the agent is told the conversation.
 
 ## Limitations
