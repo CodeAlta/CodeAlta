@@ -7,16 +7,17 @@ import { askPluginComposer } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
 import { DeleteArtifactDialog, RenameArtifactDialog } from "./ArtifactDialogs";
 import { ArtifactShellContext } from "./artifactShell";
-import { ArtifactBridge, actsInFrame, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, shownPartOf, type ArtifactPageError, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, actsInFrame, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, shownPartOf, type ArtifactPageError, type ArtifactPreviewPatch, type ArtifactScroll } from "./artifactBridge";
 import { ArtifactEditor } from "./ArtifactEditor";
-import { createArtifactEditorCalls, type ArtifactEditorState } from "./artifactEditorCalls";
+import { createArtifactEditorCalls, type ArtifactEditorState, type ArtifactUndoPayload } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
 import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type ArtifactBroken, type ArtifactKeptFrame } from "./artifactRecovery";
 import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues, pageViewChanged, type ArtifactPageTweaks } from "./artifactPageTweaks";
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, targetOfView, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
+import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
+import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -209,13 +210,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   // now; a trust that was taken back, here or in another tab, takes the network of the page with it. A tab that does
   // not show asks too, less often: its page still runs.
   const reloadLatest = useRef(reload); reloadLatest.current = reload;
+  // Mutable file stamp so hot-applied editor operations adopt the updated stamp without tearing down the iframe!
+  const stampOf = useRef("");
+  useLayoutEffect(() => { stampOf.current = view?.stamp ?? ""; }, [view]);
   useEffect(() => {
     if (!host || !view) return;
     let asking = false, stopped = false;
     const timer = setInterval(() => {
       if (asking || reloading.current > 0) return;
       asking = true;
-      void host.changed(view).then(changed => {
+      void host.changed(view, stampOf.current || view.stamp).then(changed => {
         asking = false;
         if (changed && !stopped) reloadLatest.current(true);
       });
@@ -490,33 +494,171 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   // The editor of the type: its calls run operations at the revision the tab shows, or the one its last operation gave.
   const revisionOf = useRef("");
   useLayoutEffect(() => { revisionOf.current = view?.revision ?? ""; }, [view]);
+
+  // Multi-page spatial artboard manifest (optional `generated/board.json` served from the artifact's origin).
+  const [board, setBoard] = useState<BoardManifest | null>(null);
+  const [stageViewMode, setStageViewMode] = useState<StageViewMode>("board");
+  const [activeBoardPage, setActiveBoardPage] = useState<string>("");
+  const [stageTool, setStageTool] = useState<StageTool>("select");
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const boardPreviewRef = useRef<((patch: ArtifactPreviewPatch) => void) | null>(null);
+  const [desktopTheme, setDesktopTheme] = useState<"light" | "dark">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  useEffect(() => {
+    const obs = new MutationObserver(() => setDesktopTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark"));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!view || view.document) { setBoard(null); return; }
+    // Only fetch generated/board.json when the artifact type uses boards (design-system, slides, design) or has an editor.
+    if (!view.editor && view.typeId !== "design-system") { setBoard(null); return; }
+    let cancelled = false;
+    void fetch(`${view.prefix}generated/board.json`, { cache: "no-store" })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (cancelled) return;
+        const parsed = parseBoardManifest(data);
+        setBoard(parsed);
+        if (parsed) {
+          setStageViewMode(prev => prev === "board" || prev === "focused" || prev === "grid" ? parsed.defaultView : prev);
+          setActiveBoardPage(prev => prev && parsed.pages.some(p => p.id === prev) ? prev : parsed.pages[0]!.id);
+        }
+      })
+      .catch(() => { if (!cancelled) setBoard(null); });
+    return () => { cancelled = true; };
+  }, [view]);
+
+  // Bound input statuses (to show non-blocking "Upstream input updated · Update pin" banner).
+  const [inputSlots, setInputSlots] = useState<readonly ArtifactInputSlotStatus[]>([]);
+  const [updatingInput, setUpdatingInput] = useState<string | null>(null);
+  const [inputNote, setInputNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!host?.inputsStatus || !view || view.document) { setInputSlots([]); return; }
+    let stopped = false;
+    void host.inputsStatus(view).then(slots => { if (!stopped) setInputSlots(slots); });
+    return () => { stopped = true; };
+  }, [host, view, visible]);
+  const driftedInputs = useMemo(() => inputSlots.flatMap(s => s.bindings).filter(b => b.hasUpstreamUpdate), [inputSlots]);
+
+  // Per-tab bounded Undo/Redo stack (<= 50 gestures).
+  const undoStackRef = useRef<ArtifactUndoPayload[]>([]);
+  const redoStackRef = useRef<ArtifactUndoPayload[]>([]);
+  const [undoCounts, setUndoCounts] = useState({ undo: 0, redo: 0 });
+  useEffect(() => { undoStackRef.current = []; redoStackRef.current = []; setUndoCounts({ undo: 0, redo: 0 }); }, [folder]);
+
+  // Resizable right Inspector (260px - 440px).
+  const [inspectorWidth, setInspectorWidth] = useState(332);
+  const [draggingInspector, setDraggingInspector] = useState(false);
+  const startInspectorResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startW = inspectorWidth;
+    setDraggingInspector(true);
+    const onMove = (e: PointerEvent) => setInspectorWidth(Math.max(260, Math.min(440, Math.round(startW - (e.clientX - startX)))));
+    const onUp = () => {
+      setDraggingInspector(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
   const editorShown = useRef<Omit<ArtifactEditorState, "revision">>({ id: null, type: null, folder, page: null, selection: [] });
-  editorShown.current = { id: view?.id ?? null, type: view?.typeId ?? null, folder: view?.folder ?? folder, page, selection };
+  editorShown.current = {
+    id: view?.id ?? null,
+    type: view?.typeId ?? null,
+    folder: view?.folder ?? folder,
+    page,
+    selection,
+    viewMode: board ? stageViewMode : undefined,
+    activePage: board ? activeBoardPage : null,
+    canUndo: undoCounts.undo > 0,
+    canRedo: undoCounts.redo > 0,
+  };
   // The calls live as long as the editor does: a view opened again after a change is the same artifact, and its panel stays.
   const viewShown = useRef(view); viewShown.current = view;
   const editorPath = view?.editor?.path ?? null;
+  const runHostOperation = async (operation: string, input: unknown, revision: string, recordUndo = true) => {
+    let sent = viewShown.current;
+    if (!sent || !host) return { status: "closed" };
+    let reply = await host.operate(sent, operation, input, revision);
+    if (reply.status === "closed" && viewShown.current && viewShown.current.token !== sent.token) {
+      sent = viewShown.current;
+      reply = await host.operate(sent, operation, input, revision);
+    }
+    if (reply.status === "ok" && reply.revision && reply.revision !== revision && viewShown.current?.token === sent.token && revisionOf.current === revision) {
+      revisionOf.current = reply.revision;
+      if (reply.stamp && reply.hotApplied) stampOf.current = reply.stamp;
+      if (recordUndo && reply.undo) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), reply.undo];
+        redoStackRef.current = [];
+        setUndoCounts({ undo: undoStackRef.current.length, redo: 0 });
+      }
+    }
+    if (reply.status === "changed") reloadLatest.current(true);
+    return reply;
+  };
+  const performUndo = async () => {
+    const entry = undoStackRef.current.at(-1);
+    if (!entry || !revisionOf.current) return null;
+    const parsedInput = entry.input ? (() => { try { return JSON.parse(entry.input); } catch { return null; } })() : null;
+    const reply = await runHostOperation(entry.operation, parsedInput, revisionOf.current, false);
+    if (reply.status === "ok") {
+      undoStackRef.current = undoStackRef.current.slice(0, -1);
+      if (reply.undo) redoStackRef.current = [...redoStackRef.current.slice(-49), reply.undo];
+      setUndoCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+      bridgeOf.current?.previewPatch({ clear: true });
+      boardPreviewRef.current?.({ clear: true });
+    }
+    return reply;
+  };
+  const performRedo = async () => {
+    const entry = redoStackRef.current.at(-1);
+    if (!entry || !revisionOf.current) return null;
+    const parsedInput = entry.input ? (() => { try { return JSON.parse(entry.input); } catch { return null; } })() : null;
+    const reply = await runHostOperation(entry.operation, parsedInput, revisionOf.current, false);
+    if (reply.status === "ok") {
+      redoStackRef.current = redoStackRef.current.slice(0, -1);
+      if (reply.undo) undoStackRef.current = [...undoStackRef.current.slice(-49), reply.undo];
+      setUndoCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+      bridgeOf.current?.previewPatch({ clear: true });
+      boardPreviewRef.current?.({ clear: true });
+    }
+    return reply;
+  };
+  const undoRef = useRef(performUndo); undoRef.current = performUndo;
+  const redoRef = useRef(performRedo); redoRef.current = performRedo;
+  // Wire Ctrl+Z / Ctrl+Shift+Z per-tab host Undo/Redo when not editing text.
+  useEffect(() => {
+    if (!visible || !editorPath) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      if (event.key.toLowerCase() === "z") {
+        if (event.shiftKey && redoStackRef.current.length > 0) { event.preventDefault(); void redoRef.current(); }
+        else if (!event.shiftKey && undoStackRef.current.length > 0) { event.preventDefault(); void undoRef.current(); }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, editorPath]);
+
   const editorCalls = useMemo(() => !host || !editorPath ? null : createArtifactEditorCalls({
     state: () => ({ ...editorShown.current, revision: revisionOf.current }),
-    operate: async (operation, input, revision) => {
-      let sent = viewShown.current;
-      if (!sent) return { status: "closed" };
-      let reply = await host.operate(sent, operation, input, revision);
-      // The view was opened again while the operation was on its way (its files changed): the one that shows now is
-      // the same artifact, and the check of the revision still says whether it is the one the editor read.
-      if (reply.status === "closed" && viewShown.current && viewShown.current.token !== sent.token) {
-        sent = viewShown.current;
-        reply = await host.operate(sent, operation, input, revision);
-      }
-      // The revision the operation gave is the one of the next, for the view it ran in and when it changed something:
-      // an answer that comes late, or one of an operation that only read, does not take the revision back.
-      if (reply.status === "ok" && reply.revision && reply.revision !== revision && viewShown.current?.token === sent.token && revisionOf.current === revision) revisionOf.current = reply.revision;
-      // The artifact changed under the editor: the tab reads it again at once, and the editor runs its operation again.
-      if (reply.status === "changed") reloadLatest.current(true);
-      return reply;
-    },
+    operate: (operation, input, revision) => runHostOperation(operation, input, revision, true),
     select: ids => { bridgeOf.current?.select(ids); editorShown.current = { ...editorShown.current, selection: [...ids] }; setSelection([...ids]); },
+    preview: patch => { bridgeOf.current?.previewPatch(patch); boardPreviewRef.current?.(patch); },
+    undo: () => undoRef.current(),
+    redo: () => redoRef.current(),
+    setStage: next => {
+      if (next.viewMode) setStageViewMode(next.viewMode);
+      if (next.activePage) setActiveBoardPage(next.activePage);
+    },
   }), [host, editorPath]);
-  useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view]);
+  useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view, stageViewMode, activeBoardPage, undoCounts]);
   const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
   // Escape leaves the mode from the window too: the keys go to the page only while it has them.
   useEffect(() => {
@@ -735,6 +877,34 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       <AppIcon name="warning" size={16} /> {t("This page names libraries that are not here: {libraries}. What it draws with them is missing.", { libraries: view.missingLibraries.join(", ") })}
     </p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
+    {inputNote && <p className="artifact-strip" role="status">{inputNote}</p>}
+    {driftedInputs.length > 0 && view && host?.inputsUpdate && !view.fromOutside && <div className="artifact-strip artifact-link" role="status">
+      <AppIcon name="refresh" size={15} />
+      <span>{driftedInputs.length === 1
+        ? `Upstream input "${driftedInputs[0]!.providerName}" (${driftedInputs[0]!.slot}) changed since this artifact was pinned.`
+        : `${driftedInputs.length} bound upstream inputs have updates available.`}</span>
+      {driftedInputs.map(binding => (
+        <Button
+          key={`${binding.slot}:${binding.key}`}
+          size="small"
+          intent="primary"
+          loading={updatingInput === `${binding.slot}:${binding.key}`}
+          onClick={() => {
+            const keyId = `${binding.slot}:${binding.key}`;
+            setUpdatingInput(keyId);
+            setInputNote(null);
+            void host.inputsUpdate!(view, binding.slot, binding.key === binding.slot ? null : binding.key, revisionOf.current || view.revision).then(res => {
+              setUpdatingInput(null);
+              if (res.status === "ok") {
+                reloadLatest.current(false);
+              } else {
+                setInputNote(res.error || `Could not update input (${res.status}).`);
+              }
+            });
+          }}
+        >Update {binding.slot} pin</Button>
+      ))}
+    </div>}
     {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId && !view.fromOutside} onClose={() => setExporting(false)}
       onExport={(format, includeReview) => host.export(view, format, includeReview)} onPush={(place, includeReview) => host.push(view, place, includeReview)}
       onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
@@ -768,17 +938,60 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
       : <div className="artifact-body">
-          <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
-            <div className="artifact-device" style={box.box}>
-              {/* The page before stays in its frame, in front, until the new one is good: its view is closed, and it loads nothing more. */}
-              {kept && kept.token !== view?.token && <iframe key={kept.token} className="artifact-frame" style={box.frame} src={kept.url} title={t("Page of the artifact {title}", { title: name })}
-                sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
-              {view && <iframe key={view.token} ref={frame} className="artifact-frame" data-pending={kept ? true : undefined} style={box.frame} src={view.url}
-                title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
+          {board && view && (
+            <StageNavigatorRail
+              board={board}
+              activePage={activeBoardPage || board.pages[0]!.id}
+              viewMode={stageViewMode}
+              selectedBoardId={selection.find(s => s.startsWith("board:"))?.slice("board:".length) ?? null}
+              collapsed={railCollapsed}
+              onToggleCollapse={() => setRailCollapsed(c => !c)}
+              onSelectPage={pageId => setActiveBoardPage(pageId)}
+              onSelectArtboard={(boardId, pageId) => {
+                setActiveBoardPage(pageId);
+                setSelection([`board:${boardId}`]);
+              }}
+              onChangeViewMode={mode => setStageViewMode(mode)}
+            />
+          )}
+          {board && view ? (
+            <ArtboardCanvas
+              board={board}
+              viewPrefix={view.prefix}
+              viewToken={view.token}
+              viewUrl={view.url}
+              title={name}
+              sandbox={sandbox}
+              theme={desktopTheme}
+              activePage={activeBoardPage || board.pages[0]!.id}
+              viewMode={stageViewMode}
+              tool={commenting ? "comment" : stageTool}
+              selection={selection}
+              onToolChange={next => setStageTool(next)}
+              onViewModeChange={mode => setStageViewMode(mode)}
+              onActivePageChange={pageId => setActiveBoardPage(pageId)}
+              onSelect={ids => setSelection([...ids])}
+              onArtboardResize={(id, width, height) => {
+                if (editorCalls) void editorCalls.rpc.invoke("resize-artboard", { id, width, height }).catch(() => undefined);
+              }}
+              onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
+            />
+          ) : (
+            <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
+              <div className="artifact-device" style={box.box}>
+                {/* The page before stays in its frame, in front, until the new one is good: its view is closed, and it loads nothing more. */}
+                {kept && kept.token !== view?.token && <iframe key={kept.token} className="artifact-frame" style={box.frame} src={kept.url} title={t("Page of the artifact {title}", { title: name })}
+                  sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
+                {view && <iframe key={view.token} ref={frame} className="artifact-frame" data-pending={kept ? true : undefined} style={box.frame} src={view.url}
+                  title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
+              </div>
             </div>
-          </div>
-          {view?.editor && editorCalls && editing && !commenting && !tweaking && <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
-            artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} onClosed={editorCalls.forget} />}
+          )}
+          {view?.editor && editorCalls && editing && !commenting && !tweaking && <>
+            <div className="artifact-inspector-resizer" data-dragging={draggingInspector || undefined} onPointerDown={startInspectorResize} title="Drag to resize inspector" />
+            <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
+              artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} width={inspectorWidth} onClosed={editorCalls.forget} />
+          </>}
           {view && tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={shownTweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
             onReset={resetTweaks} onSave={saveTweaks} />}
           {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}

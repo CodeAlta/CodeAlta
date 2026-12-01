@@ -107,6 +107,93 @@
     if (message.method === "host/tweaks-apply") applyTweaks(message.params && message.params.values);
     if (message.method === "host/selection.set") select(message.params && message.params.ids, false);
     if (message.method === "host/threads-mark") markThreads(message.params && message.params.marks);
+    if (message.method === "host/preview-patch") applyPreviewPatch(message.params);
+    if (message.method === "host/agent-presence") showAgentPresence(message.params);
+  };
+
+  // Bounded 60fps live preview patches from the Blueprint Inspector (0 disk writes).
+  const previewedVars = new Map();
+  const previewedNodes = new Map();
+  let previewedModeBefore = undefined;
+  const safeCssProp = /^--[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/;
+  const safeStyleProps = new Set(["color", "backgroundColor", "borderColor", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "borderRadius", "padding", "margin", "opacity", "width", "height"]);
+  const clearPreviewPatch = () => {
+    const rootStyle = document.documentElement.style;
+    for (const [prop, prev] of previewedVars) {
+      if (prev) rootStyle.setProperty(prop, prev); else rootStyle.removeProperty(prop);
+    }
+    previewedVars.clear();
+    if (previewedModeBefore !== undefined) {
+      if (previewedModeBefore === null) delete document.documentElement.dataset.dsMode;
+      else document.documentElement.dataset.dsMode = previewedModeBefore;
+      previewedModeBefore = undefined;
+    }
+    for (const [el, prevMap] of previewedNodes) {
+      if (!el.isConnected) continue;
+      for (const [prop, prev] of prevMap) el.style[prop] = prev;
+    }
+    previewedNodes.clear();
+    window.dispatchEvent(new CustomEvent("codealta:preview-patch", { detail: { clear: true } }));
+  };
+  const applyPreviewPatch = params => {
+    if (!params || typeof params !== "object") return;
+    if (params.clear) { clearPreviewPatch(); return; }
+    const rootStyle = document.documentElement.style;
+    if (params.cssVars && typeof params.cssVars === "object") {
+      let count = 0;
+      for (const prop of Object.keys(params.cssVars)) {
+        if (count >= 128 || !safeCssProp.test(prop)) continue;
+        const val = params.cssVars[prop];
+        if (val !== null && (typeof val !== "string" || val.length > 500 || /[\r\n;{}]/.test(val))) continue;
+        if (!previewedVars.has(prop)) previewedVars.set(prop, rootStyle.getPropertyValue(prop));
+        if (val === null) rootStyle.removeProperty(prop); else rootStyle.setProperty(prop, val);
+        count++;
+      }
+    }
+    if (typeof params.mode === "string" && /^[a-z0-9-]{1,32}$/.test(params.mode)) {
+      if (previewedModeBefore === undefined) previewedModeBefore = document.documentElement.dataset.dsMode ?? null;
+      document.documentElement.dataset.dsMode = params.mode;
+    }
+    if (params.nodeStyles && typeof params.nodeStyles === "object") {
+      let nodeCount = 0;
+      for (const id of Object.keys(params.nodeStyles)) {
+        if (nodeCount >= 32 || !selectable(id)) continue;
+        const styles = params.nodeStyles[id];
+        if (!styles || typeof styles !== "object") continue;
+        const el = document.querySelector(`[data-alta-id="${escapeName(id)}"]`);
+        if (!el || !(el instanceof HTMLElement)) continue;
+        let saved = previewedNodes.get(el);
+        if (!saved) { saved = new Map(); previewedNodes.set(el, saved); }
+        for (const key of Object.keys(styles)) {
+          if (!safeStyleProps.has(key)) continue;
+          const v = styles[key];
+          if (typeof v !== "string" || v.length > 200 || /[\r\n;{}]/.test(v)) continue;
+          if (!saved.has(key)) saved.set(key, el.style[key] || "");
+          el.style[key] = v;
+        }
+        nodeCount++;
+      }
+    }
+    window.dispatchEvent(new CustomEvent("codealta:preview-patch", { detail: { cssVars: params.cssVars || null, mode: params.mode || null } }));
+  };
+
+  // Subtle agent-activity overlay pill/ring in the isolated Shadow DOM layer while an AI session edits the artifact.
+  let presenceEl = null;
+  const showAgentPresence = params => {
+    if (!params || !params.active) {
+      if (presenceEl) { presenceEl.remove(); presenceEl = null; tidy(); }
+      return;
+    }
+    const root = layer();
+    if (!root) return;
+    if (!presenceEl) {
+      presenceEl = document.createElement("div");
+      presenceEl.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2;pointer-events:none;padding:4px 10px;border-radius:999px;background:rgba(45,114,210,0.92);color:#fff;font:600 11px/1.4 system-ui,sans-serif;box-shadow:0 4px 12px rgba(0,0,0,0.22);";
+      root.append(presenceEl);
+    }
+    const label = typeof params.label === "string" && params.label.trim() ? params.label.trim().slice(0, 64) : "AI editing";
+    const status = typeof params.status === "string" && params.status.trim() ? ` · ${params.status.trim().slice(0, 48)}` : "";
+    presenceEl.textContent = label + status;
   };
 
   // What the helper draws over the page (the frame around what the person points at, the marks of the comments) is
@@ -501,6 +588,21 @@
     if (scrollTimer) return;
     scrollTimer = setTimeout(() => { scrollTimer = 0; notify("artifact/scroll", { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }); }, 250);
   }, { passive: true });
+
+  // Forward Ctrl/Meta+wheel (zoom/pinch) and Space key transitions to the host spatial stage so Interact mode never traps camera navigation.
+  addEventListener("wheel", event => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    notify("artifact/stage.wheel", { deltaY: event.deltaY, deltaX: event.deltaX, clientX: event.clientX, clientY: event.clientY, ctrlKey: event.ctrlKey, metaKey: event.metaKey });
+  }, { passive: false, capture: true });
+  addEventListener("keydown", event => {
+    if (event.code === "Space" && !event.repeat && !editable(document.activeElement)) {
+      notify("artifact/stage.key", { code: "Space", down: true });
+    }
+  }, true);
+  addEventListener("keyup", event => {
+    if (event.code === "Space") notify("artifact/stage.key", { code: "Space", down: false });
+  }, true);
 
   // The document was read and ran the scripts it starts with: a page whose script never ends does not get here.
   const loaded = () => notify("artifact/loaded", {}, true);

@@ -47,6 +47,17 @@ internal sealed partial class ArtifactsService
         if (relativePath is not null) arguments.AddRange(["--path", relativePath]);
         if (!string.IsNullOrWhiteSpace(request.Title)) arguments.AddRange(["--title", request.Title.Trim()]);
         if (!string.IsNullOrWhiteSpace(request.Description)) arguments.AddRange(["--description", request.Description.Trim()]);
+        if (request.Uses is { Count: > 0 } uses)
+        {
+            foreach (var binding in uses)
+            {
+                if (!ArtifactName.IsValid(binding.Slot) || string.IsNullOrWhiteSpace(binding.ProviderRef) || binding.ProviderRef.Any(char.IsControl))
+                    return new("invalid");
+                if (binding.Key is not null && !ArtifactName.IsValid(binding.Key)) return new("invalid");
+                var spec = binding.Key is null ? $"{binding.Slot}={binding.ProviderRef.Trim()}" : $"{binding.Slot}:{binding.Key}={binding.ProviderRef.Trim()}";
+                arguments.AddRange(["--use", spec]);
+            }
+        }
 
         try
         {
@@ -400,8 +411,11 @@ internal sealed partial class ArtifactsService
     private static partial Regex WhitespaceRun();
 }
 
-/// <summary>Creates a new artifact in a project, optionally at a custom project-relative path.</summary>
-internal sealed record ArtifactCreateRpcRequest(string ExpectedEpoch, string ProjectId, string Type, string Name, string? Title = null, string? Description = null, string? Path = null);
+/// <summary>One input slot binding passed when creating an artifact.</summary>
+internal sealed record ArtifactCreateUseBinding(string Slot, string ProviderRef, string? Key = null);
+
+/// <summary>Creates a new artifact in a project, optionally at a custom project-relative path and with bound input artifacts.</summary>
+internal sealed record ArtifactCreateRpcRequest(string ExpectedEpoch, string ProjectId, string Type, string Name, string? Title = null, string? Description = null, string? Path = null, IReadOnlyList<ArtifactCreateUseBinding>? Uses = null);
 
 /// <summary>Result of creating an artifact.</summary>
 internal sealed record ArtifactCreateResponse(string Status, string? Folder = null, string? Id = null, string? Title = null, string? SubProjectId = null, string? Error = null, string? SessionKind = null);

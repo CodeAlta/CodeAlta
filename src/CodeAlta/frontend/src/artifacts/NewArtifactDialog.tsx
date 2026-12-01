@@ -282,6 +282,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
           title: derivedTitle.slice(0, 120),
           description: null,
           path: relPath,
+          uses: null,
         });
       };
 

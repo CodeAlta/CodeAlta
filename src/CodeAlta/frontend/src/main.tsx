@@ -463,6 +463,7 @@ import "./fleet/policies/fleetPolicies.css";
 import "./spaces/spaces.css";
 import "./canvases/canvases.css";
 import "./artifacts/artifacts.css";
+import "./stage/stage.css";
 import "./landing/landing.css";
 import "./mobile/canvas/canvas.css";
 import "./mobile/settings/settings.css";

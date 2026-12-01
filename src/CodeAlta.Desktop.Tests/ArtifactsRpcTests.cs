@@ -1795,6 +1795,33 @@ public sealed class ArtifactsRpcTests
         }
     }
 
+    [TestMethod]
+    public async Task ImportAsset_ValidatesMagicBytes_WritesUnderAssets_AndUpdatesCatalog()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "brand"), "Brand System");
+        var view = (await _service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var importDir = Directory.CreateDirectory(Path.Combine(_root, "imports")).FullName;
+        var validPngPath = Path.Combine(importDir, "mark.png");
+        await File.WriteAllBytesAsync(validPngPath, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]);
+
+        // Valid PNG passes magic-byte validation and registers in assets/catalog.json.
+        var ok = await _service.ImportAssetAsync(new(Epoch, view.Token, validPngPath, "redistributable"), CancellationToken.None);
+        Assert.AreEqual("ok", ok.Status);
+        Assert.AreEqual("assets/images/mark.png", ok.Path);
+        Assert.IsTrue(File.Exists(Path.Combine(report, "assets", "images", "mark.png")));
+        var catalogText = await File.ReadAllTextAsync(Path.Combine(report, "assets", "catalog.json"));
+        StringAssert.Contains(catalogText, "assets/images/mark.png");
+        StringAssert.Contains(catalogText, "redistributable");
+
+        // Spoofed PNG bytes (actually HTML) are rejected before touching disk.
+        var badPngPath = Path.Combine(importDir, "evil.png");
+        await File.WriteAllBytesAsync(badPngPath, "<html><script>alert(1)</script></html>"u8.ToArray());
+        var bad = await _service.ImportAssetAsync(new(Epoch, view.Token, badPngPath, "redistributable"), CancellationToken.None);
+        Assert.AreEqual("refused", bad.Status);
+        Assert.IsFalse(File.Exists(Path.Combine(report, "assets", "images", "evil.png")));
+    }
+
     // Stands for the person at the computer.
     private sealed class Person : IArtifactConfirmer
     {

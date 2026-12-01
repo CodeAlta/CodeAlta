@@ -1,0 +1,518 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CodeAlta.Artifacts;
+using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
+using CodeAlta.Plugins.Abstractions;
+using NeoAstra.Rpc;
+using XenoAtom.Logging;
+
+namespace CodeAlta.Desktop.Rpc;
+
+/// <content>
+/// Generic artifact input bindings (status, provider discovery, dry-run preview, atomic bind/update/detach,
+/// reverse dependents) and host-mediated binary asset import (bypassing the 1 MiB JSON operation limit).
+/// </content>
+internal sealed partial class ArtifactsService
+{
+    private static readonly Dictionary<string, (string Kind, string Subfolder)> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".woff2"] = ("font", "assets/fonts"),
+        [".woff"] = ("font", "assets/fonts"),
+        [".ttf"] = ("font", "assets/fonts"),
+        [".otf"] = ("font", "assets/fonts"),
+        [".svg"] = ("logo", "assets/images"),
+        [".png"] = ("image", "assets/images"),
+        [".jpg"] = ("image", "assets/images"),
+        [".jpeg"] = ("image", "assets/images"),
+        [".webp"] = ("image", "assets/images"),
+    };
+
+    private ArtifactReferenceService? CreateReferences(string? space)
+        => _artifacts is null || Projects is null ? null : new ArtifactReferenceService(_artifacts.InSpace(space), Projects);
+
+    /// <summary>Lists declared input slots, pinned bindings, and upstream drift status for an open artifact view.</summary>
+    [NeoRpcMethod("inputsStatus")]
+    public async Task<ArtifactInputsStatusResponse> InputsStatusAsync(ArtifactViewRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
+        if (CreateReferences(view.Space) is not { } refs) return new("unavailable", []);
+        try
+        {
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            var slots = await refs.GetInputStatusesAsync(view.Folder, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+            var dtoSlots = slots.Select(static slot => new ArtifactInputSlotStatusDto(
+                slot.Slot,
+                slot.DisplayName,
+                slot.Description,
+                slot.Required,
+                slot.MaxCount,
+                slot.Accepts,
+                [.. slot.Bindings.Select(static b => new ArtifactInputBindingStatusDto(
+                    b.Binding.Slot ?? string.Empty,
+                    b.Binding.EffectiveKey,
+                    b.Binding.Protocol ?? string.Empty,
+                    b.Binding.Source?.Id ?? string.Empty,
+                    b.ProviderTitle ?? b.Binding.Source?.Name ?? b.Binding.Source?.Id ?? string.Empty,
+                    b.ProviderProjectSlug ?? b.Binding.Source?.Project,
+                    b.ProviderKey ?? b.Binding.Source?.Key,
+                    b.Binding.Lock?.Path ?? $"{ArtifactPath.InputsFolder}/{b.Binding.EffectiveKey}",
+                    b.Binding.Lock?.Digest,
+                    b.UpstreamDigest,
+                    b.UpstreamFolder,
+                    b.State.ToString(),
+                    b.HasUpstreamUpdate))])).ToArray();
+            return new("ok", dtoSlots);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "Failed to read artifact input statuses.");
+            return new("failed", []);
+        }
+    }
+
+    /// <summary>Lists compatible provider artifacts (same-project first) offering any of the accepted protocols.</summary>
+    [NeoRpcMethod("inputsProviders")]
+    public async Task<ArtifactInputsProvidersResponse> InputsProvidersAsync(ArtifactInputsProvidersRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null || Projects is null) return new("unavailable", []);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", []);
+        if (!IsSpace(request.Space) || request.AcceptedProtocols is not { Count: > 0 }) return new("invalid", []);
+
+        try
+        {
+            string? consumerProjectPath = null;
+            if (!string.IsNullOrWhiteSpace(request.ProjectId))
+            {
+                var all = await Projects.LoadAsync(cancellationToken).ConfigureAwait(false);
+                consumerProjectPath = all.FirstOrDefault(p => string.Equals(p.Id, request.ProjectId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.Slug, request.ProjectId, StringComparison.OrdinalIgnoreCase))?.ProjectPath;
+            }
+            else if (!string.IsNullOrWhiteSpace(request.ProjectPath) && Path.IsPathFullyQualified(request.ProjectPath))
+            {
+                consumerProjectPath = Path.GetFullPath(request.ProjectPath);
+            }
+
+            var refs = new ArtifactReferenceService(_artifacts.InSpace(request.Space), Projects);
+            var providers = await refs.FindProvidersAsync(consumerProjectPath, request.AcceptedProtocols, cancellationToken).ConfigureAwait(false);
+            var cards = providers.Select(static p => new ArtifactProviderCardDto(
+                p.Folder,
+                p.Id,
+                p.Title,
+                p.Description,
+                p.Type,
+                p.Key,
+                p.ProjectId,
+                p.ProjectSlug,
+                p.ProjectName,
+                p.SameProject,
+                p.OfferedProtocols,
+                p.Color,
+                p.Icon,
+                ReadPreviewSwatches(p.Folder))).ToArray();
+            return new("ok", cards);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "Failed to discover input providers.");
+            return new("failed", []);
+        }
+    }
+
+    /// <summary>Previews binding or updating an input slot on an open artifact view without writing to disk.</summary>
+    [NeoRpcMethod("inputsPreview")]
+    public async Task<ArtifactInputPreviewResponse> InputsPreviewAsync(ArtifactInputBindRpcRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (!ArtifactName.IsValid(request.Slot) || string.IsNullOrWhiteSpace(request.ProviderFolder) || !Path.IsPathFullyQualified(request.ProviderFolder))
+            return new("invalid");
+
+        try
+        {
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            var providerPlace = await _places.LocateAsync(request.ProviderFolder, cancellationToken).ConfigureAwait(false);
+            var preview = await Of(view).PreviewInputAsync(view.Folder, new ArtifactInputBindingRequest
+            {
+                Slot = request.Slot,
+                Key = request.Key,
+                Protocol = request.Protocol,
+                ProviderFolder = providerPlace.Folder,
+                ProviderProject = providerPlace.Repository?.Slug ?? providerPlace.Repository?.Id,
+                ProviderKey = request.ProviderKey,
+                ProviderProjectPath = providerPlace.Repository?.ProjectPath,
+            }, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+            return new("ok", ToPreviewDto(preview));
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or ArtifactOperationException or IOException)
+        {
+            return new("refused", Error: OneLine(exception.Message, 400));
+        }
+    }
+
+    /// <summary>Atomically binds a provider artifact to an input slot on an open artifact view.</summary>
+    [NeoRpcMethod("inputsBind")]
+    public async Task<ArtifactInputMutateResponse> InputsBindAsync(ArtifactInputBindRpcRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (!ArtifactName.IsValid(request.Slot) || string.IsNullOrWhiteSpace(request.ProviderFolder) || !Path.IsPathFullyQualified(request.ProviderFolder))
+            return new("invalid");
+
+        try
+        {
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            if (place.FromOutside) return new("read_only");
+            var providerPlace = await _places.LocateAsync(request.ProviderFolder, cancellationToken).ConfigureAwait(false);
+            var outcome = await Of(view).BindInputAsync(view.Folder, new ArtifactInputBindingRequest
+            {
+                Slot = request.Slot,
+                Key = request.Key,
+                Protocol = request.Protocol,
+                ProviderFolder = providerPlace.Folder,
+                ProviderProject = providerPlace.Repository?.Slug ?? providerPlace.Repository?.Id,
+                ProviderKey = request.ProviderKey,
+                ProviderProjectPath = providerPlace.Repository?.ProjectPath,
+            }, request.ExpectedRevision, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+            return new("ok", outcome.Artifact.Revision, ToPreviewDto(outcome.Preview));
+        }
+        catch (ArtifactConflictException conflict)
+        {
+            return new("changed", conflict.CurrentRevision);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or ArtifactOperationException or IOException)
+        {
+            return new("refused", Error: OneLine(exception.Message, 400));
+        }
+    }
+
+    /// <summary>Atomically updates an existing pinned input slot from its resolved upstream provider.</summary>
+    [NeoRpcMethod("inputsUpdate")]
+    public async Task<ArtifactInputMutateResponse> InputsUpdateAsync(ArtifactInputSlotRpcRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (!ArtifactName.IsValid(request.Slot)) return new("invalid");
+        if (CreateReferences(view.Space) is not { } refs) return new("unavailable");
+
+        try
+        {
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            if (place.FromOutside) return new("read_only");
+            var outcome = await refs.UpdateInputAsync(view.Folder, request.Slot, request.Key, request.ExpectedRevision, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+            return new("ok", outcome.Artifact.Revision, ToPreviewDto(outcome.Preview));
+        }
+        catch (ArtifactConflictException conflict)
+        {
+            return new("changed", conflict.CurrentRevision);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or ArtifactOperationException or KeyNotFoundException or DirectoryNotFoundException or IOException)
+        {
+            return new("refused", Error: OneLine(exception.Message, 400));
+        }
+    }
+
+    /// <summary>Atomically detaches an optional input slot from an open artifact view.</summary>
+    [NeoRpcMethod("inputsDetach")]
+    public async Task<ArtifactInputMutateResponse> InputsDetachAsync(ArtifactInputSlotRpcRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (!ArtifactName.IsValid(request.Slot)) return new("invalid");
+
+        try
+        {
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            if (place.FromOutside) return new("read_only");
+            var (artifact, _) = await Of(view).DetachInputAsync(view.Folder, request.Slot, request.Key, request.ExpectedRevision, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+            return new("ok", artifact.Revision);
+        }
+        catch (ArtifactConflictException conflict)
+        {
+            return new("changed", conflict.CurrentRevision);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or ArtifactOperationException or KeyNotFoundException or IOException)
+        {
+            return new("refused", Error: OneLine(exception.Message, 400));
+        }
+    }
+
+    /// <summary>Lists all artifacts in registered projects that depend on a given provider artifact UUID ("Used by N").</summary>
+    [NeoRpcMethod("inputsDependents")]
+    public async Task<ArtifactDependentsResponse> InputsDependentsAsync(ArtifactDependentsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null || Projects is null) return new("unavailable", []);
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", []);
+        if (string.IsNullOrWhiteSpace(request.ProviderId)) return new("invalid", []);
+
+        try
+        {
+            var refs = new ArtifactReferenceService(_artifacts, Projects);
+            var deps = await refs.FindDependentsAsync(request.ProviderId, cancellationToken).ConfigureAwait(false);
+            return new("ok", [.. deps.Select(static d => new ArtifactDependentDto(d.Folder, d.Id, d.Title, d.Type, d.Slot, d.Key, d.ProjectSlug))]);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new("failed", []);
+        }
+    }
+
+    /// <summary>
+    /// Host-mediated binary asset import (fonts, SVG logos, raster images) bypassing the 1 MiB JSON operation cap.
+    /// Validates extension, magic bytes, <see cref="ArtifactArchiveLimits"/>, and <see cref="ArtifactPath.ForbiddenReason"/>,
+    /// copies into <c>assets/</c>, and records redistribution rights in <c>assets/catalog.json</c>.
+    /// </summary>
+    [NeoRpcMethod("importAsset")]
+    public async Task<ArtifactImportAssetResponse> ImportAssetAsync(ArtifactImportAssetRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (string.IsNullOrWhiteSpace(request.SourcePath) || !Path.IsPathFullyQualified(request.SourcePath)) return new("invalid");
+        var sourceFull = Path.GetFullPath(request.SourcePath);
+        if (!File.Exists(sourceFull)) return new("not_found");
+
+        var ext = Path.GetExtension(sourceFull);
+        if (!AllowedAssetExtensions.TryGetValue(ext, out var spec))
+            return new("refused", Error: $"Unsupported asset file type `{ext}`. Supported: .woff2, .woff, .ttf, .otf, .svg, .png, .jpg, .webp.");
+
+        var fileInfo = new FileInfo(sourceFull);
+        if (fileInfo.Length is 0 or > 16 * 1024 * 1024)
+            return new("refused", Error: "Asset file must be between 1 byte and 16 MiB.");
+
+        var safeName = SanitizeAssetFileName(Path.GetFileNameWithoutExtension(sourceFull)) + ext.ToLowerInvariant();
+        var relPath = $"{spec.Subfolder}/{safeName}";
+        if (!ArtifactPath.IsSafe(relPath) || ArtifactPath.IsReserved(relPath) || ArtifactPath.ForbiddenReason(relPath) is not null)
+            return new("refused", Error: $"Asset target path `{relPath}` is not allowed.");
+
+        var rights = request.Rights is "redistributable" or "internal-only" or "unknown" ? request.Rights : "unknown";
+
+        try
+        {
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            if (place.FromOutside) return new("read_only");
+            var bytes = await File.ReadAllBytesAsync(sourceFull, cancellationToken).ConfigureAwait(false);
+            if (!MatchesMagicBytes(ext, bytes))
+                return new("refused", Error: $"File bytes do not match expected `{ext}` format.");
+
+            var destFull = ArtifactPath.Combine(view.Folder, relPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(destFull)!);
+            await SafeFile.WriteAllBytesAsync(destFull, bytes, cancellationToken).ConfigureAwait(false);
+
+            // Upsert into assets/catalog.json if this artifact uses an asset catalog (or create one).
+            var catalogPath = ArtifactPath.Combine(view.Folder, "assets/catalog.json");
+            JsonObject catalogRoot;
+            if (File.Exists(catalogPath))
+            {
+                catalogRoot = JsonNode.Parse(await File.ReadAllTextAsync(catalogPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false)) as JsonObject ?? new JsonObject();
+            }
+            else
+            {
+                catalogRoot = new JsonObject { ["schemaVersion"] = 1, ["assets"] = new JsonArray() };
+            }
+
+            var assetsArr = catalogRoot["assets"] as JsonArray ?? new JsonArray();
+            catalogRoot["assets"] = assetsArr;
+            for (var i = assetsArr.Count - 1; i >= 0; i--)
+            {
+                if (assetsArr[i] is JsonObject existing && string.Equals(existing["path"]?.GetValue<string>(), relPath, StringComparison.OrdinalIgnoreCase))
+                    assetsArr.RemoveAt(i);
+            }
+
+            var entry = new JsonObject
+            {
+                ["path"] = relPath,
+                ["kind"] = spec.Kind,
+                ["rights"] = rights,
+            };
+            if (!string.IsNullOrWhiteSpace(request.Family)) entry["family"] = request.Family.Trim();
+            if (!string.IsNullOrWhiteSpace(request.Weight)) entry["weight"] = request.Weight.Trim();
+            if (!string.IsNullOrWhiteSpace(request.License)) entry["license"] = request.License.Trim();
+            assetsArr.Add(entry);
+
+            await SafeFile.WriteAllBytesAsync(catalogPath, Encoding.UTF8.GetBytes(catalogRoot.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"), cancellationToken).ConfigureAwait(false);
+            var snap = Of(view).Open(view.Folder, place.Repository?.ProjectPath);
+            return new("ok", relPath, snap.Revision);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "Failed to import artifact binary asset.");
+            return new("failed", Error: OneLine(exception.Message, 300));
+        }
+    }
+
+    private static ArtifactInputPreviewDto ToPreviewDto(ArtifactInputPreview p)
+        => new(p.Slot, p.Key, p.Protocol, p.MountPath, p.ProviderId, p.ProviderName, p.CurrentDigest, p.NewDigest, p.HasChanges, p.Added, p.Changed, p.Removed, (int)Math.Min(p.ProjectedBytes, int.MaxValue), p.Warnings, p.Release);
+
+    private static IReadOnlyList<string>? ReadPreviewSwatches(string folder)
+    {
+        try
+        {
+            var basePath = ArtifactPath.Combine(folder, "tokens/base.tokens.json");
+            if (!File.Exists(basePath)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(basePath));
+            if (!doc.RootElement.TryGetProperty("color", out var colorObj) || colorObj.ValueKind != JsonValueKind.Object) return null;
+            var swatches = new List<string>(5);
+            foreach (var key in new[] { "surface", "ink", "accent", "secondary", "danger" })
+            {
+                if (colorObj.TryGetProperty(key, out var tok) && tok.ValueKind == JsonValueKind.Object
+                    && tok.TryGetProperty("$value", out var val) && val.ValueKind == JsonValueKind.String
+                    && val.GetString() is { Length: > 0 } s && s.StartsWith('#'))
+                {
+                    swatches.Add(s);
+                }
+            }
+
+            return swatches.Count > 0 ? swatches : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string SanitizeAssetFileName(string name)
+    {
+        var sb = new StringBuilder(name.Length);
+        foreach (var ch in name.ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(ch)) sb.Append(ch);
+            else if (ch is '-' or '_' or ' ') sb.Append('-');
+        }
+
+        var cleaned = sb.ToString().Trim('-');
+        return string.IsNullOrEmpty(cleaned) ? "asset" : cleaned.Length > 48 ? cleaned[..48] : cleaned;
+    }
+
+    private static bool MatchesMagicBytes(string ext, byte[] bytes)
+    {
+        if (bytes.Length < 4) return false;
+        return ext.ToLowerInvariant() switch
+        {
+            ".woff2" => bytes[0] == 'w' && bytes[1] == 'O' && bytes[2] == 'F' && bytes[3] == '2',
+            ".woff" => bytes[0] == 'w' && bytes[1] == 'O' && bytes[2] == 'F' && bytes[3] == 'F',
+            ".ttf" => (bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00) || (bytes[0] == 't' && bytes[1] == 'r' && bytes[2] == 'u' && bytes[3] == 'e'),
+            ".otf" => bytes[0] == 'O' && bytes[1] == 'T' && bytes[2] == 'T' && bytes[3] == 'O',
+            ".png" => bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G',
+            ".jpg" or ".jpeg" => bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+            ".webp" => bytes.Length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P',
+            ".svg" => Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 512)).Contains("<svg", StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+    }
+}
+
+/// <summary>Live status of one bound input on a consumer artifact.</summary>
+internal sealed record ArtifactInputBindingStatusDto(
+    string Slot,
+    string Key,
+    string Protocol,
+    string ProviderId,
+    string ProviderName,
+    string? ProviderProject,
+    string? ProviderKey,
+    string MountPath,
+    string? PinnedDigest,
+    string? UpstreamDigest,
+    string? UpstreamFolder,
+    string State,
+    bool HasUpstreamUpdate);
+
+/// <summary>Live status of one input slot on a consumer artifact.</summary>
+internal sealed record ArtifactInputSlotStatusDto(
+    string Slot,
+    string DisplayName,
+    string? Description,
+    bool Required,
+    int MaxCount,
+    IReadOnlyList<string> Accepts,
+    IReadOnlyList<ArtifactInputBindingStatusDto> Bindings);
+
+/// <summary>Response for <c>artifacts.inputsStatus</c>.</summary>
+internal sealed record ArtifactInputsStatusResponse(string Status, IReadOnlyList<ArtifactInputSlotStatusDto> Slots);
+
+/// <summary>Request for <c>artifacts.inputsProviders</c>.</summary>
+internal sealed record ArtifactInputsProvidersRequest(string ExpectedEpoch, IReadOnlyList<string> AcceptedProtocols, string? ProjectId = null, string? ProjectPath = null, string? Space = null);
+
+/// <summary>Provider card returned by <c>artifacts.inputsProviders</c>.</summary>
+internal sealed record ArtifactProviderCardDto(
+    string Folder,
+    string Id,
+    string Title,
+    string? Description,
+    string Type,
+    string? Key,
+    string? ProjectId,
+    string? ProjectSlug,
+    string? ProjectName,
+    bool SameProject,
+    IReadOnlyList<string> OfferedProtocols,
+    string? Color,
+    string? Icon,
+    IReadOnlyList<string>? Swatches);
+
+/// <summary>Response for <c>artifacts.inputsProviders</c>.</summary>
+internal sealed record ArtifactInputsProvidersResponse(string Status, IReadOnlyList<ArtifactProviderCardDto> Providers);
+
+/// <summary>Request for <c>artifacts.inputsPreview</c> and <c>artifacts.inputsBind</c>.</summary>
+internal sealed record ArtifactInputBindRpcRequest(
+    string ExpectedEpoch,
+    string Token,
+    string Slot,
+    string ProviderFolder,
+    string? Key = null,
+    string? Protocol = null,
+    string? ProviderKey = null,
+    string? ExpectedRevision = null);
+
+/// <summary>Request for <c>artifacts.inputsUpdate</c> and <c>artifacts.inputsDetach</c>.</summary>
+internal sealed record ArtifactInputSlotRpcRequest(string ExpectedEpoch, string Token, string Slot, string? Key = null, string? ExpectedRevision = null);
+
+/// <summary>Diff preview payload for binding or updating an input.</summary>
+internal sealed record ArtifactInputPreviewDto(
+    string Slot,
+    string Key,
+    string Protocol,
+    string MountPath,
+    string ProviderId,
+    string ProviderName,
+    string? CurrentDigest,
+    string NewDigest,
+    bool HasChanges,
+    IReadOnlyList<string> Added,
+    IReadOnlyList<string> Changed,
+    IReadOnlyList<string> Removed,
+    int ProjectedBytes,
+    IReadOnlyList<string> Warnings,
+    string? Release);
+
+/// <summary>Response for <c>artifacts.inputsPreview</c>.</summary>
+internal sealed record ArtifactInputPreviewResponse(string Status, ArtifactInputPreviewDto? Preview = null, string? Error = null);
+
+/// <summary>Response for <c>artifacts.inputsBind</c>, <c>inputsUpdate</c>, and <c>inputsDetach</c>.</summary>
+internal sealed record ArtifactInputMutateResponse(string Status, string? Revision = null, ArtifactInputPreviewDto? Preview = null, string? Error = null);
+
+/// <summary>Request for <c>artifacts.inputsDependents</c>.</summary>
+internal sealed record ArtifactDependentsRequest(string ExpectedEpoch, string ProviderId);
+
+/// <summary>Dependent consumer summary.</summary>
+internal sealed record ArtifactDependentDto(string Folder, string Id, string Title, string Type, string Slot, string Key, string? ProjectSlug);
+
+/// <summary>Response for <c>artifacts.inputsDependents</c>.</summary>
+internal sealed record ArtifactDependentsResponse(string Status, IReadOnlyList<ArtifactDependentDto> Dependents);
+
+/// <summary>Request for <c>artifacts.importAsset</c>.</summary>
+internal sealed record ArtifactImportAssetRequest(
+    string ExpectedEpoch,
+    string Token,
+    string SourcePath,
+    string Rights = "unknown",
+    string? Family = null,
+    string? Weight = null,
+    string? License = null);
+
+/// <summary>Response for <c>artifacts.importAsset</c>.</summary>
+internal sealed record ArtifactImportAssetResponse(string Status, string? Path = null, string? Revision = null, string? Error = null);

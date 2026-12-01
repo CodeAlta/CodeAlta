@@ -53,6 +53,23 @@ export type ArtifactPick = Readonly<{
   seen?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
 }>;
 
+/** Bounded live visual preview patch applied inside the artifact frame without touching disk. */
+export type ArtifactPreviewPatch = Readonly<{
+  cssVars?: Readonly<Record<string, string | null>>;
+  mode?: string;
+  nodeStyles?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  clear?: boolean;
+}>;
+
+/** Subtle overlay status indicating an agent is actively editing the artifact. */
+export type ArtifactAgentPresence = Readonly<{ active: boolean; label?: string; targetId?: string; status?: string }>;
+
+/** Forwarded Ctrl/Meta+wheel gesture from inside an iframe (in Interact mode). */
+export type ArtifactStageWheel = Readonly<{ deltaY: number; deltaX: number; clientX: number; clientY: number; ctrlKey: boolean; metaKey: boolean }>;
+
+/** Forwarded Space key state from inside an iframe (in Interact mode). */
+export type ArtifactStageKey = Readonly<{ code: "Space"; down: boolean }>;
+
 /** Where a document is scrolled. */
 export type ArtifactScroll = Readonly<{ x: number; y: number }>;
 
@@ -108,6 +125,10 @@ export type ArtifactBridgeHost = Readonly<{
    * decides again at each call. The answer: `ok`, or why not.
    */
   download?(name: string, content: string): Promise<string>;
+  /** Forwarded Ctrl/Meta+wheel zoom gesture from inside an interactive artboard frame. */
+  onStageWheel?(wheel: ArtifactStageWheel): void;
+  /** Forwarded Space key transition from inside an interactive artboard frame. */
+  onStageKey?(key: ArtifactStageKey): void;
 }>;
 
 /** The end of the port a page hands over, as much of it as the bridge uses: a `MessagePort` is one. */
@@ -209,6 +230,58 @@ export class ArtifactBridge {
     this.port?.postMessage({ jsonrpc: "2.0", method: "host/context-changed", params: { theme: this.host.theme() } });
   }
 
+  /** Sends a bounded 60fps live preview patch (CSS custom properties, mode, or whitelisted node styles) with zero disk writes. */
+  previewPatch(patch: ArtifactPreviewPatch): void {
+    const clean: {
+      cssVars?: Record<string, string | null>;
+      mode?: string;
+      nodeStyles?: Record<string, Record<string, string>>;
+      clear?: boolean;
+    } = {};
+    const safeCssVal = (v: unknown): v is string => typeof v === "string" && v.length <= 240 && !/[{};]|url\s*\(|expression\s*\(|@import/iu.test(v);
+    const allowedProps = new Set([
+      "color", "backgroundColor", "borderColor", "borderRadius", "borderWidth", "opacity",
+      "fontSize", "fontWeight", "lineHeight", "letterSpacing", "fontFamily",
+      "padding", "margin", "gap", "width", "height", "boxShadow",
+    ]);
+    if (patch.clear === true) clean.clear = true;
+    if (typeof patch.mode === "string" && /^[a-z0-9-]{1,32}$/u.test(patch.mode)) clean.mode = patch.mode;
+    if (patch.cssVars && typeof patch.cssVars === "object") {
+      const vars: Record<string, string | null> = {};
+      let count = 0;
+      for (const [k, v] of Object.entries(patch.cssVars)) {
+        if (count >= 128) break;
+        if (!/^--[a-zA-Z0-9_-]{1,80}$/u.test(k)) continue;
+        if (v === null) { vars[k] = null; count++; }
+        else if (safeCssVal(v)) { vars[k] = v; count++; }
+      }
+      if (count > 0) clean.cssVars = vars;
+    }
+    if (patch.nodeStyles && typeof patch.nodeStyles === "object") {
+      const nodes: Record<string, Record<string, string>> = {};
+      let nodeCount = 0;
+      for (const [id, styles] of Object.entries(patch.nodeStyles)) {
+        if (nodeCount >= 64 || !id || id.length > 120 || !styles || typeof styles !== "object") continue;
+        const kept: Record<string, string> = {};
+        let propCount = 0;
+        for (const [prop, val] of Object.entries(styles)) {
+          if (propCount >= 24) break;
+          if (!allowedProps.has(prop) || !safeCssVal(val)) continue;
+          kept[prop] = val;
+          propCount++;
+        }
+        if (propCount > 0) { nodes[id] = kept; nodeCount++; }
+      }
+      if (nodeCount > 0) clean.nodeStyles = nodes;
+    }
+    this.port?.postMessage({ jsonrpc: "2.0", method: "host/preview-patch", params: clean });
+  }
+
+  /** Displays or clears a subtle agent-editing presence pill in the frame's isolated overlay layer. */
+  agentPresence(presence: ArtifactAgentPresence): void {
+    this.port?.postMessage({ jsonrpc: "2.0", method: "host/agent-presence", params: presence });
+  }
+
   /** Ends the conversation: the page is told nothing more, and nothing it says is heard. */
   stop(): void {
     if (this.port) { this.port.onmessage = null; this.port.close(); }
@@ -256,6 +329,17 @@ export class ArtifactBridge {
         return;
       }
       case "artifact/focus": this.host.onFocus(params.editable === true); return;
+      case "artifact/stage.wheel": {
+        const { deltaY, deltaX, clientX, clientY, ctrlKey, metaKey } = params;
+        if (typeof deltaY === "number" && Number.isFinite(deltaY) && typeof clientX === "number" && Number.isFinite(clientX) && typeof clientY === "number" && Number.isFinite(clientY)) {
+          this.host.onStageWheel?.({ deltaY, deltaX: typeof deltaX === "number" && Number.isFinite(deltaX) ? deltaX : 0, clientX, clientY, ctrlKey: ctrlKey === true, metaKey: metaKey === true });
+        }
+        return;
+      }
+      case "artifact/stage.key": {
+        if (params.code === "Space" && typeof params.down === "boolean") this.host.onStageKey?.({ code: "Space", down: params.down });
+        return;
+      }
       case "artifact/scroll": {
         const { x, y } = params;
         if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0) this.host.onScroll(this.path, { x: Math.round(x), y: Math.round(y) });

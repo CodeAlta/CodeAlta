@@ -93,7 +93,17 @@ internal sealed partial class ArtifactsService
         // The types of the space the window shows: a plugin brings its types to the spaces it is assigned to.
         var types = _artifacts.InSpace(request.Space).GetTypes(project);
         return new("ok", [.. types.Take(MaximumListedTypes).Select(static type => type.Contribution).Select(static type =>
-            new ArtifactTypeCard(type.Id, type.DisplayName, type.Description, type.Icon, type.Color, type.Command, type.SkillName, type.AgentPromptName))]) { More = types.Count > MaximumListedTypes };
+            new ArtifactTypeCard(
+                type.Id,
+                type.DisplayName,
+                type.Description,
+                type.Icon,
+                type.Color,
+                type.Command,
+                type.SkillName,
+                type.AgentPromptName,
+                type.OfferedProtocols.Count > 0 ? [.. type.OfferedProtocols.Select(static p => p.Protocol)] : null,
+                type.InputSlots.Count > 0 ? [.. type.InputSlots.Select(static s => new ArtifactInputSlotCard(s.Slot, s.DisplayName, s.AcceptedProtocols, s.Required, s.MaxCount, s.Description))] : null))]) { More = types.Count > MaximumListedTypes };
     }
 
     /// <summary>The most types of artifact the window is told of.</summary>
@@ -131,8 +141,11 @@ internal sealed partial class ArtifactsService
                 var outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
                     allowCode: false, cancellationToken).ConfigureAwait(false);
                 var output = outcome.Output?.GetRawText();
+                var nextStamp = EditorStampOf(StampOf(ArtifactService.GetStamp(view.Folder), Of(view).GetTrust(view.Folder, place.OfProject)), view);
+                var undo = outcome.Undo is { } u ? new ArtifactUndoPayload(u.Operation, u.Input?.GetRawText(), u.Label) : null;
                 // An output the window does not carry is not given in part: the operation ran, and its revision says so.
-                return new("ok", outcome.Revision, outcome.Changed, output is { Length: <= MaximumOperationJsonLength } ? output : null);
+                return new("ok", outcome.Revision, outcome.Changed, output is { Length: <= MaximumOperationJsonLength } ? output : null,
+                    Stamp: nextStamp, HotApplied: outcome.HotApplied, Undo: undo);
             }
             catch (ArtifactConflictException conflict)
             {
@@ -174,16 +187,24 @@ internal sealed record ArtifactTypesResponse(string Status, IReadOnlyList<Artifa
     public bool More { get; init; }
 }
 
+/// <summary>An optional or required input slot declared by an artifact type.</summary>
+internal sealed record ArtifactInputSlotCard(string Slot, string DisplayName, IReadOnlyList<string> AcceptedProtocols, bool Required, int MaxCount, string? Description = null);
+
 /// <summary>A type of artifact, as its card shows it.</summary>
-/// <param name="Id">Its id.</param>
-/// <param name="Name">Its name.</param>
-/// <param name="Description">What it is, in a sentence.</param>
-/// <param name="Icon">Its icon: the name of one, or the path of an image of its plugin; null for none.</param>
-/// <param name="Color">Its color, as <c>#rgb</c> or <c>#rrggbb</c>; null for none.</param>
-/// <param name="Command">Its command, without the slash.</param>
-/// <param name="Skill">The skill an agent activates before it writes an artifact of the type; null for none.</param>
-/// <param name="AgentPrompt">The id of the dedicated agent prompt that drives sessions authoring this artifact type; null for the default agent prompt.</param>
-internal sealed record ArtifactTypeCard(string Id, string Name, string Description, string? Icon, string? Color, string Command, string? Skill, string? AgentPrompt = null);
+internal sealed record ArtifactTypeCard(
+    string Id,
+    string Name,
+    string Description,
+    string? Icon,
+    string? Color,
+    string Command,
+    string? Skill,
+    string? AgentPrompt = null,
+    IReadOnlyList<string>? OfferedProtocols = null,
+    IReadOnlyList<ArtifactInputSlotCard>? InputSlots = null);
+
+/// <summary>Inverse operation payload returned by a mutating operation for host per-tab Undo/Redo.</summary>
+internal sealed record ArtifactUndoPayload(string Operation, string? Input = null, string? Label = null);
 
 /// <summary>The editor of the type of an artifact: the script of its plugin the window shows beside the page.</summary>
 /// <param name="Path">The path of its module on the origin of the application.</param>
@@ -209,4 +230,13 @@ internal sealed record ArtifactOperateRequest(string ExpectedEpoch, string Token
 /// <param name="Output">What the operation answered, as JSON; null for nothing.</param>
 /// <param name="Code">The code of a refusal, as the operation gives it.</param>
 /// <param name="Message">What the operation says is wrong.</param>
-internal sealed record ArtifactOperateResponse(string Status, string? Revision = null, IReadOnlyList<string>? Changed = null, string? Output = null, string? Code = null, string? Message = null);
+internal sealed record ArtifactOperateResponse(
+    string Status,
+    string? Revision = null,
+    IReadOnlyList<string>? Changed = null,
+    string? Output = null,
+    string? Code = null,
+    string? Message = null,
+    string? Stamp = null,
+    bool HotApplied = false,
+    ArtifactUndoPayload? Undo = null);

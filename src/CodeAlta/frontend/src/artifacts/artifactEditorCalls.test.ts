@@ -75,3 +75,41 @@ test("the editor reads the artifact and its selection, sets the selection, and i
   assert.equal(await code(editor.rpc.invoke("add-slide")), "artifact.conflict");
   assert.deepEqual(calls, [{ select: ["slide-2"] }]);
 });
+
+test("studio editing supports explicit gesture-start expectedRevision, live preview, undo/redo, and stage view switches", async () => {
+  const events: unknown[] = [];
+  let state: ArtifactEditorState = { id: "a1", type: "design-system", folder: "/p/ds", revision: "r5", page: "index.html", selection: [], viewMode: "board", activePage: "foundations" };
+  const editor = createArtifactEditorCalls({
+    state: () => state,
+    operate: async (operation, input, revision) => {
+      events.push({ operation, input, revision });
+      if (revision !== state.revision) return { status: "changed", revision: state.revision };
+      state = { ...state, revision: "r6" };
+      return { status: "ok", revision: "r6", changed: ["tokens/core.tokens.json"], output: '{"ok":true}', hotApplied: true };
+    },
+    select: ids => { state = { ...state, selection: ids }; },
+    preview: patch => { events.push({ preview: patch }); },
+    undo: async () => { state = { ...state, revision: "r7" }; return { status: "ok", revision: "r7" }; },
+    redo: async () => { state = { ...state, revision: "r8" }; return { status: "ok", revision: "r8" }; },
+    setStage: next => { state = { ...state, ...next }; },
+  });
+
+  // 60fps preview forwards without hitting operate.
+  await editor.rpc.invoke("artifact.preview", { cssVars: { "--color-accent": "#2563eb" } });
+  assert.deepEqual(events[0], { preview: { cssVars: { "--color-accent": "#2563eb" } } });
+
+  // Stale gesture-start expectedRevision conflicts even though current state.revision is r5!
+  assert.equal(await code(editor.rpc.invoke("artifact.operate", { operation: "set-token", input: { path: "color.accent", value: "#2563eb" }, expectedRevision: "r4" })), "artifact.conflict");
+  assert.equal(await code(editor.rpc.invoke("set-token", { path: "color.accent", value: "#2563eb", __expectedRevision: "r4" })), "artifact.conflict");
+
+  // Matching gesture-start revision commits cleanly and reports hotApplied: true.
+  const committed = await editor.rpc.invoke("artifact.operate", { operation: "set-token", input: { path: "color.accent", value: "#2563eb" }, expectedRevision: "r5" });
+  assert.deepEqual(committed, { revision: "r6", changed: ["tokens/core.tokens.json"], output: { ok: true }, hotApplied: true });
+
+  // Undo / Redo & stage switch.
+  assert.deepEqual(await editor.rpc.invoke("artifact.undo"), { undone: true, revision: "r7" });
+  assert.deepEqual(await editor.rpc.invoke("artifact.redo"), { redone: true, revision: "r8" });
+  const nextStage = await editor.rpc.invoke("artifact.stage.set", { viewMode: "focused", activePage: "components" }) as ArtifactEditorState;
+  assert.equal(nextStage.viewMode, "focused");
+  assert.equal(nextStage.activePage, "components");
+});

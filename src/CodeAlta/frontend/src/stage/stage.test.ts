@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { boundsOfArtboards, isArtboardVisible, parseBoardManifest, type BoardArtboard } from "./boardModel";
+import { clampCameraZoom, fitCameraToBounds, panCameraBy, screenToWorld, worldToScreen, zoomCameraAt } from "./useCanvasCamera";
+
+test("parseBoardManifest parses valid multi-page board manifests and rejects malformed or unsafe paths", () => {
+  const manifest = parseBoardManifest({
+    schemaVersion: 1,
+    defaultView: "board",
+    coverArtboard: "colors",
+    pages: [{ id: "foundations", name: "Foundations" }],
+    sections: [{ id: "sec-1", page: "foundations", title: "Core", x: 0, y: -48 }],
+    artboards: [
+      { id: "colors", page: "foundations", title: "Color Palette", file: "generated/boards/colors.html", x: 0, y: 0, width: 960, height: 720, sizing: "fixed", radius: 12 },
+      { id: "bad", page: "foundations", title: "Escape", file: "../secret.html", x: 100, y: 100, width: 400, height: 300 },
+    ],
+  });
+  assert.ok(manifest);
+  assert.equal(manifest.defaultView, "board");
+  assert.equal(manifest.pages.length, 1);
+  assert.equal(manifest.artboards.length, 1);
+  assert.equal(manifest.artboards[0].id, "colors");
+  assert.equal(manifest.artboards[0].file, "generated/boards/colors.html");
+  assert.equal(parseBoardManifest({ schemaVersion: 1, pages: [], artboards: [] }), null);
+  assert.equal(parseBoardManifest(null), null);
+});
+
+test("camera math preserves cursor anchor on zoom and fits artboard bounds cleanly", () => {
+  const initial = { x: 40, y: 20, zoom: 1 };
+  const worldBefore = screenToWorld(initial, 320, 240);
+  const zoomed = zoomCameraAt(initial, 2.25, 320, 240);
+  const worldAfter = screenToWorld(zoomed, 320, 240);
+  assert.ok(Math.abs(worldBefore.x - worldAfter.x) < 1e-6);
+  assert.ok(Math.abs(worldBefore.y - worldAfter.y) < 1e-6);
+
+  const screenAgain = worldToScreen(zoomed, worldBefore.x, worldBefore.y);
+  assert.ok(Math.abs(screenAgain.x - 320) < 1e-6);
+  assert.ok(Math.abs(screenAgain.y - 240) < 1e-6);
+
+  assert.equal(clampCameraZoom(0.01), 0.1);
+  assert.equal(clampCameraZoom(99), 8.0);
+
+  const panned = panCameraBy(initial, 15, -25);
+  assert.deepEqual(panned, { x: 25, y: 45, zoom: 1 });
+
+  const artboards: BoardArtboard[] = [
+    { id: "a", page: "p1", title: "A", file: "a.html", x: 0, y: 0, width: 800, height: 600, sizing: "fixed", radius: 12 },
+    { id: "b", page: "p1", title: "B", file: "b.html", x: 900, y: 0, width: 800, height: 600, sizing: "fixed", radius: 12 },
+  ];
+  const bounds = boundsOfArtboards(artboards)!;
+  assert.deepEqual(bounds, { minX: 0, minY: -36, maxX: 1700, maxY: 600, width: 1700, height: 636 });
+
+  const fitted = fitCameraToBounds(bounds, 1000, 700, 50);
+  assert.ok(fitted.zoom > 0.4 && fitted.zoom <= 1.0);
+  assert.equal(isArtboardVisible(artboards[0], fitted, { width: 1000, height: 700 }), true);
+  assert.equal(isArtboardVisible({ id: "far", page: "p1", title: "Far", file: "far.html", x: 9000, y: 9000, width: 400, height: 400, sizing: "fixed", radius: 12 }, fitted, { width: 1000, height: 700 }), false);
+});

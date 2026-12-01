@@ -1,5 +1,5 @@
 import { AltaError, type AltaRpc, type AltaSignal } from "../pluginScript/alta";
-import { selectionOf } from "./artifactBridge";
+import { selectionOf, type ArtifactPreviewPatch } from "./artifactBridge";
 
 /** What the editor of a type knows of the artifact its panel is beside. */
 export type ArtifactEditorState = Readonly<{
@@ -10,10 +10,30 @@ export type ArtifactEditorState = Readonly<{
   page: string | null;
   /** The elements selected in that document, by the ids the type gives them (`data-alta-id`). */
   selection: readonly string[];
+  /** Current stage view mode when the artifact supports multi-page boards (`board` | `focused` | `grid`). */
+  viewMode?: "board" | "focused" | "grid";
+  /** Active logical page id on a multi-page board. */
+  activePage?: string | null;
+  /** Whether host per-tab Undo / Redo entries are available. */
+  canUndo?: boolean;
+  canRedo?: boolean;
 }>;
 
+/** Optional inverse operation returned by a mutating operation for host per-tab Undo/Redo. */
+export type ArtifactUndoPayload = Readonly<{ operation: string; input?: string | null; label?: string | null }>;
+
 /** What an operation of a type did, as the host answers. */
-export type ArtifactOperated = Readonly<{ status: string; revision?: string | null; changed?: readonly string[] | null; output?: string | null; code?: string | null; message?: string | null }>;
+export type ArtifactOperated = Readonly<{
+  status: string;
+  revision?: string | null;
+  changed?: readonly string[] | null;
+  output?: string | null;
+  code?: string | null;
+  message?: string | null;
+  stamp?: string | null;
+  hotApplied?: boolean;
+  undo?: ArtifactUndoPayload | null;
+}>;
 
 /** What the tab does for the editor of a type. */
 export type ArtifactEditorTarget = Readonly<{
@@ -25,6 +45,14 @@ export type ArtifactEditorTarget = Readonly<{
   operate(operation: string, input: unknown, revision: string): Promise<ArtifactOperated>;
   /** Sets what is selected in the page. */
   select(ids: readonly string[]): void;
+  /** Sends a live 60fps visual preview patch to the active frame(s) without touching disk. */
+  preview?(patch: ArtifactPreviewPatch): void;
+  /** Triggers host per-tab Undo. */
+  undo?(): Promise<ArtifactOperated | null>;
+  /** Triggers host per-tab Redo. */
+  redo?(): Promise<ArtifactOperated | null>;
+  /** Updates host stage view mode or active page. */
+  setStage?(next: Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null }>): void;
 }>;
 
 /** The calls of the editor of a type, and how the tab tells it that the artifact or its selection changed. */
@@ -54,24 +82,25 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
     told = text;
     for (const listener of [...listeners]) { try { listener(state); } catch { /* A listener that throws does not keep the others from hearing. */ } }
   };
-  const invoke: AltaRpc["invoke"] = async (name, input) => {
-    if (name === "artifact.state") return target.state();
-    if (name === "artifact.select") {
-      const ids = selectionOf((input as { ids?: unknown } | null | undefined)?.ids);
-      target.select(ids);
-      return { ids };
+  const runOperation = async (opName: string, rawInput: unknown, explicitRevision?: string) => {
+    if (typeof opName !== "string" || !operationName.test(opName)) throw new AltaError("command_not_found", `'${String(opName).slice(0, 80)}' is not an operation of the type.`);
+    // Honor an explicit gesture-start expectedRevision when provided so mid-drag concurrent edits return artifact.conflict!
+    let expectedRevision = explicitRevision;
+    let cleanInput = rawInput ?? null;
+    if (!expectedRevision && rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) && typeof (rawInput as Record<string, unknown>).__expectedRevision === "string") {
+      const { __expectedRevision, ...rest } = rawInput as Record<string, unknown>;
+      expectedRevision = __expectedRevision as string;
+      cleanInput = rest;
     }
-    if (typeof name !== "string" || !operationName.test(name)) throw new AltaError("command_not_found", `'${String(name).slice(0, 80)}' is not an operation of the type.`);
-    // An operation always runs at a revision: without one, nothing says that the artifact is the one the editor shows.
-    const revision = target.state().revision;
+    const revision = expectedRevision || target.state().revision;
     if (!revision) throw new AltaError("artifact.conflict", "The artifact is being read again: nothing ran.", { retryable: true });
-    const reply = await target.operate(name, input ?? null, revision);
+    const reply = await target.operate(opName, cleanInput, revision);
     switch (reply.status) {
       case "ok": {
         changed();
         let output: unknown = null;
         if (typeof reply.output === "string") { try { output = JSON.parse(reply.output); } catch { output = null; } }
-        return { revision: reply.revision ?? null, changed: [...reply.changed ?? []], output };
+        return { revision: reply.revision ?? null, changed: [...reply.changed ?? []], output, ...(reply.hotApplied ? { hotApplied: true } : {}) };
       }
       case "changed": throw new AltaError("artifact.conflict", "The artifact changed since the editor read it: nothing ran.", { retryable: true });
       case "refused": throw new AltaError(reply.code || "operation.refused", reply.message || "The operation refused its input.");
@@ -79,6 +108,38 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
       case "invalid": throw new AltaError("invalid_request", "The operation or its input is not valid.");
       default: throw new AltaError("internal_error", `The operation did not run (${reply.status}).`, { retryable: reply.status === "unavailable" });
     }
+  };
+  const invoke: AltaRpc["invoke"] = async (name, input) => {
+    if (name === "artifact.state") return target.state();
+    if (name === "artifact.select") {
+      const ids = selectionOf((input as { ids?: unknown } | null | undefined)?.ids);
+      target.select(ids);
+      return { ids };
+    }
+    if (name === "artifact.preview") {
+      if (input && typeof input === "object") target.preview?.(input as ArtifactPreviewPatch);
+      return { ok: true };
+    }
+    if (name === "artifact.operate") {
+      const req = (input ?? {}) as { operation?: string; input?: unknown; expectedRevision?: string };
+      return runOperation(req.operation ?? "", req.input ?? null, typeof req.expectedRevision === "string" ? req.expectedRevision : undefined);
+    }
+    if (name === "artifact.undo") {
+      const reply = await target.undo?.();
+      changed();
+      return { undone: reply?.status === "ok", revision: reply?.revision ?? null };
+    }
+    if (name === "artifact.redo") {
+      const reply = await target.redo?.();
+      changed();
+      return { redone: reply?.status === "ok", revision: reply?.revision ?? null };
+    }
+    if (name === "artifact.stage.set") {
+      if (input && typeof input === "object") target.setStage?.(input as Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null }>);
+      changed();
+      return target.state();
+    }
+    return runOperation(name, input);
   };
   const rpc: AltaRpc = Object.freeze({
     invoke,

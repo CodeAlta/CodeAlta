@@ -1,0 +1,414 @@
+/* Shared Multi-Page, Artboard & Spatial Pan/Zoom Stage — strictly Desktop Blueprint chrome tokens. */
+
+.stage-rail {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 212px;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  user-select: none;
+}
+
+.stage-rail-collapsed {
+  width: 34px;
+  align-items: center;
+  padding-top: 6px;
+}
+
+.stage-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.stage-rail-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.stage-rail-mode {
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.stage-rail-list {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-rail-page-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-rail-page-btn:hover {
+  background: var(--panel-2);
+}
+
+.stage-rail-page[data-active] > .stage-rail-page-btn {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.stage-rail-page-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-rail-boards {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 14px;
+  margin-top: 2px;
+}
+
+.stage-rail-board-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-rail-board-btn:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.stage-rail-board-btn[data-selected] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.stage-rail-board-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex: none;
+  background: var(--line);
+  border: 1px solid var(--muted);
+}
+
+.stage-rail-board-dot[data-mode="light"] {
+  background: #f8fafc;
+}
+
+.stage-rail-board-dot[data-mode="dark"] {
+  background: #141820;
+}
+
+.stage-rail-board-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Spatial pan/zoom Board View */
+.stage-board {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--panel-2);
+  background-image: radial-gradient(color-mix(in srgb, var(--muted) 32%, transparent) 1px, transparent 1px);
+  user-select: none;
+}
+
+.stage-board[data-tool="hand"] {
+  cursor: grab;
+}
+
+.stage-board[data-panning] {
+  cursor: grabbing;
+}
+
+.stage-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.stage-section-label {
+  position: absolute;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.stage-artboard {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-artboard-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.stage-artboard-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-artboard[data-selected] .stage-artboard-title {
+  color: var(--accent);
+}
+
+.stage-artboard-dims {
+  font-family: var(--code-font);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-artboard-body {
+  position: relative;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 28px -8px rgba(0, 0, 0, 0.25);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.stage-artboard[data-selected] .stage-artboard-body {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent), 0 12px 32px -8px rgba(0, 0, 0, 0.3);
+}
+
+.stage-artboard-frame {
+  display: block;
+  border: 0;
+  background: Canvas;
+  color-scheme: light dark;
+}
+
+.stage-artboard-culled {
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.stage-iframe-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: transparent;
+}
+
+.stage-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 6;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, var(--accent) 50%);
+  border-bottom-right-radius: 3px;
+}
+
+/* Focused view */
+.stage-focused-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  background: var(--panel-2);
+}
+
+.stage-focused-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: Canvas;
+  color-scheme: light dark;
+}
+
+/* Grid overview */
+.stage-grid-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 72px;
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.stage-grid-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.stage-grid-section-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.stage-grid-section-head span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.stage-grid-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+  gap: 14px;
+}
+
+.stage-grid-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.stage-grid-card:hover,
+.stage-grid-card[data-selected] {
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+
+.stage-grid-card-thumb {
+  position: relative;
+  width: 100%;
+  height: 156px;
+  overflow: hidden;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  pointer-events: none;
+}
+
+.stage-grid-card-thumb iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.stage-grid-card-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+}
+
+.stage-grid-card-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-grid-card-meta span {
+  font-family: var(--code-font);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Floating bottom canvas pill toolbar */
+.stage-floating-toolbar.bp6-card {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 3px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+
+.stage-zoom-readout {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+/* Resizable right inspector handle */
+.artifact-inspector-resizer {
+  flex: none;
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.artifact-inspector-resizer:hover,
+.artifact-inspector-resizer[data-dragging] {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}

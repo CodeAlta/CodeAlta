@@ -150,6 +150,37 @@ export type ArtifactsApi = Readonly<{
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
   sendReview(request: { expectedEpoch: string; token: string; sessionId: string; threads: { id: string; stamp: string }[] }): Promise<Readonly<{ status: string; threads?: number | null }>>;
+  inputsStatus?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; slots?: readonly ArtifactInputSlotStatus[] | null }>>;
+  inputsUpdate?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+  inputsDetach?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+}>;
+
+/** Live status of one bound input on a consumer artifact. */
+export type ArtifactInputBindingStatus = Readonly<{
+  slot: string;
+  key: string;
+  protocol: string;
+  providerId: string;
+  providerName: string;
+  providerProject?: string | null;
+  providerKey?: string | null;
+  mountPath: string;
+  pinnedDigest?: string | null;
+  upstreamDigest?: string | null;
+  upstreamFolder?: string | null;
+  state: string;
+  hasUpstreamUpdate: boolean;
+}>;
+
+/** Live status of one declared input slot on a consumer artifact. */
+export type ArtifactInputSlotStatus = Readonly<{
+  slot: string;
+  displayName: string;
+  description?: string | null;
+  required: boolean;
+  maxCount: number;
+  accepts: readonly string[];
+  bindings: readonly ArtifactInputBindingStatus[];
 }>;
 
 /** A view that opened, or why it did not: the status the host gave (`not_found`, `invalid_artifact`, `failed`…). */
@@ -165,7 +196,13 @@ export type ArtifactsHost = Readonly<{
    * Whether a view no longer shows what it opened with: its files changed, what its artifact is trusted with changed,
    * or the host closed it for that. False when the host cannot say: the next question tells.
    */
-  changed(view: ArtifactViewOpened): Promise<boolean>;
+  changed(view: ArtifactViewOpened, knownStamp?: string): Promise<boolean>;
+  /** Lists input slots and upstream drift status for an open view. */
+  inputsStatus?(view: ArtifactViewOpened): Promise<readonly ArtifactInputSlotStatus[]>;
+  /** Atomically updates a pinned input slot from its resolved upstream provider. */
+  inputsUpdate?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+  /** Atomically detaches an optional input slot. */
+  inputsDetach?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   /** Asks the person at the computer to trust what a view showed: the system asks them, and the page cannot answer for them. */
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
   /** Takes back the trust of the artifact of a view; false when it could not be. */
@@ -315,6 +352,25 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     },
     reply: (view, thread, body) => threads(() => api.reply({ expectedEpoch: epoch, token: view.token, thread, body })),
     resolve: (view, thread) => threads(() => api.resolve({ expectedEpoch: epoch, token: view.token, thread })),
+    async inputsStatus(view) {
+      if (!api.inputsStatus) return [];
+      try {
+        const reply = await api.inputsStatus({ expectedEpoch: epoch, token: view.token });
+        return reply.status === "ok" ? reply.slots ?? [] : [];
+      } catch { return []; }
+    },
+    async inputsUpdate(view, slot, key = null, expectedRevision = null) {
+      if (!api.inputsUpdate) return { status: "unavailable" };
+      try {
+        return await api.inputsUpdate({ expectedEpoch: epoch, token: view.token, slot, key, expectedRevision });
+      } catch { return { status: "failed" }; }
+    },
+    async inputsDetach(view, slot, key = null, expectedRevision = null) {
+      if (!api.inputsDetach) return { status: "unavailable" };
+      try {
+        return await api.inputsDetach({ expectedEpoch: epoch, token: view.token, slot, key, expectedRevision });
+      } catch { return { status: "failed" }; }
+    },
     async sendReview(view, sessionId, shown) {
       try {
         const threads = shown.filter(thread => thread.status === "open" && thread.stamp).map(thread => ({ id: thread.id, stamp: thread.stamp! }));
@@ -349,10 +405,10 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return typeof reply.url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/a\/[0-9a-f]{32}\/$/u.test(reply.url) ? { url: reply.url } : { error: "failed" };
       } catch { return { error: "failed" }; }
     },
-    async changed(view) {
+    async changed(view, knownStamp) {
       try {
         const reply = await api.stamp({ expectedEpoch: epoch, token: view.token });
-        return reply.status === "closed" || (reply.status === "ok" && typeof reply.stamp === "string" && reply.stamp !== view.stamp);
+        return reply.status === "closed" || (reply.status === "ok" && typeof reply.stamp === "string" && reply.stamp !== (knownStamp ?? view.stamp));
       } catch { return false; }
     },
   };

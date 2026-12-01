@@ -678,3 +678,43 @@ test("a pick says where it is seen in its frame, and a picture is taken of that 
     actsInFrame(frame, { activeElement: frame, hasFocus: () => false }), actsInFrame(null, { activeElement: null, hasFocus: () => true })], [true, false, false, false]);
   assert.equal(pictureRegionOf({ x: 0, y: 0, width: 10, height: 10 }, { ...frameAt, innerWidth: 0 }, windowSize), null);
 });
+
+test("studio bridge forwards bounded preview patches, agent presence, and stage wheel/key gestures", () => {
+  const wheels: unknown[] = [];
+  const keys: unknown[] = [];
+  const { bridge, port, initialize } = harness({
+    onStageWheel: e => { wheels.push(e); },
+    onStageKey: e => { keys.push(e); },
+  });
+  const page = port();
+  bridge.connect(initialize("generated/boards/colors.html"), page);
+
+  // Preview patch strips invalid CSS var names and non-whitelisted style properties.
+  bridge.previewPatch({
+    cssVars: { "--color-accent": "#2563eb", "not-a-var": "red" },
+    mode: "dark",
+    nodeStyles: { "tok:color.accent": { color: "#fff", background: "url(javascript:alert(1))" } },
+  });
+  assert.deepEqual(page.posted.at(-1), {
+    jsonrpc: "2.0",
+    method: "host/preview-patch",
+    params: {
+      cssVars: { "--color-accent": "#2563eb" },
+      mode: "dark",
+      nodeStyles: { "tok:color.accent": { color: "#fff" } },
+    },
+  });
+
+  bridge.agentPresence({ active: true, label: "Editing tokens" });
+  assert.deepEqual(page.posted.at(-1), {
+    jsonrpc: "2.0",
+    method: "host/agent-presence",
+    params: { active: true, label: "Editing tokens" },
+  });
+
+  page.say({ jsonrpc: "2.0", method: "artifact/stage.wheel", params: { deltaX: 0, deltaY: -120, clientX: 250, clientY: 180, ctrlKey: true, metaKey: false } });
+  assert.deepEqual(wheels, [{ deltaX: 0, deltaY: -120, clientX: 250, clientY: 180, ctrlKey: true, metaKey: false }]);
+
+  page.say({ jsonrpc: "2.0", method: "artifact/stage.key", params: { code: "Space", down: true } });
+  assert.deepEqual(keys, [{ code: "Space", down: true }]);
+});
