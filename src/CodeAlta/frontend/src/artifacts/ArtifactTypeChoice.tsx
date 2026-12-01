@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { Button, Menu, MenuItem, PopoverNext } from "@blueprintjs/core";
-import { AppIcon } from "../AppIcon";
+import { AppIcon, artifactIconName } from "../AppIcon";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../shellLanguage";
 
@@ -64,7 +64,7 @@ export function ArtifactTypeChoice({ projectPath, disabled, onSkill, onText }: {
       {types === null ? <MenuItem disabled text={t("Loading…")} />
         : types.length === 0 ? <MenuItem disabled text={t("No type of artifact is available here.")} />
         : types.map(type => <MenuItem key={type.id} multiline
-          icon={<span style={type.color ? { color: type.color } : undefined}><PluginIcon icon={type.icon ?? "panel-top"} size={16} /></span>}
+          icon={<span style={type.color ? { color: type.color } : undefined}><PluginIcon icon={type.icon ?? artifactIconName} size={16} /></span>}
           text={<><strong>{type.name}</strong><span className="artifact-type-choice-description">{type.description}</span></>} label={`/${type.command}`}
           onClick={() => choose(type)} />)}
     </Menu>}>

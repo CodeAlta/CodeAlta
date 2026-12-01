@@ -1,6 +1,6 @@
 import type { WorkspaceProject } from "#neoastra";
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { AppIcon } from "../AppIcon";
+import { AppIcon, artifactIconName } from "../AppIcon";
 import type { ArtifactTypeCard } from "../artifacts/ArtifactTypeChoice";
 import { machineRowState, machineStateLabel } from "../machines/machines";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
@@ -303,7 +303,7 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
           ...(artifacts.types ?? []).map(type => ({
             key: `artifact:${type.id}`,
             label: t("New {type}", { type: type.name }),
-            iconNode: <span style={type.color ? { color: type.color } : undefined}><PluginIcon icon={type.icon ?? "panel-top"} size={15} /></span>,
+            iconNode: <span style={type.color ? { color: type.color } : undefined}><PluginIcon icon={type.icon ?? artifactIconName} size={15} /></span>,
             onSelect: () => { setPlusMenu(null); artifacts.create?.(project, type.id); },
           })),
         ]} />}

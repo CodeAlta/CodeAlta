@@ -3,7 +3,7 @@ import { Button, HTMLSelect, InputGroup, Tag } from "@blueprintjs/core";
 import type { WorkspaceProject } from "#neoastra";
 import { artifacts as artifactsApi, sessionOperations } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
-import { AppIcon } from "../AppIcon";
+import { AppIcon, artifactIconName } from "../AppIcon";
 import { AppWindow } from "../AppWindow";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../shellLanguage";
@@ -329,7 +329,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   return <AppWindow className="artifact-app-dialog" titleId={`${id}-heading`} keepOnOutsidePress storageKey="codealta.desktop.window.newArtifact.v2"
     title={<span className="new-artifact-window-title">
       <span className="new-artifact-window-icon" style={accent ? { color: accent } : undefined}>
-        <PluginIcon icon={activeType?.icon ?? "panel-top"} size={15} />
+        <PluginIcon icon={activeType?.icon ?? artifactIconName} size={15} />
       </span>
       {activeType ? t("New {type}", { type: activeType.name }) : t("New artifact")}
     </span>}
@@ -348,7 +348,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
               style={active && candidate.color ? { borderColor: candidate.color, color: candidate.color } : undefined}
               onClick={() => setTypeId(candidate.id)}>
               <span style={candidate.color ? { color: candidate.color } : undefined}>
-                <PluginIcon icon={candidate.icon ?? "panel-top"} size={14} />
+                <PluginIcon icon={candidate.icon ?? artifactIconName} size={14} />
               </span>
               <span>{candidate.name}</span>
             </button>;

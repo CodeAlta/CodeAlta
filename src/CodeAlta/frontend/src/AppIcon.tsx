@@ -355,6 +355,11 @@ const icons = {
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof icons;
+/**
+ * The name, in the icon library, of the icon of artifacts (`artifact`): for what names an icon that way, as an artifact
+ * or a type that has none of its own.
+ */
+export const artifactIconName = "layout-template";
 
 export function AppIcon({ name, ...props }: { name: IconName } & Omit<ComponentProps<LucideIcon>, "ref">) {
   const Icon = icons[name];

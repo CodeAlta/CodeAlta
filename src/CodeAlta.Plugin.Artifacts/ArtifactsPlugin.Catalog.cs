@@ -24,6 +24,12 @@ public sealed partial class ArtifactsPlugin
     /// <summary>The identifier of the button of the rail.</summary>
     internal const string CatalogButtonId = "artifacts";
 
+    /// <summary>
+    /// The icon of the catalog, on its button and its tab: the one the window draws artifacts with (<c>artifact</c> in
+    /// its <c>AppIcon.tsx</c>).
+    /// </summary>
+    internal const string CatalogIcon = "layout-template";
+
     /// <summary>The name of the command that opens the catalog; <c>/artifacts</c> in the palette.</summary>
     internal const string CatalogCommandName = "artifacts";
 
@@ -64,7 +70,7 @@ public sealed partial class ArtifactsPlugin
             Id = CatalogCanvasId,
             Title = "Artifacts",
             Description = "The artifacts of your projects: find one, open it, or start a new one from its type.",
-            Icon = "panel-top",
+            Icon = CatalogIcon,
             Scope = PluginCanvasScope.Application,
             Open = OpenCatalogAsync,
             Describe = static (_, _) => new("The catalog of artifacts. The same list is `alta artifact list --all`, and the types are `alta artifact types`."),
@@ -75,7 +81,7 @@ public sealed partial class ArtifactsPlugin
     public override IEnumerable<PluginUiContribution> GetUiContributions()
     {
         if (!_hasCatalog) yield break;
-        yield return PluginUi.Button(PluginButtonPlace.Rail, CatalogButtonId, "panel-top", "Artifacts") with { Canvas = CatalogCanvasId };
+        yield return PluginUi.Button(PluginButtonPlace.Rail, CatalogButtonId, CatalogIcon, "Artifacts") with { Canvas = CatalogCanvasId };
     }
 
     /// <inheritdoc />

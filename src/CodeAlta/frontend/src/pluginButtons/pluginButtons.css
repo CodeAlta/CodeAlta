@@ -4,6 +4,10 @@
 .window-actions > .plugin-buttons { margin-right: 2px; }
 .plugin-buttons > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
 .window-brand .activity-rail > .plugin-buttons > .bp6-button { min-width: 26px; }
+/* In the rail a button without a tone of its own is drawn as the buttons around it: in the dark theme Blueprint colors a
+   minimal button with a rule stronger than the ones here. */
+.window-brand .activity-rail > .plugin-buttons > .bp6-button[data-tone="Info"] { color: var(--muted); }
+.window-brand .activity-rail > .plugin-buttons > .bp6-button[data-tone="Info"]:is(:hover, .bp6-active) { color: var(--text); }
 .plugin-buttons > .bp6-button:hover, .plugin-buttons > .bp6-button.bp6-active, .bp6-popover-open > .plugin-button.bp6-button { color: var(--text); }
 .plugin-button.bp6-button[data-tone="Success"] { color: var(--green); }
 .plugin-button.bp6-button[data-tone="Warning"] { color: var(--yellow); }

@@ -85,7 +85,7 @@ import { useProjectDeleteQuestion } from "./explorer/ProjectDeleteQuestion";
 import { browserActivation } from "./sessionBrowser";
 import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionTabsKey, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs as SessionTabsState } from "./sessionTabs";
-import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab, bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, browserTab, isBrowserTab, dropBrowserTabs } from "./fileTabs";
+import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, openArtifactBeside, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab, bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, browserTab, isBrowserTab, dropBrowserTabs } from "./fileTabs";
 import { closeSessionTabs, shownAfterClosing, type DockTab, type DockTabs } from "./sessionTabClosing";
 import { createFileEditors } from "./editor/fileEditors";
 import { adoptLegacyFiles, editorStorageKey } from "./editor/editorWorkbench";
@@ -1972,6 +1972,18 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   function openFileHere(tab: FileTab) {
     // At the tab limit a file with unsaved edits is never the one that makes room.
     setFileTabs(state => openFileTab(state, tab, value => fileEditors.dirty(fileTabKey(value))));
+  }
+  // A session of an artifact that is opened from the Explorer shows its artifact beside it, as the button above its
+  // prompt does. A tab of the artifact that is open, in this window or in another, stays where the person put it.
+  function showArtifactOf(session: WorkspaceSession) {
+    const project = session.scopeKind === "project" && !session.archived
+      ? currentSnapshot.current?.projects.find(candidate => candidate.id === session.projectId && !candidate.archived) : undefined;
+    if (!owned || !project?.artifact) return;
+    // A session that another window holds is shown there: this window shows what it showed.
+    if (!tabs.open.some(value => value.sessionId === session.id) && windowsHub.heldElsewhere(sessionTabRef(session.id))) return;
+    const tab = artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path }, beside: true });
+    if (heldElsewhere(tab)) return;
+    setFileTabs(state => openArtifactBeside(state, tab, value => fileEditors.dirty(fileTabKey(value))));
   }
   // Opens the changes of a project's repository in their tab, beside the tab that is shown: the ones of the
   // folder of the project, or of the worktree a session works in.
@@ -4827,6 +4839,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     protectNavigation([session.id], () => {
       pendingSessionAction.current = { projectId: scope, sessionId: session.id, action, focusPrompt };
       selectProject(scope, session.id);
+      if (action === "open") showArtifactOf(session);
     });
   }
   useLayoutEffect(() => {
@@ -6919,6 +6932,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onClick={event => {
                   const focusPrompt = event.detail > 0;
                   protectNavigation([session.id], () => { setMenuTarget(null); setSessionId(session.id); setRenamingId(null); setRenamingMessage(""); sessionDeleteQuestion.close(); sessionDeleteQuestion.setError("");
+                    showArtifactOf(session);
                     if (focusPrompt) focusPromptSoon(); });
                 }}
                 onDoubleClick={() => keepSession(projectId, session)}>

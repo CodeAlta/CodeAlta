@@ -216,6 +216,14 @@ export function openFileTab(state: FileTabs, tab: FileTab, keep: (tab: FileTab) 
   return { open, active: tab, closed: state.closed.filter(value => !sameFileTab(value, tab)) };
 }
 
+/**
+ * Opens the tab of an artifact beside the session that is shown, which stays in front. A tab of the artifact that is
+ * open stays where the person put it, and as it is.
+ */
+export function openArtifactBeside(state: FileTabs, tab: FileTab, keep?: (tab: FileTab) => boolean): FileTabs {
+  return state.open.some(value => sameFileTab(value, tab)) ? state : activateFileTab(openFileTab(state, tab, keep), null);
+}
+
 /** Closes a tab; closing the active one leaves no tab of a project active (the session selection shows again). */
 export function closeFileTab(state: FileTabs, tab: FileTab): FileTabs {
   if (!state.open.some(value => sameFileTab(value, tab))) return state;

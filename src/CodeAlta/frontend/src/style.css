@@ -3382,9 +3382,6 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .prompt-surface button.workspace-chip-part:is([data-worktree="yes"], .workspace-chip-work-place[data-worktree]):is(:hover, :focus-visible, [aria-expanded="true"]) { background: color-mix(in srgb, var(--worktree) 24%, transparent); }
 .workspace-chip-part:is([data-worktree="yes"], .workspace-chip-work-place[data-worktree]) > svg:first-child { color: var(--worktree); }
 .workspace-chip-part[data-worktree="missing"] > svg:first-child { color: var(--worktree-missing); }
-.prompt-surface button.workspace-chip-part.workspace-chip-artifact { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }
-.prompt-surface button.workspace-chip-part.workspace-chip-artifact:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
-.workspace-chip-part.workspace-chip-artifact > svg:first-child { color: var(--accent); }
 .workspace-chip-caret { opacity: .65; }
 .workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The counts that are not a button: the window cannot show the changes. */
@@ -3609,9 +3606,8 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 
 /* Narrower surfaces: labels shorten, then become icons; at last the sub-agents fold into the `⋯` menu. */
 .prompt-surface[data-density="medium"] .workspace-chip-name { max-width: 14ch; }
-/* Below wide, drop the repository prefix and the Artifact label so the project name, branch and diff counts keep room. */
-.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-repository,
-.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-artifact > span { display: none; }
+/* Below wide, drop the repository prefix so the project name, branch and diff counts keep room. */
+.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-repository { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .workspace-chip-project .workspace-chip-name { display: none; }
 .prompt-surface[data-density="narrow"] .workspace-chip-place .workspace-chip-name { max-width: 10ch; }
 /* "Worktree" is said in words where there is room; the tone and the icon say it elsewhere. The place of a new session

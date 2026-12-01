@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
-import { AppIcon } from "../../AppIcon";
+import { AppIcon, artifactIconName } from "../../AppIcon";
 import { PluginIcon } from "../../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../../shellLanguage";
 import { DeleteArtifactDialog, RenameArtifactDialog } from "../ArtifactDialogs";
@@ -436,7 +436,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         onClick={() => setType("")} />
       {types.length > 0 && <MenuDivider />}
       {types.map(candidate => <MenuItem key={candidate.id} roleStructure="listoption" selected={type === candidate.id}
-        icon={<span style={candidate.color ? { color: candidate.color } : undefined}><PluginIcon icon={candidate.icon ?? "panel-top"} pluginKey={pluginKey} size={14} /></span>}
+        icon={<span style={candidate.color ? { color: candidate.color } : undefined}><PluginIcon icon={candidate.icon ?? artifactIconName} pluginKey={pluginKey} size={14} /></span>}
         text={candidate.name} onClick={() => setType(candidate.id)} />)}
     </MenuItem>
     <MenuItem icon={<AppIcon name="globe" size={14} />} text={t("Origin")} label={originLabel} shouldDismissPopover={false}
@@ -473,7 +473,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const renderCard = (artifact: CatalogArtifact) => {
     const typeInfo = typeOf(artifact.typeId);
     const accent = artifact.color ?? typeInfo?.color ?? "#2d72d2";
-    const iconName = artifact.icon ?? typeInfo?.icon ?? "panel-top";
+    const iconName = artifact.icon ?? typeInfo?.icon ?? artifactIconName;
     const preview = previews[artifact.path];
     const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
     const relTime = formatRelativeTime(artifact.updatedAt, locale);
@@ -537,7 +537,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   const renderRow = (artifact: CatalogArtifact) => {
     const typeInfo = typeOf(artifact.typeId);
     const accent = artifact.color ?? typeInfo?.color ?? "#2d72d2";
-    const iconName = artifact.icon ?? typeInfo?.icon ?? "panel-top";
+    const iconName = artifact.icon ?? typeInfo?.icon ?? artifactIconName;
     const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
     const relTime = formatRelativeTime(artifact.updatedAt, locale);
     const projName = artifact.repositoryId ? projectNames.get(artifact.repositoryId) : null;
@@ -593,7 +593,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           </Button>
           {types.length > 0 && <PopoverNext placement="bottom-end" arrow={false} content={<Menu aria-label={t("New artifact")}>
             {types.map(candidate => <MenuItem key={candidate.id}
-              icon={<span style={candidate.color ? { color: candidate.color } : undefined}><PluginIcon icon={candidate.icon ?? "panel-top"} pluginKey={pluginKey} size={15} /></span>}
+              icon={<span style={candidate.color ? { color: candidate.color } : undefined}><PluginIcon icon={candidate.icon ?? artifactIconName} pluginKey={pluginKey} size={15} /></span>}
               text={t("New {type}", { type: candidate.name })} label={candidate.command ?? undefined}
               onClick={() => startNew(candidate)} />)}
           </Menu>}>
@@ -639,7 +639,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
                 onClick={() => startNew(card)}>
                 <span className="artifact-type-tile-surface">
                   <span className="artifact-type-tile-icon" style={{ color: accent }}>
-                    <PluginIcon icon={card.icon ?? "panel-top"} pluginKey={pluginKey} size={26} />
+                    <PluginIcon icon={card.icon ?? artifactIconName} pluginKey={pluginKey} size={26} />
                   </span>
                 </span>
                 <span className="artifact-type-tile-label">{card.name}</span>

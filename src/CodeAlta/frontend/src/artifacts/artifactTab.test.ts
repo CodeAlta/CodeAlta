@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceSnapshot } from "#neoastra";
-import { artifactFolderLimit, artifactTab, editorTab, emptyFileTabs, fileTabKey, isArtifactTab, openFileTab, persistFileTabs, reconcileFileTabs, renameArtifactTab, restoreFileTabs,
+import { artifactFolderLimit, artifactTab, editorTab, emptyFileTabs, fileTabKey, isArtifactTab, openArtifactBeside, openFileTab, persistFileTabs, reconcileFileTabs, renameArtifactTab, restoreFileTabs,
   sameFileTab, type FileTabs } from "../fileTabs";
 import { fileTabLook } from "../fileTabLook";
 import { messages } from "../localization";
@@ -67,6 +67,18 @@ test("the title its view read is the title of the tab, where the tab is", () => 
   assert.ok(sameFileTab(renamed.active, state.active));
   assert.equal(renameArtifactTab(renamed, loose, "Deck"), renamed, "the same state when nothing changes");
   assert.equal(renameArtifactTab(state, artifactTab({ folder: "/none" }), "None"), state);
+});
+
+test("the artifact of a session opens beside it, the session staying in front, and one that is open stays as it is", () => {
+  const beside = artifactTab({ folder: "/p/artifacts/report", title: "Report", project, beside: true });
+  const editor = openFileTab(emptyFileTabs(), editorTab(project));
+  const opened = openArtifactBeside(editor, beside);
+  assert.deepEqual(opened.open.map(tab => [tab.view, tab.origin]), [["editor", undefined], ["artifact", "beside"]]);
+  assert.equal(opened.active, null, "the session is what is in front");
+  // The person put the tab where they wanted it and looks at it: nothing of it changes.
+  const placed = openFileTab(editor, report);
+  assert.equal(openArtifactBeside(placed, beside), placed);
+  assert.equal(openArtifactBeside(opened, beside), opened);
 });
 
 test("the trust of an artifact and a view that did not open are told with messages the window has", () => {

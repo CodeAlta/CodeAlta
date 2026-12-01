@@ -152,7 +152,7 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
       : counts && <span className="workspace-chip-part workspace-chip-changes">{counts}</span>)}
     {onOpenArtifact && <button type="button" className="workspace-chip-part workspace-chip-artifact" title={t("Show the artifact")}
       aria-label={t("Show the artifact {name}", { name: project.name })} onClick={onOpenArtifact}>
-      <AppIcon name="artifact" size={14} /><span>{t("Artifact")}</span></button>}
+      <AppIcon name="artifact" size={14} /></button>}
     {onOpenEditor && <button type="button" className="workspace-chip-part workspace-chip-editor" title={t("Open the code editor")} aria-label={t("Open the code editor")} onClick={onOpenEditor}>
       <AppIcon name="code" size={14} /></button>}
     {onOpenTerminal && <button type="button" className="workspace-chip-part workspace-chip-terminal" title={t("New terminal")} aria-label={t("New terminal")} onClick={onOpenTerminal}>
