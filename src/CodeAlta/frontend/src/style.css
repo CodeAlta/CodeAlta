@@ -2148,15 +2148,18 @@ dialog.open-project-dialog[open] > .app-window > .app-window-body > .move-sessio
 .activity-rail-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
 .bp6-menu-item .activity-rail-dot { position: static; display: inline-block; box-shadow: none; }
 .window-actions { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px)); height: var(--titlebar-height); }
-.window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
-.window-actions > .bp6-button:hover { color: var(--text); }
+.window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; }
+/* Its buttons are muted until pointed at, active or open, in both themes. The rules have the weight of Blueprint's colors of
+   a minimal button of the dark theme (`.bp6-dark .bp6-button.bp6-minimal`, with `:hover` or `.bp6-active`), which come
+   first; a disabled button keeps Blueprint's color. */
+.window-actions .bp6-button.bp6-minimal:not(.bp6-disabled) { color: var(--muted); }
+.window-actions .bp6-button.bp6-minimal:not(.bp6-disabled):is(:hover, .bp6-active), .window-actions .bp6-popover-open > .bp6-button.bp6-minimal:not(.bp6-disabled) { color: var(--text); }
 /* Home, Documentation and theme take 28px each, plus their gaps; zoom adds 40px and another gap. Both reservations
    keep 12px before the controls so the last tab strip's buttons do not touch them. */
 .ide-shell[data-window-zoom] { --window-actions-width: 142px; }
 /* The padding leaves four characters ("100%") inside the 40px with the font of every system: a wider one would
    move the button, and Home and Documentation with it, as the zoom changes. */
-.window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 3px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.window-zoom.bp6-button:hover, .bp6-popover-open > .window-zoom.bp6-button { color: var(--text); }
+.window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 3px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-zoom-steps { display: inline-flex; align-items: center; gap: 1px; padding: 3px; }
 .window-zoom-value.bp6-button { min-width: 50px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-brand-mark { flex: none; width: 22px; height: 22px; }
