@@ -11,10 +11,11 @@ looks for secrets. The user guide is `site/docs/artifacts/`.
 | The engine: `ArtifactService` (operations, places, trust, pack, export, stores), the trust store, the index, the stores of this computer, the server of "Open in browser" | `src/CodeAlta.Artifacts/` |
 | The contracts of plugins: types, operations, exporters, stores | `src/CodeAlta.Plugins.Abstractions/Artifacts/` |
 | The page type, the export formats, the catalog canvas | `src/CodeAlta.Plugin.Artifacts/` (`builtin:artifacts`) |
+| The design-system type (W3C DTCG tokens, compiler, contrast audit, six exporters) | `src/CodeAlta.Plugin.DesignSystem/` (`builtin:design-system`) |
 | Google Drive and Microsoft 365 | `src/CodeAlta.Plugin.ArtifactDrives/` (`builtin:artifact-drives`) |
 | `alta artifact` | `src/CodeAlta.LiveTool/BuiltInAltaCommandContributor.Artifacts*.cs` |
 | The host of the code an artifact carries, the confirmation of the person, the analysis by a model | `src/CodeAlta.Orchestration/` (`ArtifactPluginHost`, `ArtifactPresenceConfirmer`, `ArtifactAnalyst`) |
-| The views, the `artifacts` RPC service, the tab | `src/CodeAlta/Desktop/Artifacts/`, `Desktop/Rpc/ArtifactsRpc*.cs`, `frontend/src/artifacts/` |
+| The views, the `artifacts` RPC service, the tab, shared spatial stage & Blueprint Inspector kit | `src/CodeAlta/Desktop/Artifacts/`, `Desktop/Rpc/ArtifactsRpc*.cs`, `frontend/src/artifacts/`, `frontend/src/stage/`, `frontend/src/inspector/` |
 
 The engine references the format, the plugin contracts and the catalog, and no frontend: CodeAlta TUI and `altacli`
 compose the same `ArtifactService` (`CodeAltaHost`, `CliHost`), without the views.
@@ -35,7 +36,14 @@ compose the same `ArtifactService` (`CodeAltaHost`, `CliHost`), without the view
   origin (`.source.json`) decides nothing.
 - **One path for changes.** The window, an agent and the editor of a type change an artifact through the operations
   of its type (`ArtifactService.RunOperationAsync`), each against the revision its caller read (`artifact.conflict`).
+  Operations may return `HotApply` and an inverse `ArtifactUndoAction` for 60 fps host preview and per-tab undo/redo.
   The catalog canvas runs the commands themselves, for the person.
+- **Generic typed inputs (`uses` and `inputs/`).** Artifact types compose through versioned data-only protocols
+  (`OfferedProtocols`, `InputSlots`, `ProjectAsync`). `ArtifactService` validates projections against a strict data-only
+  extension allowlist (never HTML or executable scripts), materializes them atomically into `inputs/<key>/` with a
+  deterministic SHA-256 content digest in `artifact.json` (`uses`), and enforces `Required` slots on create/detach.
+  `ArtifactReferenceService` resolves provider artifacts across registered CodeAlta projects, detects upstream drift,
+  and computes reverse dependents without modifying consumers until explicitly updated.
 - **The index** (`ArtifactCatalogStore`, tables of the application database) is a cache of the folders for lists and
   search, rebuilt from them; `altacli` reads the folders instead.
 
@@ -63,9 +71,14 @@ flowchart LR
   manifest names (and only for an artifact that is trusted), no peer connection, no embedding elsewhere. A peer
   connection is kept off by the switch of the engine, which WebView2 does not have: on Windows it is not blocked.
 - **The bridge.** The helper the host adds to each document hands the tab a message port. The tab checks the frame
-  and the origin of the message that hands the port over; the page gets tweaks, the theme, the pick mode and the elements open comments are about, and tells its errors, its
-  selection, the links to the web a reader clicked, the controls it declares itself and the values a reader set for those
-  (checked against their controls, kept in the tab apart from the tweaks of the manifest, which no page changes). A document that follows another starts on a new port.
+  and the origin of the message that hands the port over; the page gets tweaks, the theme, the pick mode, bounded
+  `host/preview-patch` / `host/agent-presence` updates, and the elements open comments are about, and tells its errors,
+  its selection, stage wheel/key gestures, the links to the web a reader clicked, the controls it declares itself and the
+  values a reader set for those (checked against their controls, kept in the tab apart from the tweaks of the manifest,
+  which no page changes). A document that follows another starts on a new port.
+- **Multi-page spatial stage.** Artifacts that emit `generated/board.json` are read through the view-token RPC
+  `artifacts.board` (so Desktop's `connect-src` CSP is never widened to `artifact://`) and rendered in the shared
+  `Board | Focus | Grid` stage (`frontend/src/stage/`) beside the shared Blueprint v6 Inspector kit (`frontend/src/inspector/`).
 - **Live reload** has no file watcher: the tab that shows asks for the stamp of the files of its view and opens the
   view again when it changed.
 - **In a web browser** (`ArtifactBrowserServer`, also the only view of the TUI and of `altacli`) the page runs in a

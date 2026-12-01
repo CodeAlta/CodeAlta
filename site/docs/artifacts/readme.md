@@ -8,7 +8,7 @@ An artifact is a page an agent writes for you to read, review and share: a repor
 
 CodeAlta shows the page in a tab, apart from your code. The page reaches the network only at the web addresses its manifest names, and none by default. You comment it where it is wrong, and the agent answers each comment. To give it to somebody else, [export it or keep it in a drive](stores-and-export.md).
 
-A plugin can add other types of artifact beside the page: see [Writing artifacts](developers.md).
+CodeAlta ships with two built-in artifact types: **Page** (HTML/CSS/JS or Markdown) and **[Design System](design-systems.md)** (W3C DTCG tokens, multi-page spatial artboards, live contrast audit, and reusable themes you can optionally bind to pages and other artifacts). A plugin can add further types beside them: see [Writing artifacts](developers.md).
 
 ## Create an artifact
 
