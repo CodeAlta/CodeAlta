@@ -1,7 +1,7 @@
 import { Button, Classes, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
 import { connect, onDiagnostic } from "@neoastra/client";
 import { rpcFailureCode } from "./rpcDiagnostics";
-import { Fragment, StrictMode, createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ContextType, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
+import { Fragment, StrictMode, createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { ComposerStatus } from "./ComposerStatus";
@@ -376,7 +376,7 @@ import { archivedInView, defaultSpaceId, findSpace, neighborSpace, persistShownS
 import { newFallbackNotices } from "./spaces/fallbackNotices";
 import { adaptiveChoice, adaptiveLevelOf, adaptiveTierOf, composerAdaptiveEntry, composerTierEntries, readAdaptiveTier, tierStore } from "./modelTiers";
 import { AdaptiveSetupDialog } from "./AdaptiveSetup";
-import { cloudPlace, existingPlace, folderName, makesWorktree, persistWorkPlaces, projectFolder as inProjectFolder, restoreWorkPlaces, sessionWorktree, withWorkPlace, workPlacesKey, worktreeFirstSession, worktreesLeft, type DeletedWorktree, type WorkPlace, type Worktree } from "./worktrees/worktrees";
+import { cloudPlace, existingPlace, folderName, makesWorktree, persistWorkPlaces, projectFolder as inProjectFolder, restoreWorkPlaces, sameFolder as sameWorktreeFolder, sessionWorktree, withWorkPlace, workPlacesKey, worktreeFirstSession, worktreesLeft, worktreesReply, type DeletedWorktree, type WorkPlace, type Worktree } from "./worktrees/worktrees";
 import { createSessionFolderSwitch, type FolderSwitchResult, type FolderTarget } from "./worktrees/sessionFolder";
 import { bringBackCommand, cloudOf, inCloud, pendingCloudStartKey, providerHasCloudSessions, readPendingCloudStart, runCloudStart, type CloudStartState,
   type PendingCloudStart } from "./cloudSessions/cloudSessions";
@@ -1973,17 +1973,21 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     // At the tab limit a file with unsaved edits is never the one that makes room.
     setFileTabs(state => openFileTab(state, tab, value => fileEditors.dirty(fileTabKey(value))));
   }
-  // A session of an artifact that is opened from the Explorer shows its artifact beside it, as the button above its
-  // prompt does. A tab of the artifact that is open, in this window or in another, stays where the person put it.
-  function showArtifactOf(session: WorkspaceSession) {
-    const project = session.scopeKind === "project" && !session.archived
-      ? currentSnapshot.current?.projects.find(candidate => candidate.id === session.projectId && !candidate.archived) : undefined;
+  // A project whose folder is an artifact shows it beside its prompt or its session when the Explorer opens them, as
+  // the button above the prompt does. A tab of the artifact that is open, in this window or in another, stays where the
+  // person put it.
+  function showArtifactOfProject(id: string | null) {
+    const project = id === null ? undefined : currentSnapshot.current?.projects.find(candidate => candidate.id === id && !candidate.archived);
     if (!owned || !project?.artifact) return;
-    // A session that another window holds is shown there: this window shows what it showed.
-    if (!tabs.open.some(value => value.sessionId === session.id) && windowsHub.heldElsewhere(sessionTabRef(session.id))) return;
     const tab = artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path }, beside: true });
     if (heldElsewhere(tab)) return;
     setFileTabs(state => openArtifactBeside(state, tab, value => fileEditors.dirty(fileTabKey(value))));
+  }
+  function showArtifactOf(session: WorkspaceSession) {
+    if (session.scopeKind !== "project" || session.archived) return;
+    // A session that another window holds is shown there: this window shows what it showed.
+    if (!tabs.open.some(value => value.sessionId === session.id) && windowsHub.heldElsewhere(sessionTabRef(session.id))) return;
+    showArtifactOfProject(session.projectId);
   }
   // Opens the changes of a project's repository in their tab, beside the tab that is shown: the ones of the
   // folder of the project, or of the worktree a session works in.
@@ -3478,14 +3482,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (asked) showTerminalLatest.current(asked);
   }), [terminalWorkspace]);
   // A new terminal, in the folder a session works in when it is opened from one, in the folder of the project otherwise.
-  async function createTerminal(terminalProjectId: string | null, terminalSessionId: string | null = null) {
-    const terminal = await startTerminal(terminalProjectId, terminalSessionId);
+  async function createTerminal(terminalProjectId: string | null, terminalSessionId: string | null = null, checkout: string | null = null) {
+    const terminal = await startTerminal(terminalProjectId, terminalSessionId, checkout);
     if (terminal) showTerminal(terminal);
   }
   // A new terminal, or nothing when it does not start: the toast says why.
-  async function startTerminal(terminalProjectId: string | null, terminalSessionId: string | null): Promise<TerminalItem | null> {
+  async function startTerminal(terminalProjectId: string | null, terminalSessionId: string | null, checkout: string | null = null): Promise<TerminalItem | null> {
     if (!owned) return null;
-    const reply = await terminalWorkspace.hub.create(terminalProjectId, terminalSessionId, terminalLook.shellIntegration, terminalLook.shell).catch(() => null);
+    const reply = await terminalWorkspace.hub.create(terminalProjectId, terminalSessionId, terminalLook.shellIntegration, terminalLook.shell, checkout).catch(() => null);
     if (reply?.status === "ok" && reply.terminal) return reply.terminal;
     const message: MessageKey = reply?.status === "no_shell" ? "No command interpreter was found on this system."
       : reply?.status === "limit" ? "Too many terminals are open. Close one first."
@@ -3538,7 +3542,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     surface?.focus();
   }
   const createTerminalLatest = useRef(createTerminal); createTerminalLatest.current = createTerminal;
-  const [openSessionTerminal] = useState(() => (terminalProjectId: string | null, terminalSessionId: string | null) => void createTerminalLatest.current(terminalProjectId, terminalSessionId));
+  const [openSessionTerminal] = useState(() => (terminalProjectId: string | null, terminalSessionId: string | null, checkout: string | null) => void createTerminalLatest.current(terminalProjectId, terminalSessionId, checkout));
   // The built-in browser beside a session; an address opens in a new tab of it.
   const openBrowserOfSession = useRef((_sessionId: string) => {});
   const [openBuiltInBrowser] = useState(() => (browserSessionId: string, address: string | null = null) => {
@@ -3645,11 +3649,23 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     onOpenSettings: () => navigate("worktrees"), cloud: cloudOffered, openRequest: placeOpenAsk, madeAhead: draftMadeAhead,
     // The session a worktree was made for names it in the choice, and is one press away. Read when the choice is drawn.
     sessionOf: (worktree: Worktree) => worktreeFirstSession((currentSnapshot.current?.sessions ?? []).filter(session => session.projectId === draftProjectId), worktree),
-    onOpenSession: (id: string) => { const session = currentSnapshot.current?.sessions.find(value => value.id === id); if (session) revealSessionLatest.current(session); } } : undefined,
-    [owned, draftProjectId, draftPlace, cloudOffered, draftMachine, placeOpenAsk, draftMadeAhead]);
-  // A session of another machine works in a folder of that machine: the chips of the folder of the project here are not shown.
-  const draftChrome = useComposerChrome(owned ? status?.hostEpoch ?? null : null, draftMachine && selectedProject && !scopeMachine ? { ...selectedProject, machineId: draftMachine } : selectedProject,
-    null, owned ? showProjectChanges : null, null, draftPlaceControl);
+    onOpenSession: (id: string) => { const session = currentSnapshot.current?.sessions.find(value => value.id === id); if (session) revealSessionLatest.current(session); },
+    // The checkout the next session works in, which a terminal and the code editor open: the worktree it joins, as
+    // git lists it now, the one git makes for it (made now when it is not yet), or null for the folder of the project.
+    checkout: async () => {
+      if (!draftPlace.worktree) return null;
+      const epoch = currentHostEpoch.current, project = currentSnapshot.current?.projects.find(value => value.id === draftProjectId);
+      if (!epoch || !project) return undefined;
+      const existing = draftPlace.existing;
+      if (existing) {
+        const listed = await worktreesApi.list({ expectedEpoch: epoch, projectId: project.id }, { timeoutMilliseconds: 30_000 })
+          .then(reply => worktreesReply(reply, project.id), () => "read_failed");
+        return typeof listed === "string" ? undefined : listed.worktrees.find(worktree => !worktree.missing && sameWorktreeFolder(worktree.folder, existing.folder))?.path;
+      }
+      if (!mutation?.capability.canMutate()) return undefined;
+      return await preparedWorktrees.checkout(epoch, project, draftPlace.base) ?? undefined;
+    } } : undefined,
+    [owned, draftProjectId, draftPlace, cloudOffered, draftMachine, placeOpenAsk, draftMadeAhead, mutation]);
   // Explorer markers for sessions with active reminders: read when the host is ready, after every reminder
   // change made here, and on a slow interval because reminders also fire and complete on their own.
   const [activeReminders, setActiveReminders] = useState<ActiveReminders | null>(null);
@@ -6769,7 +6785,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             {...sessionFamilyHover(() => currentSnapshot.current?.sessions ?? [])}><SessionFamilyContext.Provider value={sessionFamily}>
           <LabelDragGhost view={railDrag.view} />
           {!snapshot && railHead}
-          {snapshot && <ProjectRailRows head={railHead} projects={projectListing?.projects ?? []} favorites={projectListing?.favorites ?? 0} selectedId={projectId} onSelect={(id, focusPrompt) => showScopeDraft(id, false, focusPrompt)} onKeep={id => showScopeDraft(id, true)} children={sessions}
+          {snapshot && <ProjectRailRows head={railHead} projects={projectListing?.projects ?? []} favorites={projectListing?.favorites ?? 0} selectedId={projectId} onSelect={(id, focusPrompt) => { showScopeDraft(id, false, focusPrompt); showArtifactOfProject(id); }} onKeep={id => { showScopeDraft(id, true); showArtifactOfProject(id); }} children={sessions}
             drop={owned ? projectDropTarget : undefined} footer={claudeCodeConfigured ? claudeCodeGroup(null) : undefined}
             labels={labelsState.available ? {
               groups: railGroups,
@@ -7200,7 +7216,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             ? <NonIdealState className="window-empty" icon={<AppIcon name="window" size={32} />} title={t("Move a tab here")}
               description={t("Drag a tab to this window, or choose Move to window in the menu of a tab.")} />
             : !selectedSession
-            ? <NewSessionWorkspace key={draftScope} project={selectedProject} chrome={draftChrome} worktree={!!draftPlaceControl && draftPlace.worktree} existingWorktree={draftPlaceControl ? draftPlace.existing?.name ?? null : null} cloud={draftCloud}
+            ? <NewSessionComposer key={draftScope} epoch={owned ? status?.hostEpoch ?? null : null} place={draftPlaceControl}
+                // A session of another machine works in a folder of that machine: the chips of the folder of the project here are not shown.
+                chromeProject={draftMachine && selectedProject && !scopeMachine ? { ...selectedProject, machineId: draftMachine } : selectedProject}
+                project={selectedProject} worktree={!!draftPlaceControl && draftPlace.worktree} existingWorktree={draftPlaceControl ? draftPlace.existing?.name ?? null : null} cloud={draftCloud}
                 machine={draftMachine ? runOnShown.find(target => target.id === draftMachine)?.name ?? draftMachine : null}
                 machineSetup={draftMachine && offersProviderSetup(remoteChoices.choices)
                   ? () => settingsNavigation.open(machinePageLink(draftMachine)) : undefined}
@@ -7261,7 +7280,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                        onClick={() => { invalidateCreation(); setDraftHandoffNotice("Transfer canceled locally. Creation may still complete; original text retained. Inspect sessions; nothing sent."); }} />}
                   </> }} />
                 </SkillChoicesContext.Provider></ArtifactTypesContext.Provider>
-               </NewSessionWorkspace>
+               </NewSessionComposer>
             // A listed session whose recorded project or folder is not the one it is listed under has no tab.
             : snapshot && !selectedTab(snapshot, projectId, sessionId)
               ? <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
@@ -7791,19 +7810,39 @@ function WorktreeBadge({ session }: { session: WorkspaceSession }) {
 }
 
 /** Opens a terminal in the folder of a session, or of a project without one; null where the window has no host. */
-const OpenTerminalContext = createContext<((projectId: string | null, sessionId: string | null) => void) | null>(null);
+const OpenTerminalContext = createContext<((projectId: string | null, sessionId: string | null, checkout: string | null) => void) | null>(null);
 /** Opens the code editor on the folder a session works in: its worktree (the root git lists) or the project; null where the window has no host. */
 const OpenEditorContext = createContext<((project: Readonly<{ id: string; path: string }>, worktreeRoot: string | null) => void) | null>(null);
 /** Opens the settings of the instructions for a pull request; null where the window has none. */
 const PullRequestSettingsContext = createContext<(() => void) | null>(null);
 
+/**
+ * Where the next session of a project works, as the prompt of a new session chooses it, and the checkout that a
+ * terminal and the code editor open before it starts: its folder as git lists it, null for the folder of the project,
+ * undefined when there is none (the worktree is gone, or could not be made).
+ */
+type DraftPlace = NonNullable<Parameters<typeof ProjectContext>[0]["place"]> & Readonly<{ checkout: () => Promise<string | null | undefined> }>;
+
+/**
+ * The prompt of a new session, in its workspace: its chrome is the one of the prompt of a session, made by the same
+ * hook under the same contexts, so that what one offers the other does.
+ */
+function NewSessionComposer({ epoch, chromeProject, place, ...workspace }: Omit<ComponentProps<typeof NewSessionWorkspace>, "chrome"> & {
+  epoch: string | null; chromeProject: WorkspaceSnapshot["projects"][number] | undefined; place?: DraftPlace;
+}) {
+  return <NewSessionWorkspace {...workspace} chrome={useComposerChrome(epoch, chromeProject, null, null, place)} />;
+}
+
+/**
+ * The chrome of the prompt of a session, or of a new session (`place`): the Workspace chip with what it opens, the
+ * regions of plugins and the status of the composer. What a session has and the prompt of a new session has not needs
+ * a session: its browser, its pull request, its review, moving it elsewhere and another session beside it.
+ */
 function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["projects"][number] | undefined, sessionId: string | null = null,
-  /** The way to the changes tab for a composer the application builds itself, above the context. */
-  show: ((project: Readonly<{ id: string; path: string }>, worktree?: string | null) => void) | null = null,
   /** The git worktree the session works in, as its row records it. */
   session: WorkspaceSession | null = null,
   /** Before a session exists: where it will work. */
-  place?: Parameters<typeof ProjectContext>[0]["place"],
+  place?: DraftPlace,
   /** Whether the pane of the composer is on screen: a hidden one reads nothing. */
   observing = true,
   /** A run of the session is active: the changes of its checkout are not waiting for a review yet. */
@@ -7813,7 +7852,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
   const regions = useContext(PluginUiContext).contributions.regions;
   // One read for both places of the composer.
   const regionItems = usePluginRegions(regions ? epoch : null, project?.id ?? null, sessionId, pluginUi.regions, observing);
-  const showChanges = useContext(ShowChangesContext) ?? show;
+  const showChanges = useContext(ShowChangesContext);
   const openTerminal = useContext(OpenTerminalContext);
   const openEditor = useContext(OpenEditorContext);
   const openBrowser = useContext(OpenBrowserContext);
@@ -7834,6 +7873,9 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
     const shown = worktree && !worktree.missing ? worktree.path : null;
     // Before a session exists, the changes are those of the worktree it joins, as the chip reads them.
     const joined = place?.value.existing?.folder ?? null;
+    // The checkout a terminal and the code editor open, read when one is asked for: where the session works (its
+    // worktree while the folder is there), or where the next one will, which follows the place chosen for it.
+    const checkout = (): Promise<string | null | undefined> => place ? place.checkout() : Promise.resolve(worktreeRoot && !worktreeMissing ? worktreeRoot : null);
     return ({ context: !remote && id !== undefined && name !== undefined && path !== undefined
     ? <WorkspaceChip epoch={epoch} project={{ id, name, path, repositoryName: project?.repositoryName ?? null, subPath: project?.subPath ?? null }} sessionId={sessionId} read={projectGit.status} worktree={worktree} place={place}
       // A session that exists can be sent to another worktree, a new one or the folder of the project; a draft chooses its place itself.
@@ -7842,11 +7884,11 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
       onNewSession={newSessionBeside && sessionId && !place && !archived && !noRepository && worktree && !worktree.missing ? () => newSessionBeside(id, worktree) : undefined}
       onWorktreeGone={refreshSessions ?? undefined} branches={!!showChanges && !archived && !noRepository}
       onShowChanges={showChanges && !archived && !noRepository ? () => showChanges({ id, path }, shown ?? joined) : undefined}
-      onOpenTerminal={openTerminal && !archived ? () => openTerminal(id, sessionId) : undefined}
+      // A terminal of a session starts where the session works, which the host knows.
+      onOpenTerminal={openTerminal && !archived ? () => void checkout().then(folder => { if (folder !== undefined) openTerminal(id, sessionId, sessionId ? null : folder); }) : undefined}
       // The linked artifact of an artifact session, restored or focused beside it.
       onOpenArtifact={artifactShell && project?.artifact && !archived ? () => artifactShell.openArtifactTab({ folder: path, title: name, projectId: id, beside: true }) : undefined}
-      // The code editor where the session works: the worktree while its folder is there.
-      onOpenEditor={openEditor && !archived ? () => openEditor({ id, path }, worktreeRoot && !worktreeMissing && sessionId ? worktreeRoot : null) : undefined}
+      onOpenEditor={openEditor && !archived ? () => void checkout().then(folder => { if (folder !== undefined) openEditor({ id, path }, folder); }) : undefined}
       // The built-in browser of a session that exists, beside it.
       onOpenBrowser={openBrowser && sessionId && !place && !archived ? () => openBrowser(sessionId) : undefined}
       // A session that exists can be asked for a pull request of its work; a draft has no work yet.
@@ -8084,7 +8126,7 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
   }, [outgoingCount]);
   const pluginEpoch = ownedHost ? status!.hostEpoch! : null;
   const sessionProject = snapshot.projects.find(project => project.id === selectedProjectId);
-  const sharedChrome = useComposerChrome(pluginEpoch, sessionProject, session.id, null, session, undefined, observing, running === true);
+  const sharedChrome = useComposerChrome(pluginEpoch, sessionProject, session.id, session, undefined, observing, running === true);
   // A session under the one of the pane, waiting for a permission, has its own reviewer there: the pane's reviews its own.
   const hostReads = useContext(HostReadsContext);
   const createSubSessionReviewer = useMemo(() => () => hostReads ? createPermissionReviewer(hostReads.permissions, hostReads.resolvePermission)

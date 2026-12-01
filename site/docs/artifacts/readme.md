@@ -20,7 +20,7 @@ In CodeAlta Desktop:
 
 The catalog also lists the artifacts of a project, or of all of them. Find one by its words, narrow the list by type, by where it came from (a project, or outside), by the store that keeps it and by space, and select a row to open it.
 
-In the Explorer, an artifact is listed under its project like any [sub-project](../monorepos.md), with its sessions, and drawn with the icon and the color of its card, or of its type. The button on its row shows its page. Opening one of its sessions shows the page beside the session, unless a tab already shows it; the artifact button above the prompt shows it again.
+In the Explorer, an artifact is listed under its project like any [sub-project](../monorepos.md), with its sessions, and drawn with the icon and the color of its card, or of its type. The button on its row shows its page. Selecting the artifact, or opening one of its sessions, shows the page beside the prompt or the session, unless a tab already shows it; the artifact button above the prompt shows it again.
 
 ## Read it in its tab
 
