@@ -1,4 +1,5 @@
 import type { BucketInfo, Frequency } from "./types";
+import { formatLocale } from "../localization";
 
 // Numbers, durations, dates and costs as the user's locale writes them. Everything here is pure: `createFormatter` closes over a
 // locale, and nothing reads the clock or the page.
@@ -55,11 +56,12 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
   const small = new Intl.NumberFormat(safe, { maximumFractionDigits: 2 });
   const compactFormat = new Intl.NumberFormat(safe, { notation: "compact", maximumFractionDigits: 1 });
   const oneDecimal = new Intl.NumberFormat(safe, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  const dayFormat = new Intl.DateTimeFormat(safe, { day: "numeric", month: "short", timeZone: "UTC" });
-  const dayLongFormat = new Intl.DateTimeFormat(safe, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-  const dateTimeFormat = new Intl.DateTimeFormat(safe, { dateStyle: "medium", timeStyle: "medium" });
-  const monthFormat = new Intl.DateTimeFormat(safe, { month: "short", timeZone: "UTC" });
-  const monthLongFormat = new Intl.DateTimeFormat(safe, { month: "short", year: "numeric", timeZone: "UTC" });
+  const dates = formatLocale(safe);
+  const dayFormat = new Intl.DateTimeFormat(dates, { day: "numeric", month: "short", timeZone: "UTC" });
+  const dayLongFormat = new Intl.DateTimeFormat(dates, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const dateTimeFormat = new Intl.DateTimeFormat(dates, { dateStyle: "medium", timeStyle: "medium" });
+  const monthFormat = new Intl.DateTimeFormat(dates, { month: "short", timeZone: "UTC" });
+  const monthLongFormat = new Intl.DateTimeFormat(dates, { month: "short", year: "numeric", timeZone: "UTC" });
   const usd = new Intl.NumberFormat(safe, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
   const pad = (value: number) => String(value).padStart(2, "0");
   const asDate = (date: string) => new Date(`${date.slice(0, 10)}T00:00:00Z`);

@@ -11,6 +11,7 @@ import { isSignedOut } from "./providerForm";
 import { maximumProviderModels } from "./providerModels";
 import { ModelPickerSettings } from "./ModelPickerSettings";
 import { ModelTierSettings, type TierProviderSpaces } from "./ModelTierSettings";
+import { formatLocale } from "./localization";
 
 // As many agent prompts as the host sends (OwnedSessionCommandService.MaximumPromptChoices).
 const maximumAgentPrompts = 1024;
@@ -248,7 +249,7 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
             {selected && <article className="model-catalog-detail" aria-label={t("Details for {name}", { name: selected.name })}><h3 className="with-logo"><ModelIcon modelId={selected.id} providerKey={providerId} size={18} />{selected.name}</h3><p><code>{providerId} / {selected.id}</code></p>
               <p>{selected.description ?? t("No description reported.")}</p>
               {selected.deprecated && <p role="status">{selected.retiresAt
-                ? t("Deprecated, retires on {date}", { date: new Date(selected.retiresAt).toLocaleDateString(locale) })
+                ? t("Deprecated, retires on {date}", { date: new Date(selected.retiresAt).toLocaleDateString(formatLocale(locale)) })
                 : t("Deprecated")}</p>}<dl>
                 <dt>{t("Context tokens")}</dt><dd>{present(selected.contextTokens)}</dd>
                 <dt>{t("Input tokens")}</dt><dd>{present(selected.inputTokens)}</dd>

@@ -8,6 +8,7 @@ import type { MessageKey } from "../../localization";
 import type { ModelServersApi } from "../api";
 import { defaultBackend, formatBytes, modelName, newServer } from "../modelServers";
 import type { HubModel, HubModelView, HubQuantView, ModelHostStatus, ModelServersMachine } from "../types";
+import { formatLocale } from "../../localization";
 
 /** What the canvas does through the window. */
 export type DiscoverActions = Readonly<{
@@ -90,7 +91,7 @@ export function DiscoverModels({ api, visible, actions }: { api: ModelServersApi
           <span className="discover-model-facts muted-text">
             <span title={t("Downloads")}><AppIcon name="download" size={12} /> {compactCount(model.downloads, locale)}</span>
             <span title={t("Likes")}><AppIcon name="star" size={12} /> {compactCount(model.likes, locale)}</span>
-            {model.lastModified && <span>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(model.lastModified))}</span>}
+            {model.lastModified && <span>{new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium" }).format(new Date(model.lastModified))}</span>}
           </span>
           <span className="discover-model-tags">
             {model.pipelineTag && <Tag minimal>{model.pipelineTag}</Tag>}

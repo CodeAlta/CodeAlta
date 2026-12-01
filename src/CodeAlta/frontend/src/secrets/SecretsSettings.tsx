@@ -15,6 +15,7 @@ import { SecretsTable, VariablesTable, type SecretsActions, type SecretsResult, 
 import { keepLastSecretsTab, offeredSecretsTabs, readLastSecretsTab, secretProjectIds, secretsTabSetting, secretsTabStatus, secretsTabTitles, type EnvironmentList, type SecretsTab } from "./secretsTabs";
 import { SignInsTable } from "./SignIns";
 import { VaultBindingDialog } from "./VaultPicker";
+import { formatLocale } from "../localization";
 
 export { CopyReference, type SecretsActions, type SecretVaultActions } from "./SecretsTable";
 
@@ -208,7 +209,7 @@ export function RecentUses({ listing }: { listing: SecretsList }) {
   const columns: DataColumn<SecretUse & { key: string }>[] = [
     { id: "secret", label: "Secret", sort: use => use.name, cell: use => <code title={use.name}>{use.name}</code> },
     { id: "use", label: "For", sort: use => use.use, cell: use => use.use ? <span title={use.use}>{use.use}</span> : <span className="muted-text">—</span> },
-    { id: "when", label: "When", width: "11rem", sort: use => Date.parse(use.at), cell: use => new Date(use.at).toLocaleString(locale, { timeStyle: "short", dateStyle: "short" }) },
+    { id: "when", label: "When", width: "11rem", sort: use => Date.parse(use.at), cell: use => new Date(use.at).toLocaleString(formatLocale(locale), { timeStyle: "short", dateStyle: "short" }) },
     { id: "outcome", label: "Result", width: "11rem", sort: outcome,
       cell: use => <Tag minimal intent={use.outcome === "given" || use.outcome === "confirmed" ? "success"
         : use.outcome === "waits" || use.outcome === "restricted" ? "warning" : "none"}>{outcome(use)}</Tag> },

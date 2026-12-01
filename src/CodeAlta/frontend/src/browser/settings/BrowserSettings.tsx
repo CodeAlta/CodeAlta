@@ -7,6 +7,7 @@ import type { MessageKey } from "../../localization";
 import { SettingsField as Field } from "../../SettingsField";
 import { useShellLanguage } from "../../shellLanguage";
 import { isProfileName, persistentName, profileKind, readSite, withSite, type BrowserSettingsChange, type BrowserSettingsView } from "./model";
+import { formatLocale } from "../../localization";
 
 /** The calls of the settings page to its plugin. Each answer is the settings of now, read as `readBrowserSettings` reads them. */
 export type BrowserSettingsApi = Readonly<{
@@ -67,7 +68,7 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
   const choice = settings.browser === "auto" ? "auto" : found ? settings.browser : program;
   const kind = profileKind(settings.profile);
   const typedPath = path ?? (choice === program ? settings.browser : "");
-  const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const date = (value: string) => new Date(value).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   const addSite = (list: "allowed" | "blocked") => {
     const value = readSite(site[list]);
     if (!value) { say("A site is a host name, such as github.com.", "danger"); return; }

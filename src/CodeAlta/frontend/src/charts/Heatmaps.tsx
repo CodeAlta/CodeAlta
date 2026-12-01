@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useShellLanguage } from "../shellLanguage";
 import { calendarLayout, neighbor, weekdayHourLayout, type DayValue, type HeatCell } from "./heat";
+import { formatLocale } from "../localization";
 
 // The two heat maps are drawn here, not by ECharts: a square per day or per hour is a few hundred SVG
 // elements, each of which can take the focus, be read by a screen reader and be clicked, which a chart
@@ -92,13 +93,13 @@ export type CalendarHeatmapProps = Readonly<{
 export function CalendarHeatmap({ data, from, to, ariaLabel, describe, onSelect, weekStart = 1, hatched }: CalendarHeatmapProps) {
   const { locale } = useShellLanguage();
   const layout = useMemo(() => {
-    const day = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" });
-    const month = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+    const day = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeZone: "UTC" });
+    const month = new Intl.DateTimeFormat(formatLocale(locale), { month: "short", timeZone: "UTC" });
     const write = describe ?? ((date: string, value: number | null) => `${day.format(new Date(`${date}T00:00:00Z`))}: ${(value ?? 0).toLocaleString(locale)}`);
     return calendarLayout(from, to, data, weekStart, write, index => month.format(new Date(Date.UTC(2024, index, 1))));
   }, [data, from, to, weekStart, locale, describe]);
   const dayNames = useMemo(() => {
-    const formatter = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+    const formatter = new Intl.DateTimeFormat(formatLocale(locale), { weekday: "short", timeZone: "UTC" });
     return [0, 1, 2, 3, 4, 5, 6].map(row => formatter.format(new Date(Date.UTC(2024, 0, 7 + ((weekStart + row) % 7)))));
   }, [locale, weekStart]);
   const valueOf = new Map(layout.cells.map(cell => [cell.key, cell.value]));
@@ -127,7 +128,7 @@ export type WeekdayHourHeatmapProps = Readonly<{
 export function WeekdayHourHeatmap({ matrix, ariaLabel, describe, onSelect, weekStart = 1 }: WeekdayHourHeatmapProps) {
   const { locale } = useShellLanguage();
   const dayNames = useMemo(() => {
-    const formatter = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+    const formatter = new Intl.DateTimeFormat(formatLocale(locale), { weekday: "short", timeZone: "UTC" });
     return [0, 1, 2, 3, 4, 5, 6].map(row => formatter.format(new Date(Date.UTC(2024, 0, 7 + ((weekStart + row) % 7)))));
   }, [locale, weekStart]);
   const cells = useMemo(() => {

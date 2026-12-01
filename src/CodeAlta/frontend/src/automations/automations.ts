@@ -8,6 +8,7 @@ import { permissionModeName } from "../permissionModes";
 import { notSandboxed } from "../sandbox/sandboxChoices";
 import { sessionOptionsOf, storedSessionOptions } from "../sessionSettings/sessionOptions";
 import type { SessionSettings } from "../sessionSettings/sessionSettings";
+import { formatLocale } from "../localization";
 
 export type Translate = (key: MessageKey, parameters?: Readonly<Record<string, string | number>>) => string;
 export type IntegrationType = "jira_version" | "jira_query" | "slack" | "incident_io" | "webhook";
@@ -150,7 +151,7 @@ export function dayName(day: string, locale: Locale): string {
   const index = weekDays.indexOf(day as typeof weekDays[number]);
   if (index < 0) return day;
   // The 1st of January 2024 is a Monday.
-  try { return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, 1 + index))); }
+  try { return new Intl.DateTimeFormat(formatLocale(locale), { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, 1 + index))); }
   catch { return day; }
 }
 

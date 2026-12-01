@@ -11,6 +11,7 @@ import { categoryBytes, oldScratchpadText, shareText, retentionAmount, retention
 import { retentionProgress } from "./maintenance";
 import { ShareDonut, ShareSwatch } from "./ShareDonut";
 import "./storage.css";
+import { formatLocale } from "../localization";
 
 /** Host-owned scratchpad maintenance feedback. Closing this page cancels measurement only, never maintenance. */
 export interface StorageMaintenanceSummary {
@@ -174,7 +175,7 @@ export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, m
           files: new Intl.NumberFormat(locale).format(storageBytes(progress.processedFiles)),
           folders: new Intl.NumberFormat(locale).format(storageBytes(progress.processedDirectories)),
         })}</p>}
-        {measurement && <p className="storage-hint storage-scan-time">{t("Last scan: {time}", { time: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(measurement.completedAt)) })}</p>}
+        {measurement && <p className="storage-hint storage-scan-time">{t("Last scan: {time}", { time: new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(measurement.completedAt)) })}</p>}
         {scanState === "canceled" && <p className="storage-hint" role="status">{t("Scan canceled.")}</p>}
         {scanState === "error" && <Callout compact intent="warning" role="alert">{t("Storage could not be measured. Refresh to try again.")}</Callout>}
         {measurement && <StorageDistribution measurement={measurement} />}

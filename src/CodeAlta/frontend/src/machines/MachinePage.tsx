@@ -18,6 +18,7 @@ import { formatSize } from "../search/SearchSettings";
 import { loadParts, maxSessionLimit, parseSessionLimit, queuedSince } from "./seats";
 import { confirmsLoss, devicePermissions, hasPermission, isMachineLabel, managementProblem, orderedDevices, permissionLabel, permissionsEditable, projectSource,
   serverLinkIntent, serverLinkLabel, updateSummary, type DevicePermission } from "./machineManagement";
+import { formatLocale } from "../localization";
 
 /** The calls of the page of a machine. */
 export type MachinePageApi = Pick<typeof machines, "management" | "setDevicePermission" | "revokeDevice" | "addProject" | "cloneProject" | "removeProject"
@@ -274,7 +275,7 @@ function PeopleSection({ epoch, machine, api }: { epoch: string; machine: Machin
     {problem && <Callout compact intent="warning" role="alert">{t(problem.key)}{problem.detail && <div className="muted-text">{problem.detail}</div>}</Callout>}
     {view && view.status !== "team" && <>
       {view.asks.map(ask => <div key={ask.personId} className="machine-person machine-person-ask" data-ask={ask.name}>
-        <span>{t("{name} asked to use this machine on {date}.", { name: ask.name, date: new Date(ask.askedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }) })}</span>
+        <span>{t("{name} asked to use this machine on {date}.", { name: ask.name, date: new Date(ask.askedAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }) })}</span>
         <Button size="small" intent="primary" disabled={busy} text={t("Let in")} onClick={() => void set(ask.personId, all)} />
         <Button size="small" variant="minimal" disabled={busy} text={t("Refuse")} onClick={() => void set(ask.personId, null, true)} />
       </div>)}

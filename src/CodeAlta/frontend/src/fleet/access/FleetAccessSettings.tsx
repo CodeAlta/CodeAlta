@@ -15,6 +15,7 @@ import { facetCounts, filterRows, type Facet, type FacetValues, type TableSort }
 import { onCallSummary, shiftChoices } from "./access";
 import { assignableRoles, attention, attentionCount, canManagePerson, grantCapabilities, isAdvanced, isContentCapability, managesAccess, nameOf, ownerTargets, parseTarget,
   proposalDetail, providerId, providerTypes, roleHints, roleLabels } from "./access";
+import { formatLocale } from "../../localization";
 
 export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
   | "setTeamMember" | "createGrant" | "revokeGrant" | "confirmGrantKeys" | "offerTransfer" | "decideTransfer" | "resumeResource" | "createServiceIdentity" | "enableServiceIdentity"
@@ -291,7 +292,7 @@ function Invite({ context, onClose }: { context: Context; onClose: () => void })
     <div className="fleet-secret-new-row"><InputGroup small readOnly value={invitation.token} aria-label={t("Code")} />
       <Button size="small" text={t("Copy")} onClick={() => void navigator.clipboard?.writeText(invitation.token)} /></div>
     <p className="muted-text">{t("The code works once, until {date}. You approve their computer when it shows its six words.",
-      { date: invitation.expiresAt ? new Date(invitation.expiresAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }) : "" })}</p>
+      { date: invitation.expiresAt ? new Date(invitation.expiresAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }) : "" })}</p>
     <div className="fleet-secret-new-row fleet-secret-new-actions"><Button size="small" intent="primary" text={t("Done")} onClick={onClose} /></div>
   </div>;
   const ready = name.trim().length > 0 && name.trim().length <= 64 && !busy;

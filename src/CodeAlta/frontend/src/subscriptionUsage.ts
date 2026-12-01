@@ -1,5 +1,6 @@
 import type { ProviderUsageLimit, SessionUsageRateLimits, SessionUsageRateWindow } from "#neoastra";
 import type { MessageKey } from "./localization";
+import { formatLocale } from "./localization";
 
 /** One limit of a subscription as the views show it: a window of time or a quota, whoever reported it. */
 export type UsageLimit = Readonly<{ id: string; name: string | null; usedPercent: number | null; resetsAt: string | null; windowMinutes: number | null;
@@ -64,13 +65,13 @@ export function resetMoment(resetsAt: string | null, now: number, locale?: strin
   const end = new Date(resetsAt);
   if (Number.isNaN(end.getTime())) return null;
   const today = new Date(now);
-  const time = end.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  const time = end.toLocaleTimeString(formatLocale(locale), { hour: "2-digit", minute: "2-digit" });
   if (end.toDateString() === today.toDateString()) return time;
   const days = (end.getTime() - now) / (24 * 60 * minute);
-  if (days > 0 && days < 6.5) return `${end.toLocaleDateString(locale, { weekday: "long" })} ${time}`;
+  if (days > 0 && days < 6.5) return `${end.toLocaleDateString(formatLocale(locale), { weekday: "long" })} ${time}`;
   // A quota of a billing period ends at midnight: its day says it all.
   const midnight = end.getHours() === 0 && end.getMinutes() === 0 || end.getUTCHours() === 0 && end.getUTCMinutes() === 0;
-  const date = end.toLocaleDateString(locale, { month: "long", day: "numeric" });
+  const date = end.toLocaleDateString(formatLocale(locale), { month: "long", day: "numeric" });
   return midnight ? date : `${date} ${time}`;
 }
 

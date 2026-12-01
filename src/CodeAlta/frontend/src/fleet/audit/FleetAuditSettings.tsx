@@ -13,6 +13,7 @@ import type { MessageKey } from "../../localization";
 import { serverProblem } from "../fleetServer";
 import { actionLabels, auditCategories, dayName, dayOf, formatDetails, isFiltered, noFilter, shortHash, succeeded, targetNames, targetOf, toFilters, type AuditFilterState, type AuditOutcome,
   type AuditPeriod } from "./audit";
+import { formatLocale } from "../../localization";
 
 export type FleetAuditApi = Pick<typeof fleetServer, "status" | "access" | "devices" | "audit" | "verifyAudit" | "exportAudit" | "revealAuditExport">;
 
@@ -180,9 +181,9 @@ function AuditLog({ server, epoch, api, access, now, names }: {
   };
 
   const set = (change: Partial<AuditFilterState>) => setFilter(value => ({ ...value, ...change }));
-  const timeFormat = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  const dayFormat = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const checkedFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const timeFormat = new Intl.DateTimeFormat(formatLocale(locale), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const dayFormat = new Intl.DateTimeFormat(formatLocale(locale), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const checkedFormat = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   const facets: FilterFacet[] = [
     { id: "what", label: "What", icon: "filter", options: auditCategories.map(category => ({ value: category.id, label: t(category.label) })) },
     { id: "who", label: "Who", icon: "user", single: true, options: access.people.map(person => ({ value: person.id, label: person.name })) },
@@ -302,7 +303,7 @@ function Details({ item, target }: { item: FleetAuditItem; target: string | null
   const details = formatDetails(item.details);
   return <div className="fleet-audit-details">
     <dl>
-      <div><dt>{t("When")}</dt><dd>{new Date(item.recordedAt).toLocaleString(locale, { dateStyle: "full", timeStyle: "medium" })}</dd></div>
+      <div><dt>{t("When")}</dt><dd>{new Date(item.recordedAt).toLocaleString(formatLocale(locale), { dateStyle: "full", timeStyle: "medium" })}</dd></div>
       <div><dt>{t("Action")}</dt><dd><code>{item.action}</code></dd></div>
       {(item.deviceName || item.deviceId) && <div><dt>{t("Device")}</dt><dd>{item.deviceName ?? item.deviceId}</dd></div>}
       {item.target && <div><dt>{t("Target")}</dt><dd>{target && <>{target} </>}<code className="muted-text">{item.target}</code></dd></div>}

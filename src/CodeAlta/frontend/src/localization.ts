@@ -3222,6 +3222,21 @@ export function resolveLocale(choice: string, browserLanguages: readonly string[
   }
   return "en";
 }
+/**
+ * The locale to format dates and times with. The language of the application is a bare tag such as `en`, which Intl reads
+ * as the United States: AM/PM and month-first dates whatever the Windows regional format is. The default locale of Intl
+ * follows that format (`en-150` for English (Europe)), so it is used when it speaks the language of the application.
+ * No locale stays none: Intl then uses that default itself.
+ */
+export function formatLocale(locale: string): string;
+export function formatLocale(locale: string | undefined): string | undefined;
+export function formatLocale(locale: string | undefined): string | undefined {
+  if (locale === undefined) return undefined;
+  try {
+    const regional = new Intl.DateTimeFormat().resolvedOptions().locale;
+    return regional.split("-")[0].toLowerCase() === locale.split("-")[0].toLowerCase() ? regional : locale;
+  } catch { return locale; }
+}
 export function translate(locale: string, key: MessageKey, parameters: Readonly<Record<string, string | number>> = {}): string {
   const index = locales.findIndex(value => value === locale);
   const template = index <= 0 ? key : messages[key][index - 1];

@@ -15,6 +15,7 @@ import { activityOf, backendName, currentBuilds, formatBytes, formatSpeed, gpuSu
   serverRows, serverStateOf, stateIntent, timeLeft, updateAvailable, type MachineStatus, type ModelRow, type ServerRow } from "./modelServers";
 import type { ModelHostAction, ModelHostActionResult, ModelHostStatus, ServerDefinition } from "./types";
 import { CopyServerDialog, DownloadDialog, DownloadToDialog, ImportDialog, PolicyDialog, ServerDialog, UpdateDialog } from "./ModelServerDialogs";
+import { formatLocale } from "../localization";
 
 type TabId = "servers" | "models" | "builds";
 
@@ -599,7 +600,7 @@ function BuildsTab({ machines, view, onView, busy, run, onPolicy, onUpdate, chec
   checked: readonly string[]; onCheck: (keys: readonly string[]) => void;
 }) {
   const { t, locale } = useShellLanguage();
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
+  const time = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), [locale]);
   const rows = useMemo<BuildRow[]>(() => machines.map(entry => ({ key: entry.machine.id, entry, status: entry.status! })), [machines]);
   const shown = useMemo(() => filterRows(rows, [], {}, view.query, row => [row.entry.machine.name, gpuSummary(row.status.hardware, true), currentBuilds(row.status.builds)].join(" ")), [rows, view]);
   const checkedRows = shown.filter(row => checked.includes(row.key));
