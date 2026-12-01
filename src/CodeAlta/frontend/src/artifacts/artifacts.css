@@ -318,3 +318,8 @@ dialog.artifact-app-dialog[open] > .app-window > .app-window-body > * { flex: 1 
 .artifact-modal-hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .artifact-modal-error { margin: 0; color: var(--red); font-size: 12.5px; }
 .artifact-modal-footer { display: flex; justify-content: flex-end; gap: 8px; flex: none; padding: 10px 18px 14px; border-top: 1px solid var(--line); background: var(--bg); }
+.new-artifact-inputs { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+.new-artifact-input-slot { display: flex; flex-direction: column; gap: 4px; }
+.new-artifact-input-slot-head { display: flex; align-items: center; gap: 6px; }
+.new-artifact-swatches { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
+.new-artifact-swatch-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(128, 128, 128, 0.35); }

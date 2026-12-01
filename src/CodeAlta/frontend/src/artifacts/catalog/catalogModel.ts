@@ -5,7 +5,17 @@
 export type CatalogAnswer = Readonly<{ exitCode: number; records: string; truncated?: boolean | null; error?: string | null; projectId?: string | null }>;
 
 /** A type of artifact a running plugin brings, as its card shows it. */
-export type CatalogType = Readonly<{ id: string; name: string; description: string; icon: string | null; color: string | null; command: string | null; agentPrompt?: string | null }>;
+export type CatalogType = Readonly<{
+  id: string;
+  name: string;
+  description: string;
+  icon: string | null;
+  color: string | null;
+  command: string | null;
+  agentPrompt?: string | null;
+  offeredProtocols?: readonly string[] | null;
+  inputSlots?: readonly Readonly<{ slot: string; displayName: string; required: boolean; accepts: readonly string[] }>[] | null;
+}>;
 
 /** An artifact, as a card or row of the catalog shows it. */
 export type CatalogArtifact = Readonly<{

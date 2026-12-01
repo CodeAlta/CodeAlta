@@ -4,8 +4,29 @@ import { AppIcon, artifactIconName } from "../AppIcon";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { useShellLanguage } from "../shellLanguage";
 
+/** An input slot declared by an artifact type (optional by default unless `required` is true). */
+export type ArtifactInputSlotCard = Readonly<{
+  slot: string;
+  displayName: string;
+  description?: string | null;
+  required: boolean;
+  maxCount: number;
+  acceptedProtocols: readonly string[];
+}>;
+
 /** A type of artifact a running plugin brings, as the choice beside the prompt shows it. */
-export type ArtifactTypeCard = Readonly<{ id: string; name: string; description: string; icon?: string | null; color?: string | null; command: string; skill?: string | null; agentPrompt?: string | null }>;
+export type ArtifactTypeCard = Readonly<{
+  id: string;
+  name: string;
+  description: string;
+  icon?: string | null;
+  color?: string | null;
+  command: string;
+  skill?: string | null;
+  agentPrompt?: string | null;
+  offeredProtocols?: readonly string[] | null;
+  inputSlots?: readonly ArtifactInputSlotCard[] | null;
+}>;
 
 /** Gives the types of artifact of a project (by its folder), or those every project uses; none when the host cannot say. */
 export type ArtifactTypesSource = (projectPath: string | null) => Promise<readonly ArtifactTypeCard[]>;

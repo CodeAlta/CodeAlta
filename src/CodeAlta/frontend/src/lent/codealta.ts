@@ -10,3 +10,15 @@ export type { Alta, AltaContext, AltaHost, AltaRpc, AltaSignal, AltaTheme } from
 export { AltaError } from "../pluginScript/alta";
 export { CalendarHeatmap, Chart, Sparkline, StatTile, WeekdayHourHeatmap, boxPlotOption, boxStats, histogram, histogramOption, quantile,
   type CalendarHeatmapProps, type ChartDatum, type ChartOption, type ChartProps, type SparklineProps, type StatTileProps, type WeekdayHourHeatmapProps } from "../charts";
+export {
+  FontPicker, InspectorHeader, OutlineTree, PropertyList, PropertyPanel, PropertyRow, PropertySection, SchemaPropertyPanel,
+  ScrubNumericInput, SegmentedProperty, SizeAxisInput, SliderProperty, SpacingBoxInput, TextStylePicker, TokenColorPicker,
+  TokenMatrixTable, computeApcaLc, computeWcagRatio, evaluateNumericExpression, usePropertyGesture,
+  type AuthoredValue, type GestureConflictState, type InspectDescriptor, type InspectField, type InspectSection,
+  type InspectorTokenOption, type OutlineItem, type TokenMatrixRow,
+} from "../inspector";
+export {
+  ArtboardCanvas, StageNavigatorRail, boundsOfArtboards, clampCameraZoom, fitCameraToBounds, isArtboardVisible,
+  panCameraBy, parseBoardManifest, screenToWorld, useCanvasCamera, worldToScreen, zoomCameraAt,
+  type BoardArtboard, type BoardManifest, type BoardPage, type BoardSection, type CameraState, type StageTool, type StageViewMode, type WorldBounds,
+} from "../stage";

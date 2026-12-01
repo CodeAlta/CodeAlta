@@ -397,9 +397,32 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
 
   const renderArtifactMenu = (artifact: CatalogArtifact) => {
     const fromOutside = artifact.scope === "installed" || artifact.scope === "global";
+    const typeInfo = typeOf(artifact.typeId);
+    const offered = typeInfo?.offeredProtocols ?? (artifact.typeId === "design-system" ? ["design.tokens/v1", "design.deck-theme/v1"] : []);
+    const compatibleConsumers = offered.length > 0 && shell
+      ? types.filter(candidate => {
+          if (candidate.id === artifact.typeId) return false;
+          if (candidate.inputSlots?.some(s => s.accepts.some(p => offered.includes(p)))) return true;
+          return candidate.id === "page" && offered.includes("design.tokens/v1");
+        })
+      : [];
     return <Menu>
       <MenuItem icon={<AppIcon name="open" size={14} />} text={t("Open")} onClick={() => open(artifact)} />
       {!fromOutside && <MenuItem icon={<AppIcon name="newSession" size={14} />} text={t("Open in Artifact Mode")} onClick={() => openInArtifactMode(artifact)} />}
+      {compatibleConsumers.map(consumer => {
+        const slotName = consumer.inputSlots?.find(s => s.accepts.some(p => offered.includes(p)))?.slot ?? "theme";
+        return <MenuItem key={`use-${consumer.id}`} icon={<AppIcon name="plus" size={14} />}
+          text={`New ${consumer.name} using this…`}
+          onClick={() => shell?.startNewArtifact({
+            typeId: consumer.id,
+            projectId: artifact.repositoryId ?? artifact.projectId ?? null,
+            initialUses: { [slotName]: artifact.path },
+          })} />;
+      })}
+      {!fromOutside && artifact.typeId !== "design-system" && shell && types.some(c => c.id === "design-system") && (
+        <MenuItem icon={<AppIcon name="artifact" size={14} />} text="Extract Design System…"
+          onClick={() => shell.startNewArtifact({ typeId: "design-system", projectId: artifact.repositoryId ?? artifact.projectId ?? null })} />
+      )}
       {!fromOutside && (shell || api.rename) && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(artifact)} />}
       {shell?.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
         onClick={() => shell.openArtifactFiles?.(artifact.path, artifact.title, artifact.projectId ?? artifact.repositoryId ?? null)} />}

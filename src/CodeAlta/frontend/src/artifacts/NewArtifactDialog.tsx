@@ -64,7 +64,7 @@ export type NewArtifactCreated = Readonly<{
  * Compact modal dialog for creating a new artifact and opening Artifact Mode (dedicated session on the left where the
  * user writes their prompt and picks model/provider/agent prompt, side-by-side with the live artifact viewer on the right).
  */
-export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentProjectIds = [], initialProjectId = null, initialTypeId = null, typesSource, onCreated, onClose }: {
+export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentProjectIds = [], initialProjectId = null, initialTypeId = null, initialUses = null, typesSource, onCreated, onClose }: {
   epoch: string;
   /** Repository projects that can hold artifacts (non-archived, non-sub-project, non-machine). */
   projects: readonly WorkspaceProject[];
@@ -73,6 +73,8 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   recentProjectIds?: readonly string[];
   initialProjectId?: string | null;
   initialTypeId?: string | null;
+  /** Optional pre-selected input bindings keyed by slot name (value is provider folder or key). */
+  initialUses?: Readonly<Record<string, string>> | null;
   typesSource: (projectPath: string | null) => Promise<readonly ArtifactTypeCard[]>;
   onCreated: (created: NewArtifactCreated) => void | Promise<void>;
   onClose: () => void;
@@ -128,6 +130,10 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
 
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedInputs, setSelectedInputs] = useState<Record<string, string>>(() => ({ ...(initialUses ?? {}) }));
+  const [providersBySlot, setProvidersBySlot] = useState<Record<string, readonly Readonly<{
+    folder: string; id: string; title: string; projectName?: string | null; sameProject: boolean; swatches?: readonly string[] | null;
+  }>[]>>({});
 
   useEffect(() => {
     const timer = setTimeout(() => titleRef.current?.focus(), 30);
@@ -198,6 +204,34 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   }, [folderPickerOpen]);
 
   const activeType = useMemo(() => types.find(candidate => candidate.id === typeId) ?? types[0] ?? null, [types, typeId]);
+  const declaredSlots = useMemo(() => activeType?.inputSlots ?? [], [activeType]);
+
+  // Discover compatible provider artifacts (same-project first) for each declared input slot of the active type.
+  useEffect(() => {
+    if (declaredSlots.length === 0) { setProvidersBySlot({}); return; }
+    let alive = true;
+    void Promise.all(declaredSlots.map(async slot => {
+      try {
+        const res = await artifactsApi.inputsProviders({
+          expectedEpoch: epoch,
+          acceptedProtocols: [...slot.acceptedProtocols],
+          projectId: selectedProject?.id ?? null,
+          projectPath: selectedProject?.path ?? null,
+          space: null,
+        });
+        return [slot.slot, res.status === "ok" ? res.providers : []] as const;
+      } catch {
+        return [slot.slot, []] as const;
+      }
+    })).then(entries => {
+      if (!alive) return;
+      const map: Record<string, readonly Readonly<{ folder: string; id: string; title: string; projectName?: string | null; sameProject: boolean; swatches?: readonly string[] | null }>[]> = {};
+      for (const [slotName, list] of entries) map[slotName] = list;
+      setProvidersBySlot(map);
+    });
+    return () => { alive = false; };
+  }, [declaredSlots, epoch, selectedProject?.id, selectedProject?.path]);
+
   const projectFavorites = useMemo(() => favoritesByProject[projectId] ?? [], [favoritesByProject, projectId]);
 
   const toggleFavoriteFolder = (folder: string) => {
@@ -265,13 +299,17 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   const fullRelativePath = normalizedParent ? `${normalizedParent}/${slugBase || "artifact"}` : (slugBase || "artifact");
   const validSlug = isArtifactName(slugBase);
   const validFolder = isValidRelativeFolder(parentFolder);
-  const canSubmit = !creating && !!selectedProject && !!activeType && validSlug && validFolder;
+  const hasMissingRequiredSlot = declaredSlots.some(slot => slot.required && !(selectedInputs[slot.slot] ?? "").trim());
+  const canSubmit = !creating && !!selectedProject && !!activeType && validSlug && validFolder && !hasMissingRequiredSlot;
 
   const submit = async () => {
     if (!canSubmit || !selectedProject || !activeType) return;
     setCreating(true);
     setError(null);
     try {
+      const chosenUses = declaredSlots
+        .map(slot => ({ slot: slot.slot, key: null, providerRef: (selectedInputs[slot.slot] ?? "").trim() }))
+        .filter(item => item.providerRef.length > 0);
       const tryCreate = async (slug: string) => {
         const relPath = normalizedParent ? `${normalizedParent}/${slug}` : slug;
         return artifactsApi.create({
@@ -282,7 +320,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
           title: derivedTitle.slice(0, 120),
           description: null,
           path: relPath,
-          uses: null,
+          uses: chosenUses.length > 0 ? chosenUses : null,
         });
       };
 
@@ -467,6 +505,66 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
             </div>
           </div>}
         </div>
+
+        {declaredSlots.length > 0 && (
+          <div className="new-artifact-inputs">
+            {declaredSlots.map(slot => {
+              const providers = providersBySlot[slot.slot] ?? [];
+              const localProviders = providers.filter(p => p.sameProject);
+              const remoteProviders = providers.filter(p => !p.sameProject);
+              const currentVal = selectedInputs[slot.slot] ?? "";
+              const chosenProvider = providers.find(p => p.folder === currentVal);
+              return (
+                <div key={slot.slot} className="new-artifact-input-slot">
+                  <div className="new-artifact-input-slot-head">
+                    <label htmlFor={`${id}-slot-${slot.slot}`} className="new-artifact-label">
+                      {slot.displayName}
+                    </label>
+                    <Tag minimal intent={slot.required ? "warning" : "none"}>
+                      {slot.required ? "Required" : "Optional"}
+                    </Tag>
+                    {chosenProvider?.swatches && chosenProvider.swatches.length > 0 && (
+                      <span className="new-artifact-swatches" aria-hidden="true">
+                        {chosenProvider.swatches.slice(0, 5).map((hex, i) => (
+                          <span key={i} className="new-artifact-swatch-dot" style={{ background: hex }} />
+                        ))}
+                      </span>
+                    )}
+                  </div>
+                  <HTMLSelect
+                    id={`${id}-slot-${slot.slot}`}
+                    fill
+                    disabled={creating}
+                    value={currentVal}
+                    onChange={e => {
+                      const val = e.currentTarget.value;
+                      setSelectedInputs(prev => ({ ...prev, [slot.slot]: val }));
+                    }}
+                  >
+                    {!slot.required && <option value="">None (use neutral defaults)</option>}
+                    {slot.required && !currentVal && <option value="">Select {slot.displayName}…</option>}
+                    {localProviders.length > 0 && (
+                      <optgroup label="This project">
+                        {localProviders.map(p => (
+                          <option key={p.folder} value={p.folder}>{p.title}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {remoteProviders.length > 0 && (
+                      <optgroup label="Other projects">
+                        {remoteProviders.map(p => (
+                          <option key={p.folder} value={p.folder}>
+                            {p.title}{p.projectName ? ` (${p.projectName})` : ""}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </HTMLSelect>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {error && <p className="artifact-modal-error" role="alert">{error}</p>}
       </div>

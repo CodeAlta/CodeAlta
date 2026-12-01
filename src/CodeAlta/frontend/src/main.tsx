@@ -464,6 +464,7 @@ import "./spaces/spaces.css";
 import "./canvases/canvases.css";
 import "./artifacts/artifacts.css";
 import "./stage/stage.css";
+import "./inspector/inspector.css";
 import "./landing/landing.css";
 import "./mobile/canvas/canvas.css";
 import "./mobile/settings/settings.css";
@@ -7593,6 +7594,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       })()}
       initialProjectId={newArtifactRequest.projectId ?? (selectedSessionId.current && selectedProject && !selectedProject.archived ? (selectedProject.parentId ?? selectedProject.id) : null)}
       initialTypeId={newArtifactRequest.typeId ?? null}
+      initialUses={newArtifactRequest.initialUses ?? null}
       typesSource={artifactTypes}
       onCreated={async created => {
         setArtifactShellVersion(v => v + 1);

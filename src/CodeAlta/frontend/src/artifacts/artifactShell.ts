@@ -13,6 +13,7 @@ export type ArtifactCardPreview = Readonly<{
 export type StartNewArtifactRequest = Readonly<{
   typeId?: string | null;
   projectId?: string | null;
+  initialUses?: Readonly<Record<string, string>> | null;
 }>;
 
 /** Request to open an artifact in Artifact Mode: dedicated session (left) side-by-side with the live artifact tab (right). */
