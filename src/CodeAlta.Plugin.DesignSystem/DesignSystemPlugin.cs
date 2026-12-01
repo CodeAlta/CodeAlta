@@ -14,4 +14,7 @@ public sealed class DesignSystemPlugin : PluginBase
 
     /// <inheritdoc />
     public override IEnumerable<ArtifactTypeContribution> GetArtifactTypes() => [DesignSystemArtifactType.Contribution];
+
+    /// <inheritdoc />
+    public override IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => DesignSystemExporters.All;
 }

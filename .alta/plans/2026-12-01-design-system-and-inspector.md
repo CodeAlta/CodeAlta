@@ -653,8 +653,8 @@ All new capabilities maintain 100% parity across Desktop, TUI, `altacli`, and Co
 
 ### Phase 5 — Multi-slot generalization & portability exporters
 
-- [ ] **5.1 Prove multi-slot composition (zero cascade collisions):** Support `MaxCount > 1` / named secondary slots (`partner`, `assets`) with namespaced CSS variables (`--ds-<slot>-*`), cycle/duplicate-UUID/missing-role rejection tests, and CLI/Code Mode/Desktop parity tests.
-- [ ] **5.2 Ship typed `design-system` exporters with loss reports:** Implement and register `ArtifactExporterContribution` adapters (`dtcg`, `css-tailwind`, `design-md`, `figma-variables`, `tokens-studio`, `shadcn-theme`) in `CodeAlta.Plugin.DesignSystem`, ensuring secret scanning and asset redistribution rights gates run before any bytes leave the host.
+- [x] **5.1 Prove multi-slot composition (zero cascade collisions):** Support `MaxCount > 1` / named secondary slots (`partner`, `assets`) with namespaced CSS variables (`--ds-<slot>-*`), cycle/duplicate-UUID/missing-role rejection tests, offline `.alta-artifact.zip` pack/unpack with providers deleted, and CLI/Code Mode/Desktop parity tests.
+- [x] **5.2 Ship typed `design-system` exporters with loss reports:** Implemented and registered all 6 `ArtifactExporterContribution` adapters (`dtcg`, `css-tailwind`, `design-md`, `figma-variables`, `tokens-studio`, `shadcn-theme`) in `CodeAlta.Plugin.DesignSystem` (`DesignSystemExporters.cs`), enforcing asset redistribution rights and host secret scanning with explicit `ArtifactProblem` loss reports (`DesignSystemExporterTests.cs`).
 
 ### Phase 6 — Documentation & full verification
 
