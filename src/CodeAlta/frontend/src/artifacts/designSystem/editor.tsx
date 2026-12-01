@@ -106,6 +106,8 @@ export default function DesignSystemEditor() {
   const [newPath, setNewPath] = useState("color.highlight");
   const [newType, setNewType] = useState("color");
   const [newVal, setNewVal] = useState("#0EA5E9");
+  const [auditModeFilter, setAuditModeFilter] = useState<string>("all");
+  const [showPassingPairs, setShowPassingPairs] = useState(false);
 
   const sendPreview = useCallback((patch: Record<string, unknown>) => {
     void alta.rpc.invoke("artifact.preview", patch).catch(() => undefined);
@@ -304,10 +306,33 @@ export default function DesignSystemEditor() {
     return found;
   }, [tokenMap, currentTokens]);
 
-  const coreSpaceTokens = useMemo(
-    () => currentTokens.filter(t => t.group === "space" || t.group === "radius").slice(0, 8),
-    [currentTokens],
-  );
+  const coreSpaceTokens = useMemo(() => {
+    const order = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl"];
+    return currentTokens
+      .filter(t => t.group === "space")
+      .sort((a, b) => {
+        const ka = a.path.replace(/^space\./u, "");
+        const kb = b.path.replace(/^space\./u, "");
+        const ia = order.indexOf(ka);
+        const ib = order.indexOf(kb);
+        if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        return ka.localeCompare(kb);
+      });
+  }, [currentTokens]);
+
+  const coreRadiusTokens = useMemo(() => {
+    const order = ["none", "xs", "sm", "md", "lg", "xl", "full", "pill"];
+    return currentTokens
+      .filter(t => t.group === "radius")
+      .sort((a, b) => {
+        const ka = a.path.replace(/^radius\./u, "");
+        const kb = b.path.replace(/^radius\./u, "");
+        const ia = order.indexOf(ka);
+        const ib = order.indexOf(kb);
+        if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        return ka.localeCompare(kb);
+      });
+  }, [currentTokens]);
 
   const wcagFailures = useMemo(
     () => (model?.audit.contrast ?? []).filter(c => c.wcagStatus === "fail"),
@@ -337,12 +362,12 @@ export default function DesignSystemEditor() {
     );
   };
 
-  const renderDimensionTokenRow = (tok: DsToken) => {
+  const renderDimensionTokenRow = (tok: DsToken, prefix = "↔") => {
     const dim = parseDimension(tok.cssValue);
     return (
       <PropertyRow key={tok.path} label={tok.path.replace(/^(?:space|radius)\./u, "")} hint={`${tok.path} · ${tok.cssVariable}`}>
         <ScrubNumericInput
-          prefix="↔"
+          prefix={prefix}
           value={dim?.num ?? null}
           unit={dim?.unit ?? "px"}
           min={0}
@@ -433,7 +458,7 @@ export default function DesignSystemEditor() {
             title="Properties"
             panel={
               <div>
-                <PropertySection title="Mode & Stage" defaultOpen>
+                <PropertySection title="Mode" defaultOpen>
                   <PropertyRow label="Theme mode">
                     <SegmentedProperty
                       value={mode}
@@ -444,19 +469,6 @@ export default function DesignSystemEditor() {
                       }}
                     />
                   </PropertyRow>
-                  {editorState?.viewMode && (
-                    <PropertyRow label="Stage view">
-                      <SegmentedProperty
-                        value={editorState.viewMode}
-                        options={[
-                          { value: "board", label: "Board" },
-                          { value: "focused", label: "Focus" },
-                          { value: "grid", label: "Grid" },
-                        ]}
-                        onChange={v => void alta.rpc.invoke("artifact.stage.set", { viewMode: v })}
-                      />
-                    </PropertyRow>
-                  )}
                 </PropertySection>
 
                 {selectedArtboard && (
@@ -543,8 +555,14 @@ export default function DesignSystemEditor() {
                 </PropertySection>
 
                 {coreSpaceTokens.length > 0 && (
-                  <PropertySection title="Spacing & Radius" badge={coreSpaceTokens.length} defaultOpen={!selectedToken && !selectedArtboard}>
-                    {coreSpaceTokens.map(renderDimensionTokenRow)}
+                  <PropertySection title="Spacing" badge={coreSpaceTokens.length} defaultOpen={!selectedToken && !selectedArtboard}>
+                    {coreSpaceTokens.map(t => renderDimensionTokenRow(t, "↔"))}
+                  </PropertySection>
+                )}
+
+                {coreRadiusTokens.length > 0 && (
+                  <PropertySection title="Border Radius" badge={coreRadiusTokens.length} defaultOpen={false}>
+                    {coreRadiusTokens.map(t => renderDimensionTokenRow(t, "⌜"))}
                   </PropertySection>
                 )}
               </div>
@@ -596,41 +614,44 @@ export default function DesignSystemEditor() {
           <Tab
             id="audit"
             title={wcagFailures.length > 0 ? `Audit (${wcagFailures.length})` : "Audit"}
-            panel={
-              <div className="ca-ds-audit-list">
-                <Callout intent={wcagFailures.length === 0 ? "success" : "danger"} compact>
-                  {wcagFailures.length === 0
-                    ? `All ${model.audit.contrast.length} checked contrast pairs meet WCAG 2.2 AA.`
-                    : `${wcagFailures.length} WCAG 2.2 AA contrast failure(s) need attention.`}
-                </Callout>
-
-                {model.audit.contrast.map((entry, idx) => (
-                  <div key={`${entry.mode}-${entry.foregroundToken}-${entry.backgroundToken}-${idx}`} className="ca-ds-audit-item">
-                    <div className="ca-ds-audit-pair">
-                      <span
-                        className="ca-color-contrast-sample"
-                        style={{ background: entry.backgroundColor, color: entry.foregroundColor, width: 28, height: 22, fontSize: 11 }}
+            panel={(() => {
+              const allPairs = model.audit.contrast.filter(c => auditModeFilter === "all" || c.mode === auditModeFilter);
+              const isAttention = (c: DsContrastEntry) =>
+                c.wcagStatus === "fail"
+                || c.wcagStatus === "manual-review"
+                || (c.wcagRatio !== null && c.wcagRatio < c.requiredRatio + 0.5);
+              const attentionPairs = allPairs.filter(isAttention).sort((a, b) => (a.wcagRatio ?? 0) - (b.wcagRatio ?? 0));
+              const passingPairs = allPairs.filter(c => !isAttention(c));
+              const renderPair = (entry: DsContrastEntry, idx: number, showFix: boolean) => (
+                <div key={`${entry.mode}-${entry.foregroundToken}-${entry.backgroundToken}-${idx}`} className="ca-ds-audit-item">
+                  <div className="ca-ds-audit-pair">
+                    <span
+                      className="ca-color-contrast-sample"
+                      style={{ background: entry.backgroundColor, color: entry.foregroundColor, width: 28, height: 22, fontSize: 11 }}
+                    >
+                      Aa
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                        title={`${entry.foregroundToken} on ${entry.backgroundToken}`}
                       >
-                        Aa
-                      </span>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {entry.foregroundToken} <span style={{ opacity: 0.55 }}>on</span> {entry.backgroundToken}
-                        </div>
-                        <div style={{ fontSize: 10.5, opacity: 0.72 }}>
-                          {entry.mode} · {entry.role}
-                          {entry.wcagRatio !== null ? ` · ${entry.wcagRatio.toFixed(2)}:1` : ""}
-                          {entry.apcaLc !== null ? ` · APCA Lc ${entry.apcaLc > 0 ? `+${entry.apcaLc.toFixed(0)}` : entry.apcaLc.toFixed(0)} (advisory)` : ""}
-                        </div>
+                        {entry.foregroundToken.replace(/^color\./u, "")} <span style={{ opacity: 0.55 }}>on</span> {entry.backgroundToken.replace(/^color\./u, "")}
+                      </div>
+                      <div style={{ fontSize: 10.5, opacity: 0.72, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {entry.mode} · {entry.wcagRatio !== null ? `${entry.wcagRatio.toFixed(2)}:1` : "n/a"}
+                        {entry.apcaLc !== null ? ` · Lc ${entry.apcaLc > 0 ? `+${entry.apcaLc.toFixed(0)}` : entry.apcaLc.toFixed(0)}` : ""}
                       </div>
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      <Tag
-                        minimal
-                        intent={entry.wcagStatus === "fail" ? "danger" : entry.wcagStatus === "manual-review" ? "warning" : "success"}
-                      >
-                        {entry.wcagStatus === "pass-aaa" ? "AAA" : entry.wcagStatus === "pass-aa" ? "AA" : entry.wcagStatus === "fail" ? "FAIL" : "Review"}
-                      </Tag>
+                  </div>
+                  <div className="ca-ds-audit-actions">
+                    <Tag
+                      minimal
+                      intent={entry.wcagStatus === "fail" ? "danger" : entry.wcagStatus === "manual-review" ? "warning" : "success"}
+                    >
+                      {entry.wcagStatus === "pass-aaa" ? "AAA" : entry.wcagStatus === "pass-aa" ? "AA" : entry.wcagStatus === "fail" ? "FAIL" : "Review"}
+                    </Tag>
+                    {showFix && (
                       <Button
                         size="small"
                         minimal
@@ -643,35 +664,79 @@ export default function DesignSystemEditor() {
                       >
                         Fix
                       </Button>
-                    </div>
+                    )}
                   </div>
-                ))}
+                </div>
+              );
 
-                {model.audit.diagnostics.length > 0 && (
-                  <PropertySection title="Diagnostics" badge={model.audit.diagnostics.length} defaultOpen>
-                    {model.audit.diagnostics.map((d, i) => (
-                      <Callout key={`${d.code}-${i}`} compact intent={d.severity === "error" ? "danger" : d.severity === "warning" ? "warning" : "none"}>
-                        <strong>{d.code}:</strong> {d.message}
-                      </Callout>
-                    ))}
-                  </PropertySection>
-                )}
+              return (
+                <div className="ca-ds-audit-list">
+                  <Callout intent={wcagFailures.length === 0 ? "success" : "danger"} compact>
+                    {wcagFailures.length === 0
+                      ? `All ${model.audit.contrast.length} checked contrast pairs meet WCAG 2.2 AA.`
+                      : `${wcagFailures.length} WCAG 2.2 AA contrast failure(s) need attention.`}
+                  </Callout>
 
-                {model.decisions.decisions.length > 0 && (
-                  <PropertySection title="Extraction Decisions" badge={model.decisions.decisions.length} defaultOpen>
-                    {model.decisions.decisions.map(dec => (
-                      <div key={dec.id} className="ca-ds-audit-item">
-                        <div>
-                          <div style={{ fontWeight: 500 }}>{dec.title}</div>
-                          <div style={{ fontSize: 10.5, opacity: 0.7 }}>{dec.group}</div>
+                  {model.modes.length > 1 && (
+                    <div className="ca-ds-audit-toolbar">
+                      <SegmentedProperty
+                        value={auditModeFilter}
+                        options={[
+                          { value: "all", label: "All" },
+                          ...model.modes.map(m => ({ value: m, label: m[0]!.toUpperCase() + m.slice(1) })),
+                        ]}
+                        onChange={setAuditModeFilter}
+                      />
+                    </div>
+                  )}
+
+                  {attentionPairs.map((entry, idx) => renderPair(entry, idx, true))}
+
+                  {passingPairs.length > 0 && (
+                    <>
+                      <Button
+                        size="small"
+                        minimal
+                        alignText="start"
+                        icon={<AppIcon name={showPassingPairs ? "chevronDown" : "chevronRight"} size={12} />}
+                        onClick={() => setShowPassingPairs(v => !v)}
+                      >
+                        {showPassingPairs ? "Hide" : "Show"} {passingPairs.length} passing pair{passingPairs.length === 1 ? "" : "s"}
+                      </Button>
+                      {showPassingPairs && passingPairs.map((entry, idx) => renderPair(entry, idx, false))}
+                    </>
+                  )}
+
+                  {model.audit.diagnostics.length > 0 && (
+                    <PropertySection title="Diagnostics" badge={model.audit.diagnostics.length} defaultOpen>
+                      {model.audit.diagnostics.map((d, i) => (
+                        <Callout key={`${d.code}-${i}`} compact intent={d.severity === "error" ? "danger" : d.severity === "warning" ? "warning" : "none"}>
+                          <strong>{d.code}:</strong> {d.message}
+                        </Callout>
+                      ))}
+                    </PropertySection>
+                  )}
+
+                  {model.decisions.decisions.length > 0 && (
+                    <PropertySection title="Extraction Decisions" badge={model.decisions.decisions.length} defaultOpen>
+                      {model.decisions.decisions.map(dec => (
+                        <div key={dec.id} className="ca-ds-audit-item">
+                          <div>
+                            <div style={{ fontWeight: 500 }}>{dec.title}</div>
+                            <div style={{ fontSize: 10.5, opacity: 0.7 }}>{dec.group}</div>
+                          </div>
+                          <Tag minimal intent={dec.status === "accepted" ? "success" : "warning"}>{dec.status}</Tag>
                         </div>
-                        <Tag minimal intent={dec.status === "accepted" ? "success" : "warning"}>{dec.status}</Tag>
-                      </div>
-                    ))}
-                  </PropertySection>
-                )}
-              </div>
-            }
+                      ))}
+                    </PropertySection>
+                  )}
+
+                  <div className="ca-ds-audit-legend">
+                    WCAG 2.2 AA is normative (≥ 4.5:1 normal text, ≥ 3.0:1 UI). Lc is advisory APCA W3 0.0.98G-4g perceptual lightness contrast.
+                  </div>
+                </div>
+              );
+            })()}
           />
 
           <Tab
@@ -679,7 +744,7 @@ export default function DesignSystemEditor() {
             title="Code"
             panel={
               <div className="ca-ds-export-pane">
-                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <div className="ca-ds-export-bar">
                   <HTMLSelect fill value={exportFormat} aria-label="Export format" onChange={e => setExportFormat(e.currentTarget.value)}>
                     <option value="css">CSS Custom Properties (tokens.css)</option>
                     <option value="tailwind-v4">Tailwind CSS v4 (@theme inline)</option>
@@ -689,6 +754,7 @@ export default function DesignSystemEditor() {
                   </HTMLSelect>
                   <Button
                     size="small"
+                    className="ca-ds-export-copy"
                     icon={<AppIcon name={copied ? "check" : "copy"} size={13} />}
                     onClick={() => {
                       void navigator.clipboard?.writeText(exportOutput);

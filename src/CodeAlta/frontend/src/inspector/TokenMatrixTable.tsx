@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Button, HTMLSelect, InputGroup, Tag, Tooltip } from "@blueprintjs/core";
+import { Fragment, useMemo, useState } from "react";
+import { Button, HTMLSelect, InputGroup, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 
 export type TokenMatrixRow = Readonly<{
@@ -10,7 +10,35 @@ export type TokenMatrixRow = Readonly<{
   valuesByMode: Readonly<Record<string, Readonly<{ authored: string; resolved: string; isAlias?: boolean }>>>;
 }>;
 
-/** Compact multi-mode token matrix table (`Token | Light | Dark | ...`) with search, group filter, inline swatches, and click-to-edit. */
+const groupOrder: readonly string[] = ["color", "typography", "font", "space", "radius", "shadow", "motion", "border"];
+
+function groupLabel(group: string): string {
+  switch (group) {
+    case "color": return "Color";
+    case "typography": return "Typography";
+    case "font": return "Font";
+    case "space": return "Spacing";
+    case "radius": return "Border Radius";
+    case "shadow": return "Shadow";
+    case "motion": return "Motion";
+    case "border": return "Border";
+    default: return group ? group[0]!.toUpperCase() + group.slice(1) : "Other";
+  }
+}
+
+function shortTokenName(path: string, group: string): string {
+  const prefix = `${group}.`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
+function formatAlias(authored: string): string {
+  const m = /^\{(.+)\}$/u.exec(authored.trim());
+  if (!m) return authored;
+  const target = m[1]!;
+  return `→ ${target.replace(/^color\./u, "")}`;
+}
+
+/** Compact multi-mode token matrix table (`Token | Light | Dark | ...`) grouped by category with search, group filter, inline swatches, and click-to-edit. */
 export function TokenMatrixTable({
   modes,
   rows,
@@ -35,7 +63,12 @@ export function TokenMatrixTable({
   const groups = useMemo(() => {
     const set = new Set<string>();
     for (const r of rows) set.add(r.group);
-    return [...set].sort();
+    return [...set].sort((a, b) => {
+      const ia = groupOrder.indexOf(a);
+      const ib = groupOrder.indexOf(b);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a.localeCompare(b);
+    });
   }, [rows]);
 
   const filtered = useMemo(() => {
@@ -48,6 +81,18 @@ export function TokenMatrixTable({
     });
   }, [rows, query, groupFilter]);
 
+  const groupedSections = useMemo(() => {
+    const byGroup = new Map<string, TokenMatrixRow[]>();
+    for (const row of filtered) {
+      const list = byGroup.get(row.group);
+      if (list) list.push(row);
+      else byGroup.set(row.group, [row]);
+    }
+    return groups
+      .filter(g => byGroup.has(g))
+      .map(g => ({ group: g, label: groupLabel(g), items: byGroup.get(g)! }));
+  }, [filtered, groups]);
+
   const commitEdit = () => {
     if (!editing) return;
     const trimmed = editing.draft.trim();
@@ -56,13 +101,15 @@ export function TokenMatrixTable({
     if (trimmed) onEditCell?.(path, mode, trimmed);
   };
 
+  const colCount = modes.length + (onDelete ? 2 : 1);
+
   return (
     <div className="ca-token-matrix">
       <div className="ca-token-matrix-bar">
         <InputGroup size="small" leftIcon="search" placeholder="Filter tokens…" value={query} onValueChange={setQuery} fill />
-        <HTMLSelect minimal value={groupFilter} aria-label="Filter token group" onChange={e => setGroupFilter(e.currentTarget.value)}>
+        <HTMLSelect minimal className="ca-token-matrix-group-select" value={groupFilter} aria-label="Filter token group" onChange={e => setGroupFilter(e.currentTarget.value)}>
           <option value="all">All ({rows.length})</option>
-          {groups.map(g => <option key={g} value={g}>{g}</option>)}
+          {groups.map(g => <option key={g} value={g}>{groupLabel(g)}</option>)}
         </HTMLSelect>
         {onAddToken && (
           <Tooltip content="Add new token">
@@ -81,66 +128,82 @@ export function TokenMatrixTable({
             </tr>
           </thead>
           <tbody>
-            {filtered.map(row => {
-              const isSelected = selectedPath === row.path;
-              return (
-                <tr key={row.path} className={isSelected ? "is-selected" : undefined} onClick={() => onSelect?.(row.path)}>
-                  <td className="ca-token-matrix-name" title={`${row.path} (${row.cssVariable})`}>
-                    <span className="ca-token-path">{row.path}</span>
-                    <Tag minimal className="ca-token-type-pill">{row.type}</Tag>
+            {groupedSections.map(section => (
+              <Fragment key={section.group}>
+                <tr className="ca-token-group-header">
+                  <td colSpan={colCount}>
+                    <span>{section.label}</span>
+                    <span className="ca-token-group-count">{section.items.length}</span>
                   </td>
-                  {modes.map(mode => {
-                    const cell = row.valuesByMode[mode];
-                    const isEdit = editing?.path === row.path && editing?.mode === mode;
-                    return (
-                      <td
-                        key={mode}
-                        className="ca-token-matrix-cell"
-                        onDoubleClick={e => {
-                          e.stopPropagation();
-                          if (onEditCell && cell) setEditing({ path: row.path, mode, draft: cell.authored });
-                        }}
-                      >
-                        {isEdit ? (
-                          <InputGroup
-                            size="small"
-                            autoFocus
-                            value={editing.draft}
-                            onValueChange={v => setEditing(prev => prev ? { ...prev, draft: v } : null)}
-                            onKeyDown={e => {
-                              if (e.key === "Enter") { e.preventDefault(); commitEdit(); }
-                              else if (e.key === "Escape") { e.preventDefault(); setEditing(null); }
-                            }}
-                            onBlur={commitEdit}
-                          />
-                        ) : cell ? (
-                          <span className="ca-token-cell-val" title={cell.isAlias ? `${cell.authored} → ${cell.resolved}` : cell.resolved}>
-                            {row.type === "color" && <span className="ca-swatch-chip" style={{ background: cell.resolved }} />}
-                            <code className="ca-token-cell-code">{cell.isAlias ? cell.authored : cell.resolved}</code>
-                          </span>
-                        ) : (
-                          <span className="ca-token-cell-empty">—</span>
-                        )}
-                      </td>
-                    );
-                  })}
-                  {onDelete && (
-                    <td className="ca-token-matrix-actions-col">
-                      <Button
-                        size="small"
-                        minimal
-                        icon={<AppIcon name="trash" size={12} />}
-                        aria-label={`Delete ${row.path}`}
-                        onClick={e => { e.stopPropagation(); onDelete(row.path); }}
-                      />
-                    </td>
-                  )}
                 </tr>
-              );
-            })}
+                {section.items.map(row => {
+                  const isSelected = selectedPath === row.path;
+                  const shortName = shortTokenName(row.path, row.group);
+                  return (
+                    <tr key={row.path} className={isSelected ? "is-selected" : undefined} onClick={() => onSelect?.(row.path)}>
+                      <td className="ca-token-matrix-name" title={`${row.path} (${row.cssVariable}) · ${row.type}`}>
+                        <span className="ca-token-path">{shortName}</span>
+                      </td>
+                      {modes.map(mode => {
+                        const cell = row.valuesByMode[mode];
+                        const isEdit = editing?.path === row.path && editing?.mode === mode;
+                        return (
+                          <td
+                            key={mode}
+                            className="ca-token-matrix-cell"
+                            onDoubleClick={e => {
+                              e.stopPropagation();
+                              if (onEditCell && cell) setEditing({ path: row.path, mode, draft: cell.authored });
+                            }}
+                          >
+                            {isEdit ? (
+                              <InputGroup
+                                size="small"
+                                autoFocus
+                                value={editing.draft}
+                                onValueChange={v => setEditing(prev => prev ? { ...prev, draft: v } : null)}
+                                onKeyDown={e => {
+                                  if (e.key === "Enter") { e.preventDefault(); commitEdit(); }
+                                  else if (e.key === "Escape") { e.preventDefault(); setEditing(null); }
+                                }}
+                                onBlur={commitEdit}
+                              />
+                            ) : cell ? (
+                              <span
+                                className="ca-token-cell-val"
+                                title={cell.isAlias ? `${cell.authored} → ${cell.resolved}` : cell.resolved}
+                              >
+                                {row.type === "color" && <span className="ca-swatch-chip" style={{ background: cell.resolved }} />}
+                                <code className={cell.isAlias ? "ca-token-cell-code is-alias" : "ca-token-cell-code"}>
+                                  {cell.isAlias ? formatAlias(cell.authored) : cell.resolved}
+                                </code>
+                              </span>
+                            ) : (
+                              <span className="ca-token-cell-empty">—</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                      {onDelete && (
+                        <td className="ca-token-matrix-actions-col">
+                          <Button
+                            size="small"
+                            minimal
+                            className="ca-token-delete-btn"
+                            icon={<AppIcon name="trash" size={12} />}
+                            aria-label={`Delete ${row.path}`}
+                            onClick={e => { e.stopPropagation(); onDelete(row.path); }}
+                          />
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </Fragment>
+            ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={modes.length + (onDelete ? 2 : 1)} className="ca-token-matrix-empty">
+                <td colSpan={colCount} className="ca-token-matrix-empty">
                   No tokens match “{query}”.
                 </td>
               </tr>

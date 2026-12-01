@@ -69,13 +69,15 @@ Use `alta artifact op <ref> <operation> --stdin` (passing `--expected-revision <
 Run `alta artifact op <ref> audit` and `alta artifact check <ref>` before finishing:
 
 1. **Zero WCAG 2.2 AA failures in EVERY mode (`light` AND `dark`):**
-   - Normal text (`color.ink` / `color.ink-muted` on `color.surface`, `color.on-accent` on `color.accent`, `color.on-danger` on `color.danger`) MUST meet `>= 4.5:1`.
+   - Normal text (`color.ink` / `color.ink-muted` on `color.surface`, `color.on-accent` on `color.accent`, `color.on-danger` on `color.danger`) MUST meet `>= 4.5:1` (aim for `>= 7:1` on primary ink and `>= 5.0:1` on muted ink so real screens never sit on the razor edge).
    - UI indicators (`color.accent`, `color.danger`, `color.border-strong` on `color.surface`) MUST meet `>= 3.0:1`.
-   - Check advisory APCA `Lc` scores to ensure body copy reads comfortably (`|Lc| >= 60` for body text, `>= 75` ideal).
-2. **Deliberate visual hierarchy:**
-   - Distinct surface elevation steps (`surface` → `surface-elevated` → `surface-subtle`) in both light and dark modes (never pure `#000000` dark surfaces unless explicitly high-contrast mono).
-   - Expressive display/body/mono typographic contrast with realistic sample text and tabular figures.
-   - Tailored `patterns/deck.json` chart palette where adjacent series are visually distinct and readable on both light and dark slides.
+   - Check advisory APCA `Lc` scores so body copy reads comfortably (`|Lc| >= 60` for body text, `>= 75` ideal) and never ships muddy dark-mode muted text.
+   - Always inspect BOTH `light` and `dark` boards — never leave dark mode uncalibrated or with clipped contrast.
+2. **Deliberate visual hierarchy & anti-cliché discipline:**
+   - Distinct 3-step surface elevation ladder (`surface` → `surface-elevated` → `surface-subtle`) in both light and dark modes (avoid pure `#000000` dark surfaces unless explicitly high-contrast mono, and ensure card borders remain perceptible on both light paper and dark slate).
+   - Clear typographic scale ratio (display ≥ 2.5× body, tight negative display tracking `-0.02em` to `-0.03em`, generous body line-height `1.5`–`1.65`, monospace with `tabular-nums` for metrics and telemetry).
+   - Avoid generic purple-on-white SaaS clichés, rainbow badges, and cluttered chrome: commit to one signature accent, one restrained secondary, and purposeful semantic status colors.
+   - Tailored `patterns/deck.json` 16:9 safe-area margins (`>= 48px`) and chart palette where adjacent series are visually distinct and readable on both light and dark slides.
    - Domain-authentic component copy in `components/*.json` (buttons, inputs, metric cards, badges reflecting the brand's actual product rather than generic placeholders).
 3. **Offline portability & font rights:**
    - Never rely on external CDN font URLs (`fonts.googleapis.com` is blocked by the offline artifact CSP). Use crisp system/installed stacks or locally bundled `.woff2` files under `assets/fonts/` cataloged in `assets/catalog.json` with accurate `rights` (`redistributable` vs `internal-only`).

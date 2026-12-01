@@ -467,8 +467,8 @@ public static partial class DesignSystemCompiler
             [
                 Board("overview", "foundations", "System Overview", "generated/boards/overview.html", 0, 0, 980, 680),
                 Board("colors", "foundations", "Colors & Contrast", "generated/boards/colors.html", 1044, 0, 980, 680),
-                Board("typography", "foundations", "Typography Scale", "generated/boards/typography.html", 0, 760, 980, 640),
-                Board("spacing-elevation", "foundations", "Spacing, Radius & Elevation", "generated/boards/spacing-elevation.html", 1044, 760, 980, 640),
+                Board("typography", "foundations", "Typography Scale", "generated/boards/typography.html", 0, 760, 980, 740),
+                Board("spacing-elevation", "foundations", "Spacing, Radius & Elevation", "generated/boards/spacing-elevation.html", 1044, 760, 980, 740),
                 Board("components-light", "specimens", "Components — Light Mode", "generated/boards/components-light.html", 0, 0, 960, 660, "light"),
                 Board("components-dark", "specimens", "Components — Dark Mode", "generated/boards/components-dark.html", 1024, 0, 960, 660, "dark"),
                 Board("deck-masters", "specimens", "Presentation Deck Masters", "generated/boards/deck-masters.html", 0, 796, 1984, 680),

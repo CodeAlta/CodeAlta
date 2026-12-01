@@ -22,48 +22,55 @@ public static partial class DesignSystemCompiler
     private const string SharedSpecimenStyles = """
         *, *::before, *::after { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; background: var(--ds-color-surface, #FAF8F4); color: var(--ds-color-ink, #151619); font-family: var(--ds-font-body, system-ui, sans-serif); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
-        .ds-board { padding: 32px; min-height: 100vh; }
-        .ds-kicker { font: 600 11px/1 var(--ds-font-mono, monospace); text-transform: uppercase; letter-spacing: 0.08em; color: var(--ds-color-accent); margin-bottom: 8px; }
-        .ds-h1 { font: 700 30px/1.15 var(--ds-font-display, serif); letter-spacing: -0.02em; margin: 0 0 8px 0; color: var(--ds-color-ink); }
-        .ds-h2 { font: 600 18px/1.25 var(--ds-font-display, serif); margin: 0 0 12px 0; color: var(--ds-color-ink); }
+        .ds-board { padding: 28px 32px; min-height: 100vh; }
+        .ds-kicker { font: 600 11px/1 var(--ds-font-mono, monospace); text-transform: uppercase; letter-spacing: 0.08em; color: var(--ds-color-accent); margin-bottom: 6px; }
+        .ds-h1 { font: 700 28px/1.15 var(--ds-font-display, serif); letter-spacing: -0.02em; margin: 0 0 8px 0; color: var(--ds-color-ink); }
+        .ds-h2 { font: 600 17px/1.25 var(--ds-font-display, serif); margin: 0 0 10px 0; color: var(--ds-color-ink); }
         .ds-muted { color: var(--ds-color-ink-muted); font-size: 13px; margin: 0; }
         .ds-grid { display: grid; gap: 16px; }
         .ds-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .ds-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .ds-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-        .ds-card { background: var(--ds-color-surface-elevated); border: 1px solid var(--ds-color-border); border-radius: var(--ds-radius-lg, 10px); padding: 18px; box-shadow: var(--ds-shadow-sm); }
-        .ds-swatch-card { background: var(--ds-color-surface-elevated); border: 1px solid var(--ds-color-border); border-radius: var(--ds-radius-md, 6px); overflow: hidden; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; }
+        .ds-swatch-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; margin-bottom: 20px; }
+        .ds-card { background: var(--ds-color-surface-elevated); border: 1px solid var(--ds-color-border); border-radius: var(--ds-radius-lg, 10px); padding: 16px 18px; box-shadow: var(--ds-shadow-sm); min-width: 0; }
+        .ds-swatch-card { background: var(--ds-color-surface-elevated); border: 1px solid var(--ds-color-border); border-radius: var(--ds-radius-md, 6px); overflow: hidden; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; min-width: 0; }
         .ds-swatch-card:hover { border-color: var(--ds-color-accent); }
-        .ds-swatch-fill { height: 68px; border-bottom: 1px solid var(--ds-color-border); position: relative; }
-        .ds-swatch-meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
-        .ds-token-name { font: 600 12px/1.2 var(--ds-font-mono, monospace); color: var(--ds-color-ink); }
-        .ds-token-val { font: 400 11px/1.2 var(--ds-font-mono, monospace); color: var(--ds-color-ink-muted); }
+        .ds-swatch-fill { height: 58px; border-bottom: 1px solid var(--ds-color-border); box-shadow: inset 0 0 0 1px rgba(128,128,128,0.18); position: relative; }
+        .ds-swatch-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .ds-token-name { font: 600 11.5px/1.25 var(--ds-font-mono, monospace); color: var(--ds-color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ds-token-val { font: 400 11px/1.25 var(--ds-font-mono, monospace); color: var(--ds-color-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .ds-alias-pill { display: inline-block; padding: 1px 6px; border-radius: 999px; background: var(--ds-color-surface-subtle); border: 1px solid var(--ds-color-border); font: 500 10px/1.4 var(--ds-font-mono, monospace); color: var(--ds-color-ink-muted); margin-top: 2px; width: fit-content; }
-        .ds-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font: 600 10px/1.4 var(--ds-font-mono, monospace); border: 1px solid var(--ds-color-border); }
+        .ds-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font: 600 10px/1.4 var(--ds-font-mono, monospace); border: 1px solid var(--ds-color-border); white-space: nowrap; }
         .ds-badge-pass { color: var(--ds-color-success); border-color: var(--ds-color-success); }
         .ds-badge-fail { color: var(--ds-color-danger); border-color: var(--ds-color-danger); }
         .ds-badge-review { color: var(--ds-color-warning); border-color: var(--ds-color-warning); }
         .ds-table { width: 100%; border-collapse: collapse; font-size: 12px; }
         .ds-table th { text-align: left; font: 600 11px/1.2 var(--ds-font-mono, monospace); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ds-color-ink-muted); padding: 8px 10px; border-bottom: 1px solid var(--ds-color-border); }
-        .ds-table td { padding: 8px 10px; border-bottom: 1px solid var(--ds-color-border); vertical-align: middle; font-variant-numeric: tabular-nums; }
-        .ds-dot { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--ds-color-border-strong); vertical-align: middle; margin-right: 6px; }
-        .ds-mini-slide { aspect-ratio: 16 / 9; border-radius: var(--ds-radius-md, 6px); border: 1px solid var(--ds-color-border); padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: var(--ds-color-surface); color: var(--ds-color-ink); box-shadow: var(--ds-shadow-sm); }
+        .ds-table td { padding: 7px 10px; border-bottom: 1px solid var(--ds-color-border); vertical-align: middle; font-variant-numeric: tabular-nums; }
+        .ds-dot { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--ds-color-border-strong); box-shadow: inset 0 0 0 1px rgba(128,128,128,0.22); vertical-align: middle; margin-right: 6px; }
+        .ds-mini-slide { aspect-ratio: 16 / 9; border-radius: var(--ds-radius-md, 6px); border: 1px solid var(--ds-color-border); padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: var(--ds-color-surface); color: var(--ds-color-ink); box-shadow: var(--ds-shadow-sm); position: relative; }
+        .ds-mini-slide::after { content: ''; position: absolute; inset: 10px; border: 1px dashed color-mix(in srgb, currentColor 18%, transparent); border-radius: 3px; pointer-events: none; }
         .ds-mini-slide[data-tone="accent-invert"] { background: var(--ds-color-accent); color: var(--ds-color-on-accent); border-color: transparent; }
         .ds-mini-slide[data-tone="surface-elevated"] { background: var(--ds-color-surface-elevated); }
         .ds-bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 52px; margin-top: 8px; }
         .ds-bar { flex: 1; border-radius: 3px 3px 0 0; }
-        .ds-type-row { display: grid; grid-template-columns: 180px 1fr; gap: 16px; align-items: baseline; padding: 14px 0; border-bottom: 1px solid var(--ds-color-border); cursor: pointer; }
-        .ds-space-row { display: grid; grid-template-columns: 120px 80px 1fr; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--ds-color-border); }
-        .ds-space-bar { height: 14px; background: var(--ds-color-accent); border-radius: 3px; }
+        .ds-type-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 14px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--ds-color-border); cursor: pointer; }
+        .ds-space-row { display: grid; grid-template-columns: 112px 68px minmax(0, 1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--ds-color-border); }
+        .ds-space-bar { height: 12px; background: var(--ds-color-accent); border-radius: 3px; min-width: 4px; }
         .ds-recipe-slot { padding: 14px; border-radius: var(--ds-radius-md, 6px); background: var(--ds-color-surface); border: 1px dashed var(--ds-color-border); }
-        .ds-toolbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 24px; background: var(--ds-color-surface-elevated); border-bottom: 1px solid var(--ds-color-border); }
-        .ds-nav { display: flex; flex-wrap: wrap; gap: 4px; }
-        .ds-nav button, .ds-pill-btn { appearance: none; border: 1px solid var(--ds-color-border); background: transparent; color: var(--ds-color-ink-muted); padding: 5px 10px; border-radius: var(--ds-radius-sm, 4px); font: 500 12px/1.2 var(--ds-font-body, sans-serif); cursor: pointer; }
+        .ds-toolbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; background: var(--ds-color-surface-elevated); border-bottom: 1px solid var(--ds-color-border); overflow-x: auto; }
+        .ds-nav { display: flex; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
+        .ds-nav button, .ds-pill-btn { appearance: none; border: 1px solid var(--ds-color-border); background: transparent; color: var(--ds-color-ink-muted); padding: 4px 9px; border-radius: var(--ds-radius-sm, 4px); font: 500 11.5px/1.2 var(--ds-font-body, sans-serif); cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
         .ds-nav button[aria-pressed="true"], .ds-pill-btn[aria-pressed="true"] { background: var(--ds-color-accent); color: var(--ds-color-on-accent); border-color: transparent; }
         .ds-section-view { display: none; }
         .ds-section-view.is-active { display: block; }
         [data-alta-id] { outline-offset: 2px; }
         body[data-ds-inspect="true"] [data-alta-id]:hover { outline: 1px dashed var(--ds-color-accent); }
+        @media (max-width: 760px) {
+          .ds-board { padding: 18px 16px; }
+          .ds-grid-2, .ds-grid-3, .ds-grid-4 { grid-template-columns: 1fr; }
+          .ds-type-row { grid-template-columns: 1fr; gap: 4px; }
+        }
         """;
 
     // Lightweight inline script that mounts Shadow DOM component recipes and mirrors live host preview CSS vars.
@@ -132,25 +139,25 @@ public static partial class DesignSystemCompiler
     }
 
     private static string EmitOverviewBoard(string title, DesignSystemResolvedModel model, DesignSystemAuditReport audit, DesignSystemDeckPatterns deck)
-        => EmitBoardShell($"{title} — Overview", RenderOverviewSection(title, model, audit, deck), "../tokens.css", "../slides.css");
+        => EmitBoardShell($"{title} — Overview", RenderOverviewSection(title, model, audit, deck), "../tokens.css", "../slides.css", forcedMode: model.DefaultMode);
 
     private static string EmitColorsBoard(string title, DesignSystemResolvedModel model, DesignSystemAuditReport audit)
-        => EmitBoardShell($"{title} — Colors & Contrast", RenderColorsSection(model, audit), "../tokens.css");
+        => EmitBoardShell($"{title} — Colors & Contrast", RenderColorsSection(model, audit), "../tokens.css", forcedMode: model.DefaultMode);
 
     private static string EmitTypographyBoard(string title, DesignSystemResolvedModel model, DesignSystemAssetCatalog assets)
-        => EmitBoardShell($"{title} — Typography", RenderTypographySection(model, assets), "../tokens.css");
+        => EmitBoardShell($"{title} — Typography", RenderTypographySection(model, assets), "../tokens.css", forcedMode: model.DefaultMode);
 
     private static string EmitSpacingElevationBoard(string title, DesignSystemResolvedModel model)
-        => EmitBoardShell($"{title} — Spacing, Radius & Elevation", RenderSpacingElevationSection(model), "../tokens.css");
+        => EmitBoardShell($"{title} — Spacing, Radius & Elevation", RenderSpacingElevationSection(model), "../tokens.css", forcedMode: model.DefaultMode);
 
     private static string EmitComponentsBoard(string title, IReadOnlyList<DesignSystemComponentRecipe> components, string mode)
         => EmitBoardShell($"{title} — Components ({mode})", RenderComponentsSection(components, mode), "../tokens.css", forcedMode: mode);
 
     private static string EmitDeckMastersBoard(string title, DesignSystemResolvedModel model, DesignSystemDeckPatterns deck)
-        => EmitBoardShell($"{title} — Deck Masters", RenderDeckMastersSection(title, model, deck), "../tokens.css", "../slides.css");
+        => EmitBoardShell($"{title} — Deck Masters", RenderDeckMastersSection(title, model, deck), "../tokens.css", "../slides.css", forcedMode: model.DefaultMode);
 
     private static string EmitGuidelinesBoard(string title, string proseMd, DesignSystemReviewDecisionSet decisions, DesignSystemAuditReport audit)
-        => EmitBoardShell($"{title} — Guidelines & Audit", RenderGuidelinesSection(proseMd, decisions, audit), "../tokens.css");
+        => EmitBoardShell($"{title} — Guidelines & Audit", RenderGuidelinesSection(proseMd, decisions, audit), "../tokens.css", forcedMode: "light");
 
     private static string EmitStandaloneSpecimenHtml(
         string title,
@@ -221,7 +228,7 @@ public static partial class DesignSystemCompiler
             </script>
             """);
 
-        return EmitBoardShell(title, sb.ToString(), "generated/tokens.css", "generated/slides.css");
+        return EmitBoardShell(title, sb.ToString(), "generated/tokens.css", "generated/slides.css", forcedMode: model.DefaultMode);
     }
 
     private static string RenderOverviewSection(string title, DesignSystemResolvedModel model, DesignSystemAuditReport audit, DesignSystemDeckPatterns deck)
@@ -237,13 +244,13 @@ public static partial class DesignSystemCompiler
         sb.Append("<div class=\"ds-board\" data-alta-id=\"system.overview\">");
         sb.Append("<div class=\"ds-kicker\">DESIGN SYSTEM · ").Append(Html(string.Join(" / ", model.Modes))).Append("</div>");
         sb.Append("<h1 class=\"ds-h1\">").Append(Html(title)).Append("</h1>");
-        sb.Append("<p class=\"ds-muted\" style=\"margin-bottom:20px;\">")
+        sb.Append("<p class=\"ds-muted\" style=\"margin-bottom:18px;\">")
             .Append(totalCount).Append(" canonical DTCG tokens (").Append(colorCount).Append(" color roles) · ")
             .Append(audit.WcagFailureCount == 0 ? "All WCAG 2.2 AA gates passing" : $"{audit.WcagFailureCount} WCAG 2.2 AA contrast issue(s)")
             .Append("</p>");
 
-        // Key palette strip
-        sb.Append("<div style=\"display:grid;grid-template-columns:repeat(").Append(Math.Max(1, swatchRoles.Length)).Append(", minmax(0,1fr));gap:10px;margin-bottom:22px;\">");
+        // Key palette strip (responsive auto-fill so swatches never clip on narrow panes)
+        sb.Append("<div class=\"ds-swatch-strip\">");
         foreach (var role in swatchRoles)
         {
             var tok = def[role];

@@ -276,9 +276,9 @@
   width: 14px;
   height: 14px;
   border-radius: 3px;
-  border: 1px solid rgba(128, 128, 128, 0.35);
+  border: 1px solid rgba(128, 128, 128, 0.45);
   flex: 0 0 auto;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.24);
 }
 
 .ca-swatch-none {
@@ -305,15 +305,26 @@
   color: var(--bp6-intent-primary, #4c90f0);
 }
 
-.ca-contrast-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+.ca-contrast-pill {
   flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+  white-space: nowrap;
 }
 
-.ca-contrast-dot.is-pass { background: var(--bp6-intent-success, #238551); }
-.ca-contrast-dot.is-fail { background: var(--bp6-intent-danger, #cd4246); }
+.ca-contrast-pill.is-pass {
+  background: color-mix(in srgb, var(--bp6-intent-success, #238551) 18%, transparent);
+  color: var(--bp6-intent-success, #238551);
+}
+
+.ca-contrast-pill.is-fail {
+  background: color-mix(in srgb, var(--bp6-intent-danger, #cd4246) 20%, transparent);
+  color: var(--bp6-intent-danger, #cd4246);
+}
 
 .ca-color-popover {
   width: 268px;
@@ -516,6 +527,15 @@
   border-bottom: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.16));
 }
 
+.ca-token-matrix-group-select {
+  flex: 0 0 auto;
+}
+
+.ca-token-matrix-group-select select {
+  padding-right: 24px !important;
+  min-width: 78px;
+}
+
 .ca-token-matrix-scroll {
   flex: 1 1 auto;
   overflow: auto;
@@ -523,6 +543,7 @@
 
 .ca-token-matrix-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 11.5px;
 }
@@ -530,56 +551,82 @@
 .ca-token-matrix-table th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   text-align: left;
   padding: 5px 8px;
-  font-size: 10.5px;
+  font-size: 10px;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  background: var(--ca-panel-bg, var(--bp6-app-background-color, #1c2127));
+  letter-spacing: 0.05em;
+  background: var(--panel, var(--bp6-app-background-color, #1c2127));
   border-bottom: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.25));
 }
 
 .ca-token-matrix-table td {
-  padding: 5px 8px;
+  padding: 5px 6px;
   border-bottom: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.12));
   vertical-align: middle;
+  overflow: hidden;
+}
+
+.ca-token-group-header td {
+  padding: 6px 8px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted, inherit);
+  background: color-mix(in srgb, var(--panel-2, rgba(128, 128, 128, 0.08)) 80%, transparent);
+  border-bottom: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.18));
+}
+
+.ca-token-group-count {
+  margin-left: 6px;
+  opacity: 0.7;
+  font-weight: 500;
 }
 
 .ca-token-matrix-table tr.is-selected {
   background: rgba(45, 114, 210, 0.14);
 }
 
-.ca-token-matrix-table tbody tr:hover {
+.ca-token-matrix-table tbody tr:not(.ca-token-group-header):hover {
   background: var(--ca-hover-bg, rgba(128, 128, 128, 0.1));
 }
 
 .ca-token-matrix-name {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  padding-left: 8px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ca-token-path {
   font-weight: 500;
-  word-break: break-word;
-}
-
-.ca-token-type-pill {
-  font-size: 9.5px;
-  min-height: 15px;
-  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
 }
 
 .ca-token-cell-val {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ca-token-cell-code {
   font-size: 11px;
   opacity: 0.9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ca-token-cell-code.is-alias {
+  color: var(--bp6-intent-primary, #4c90f0);
 }
 
 .ca-token-cell-empty,
@@ -593,8 +640,30 @@
 }
 
 .ca-token-matrix-actions-col {
-  width: 28px;
+  width: 26px;
+  padding-left: 2px !important;
+  padding-right: 4px !important;
   text-align: right;
+}
+
+.ca-token-delete-btn {
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.ca-token-matrix-table tbody tr:hover .ca-token-delete-btn,
+.ca-token-matrix-table tbody tr.is-selected .ca-token-delete-btn,
+.ca-token-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+/* Strengthen selected segmented control button contrast in Light theme */
+:root[data-theme="light"] .ca-inspector-panel .bp6-segmented-control .bp6-button.bp6-active,
+:root[data-theme="light"] .ca-inspector-panel .bp6-segmented-control .bp6-button[aria-pressed="true"] {
+  background: var(--panel, #ffffff);
+  color: var(--text, #111827);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14), inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+  font-weight: 600;
 }
 
 /* Outline Tree */
@@ -636,13 +705,22 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .ca-ds-audit-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   padding: 8px;
+}
+
+.ca-ds-audit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .ca-ds-audit-item {
@@ -660,6 +738,27 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ca-ds-audit-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.ca-ds-audit-actions .bp6-tag,
+.ca-ds-audit-actions .bp6-button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ca-ds-audit-legend {
+  font-size: 10.5px;
+  opacity: 0.65;
+  padding: 4px 2px 8px;
+  line-height: 1.45;
 }
 
 .ca-ds-export-pane {
@@ -667,6 +766,20 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ca-ds-export-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.ca-ds-export-copy {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ca-ds-export-pre {
@@ -679,7 +792,8 @@
   font-size: 11px;
   line-height: 1.45;
   overflow: auto;
-  max-height: 360px;
+  flex: 1 1 auto;
+  min-height: 180px;
   white-space: pre;
 }
 

@@ -55,13 +55,14 @@ export function ArtboardCanvas({
   onRegisterPreviewForwarder,
 }: ArtboardCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null);
-  const [viewport, setViewport] = useState({ width: 1000, height: 700 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const { camera, cameraRef, panBy, zoomByFactor, fitBounds, resetZoom, rememberPage, restorePage } = useCanvasCamera();
   const [spacePanning, setSpacePanning] = useState(false);
   const [panning, setPanning] = useState(false);
   const panStart = useRef<{ x: number; y: number } | null>(null);
   const prevPageRef = useRef<string>(activePage);
   const [resizing, setResizing] = useState<{ id: string; width: number; height: number } | null>(null);
+  const userInteractedRef = useRef(false);
 
   // Per-artboard iframe refs & ArtifactBridge connections for live preview patching and element selection!
   const frameMapRef = useRef(new Map<string, HTMLIFrameElement>());
@@ -79,37 +80,44 @@ export function ArtboardCanvas({
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const measure = () => setViewport({ width: el.clientWidth, height: el.clientHeight });
+    const measure = () => {
+      const nextW = el.clientWidth;
+      const nextH = el.clientHeight;
+      setViewport(prev => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [viewMode]);
 
   const fitAll = useCallback(() => {
     const bounds = boundsOfArtboards(pageBoards);
-    if (bounds && viewport.width > 0 && viewport.height > 0) fitBounds(bounds, viewport.width, viewport.height, 64, 1.0);
+    if (bounds && viewport.width > 0 && viewport.height > 0) fitBounds(bounds, viewport.width, viewport.height, 28, 1.0);
   }, [pageBoards, viewport.width, viewport.height, fitBounds]);
 
   const fitSelection = useCallback(() => {
     const target = selectedBoardId ? pageBoards.filter(b => b.id === selectedBoardId) : pageBoards;
     const bounds = boundsOfArtboards(target.length > 0 ? target : pageBoards);
-    if (bounds && viewport.width > 0 && viewport.height > 0) fitBounds(bounds, viewport.width, viewport.height, 48, 2.0);
+    if (bounds && viewport.width > 0 && viewport.height > 0) fitBounds(bounds, viewport.width, viewport.height, 36, 2.0);
   }, [selectedBoardId, pageBoards, viewport.width, viewport.height, fitBounds]);
 
-  // Save/restore per-page camera when switching pages, or auto-fit first time a page is visited!
+  // Save/restore per-page camera when switching pages, or auto-fit once viewport measures (and keep refitting until user pans/zooms).
   const fittedPagesRef = useRef(new Set<string>());
   useEffect(() => {
     if (prevPageRef.current !== activePage) {
       rememberPage(prevPageRef.current);
       prevPageRef.current = activePage;
+      userInteractedRef.current = false;
       if (restorePage(activePage)) return;
     }
-    if (viewMode === "board" && !fittedPagesRef.current.has(activePage) && viewport.width > 120 && pageBoards.length > 0) {
-      fittedPagesRef.current.add(activePage);
-      fitAll();
+    if (viewMode === "board" && viewport.width > 120 && viewport.height > 120 && pageBoards.length > 0) {
+      if (!fittedPagesRef.current.has(activePage) || !userInteractedRef.current) {
+        fittedPagesRef.current.add(activePage);
+        fitAll();
+      }
     }
-  }, [activePage, viewMode, viewport.width, pageBoards.length, rememberPage, restorePage, fitAll]);
+  }, [activePage, viewMode, viewport.width, viewport.height, pageBoards.length, rememberPage, restorePage, fitAll]);
 
   // Connect ArtifactBridge message ports from artboard iframes so live preview patches & data-alta-id clicks work in Board View too!
   const themeRef = useRef(theme);
@@ -194,9 +202,9 @@ export function ArtboardCanvas({
         if (event.shiftKey && (event.key === "@" || event.code === "Digit2")) { event.preventDefault(); fitSelection(); return; }
       }
       if (event.ctrlKey || event.metaKey) {
-        if (event.key === "0") { event.preventDefault(); resetZoom(viewport.width, viewport.height); return; }
-        if (event.key === "=" || event.key === "+") { event.preventDefault(); zoomByFactor(1.2, viewport.width / 2, viewport.height / 2); return; }
-        if (event.key === "-") { event.preventDefault(); zoomByFactor(1 / 1.2, viewport.width / 2, viewport.height / 2); return; }
+        if (event.key === "0") { event.preventDefault(); userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); return; }
+        if (event.key === "=" || event.key === "+") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1.2, viewport.width / 2, viewport.height / 2); return; }
+        if (event.key === "-") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1 / 1.2, viewport.width / 2, viewport.height / 2); return; }
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
@@ -213,6 +221,7 @@ export function ArtboardCanvas({
     if (!el || viewMode !== "board") return;
     const onWheel = (event: WheelEvent) => {
       const rect = el.getBoundingClientRect();
+      userInteractedRef.current = true;
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         const factor = Math.exp(-event.deltaY * 0.0025);
@@ -236,6 +245,7 @@ export function ArtboardCanvas({
     if (event.button === 1 || (event.button === 0 && effectiveHand)) {
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
+      userInteractedRef.current = true;
       setPanning(true);
       panStart.current = { x: event.clientX, y: event.clientY };
     } else if (event.button === 0 && event.target === event.currentTarget) {
@@ -306,7 +316,7 @@ export function ArtboardCanvas({
     target.addEventListener("lostpointercapture", onCancel);
   };
 
-  // Grid View: scannable gallery cards of every artboard across pages.
+  // Grid View: scannable gallery cards of every artboard across pages (full-width thumbnails, no floating toolbar occlusion).
   if (viewMode === "grid") {
     return (
       <div className="stage-grid-view" ref={stageRef}>
@@ -331,16 +341,7 @@ export function ArtboardCanvas({
                       onViewModeChange("board");
                     }}
                   >
-                    <div className="stage-grid-card-thumb">
-                      <iframe
-                        src={`${viewPrefix}${b.file}`}
-                        title={b.title}
-                        sandbox={sandbox}
-                        allow=""
-                        referrerPolicy="no-referrer"
-                        style={{ width: b.width, height: b.height, transform: `scale(${Math.min(240 / b.width, 152 / b.height)})` }}
-                      />
-                    </div>
+                    <GridCardThumb artboard={b} src={`${viewPrefix}${b.file}`} sandbox={sandbox} />
                     <div className="stage-grid-card-meta">
                       <strong>{b.title}</strong>
                       <span>{Math.round(b.width)} × {Math.round(b.height)}</span>
@@ -351,21 +352,11 @@ export function ArtboardCanvas({
             </section>
           );
         })}
-        <FloatingStageToolbar
-          tool={tool}
-          viewMode={viewMode}
-          zoom={1}
-          onToolChange={onToolChange}
-          onViewModeChange={onViewModeChange}
-          onFitAll={fitAll}
-          onZoomStep={() => undefined}
-          onResetZoom={() => undefined}
-        />
       </div>
     );
   }
 
-  // Focused View: full-bleed standalone specimen (or active artboard).
+  // Focused View: full-bleed standalone specimen (or active artboard) with zero overlay pill occlusion.
   if (viewMode === "focused") {
     const focusedBoard = selectedBoardId ? board.artboards.find(b => b.id === selectedBoardId) : null;
     const focusedUrl = focusedBoard ? `${viewPrefix}${focusedBoard.file}` : viewUrl;
@@ -374,8 +365,13 @@ export function ArtboardCanvas({
         <iframe
           key={`${viewToken}:${focusedUrl}`}
           ref={el => {
-            if (el) frameMapRef.current.set("__focused__", el);
-            else frameMapRef.current.delete("__focused__");
+            if (el) {
+              frameMapRef.current.set("__focused__", el);
+            } else {
+              frameMapRef.current.delete("__focused__");
+              bridgeMapRef.current.get("__focused__")?.stop();
+              bridgeMapRef.current.delete("__focused__");
+            }
           }}
           className="stage-focused-frame"
           src={focusedUrl}
@@ -383,16 +379,6 @@ export function ArtboardCanvas({
           sandbox={sandbox}
           allow=""
           referrerPolicy="no-referrer"
-        />
-        <FloatingStageToolbar
-          tool={tool}
-          viewMode={viewMode}
-          zoom={1}
-          onToolChange={onToolChange}
-          onViewModeChange={onViewModeChange}
-          onFitAll={fitAll}
-          onZoomStep={() => undefined}
-          onResetZoom={() => undefined}
         />
       </div>
     );
@@ -402,6 +388,7 @@ export function ArtboardCanvas({
   const dotStep = Math.max(12, Math.round(24 * camera.zoom));
   const dotOffsetX = ((-camera.x * camera.zoom) % dotStep + dotStep) % dotStep;
   const dotOffsetY = ((-camera.y * camera.zoom) % dotStep + dotStep) % dotStep;
+  const invZoom = Math.min(2.4, Math.max(1, 1 / Math.max(camera.zoom, 0.3)));
 
   return (
     <div
@@ -417,7 +404,10 @@ export function ArtboardCanvas({
     >
       <div
         className="stage-world"
-        style={{ transform: `translate3d(${-camera.x * camera.zoom}px, ${-camera.y * camera.zoom}px, 0) scale(${camera.zoom})` }}
+        style={{
+          transform: `translate3d(${-camera.x * camera.zoom}px, ${-camera.y * camera.zoom}px, 0) scale(${camera.zoom})`,
+          ["--stage-inv-zoom" as string]: String(invZoom),
+        }}
       >
         {pageSections.map(sec => (
           <div key={sec.id} className="stage-section-label" style={{ left: sec.x, top: sec.y }}>
@@ -500,13 +490,38 @@ export function ArtboardCanvas({
 
       <FloatingStageToolbar
         tool={effectiveHand ? "hand" : tool}
-        viewMode={viewMode}
         zoom={camera.zoom}
         onToolChange={onToolChange}
-        onViewModeChange={onViewModeChange}
-        onFitAll={fitAll}
-        onZoomStep={dir => zoomByFactor(dir > 0 ? 1.2 : 1 / 1.2, viewport.width / 2, viewport.height / 2)}
-        onResetZoom={() => resetZoom(viewport.width, viewport.height)}
+        onFitAll={() => { userInteractedRef.current = false; fitAll(); }}
+        onZoomStep={dir => { userInteractedRef.current = true; zoomByFactor(dir > 0 ? 1.2 : 1 / 1.2, viewport.width / 2, viewport.height / 2); }}
+        onResetZoom={() => { userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); }}
+      />
+    </div>
+  );
+}
+
+function GridCardThumb({ artboard, src, sandbox }: Readonly<{ artboard: BoardArtboard; src: string; sandbox: string }>) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [boxWidth, setBoxWidth] = useState(280);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const measure = () => { if (el.clientWidth > 0) setBoxWidth(el.clientWidth); };
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  const scale = boxWidth / Math.max(1, artboard.width);
+  return (
+    <div ref={boxRef} className="stage-grid-card-thumb">
+      <iframe
+        src={src}
+        title={artboard.title}
+        sandbox={sandbox}
+        allow=""
+        referrerPolicy="no-referrer"
+        style={{ width: artboard.width, height: artboard.height, transform: `scale(${scale})` }}
       />
     </div>
   );
@@ -515,19 +530,15 @@ export function ArtboardCanvas({
 /** Host-owned bottom pill toolbar (`FloatingCanvasToolbar`) styled in trusted Desktop Blueprint chrome. */
 export function FloatingStageToolbar({
   tool,
-  viewMode,
   zoom,
   onToolChange,
-  onViewModeChange,
   onFitAll,
   onZoomStep,
   onResetZoom,
 }: Readonly<{
   tool: StageTool;
-  viewMode: StageViewMode;
   zoom: number;
   onToolChange: (tool: StageTool) => void;
-  onViewModeChange: (mode: StageViewMode) => void;
   onFitAll: () => void;
   onZoomStep: (dir: 1 | -1) => void;
   onResetZoom: () => void;
@@ -535,36 +546,28 @@ export function FloatingStageToolbar({
   return (
     <Card elevation={2} compact className="stage-floating-toolbar" onPointerDown={e => e.stopPropagation()}>
       <ButtonGroup minimal>
-        {viewMode === "board" && (
-          <>
-            <Tooltip content="Select artboards (V)">
-              <Button size="small" active={tool === "select"} icon={<AppIcon name="arrowRight" size={14} />} aria-label="Select tool" onClick={() => onToolChange("select")} />
-            </Tooltip>
-            <Tooltip content="Hand pan tool (H · or hold Space)">
-              <Button size="small" active={tool === "hand"} icon={<AppIcon name="move" size={14} />} aria-label="Hand tool" onClick={() => onToolChange("hand")} />
-            </Tooltip>
-            <Tooltip content="Interact / pick elements inside artboards">
-              <Button size="small" active={tool === "interact"} icon={<AppIcon name="edit" size={14} />} aria-label="Interact mode" onClick={() => onToolChange("interact")} />
-            </Tooltip>
-            <Divider />
-            <Tooltip content="Zoom out (Ctrl+-)">
-              <Button size="small" icon={<AppIcon name="zoomOut" size={14} />} aria-label="Zoom out" onClick={() => onZoomStep(-1)} />
-            </Tooltip>
-            <Tooltip content="Reset to 100% (Ctrl+0)">
-              <Button size="small" className="stage-zoom-readout" onClick={onResetZoom}>{Math.round(zoom * 100)}%</Button>
-            </Tooltip>
-            <Tooltip content="Zoom in (Ctrl+=)">
-              <Button size="small" icon={<AppIcon name="zoomIn" size={14} />} aria-label="Zoom in" onClick={() => onZoomStep(1)} />
-            </Tooltip>
-            <Tooltip content="Fit all artboards (Shift+1)">
-              <Button size="small" text="Fit" onClick={onFitAll} />
-            </Tooltip>
-            <Divider />
-          </>
-        )}
-        <Button size="small" active={viewMode === "board"} text="Board" onClick={() => onViewModeChange("board")} />
-        <Button size="small" active={viewMode === "focused"} text="Focus" onClick={() => onViewModeChange("focused")} />
-        <Button size="small" active={viewMode === "grid"} text="Grid" onClick={() => onViewModeChange("grid")} />
+        <Tooltip content="Select artboards (V)">
+          <Button size="small" active={tool === "select"} icon={<AppIcon name="arrowRight" size={13} />} aria-label="Select tool" onClick={() => onToolChange("select")} />
+        </Tooltip>
+        <Tooltip content="Hand pan tool (H · or hold Space)">
+          <Button size="small" active={tool === "hand"} icon={<AppIcon name="move" size={13} />} aria-label="Hand tool" onClick={() => onToolChange("hand")} />
+        </Tooltip>
+        <Tooltip content="Interact / pick elements inside artboards">
+          <Button size="small" active={tool === "interact"} icon={<AppIcon name="edit" size={13} />} aria-label="Interact mode" onClick={() => onToolChange("interact")} />
+        </Tooltip>
+        <Divider />
+        <Tooltip content="Zoom out (Ctrl+-)">
+          <Button size="small" icon={<AppIcon name="zoomOut" size={13} />} aria-label="Zoom out" onClick={() => onZoomStep(-1)} />
+        </Tooltip>
+        <Tooltip content="Reset to 100% (Ctrl+0)">
+          <Button size="small" className="stage-zoom-readout" onClick={onResetZoom}>{Math.round(zoom * 100)}%</Button>
+        </Tooltip>
+        <Tooltip content="Zoom in (Ctrl+=)">
+          <Button size="small" icon={<AppIcon name="zoomIn" size={13} />} aria-label="Zoom in" onClick={() => onZoomStep(1)} />
+        </Tooltip>
+        <Tooltip content="Fit all artboards (Shift+1)">
+          <Button size="small" text="Fit" onClick={onFitAll} />
+        </Tooltip>
       </ButtonGroup>
     </Card>
   );

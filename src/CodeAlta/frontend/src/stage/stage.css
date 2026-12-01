@@ -4,12 +4,12 @@
   display: flex;
   flex-direction: column;
   flex: none;
-  width: 212px;
+  width: 196px;
   min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--panel);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 12px;
   user-select: none;
 }
 
@@ -134,9 +134,23 @@
 }
 
 .stage-rail-board-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stage-rail-board-mode {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
 }
 
 /* Spatial pan/zoom Board View */
@@ -169,32 +183,36 @@
 
 .stage-section-label {
   position: absolute;
-  font-size: 18px;
+  font-size: calc(14px * var(--stage-inv-zoom, 1));
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--muted);
   white-space: nowrap;
   pointer-events: none;
+  transform: translateY(calc(-10px * (var(--stage-inv-zoom, 1) - 1)));
 }
 
 .stage-artboard {
   position: absolute;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
 .stage-artboard-head {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 5px * var(--stage-inv-zoom, 1));
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  padding: 2px 4px;
+  padding: 0 2px;
   cursor: pointer;
 }
 
 .stage-artboard-title {
-  font-size: 13px;
+  font-size: calc(12px * var(--stage-inv-zoom, 1));
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -208,9 +226,11 @@
 
 .stage-artboard-dims {
   font-family: var(--code-font);
-  font-size: 11px;
+  font-size: calc(10.5px * var(--stage-inv-zoom, 1));
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .stage-artboard-body {
@@ -286,7 +306,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 20px 24px 72px;
+  padding: 20px 24px 32px;
   background: var(--panel-2);
   display: flex;
   flex-direction: column;
@@ -340,9 +360,9 @@
 .stage-grid-card-thumb {
   position: relative;
   width: 100%;
-  height: 156px;
+  aspect-ratio: 16 / 10;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
   pointer-events: none;
 }
@@ -377,15 +397,23 @@
   font-family: var(--code-font);
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* Header stage view switch (single location) */
+.stage-header-mode {
+  flex: 0 0 auto;
 }
 
 /* Floating bottom canvas pill toolbar */
 .stage-floating-toolbar.bp6-card {
   position: absolute;
   left: 50%;
-  bottom: 14px;
+  bottom: 12px;
   transform: translateX(-50%);
   z-index: 30;
+  max-width: calc(100% - 16px);
   padding: 3px 6px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--panel) 94%, transparent);

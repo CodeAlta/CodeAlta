@@ -1,65 +1,53 @@
-import { Button, SegmentedControl, Tag } from "@blueprintjs/core";
+import { Button, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
-import type { BoardManifest, StageViewMode } from "./boardModel";
+import type { BoardManifest } from "./boardModel";
 
 export type StageNavigatorRailProps = Readonly<{
   board: BoardManifest;
   activePage: string;
-  viewMode: StageViewMode;
   selectedBoardId: string | null;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectPage: (pageId: string) => void;
-  onSelectArtboard: (artboardId: string, pageId: string) => void;
-  onChangeViewMode: (mode: StageViewMode) => void;
+  onSelectArtboard: (boardId: string, pageId: string) => void;
 }>;
 
 /**
- * Shared Blueprint Left Navigation Rail for multi-page/multi-artboard artifacts (`design-system`, `slides`, `design`).
- * Displays view mode switcher (`Board | Focused | Grid`) and hierarchical Pages → Artboards navigation.
+ * Collapsible Blueprint v6 left navigation rail listing the logical Pages & Artboards of a multi-page board manifest.
+ * The `Board | Focus | Grid` view switch lives once in the artifact header bar (zero duplication).
  */
 export function StageNavigatorRail({
   board,
   activePage,
-  viewMode,
   selectedBoardId,
   collapsed,
   onToggleCollapse,
   onSelectPage,
   onSelectArtboard,
-  onChangeViewMode,
 }: StageNavigatorRailProps) {
   if (collapsed) {
     return (
-      <aside className="stage-rail stage-rail-collapsed" aria-label="Pages & Artboards">
-        <Button variant="minimal" size="small" icon={<AppIcon name="sidebar" size={15} />} title="Expand Pages & Artboards" onClick={onToggleCollapse} />
+      <aside className="stage-rail stage-rail-collapsed" aria-label="Pages navigation">
+        <Tooltip content="Show pages rail" placement="right">
+          <Button size="small" minimal icon={<AppIcon name="sidebar" size={14} />} aria-label="Expand pages rail" onClick={onToggleCollapse} />
+        </Tooltip>
       </aside>
     );
   }
 
   return (
-    <aside className="stage-rail" aria-label="Pages & Artboards">
-      <header className="stage-rail-head">
+    <aside className="stage-rail" aria-label="Pages navigation">
+      <div className="stage-rail-head">
         <span className="stage-rail-title">Pages</span>
-        <Button variant="minimal" size="small" icon={<AppIcon name="sidebar" size={14} />} title="Collapse rail" onClick={onToggleCollapse} />
-      </header>
-      <div className="stage-rail-mode">
-        <SegmentedControl
-          size="small"
-          fill
-          value={viewMode}
-          onValueChange={val => onChangeViewMode(val as StageViewMode)}
-          options={[
-            { label: "Board", value: "board" },
-            { label: "Focus", value: "focused" },
-            { label: "Grid", value: "grid" },
-          ]}
-        />
+        <Tooltip content="Hide pages rail">
+          <Button size="small" minimal icon={<AppIcon name="sidebar" size={13} />} aria-label="Collapse pages rail" onClick={onToggleCollapse} />
+        </Tooltip>
       </div>
-      <div className="stage-rail-list" role="tree" aria-label="Artifact pages and artboards">
+
+      <div className="stage-rail-list" role="tree" aria-label="Board pages and artboards">
         {board.pages.map(page => {
-          const isCurrentPage = page.id === activePage;
           const boards = board.artboards.filter(b => b.page === page.id);
+          const isCurrentPage = page.id === activePage;
           return (
             <div key={page.id} className="stage-rail-page" data-active={isCurrentPage || undefined}>
               <button
@@ -83,8 +71,9 @@ export function StageNavigatorRail({
                       data-selected={selected || undefined}
                       onClick={() => onSelectArtboard(b.id, page.id)}
                     >
-                      <span className="stage-rail-board-dot" data-mode={b.mode ?? undefined} />
+                      <AppIcon name="file" size={11} />
                       <span className="stage-rail-board-title">{b.title}</span>
+                      {b.mode && <span className="stage-rail-board-mode">{b.mode}</span>}
                     </button>
                   );
                 })}

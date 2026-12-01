@@ -385,7 +385,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
       </span>
       {activeType ? t("New {type}", { type: activeType.name }) : t("New artifact")}
     </span>}
-    preferredSize={viewport => ({ width: Math.min(560, viewport.width - 40), height: Math.min(folderPickerOpen ? 520 : 320, viewport.height - 40) })}
+    preferredSize={viewport => ({ width: Math.min(560, viewport.width - 40), height: Math.min(folderPickerOpen ? 580 : (declaredSlots.length > 0 ? 440 : 320), viewport.height - 40) })}
     minimumSize={{ width: 400, height: 280 }}
     closeLabel={t("Close")} onClose={() => { if (!creating) onClose(); }}
     onCancel={event => { event.preventDefault(); dismiss(); }}

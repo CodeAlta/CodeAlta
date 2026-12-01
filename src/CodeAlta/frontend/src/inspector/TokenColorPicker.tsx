@@ -225,7 +225,12 @@ export function TokenColorPicker({
           )}
         </span>
         {liveRatio !== null && (
-          <span className={`ca-contrast-dot ${wcagPass ? "is-pass" : "is-fail"}`} title={`WCAG ${liveRatio.toFixed(2)}:1`} />
+          <span
+            className={`ca-contrast-pill ${wcagPass ? "is-pass" : "is-fail"}`}
+            title={`WCAG 2.2 AA contrast ${liveRatio.toFixed(2)}:1 (requires ${requiredRatio.toFixed(1)}:1)${liveApca !== null ? ` · APCA Lc ${liveApca > 0 ? `+${liveApca.toFixed(0)}` : liveApca.toFixed(0)} (advisory)` : ""}`}
+          >
+            {wcagPass ? (liveRatio >= 7.0 ? "AAA" : "AA") : "FAIL"}
+          </span>
         )}
       </button>
     </PopoverNext>

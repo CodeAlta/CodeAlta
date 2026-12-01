@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, HTMLSelect, Menu, MenuDivider, MenuItem, PopoverNext, Tag } from "@blueprintjs/core";
+import { Button, HTMLSelect, Menu, MenuDivider, MenuItem, PopoverNext, SegmentedControl, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
@@ -501,6 +501,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [activeBoardPage, setActiveBoardPage] = useState<string>("");
   const [stageTool, setStageTool] = useState<StageTool>("select");
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const railUserToggledRef = useRef(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const boardPreviewRef = useRef<((patch: ArtifactPreviewPatch) => void) | null>(null);
   const [desktopTheme, setDesktopTheme] = useState<"light" | "dark">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
   useEffect(() => {
@@ -508,6 +510,20 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => obs.disconnect();
   }, []);
+
+  // Auto-collapse Pages rail when studio width is compact (< 1120px) so the canvas stays primary, unless user explicitly toggled it.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || !board) return;
+    const sync = () => {
+      if (railUserToggledRef.current) return;
+      setRailCollapsed(el.clientWidth > 0 && el.clientWidth < 1120);
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [board]);
 
   useEffect(() => {
     if (!view || view.document || !host?.board) { setBoard(null); return; }
@@ -558,8 +574,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
   }, [view?.revision]);
 
-  // Resizable right Inspector (260px - 440px).
-  const [inspectorWidth, setInspectorWidth] = useState(332);
+  // Resizable right Inspector (260px - 440px); defaults to 304px so the spatial canvas stays primary.
+  const [inspectorWidth, setInspectorWidth] = useState(304);
   const [draggingInspector, setDraggingInspector] = useState(false);
   const startInspectorResize = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -867,18 +883,34 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         onClick={() => { const shown = editing && !commenting && !tweaking; setEditing(!shown); if (!shown) { setTweaking(false); if (commenting) closeComments(); } }} />}
       {view && tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
         onClick={() => { setTweaking(shown => !shown); if (!tweaking && commenting) closeComments(); }} />}
-      <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
-        onChange={event => setViewport(event.currentTarget.value as ArtifactViewport["id"])}>
-        {artifactViewports.map(candidate => <option key={candidate.id} value={candidate.id}>{t(candidate.label)}</option>)}
-      </HTMLSelect>
-      <span className="artifact-zoom">
-        <Button variant="minimal" size="small" disabled={!view || zoom <= artifactZooms[0]!} icon={<AppIcon name="zoomOut" size={16} />} aria-label={t("Zoom out")} title={t("Zoom out")}
-          onClick={() => setZoom(current => nextArtifactZoom(current, -1))} />
-        <Button variant="minimal" size="small" disabled={!view || zoom === 1} title={t("Zoom of the page: {percent}%. Click for 100%.", { percent: Math.round(zoom * 100) })} onClick={() => setZoom(1)}>
-          {Math.round(zoom * 100)}%</Button>
-        <Button variant="minimal" size="small" disabled={!view || zoom >= artifactZooms.at(-1)!} icon={<AppIcon name="zoomIn" size={16} />} aria-label={t("Zoom in")} title={t("Zoom in")}
-          onClick={() => setZoom(current => nextArtifactZoom(current, 1))} />
-      </span>
+      {board && view ? (
+        <SegmentedControl
+          className="stage-header-mode"
+          size="small"
+          value={stageViewMode}
+          onValueChange={v => setStageViewMode(v as StageViewMode)}
+          options={[
+            { value: "board", label: "Board" },
+            { value: "focused", label: "Focus" },
+            { value: "grid", label: "Grid" },
+          ]}
+        />
+      ) : (
+        <>
+          <HTMLSelect minimal className="artifact-viewport" aria-label={t("Size of the page")} title={t("Size of the page")} value={viewport} disabled={!view}
+            onChange={event => setViewport(event.currentTarget.value as ArtifactViewport["id"])}>
+            {artifactViewports.map(candidate => <option key={candidate.id} value={candidate.id}>{t(candidate.label)}</option>)}
+          </HTMLSelect>
+          <span className="artifact-zoom">
+            <Button variant="minimal" size="small" disabled={!view || zoom <= artifactZooms[0]!} icon={<AppIcon name="zoomOut" size={16} />} aria-label={t("Zoom out")} title={t("Zoom out")}
+              onClick={() => setZoom(current => nextArtifactZoom(current, -1))} />
+            <Button variant="minimal" size="small" disabled={!view || zoom === 1} title={t("Zoom of the page: {percent}%. Click for 100%.", { percent: Math.round(zoom * 100) })} onClick={() => setZoom(1)}>
+              {Math.round(zoom * 100)}%</Button>
+            <Button variant="minimal" size="small" disabled={!view || zoom >= artifactZooms.at(-1)!} icon={<AppIcon name="zoomIn" size={16} />} aria-label={t("Zoom in")} title={t("Zoom in")}
+              onClick={() => setZoom(current => nextArtifactZoom(current, 1))} />
+          </span>
+        </>
+      )}
       {!plain && <Button variant="minimal" size="small" active={exporting} disabled={!view} icon={<AppIcon name="download" size={16} />} aria-label={t("Export the artifact")}
         title={t("Export the artifact")} onClick={() => exporting ? setExporting(false) : startExport()} />}
       {!plain && <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
@@ -979,21 +1011,19 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       : problem && !kept ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
-      : <div className="artifact-body">
+      : <div ref={bodyRef} className="artifact-body">
           {board && view && (
             <StageNavigatorRail
               board={board}
               activePage={activeBoardPage || board.pages[0]!.id}
-              viewMode={stageViewMode}
               selectedBoardId={selection.find(s => s.startsWith("board:"))?.slice("board:".length) ?? null}
               collapsed={railCollapsed}
-              onToggleCollapse={() => setRailCollapsed(c => !c)}
+              onToggleCollapse={() => { railUserToggledRef.current = true; setRailCollapsed(c => !c); }}
               onSelectPage={pageId => setActiveBoardPage(pageId)}
               onSelectArtboard={(boardId, pageId) => {
                 setActiveBoardPage(pageId);
                 setSelection([`board:${boardId}`]);
               }}
-              onChangeViewMode={mode => setStageViewMode(mode)}
             />
           )}
           {board && view ? (
