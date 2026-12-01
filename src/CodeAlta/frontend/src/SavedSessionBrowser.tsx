@@ -23,7 +23,8 @@ import { deletedSessionsWorktrees, type DeletedWorktree } from "./worktrees/work
 
 const noSubscribe = () => () => {};
 const rowHeight = 30;
-const headerHeight = 31;
+// The header of the table: Blueprint draws it 30 px high, as the rows.
+const headerHeight = 30;
 const noSnapshot = () => null;
 
 type SortColumn = "title" | "provider" | "updated" | "messages";
@@ -221,9 +222,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const project = snapshot.projects.filter(row => row.id === projectId);
   const scopeName = scope === null ? t("Chats") : project.length === 1 ? project[0].name : t("ambiguous or missing");
   useEffect(() => { const element = dialog.current!; element.showModal(); search.current?.focus(); return () => element.close(); }, []);
-  // The arrows, a search, the scope or the view show the selected row. A row selected with the mouse stays where it is, under
-  // the pointer, for the click that ends the press or the second one of a double-click.
-  useEffect(() => { if (rows[selected]) reveal(selected); }, [reveals, query, scope, showArchived]);
+  // The arrows, a search, a sort, the scope or the view show the selected row. A row selected with the mouse stays where it is,
+  // under the pointer, for the click that ends the press or the second one of a double-click.
+  useEffect(() => { if (rows[selected]) reveal(selected); }, [reveals, query, sort, scope, showArchived]);
   useEffect(() => {
     const element = results.current;
     if (!element) return;
@@ -236,9 +237,8 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   // Scrolls the table as little as it takes to show a row whole, below the header: as the wheel does, the table follows.
   function reveal(index: number) {
     const view = results.current?.querySelector<HTMLElement>(".bp6-table-quadrant-main .bp6-table-quadrant-scroll-container");
-    const header = view?.querySelector<HTMLElement>(".bp6-table-top-container");
-    if (!view || !header) return;
-    const top = index * rowHeight, shown = view.clientHeight - header.offsetHeight;
+    if (!view) return;
+    const top = index * rowHeight, shown = view.clientHeight - headerHeight;
     if (top < view.scrollTop) view.scrollTop = top;
     else if (top + rowHeight > view.scrollTop + shown) view.scrollTop = top + rowHeight - shown;
   }
@@ -265,10 +265,12 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
         return;
       }
       if (event.key === "Escape") { event.preventDefault(); close(); return; }
-      if (event.target instanceof HTMLElement && event.target.closest("select, button")) return;
-      // A box of the table has the keyboard after a check with the mouse: the arrows and Enter still go to the rows.
-      if (event.target instanceof HTMLInputElement && event.target !== search.current && !event.target.closest(".session-browser-results")) return;
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      // A sort button or a box of the table has the keyboard after a click: the arrows still move through the rows, and Enter stays
+      // with the control, so that it neither opens a session nor drops the checks.
+      const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+      if (event.target instanceof HTMLElement && event.target !== search.current && event.target.closest("select, button, input")
+        && !(arrow && event.target.closest(".session-browser-results"))) return;
+      if (arrow) {
         event.preventDefault(); setSelected(Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)))); setReveals(count => count + 1);
       } else if (event.key === "Enter") { event.preventDefault(); activate(selected); }
     }}>

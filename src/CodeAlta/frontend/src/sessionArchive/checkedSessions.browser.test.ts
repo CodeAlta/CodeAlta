@@ -208,9 +208,11 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
       await command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, modifiers, button: "left", buttons: 0, clickCount });
     };
     const doubleClick = async (at: Point) => { await press(at); await press(at, false, 2); };
-    const key = async (name: "ArrowDown" | "Enter") => {
-      const code = { ArrowDown: 40, Enter: 13 }[name];
-      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code: name, windowsVirtualKeyCode: code });
+    // A key as the keyboard sends it: Enter with its text, which activates a focused button.
+    const key = async (name: "ArrowDown" | "ArrowUp" | "Enter") => {
+      const code = { ArrowDown: 40, ArrowUp: 38, Enter: 13 }[name];
+      await command("Input.dispatchKeyEvent", name === "Enter" ? { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, text: "\r", unmodifiedText: "\r" }
+        : { type: "rawKeyDown", key: name, code: name, windowsVirtualKeyCode: code });
       await command("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });
     };
     const opened = () => evaluate<string[]>("checkedFixture.state.opened");
@@ -250,8 +252,8 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     assert.equal(await evaluate(`${box("Older session 10")}.checked`), false);
     assert.equal(await evaluate(status), "7 selected");
 
-    // The row cut by the bottom of the table: a press selects or checks it where it is. Checked, its box has the keyboard,
-    // and the arrows move on from the row, scrolling the next one just into view; Enter opens it.
+    // The row cut by the bottom of the table: a press selects or checks it where it is. Checked, its box has the keyboard:
+    // the arrows move on from the row, scrolling the next one just into view, and Enter opens nothing.
     const cut = Math.floor(await shown() / rowHeight);
     assert.equal((cut + 1) * rowHeight > await shown() && cut * rowHeight < await shown(), true, "The table shows part of a row at its bottom.");
     // The four newest sessions come first, then the older ones in their order.
@@ -264,9 +266,16 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     assert.equal(await wait(`${status}==='8 selected'`), true);
     assert.equal(await scrollTop(), 0);
     assert.equal(await evaluate(selectedTitle), cutTitle);
+    assert.equal(await evaluate(`document.activeElement===${box(cutTitle)}`), true);
     await key("ArrowDown");
     assert.equal(await wait(`${selectedTitle}===${JSON.stringify(nextTitle)}`), true, "The arrows move from a box checked with the mouse.");
     assert.equal(Math.abs(await scrollTop() - ((cut + 2) * rowHeight - await shown())) <= 1, true, `Scrolled to ${await scrollTop()}: the next row just comes into view.`);
+    await key("Enter");
+    await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(resolve,100))))");
+    assert.equal(await evaluate(`!!${dialog} && ${status}`), "8 selected", "Enter from a box keeps the browser and its checks.");
+    assert.deepEqual(await opened(), []);
+    // From a row, Enter opens the selected session.
+    await press(await point(title(nextTitle)));
     await key("Enter");
     assert.equal(await wait(`!${dialog}`), true);
     assert.deepEqual(await opened(), [`older-${cut - 3}`]);
@@ -277,6 +286,13 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     assert.equal(await wait(`!${dialog}`), true);
     assert.deepEqual(await opened(), [`older-${cut - 3}`, `older-${cut - 4}`]);
 
+    // From the search box, which has the keyboard when the browser opens, Enter opens the selected session.
+    await show();
+    assert.equal(await evaluate(`document.activeElement===${dialog}.querySelector('input[type=search]')`), true);
+    await key("Enter");
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await opened(), [`older-${cut - 3}`, `older-${cut - 4}`, "tests"]);
+
     // The box of the header checks every session shown that can be, then none.
     await show();
     const every = await point(header('input[aria-label="Select every session shown"]'));
@@ -286,13 +302,25 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     await press(every);
     assert.equal(await wait(`!${status}`), true);
 
-    // A sort button of the header sorts: by title, the first in the order of the alphabet first.
-    const byTitle = await point(header('button.session-browser-sort[data-column="title"]'));
-    assert.equal(await under(header('button.session-browser-sort[data-column="title"]'), byTitle), true, "The sort button is under the pointer.");
+    // A sort button of the header sorts, by title the first in the order of the alphabet first, and shows the selected row where
+    // the sort put it: the last one. The button keeps the keyboard: the arrows move through the rows, and Enter sorts again.
+    const sortByTitle = header('button.session-browser-sort[data-column="title"]');
+    await press(await point(title("Write the tests")));
+    assert.equal(await wait(`${selectedTitle}==='Write the tests'`), true);
+    const byTitle = await point(sortByTitle);
+    assert.equal(await under(sortByTitle, byTitle), true, "The sort button is under the pointer.");
     await press(byTitle);
-    assert.equal(await wait(`${header('button.session-browser-sort[data-column="title"]')}.textContent.endsWith('sorted ascending')`), true);
-    await evaluate(`${scroller}.scrollTo(0,0)`);
-    assert.equal(await wait(`${titles}[0]==='Older session 1'`), true);
+    assert.equal(await wait(`${sortByTitle}.textContent.endsWith('sorted ascending')`), true);
+    assert.equal(await wait(`${dialog}.querySelector('.bp6-table-quadrant-main .bp6-table-cell-row-23 .session-browser-name')?.textContent==='Write the tests'`), true,
+      "The selected row is drawn where the sort put it.");
+    assert.equal(Math.abs(await scrollTop() - (24 * rowHeight - await shown())) <= 1, true, `Scrolled to ${await scrollTop()}: the selected row comes into view.`);
+    assert.equal(await evaluate(`document.activeElement===${sortByTitle}`), true);
+    await key("ArrowUp");
+    assert.equal(await wait(`${selectedTitle}==='Check the lexer'`), true, "The arrows move from a sort button.");
+    await key("Enter");
+    assert.equal(await wait(`${sortByTitle}.textContent.endsWith('sorted descending')`), true, "Enter on a sort button sorts.");
+    assert.equal(await evaluate(`!!${dialog}`), true);
+    assert.deepEqual(await opened(), [`older-${cut - 3}`, `older-${cut - 4}`, "tests"]);
   } finally {
     await close();
   }
