@@ -220,7 +220,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const project = snapshot.projects.filter(row => row.id === projectId);
   const scopeName = scope === null ? t("Chats") : project.length === 1 ? project[0].name : t("ambiguous or missing");
   useEffect(() => { const element = dialog.current!; element.showModal(); search.current?.focus(); return () => element.close(); }, []);
-  useEffect(() => { if (rows[selected]) table.current?.scrollToRegion(Regions.row(selected)); }, [selected, query, scope]);
+  // The selected row is scrolled to when it is not wholly in view: the arrows moved to it, or a search or the scope changed
+  // the rows. A row pressed with the mouse is in view: it stays under the pointer, for the click that ends the press.
+  useEffect(() => { if (rows[selected] && !rowInView(selected)) table.current?.scrollToRegion(Regions.row(selected)); }, [selected, query, scope]);
   useEffect(() => {
     const element = results.current;
     if (!element) return;
@@ -230,6 +232,16 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     setHeight(element.clientHeight);
     return () => observer.disconnect();
   }, []);
+  // Whether a row is wholly in view, below the header. The table draws only the rows in view and a few more: a row it does
+  // not draw is not in view.
+  function rowInView(index: number) {
+    const view = results.current?.querySelector<HTMLElement>(".bp6-table-quadrant-main .bp6-table-quadrant-scroll-container");
+    const header = view?.querySelector<HTMLElement>(".bp6-table-top-container");
+    const row = view?.querySelector(`.bp6-table-cell-row-${index}`)?.getBoundingClientRect();
+    if (!view || !header || !row) return false;
+    const top = view.getBoundingClientRect().top;
+    return row.top >= top + header.offsetHeight - 0.5 && row.bottom <= top + view.clientHeight + 0.5;
+  }
   function activate(index: number) {
     const item = rows[index];
     if (archive) { if (item && !stale && !archive.busy) archive.restore(item.row); return; }
@@ -287,7 +299,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
         enableGhostCells={false} defaultRowHeight={rowHeight} columnWidths={columnWidths} selectionModes={SelectionModes.ROWS_AND_CELLS}
         // At most 200 rows: drawn at once. Drawn in batches, the table starts again with each change of what it shows.
         renderMode={RenderMode.NONE}
-        selectedRegionTransform={region => region.rows ? Regions.row(region.rows[0]) : region} selectedRegions={[Regions.row(selected)]}
+        // A press in the check column checks a session: the selected row stays.
+        selectedRegionTransform={region => checking && region.cols?.[0] === 0 ? Regions.row(selected) : region.rows ? Regions.row(region.rows[0]) : region}
+        selectedRegions={[Regions.row(selected)]}
         onSelection={regions => { const index = regions[0]?.rows?.[0]; if (index !== undefined && rows[index]) setSelected(index); }}
         // What the cells show, as values that stay the same while it does: a new list of the same rows draws nothing again.
         cellRendererDependencies={[rows.map(item => [tabKey(item.tab), item.depth, item.match, item.valid, checkable(item), item.row.title, item.row.fullTitle,
@@ -297,11 +311,12 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
             checked={shownMatches.length > 0 && shownMatches.every(id => shownChecked.has(id))}
             ref={element => { if (element) element.indeterminate = shownCheckable.some(id => shownChecked.has(id)) && !shownMatches.every(id => shownChecked.has(id)); }}
             onChange={() => { const all = shownMatches.every(id => shownChecked.has(id)); anchor.current = null; setChecked(current => checkTree(current, shownMatches, !all)); }} />} />}
-          cellRenderer={index => <Cell interactive className={cellClass(index, "session-browser-check")}>
+          // The label fills the cell: a click anywhere in it is a click of the box, with Shift too.
+          cellRenderer={index => <Cell interactive className={cellClass(index, "session-browser-check")}><label className="session-browser-check-target">
             <input type="checkbox" aria-label={t("Select {title}", { title: titleOf(rows[index].row) })}
               checked={shownChecked.has(rows[index].row.id)} disabled={!checkable(rows[index])}
               ref={element => { if (element) element.indeterminate = !shownChecked.has(rows[index].row.id) && treeCheckState(shownChecked, scopeSessions, rows[index].row.id) === "partial"; }}
-              onClick={event => check(rows[index].row.id, event)} onChange={() => { }} /></Cell>} />] : []),
+              onClick={event => check(rows[index].row.id, event)} onChange={() => { }} /></label></Cell>} />] : []),
           ...(archive ? archivedColumns : columns).map(([column, label]) => <Column key={column} columnHeaderCellRenderer={() => <ColumnHeaderCell
             nameRenderer={() => <button type="button" className="session-browser-sort" data-column={column}
               onClick={() => setSort(current => ({ column, descending: current.column === column ? !current.descending : column === "updated" || column === "messages" }))}>

@@ -9,11 +9,23 @@ import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
-test("sessions checked in the saved sessions are archived, restored and deleted together, the deepest first, never without the sessions below them",
-  { skip: !browserExecutable, timeout: testLimit(180_000) }, async () => {
+const dialog = "document.querySelector('dialog.session-browser[open]')";
+const titles = `[...${dialog}.querySelectorAll('.session-browser-name')].map(cell=>cell.textContent)`;
+const box = (title: string) => `${dialog}.querySelector('input[aria-label="Select ${title}"]')`;
+const all = `${dialog}.querySelector('input[aria-label="Select every session shown"]')`;
+const checkedTitles = `[...${dialog}.querySelectorAll('.session-browser-results input[aria-label^="Select "]:not([aria-label="Select every session shown"])')].filter(input=>input.checked).map(input=>input.getAttribute('aria-label').slice(7))`;
+const status = `${dialog}.querySelector('.checked-footer [role=status]')?.textContent`;
+
+// The page of the fixture in a browser of its own; `close` ends the browser and removes its files.
+async function openFixture() {
   const root = await mkdtemp(join(tmpdir(), "codealta-checked-sessions-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
+  const close = async () => {
+    socket?.close();
+    await endBrowser(browser);
+    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  };
   try {
     await build({ entryPoints: [fileURLToPath(new URL("./checkedSessions.mount.tsx", import.meta.url))], outfile: join(root, "fixture.js"), bundle: true, platform: "browser", format: "iife" });
     await writeFile(join(root, "style.css"), await readFile(new URL("../../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8")
@@ -46,19 +58,24 @@ test("sessions checked in the saved sessions are archived, restored and deleted 
     };
     const wait = (expression: string, milliseconds = pageWaitLimit) => evaluate<boolean>(
       `new Promise(resolve=>{const end=Date.now()+${milliseconds};const tick=()=>{let ok=false;try{ok=!!(${expression})}catch{}ok?resolve(true):Date.now()>end?resolve(false):setTimeout(tick,25)};tick()})`);
-    const dialog = "document.querySelector('dialog.session-browser[open]')";
-    const titles = `[...${dialog}.querySelectorAll('.session-browser-name')].map(cell=>cell.textContent)`;
+    await command("Page.navigate", { url: pathToFileURL(page).href });
+    assert.equal(await wait("window.checkedFixture"), true);
+    return { command, evaluate, wait, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+test("sessions checked in the saved sessions are archived, restored and deleted together, the deepest first, never without the sessions below them",
+  { skip: !browserExecutable, timeout: testLimit(180_000) }, async () => {
+  const { evaluate, wait, close } = await openFixture();
+  try {
     const archivedButton = `${dialog}.querySelector('.session-browser-archived')`;
     const footerButton = (text: string) => `[...${dialog}.querySelectorAll('.session-browser-footer button')].find(button=>button.textContent===${JSON.stringify(text)})`;
     const confirm = "document.querySelector('.confirm-form')";
     const state = <T,>(name: string) => evaluate<T>(`checkedFixture.state.${name}`);
-    await command("Page.navigate", { url: pathToFileURL(page).href });
-    assert.equal(await wait("window.checkedFixture"), true);
-    const box = (title: string) => `${dialog}.querySelector('input[aria-label="Select ${title}"]')`;
-    const all = `${dialog}.querySelector('input[aria-label="Select every session shown"]')`;
     const shiftClick = (title: string) => `${box(title)}.dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}))`;
-    const checkedTitles = `[...${dialog}.querySelectorAll('.session-browser-results input[aria-label^="Select "]:not([aria-label="Select every session shown"])')].filter(input=>input.checked).map(input=>input.getAttribute('aria-label').slice(7))`;
-    const status = `${dialog}.querySelector('.checked-footer [role=status]')?.textContent`;
 
     // The sessions of the project as a tree, the newest first, each with a box; nothing checked, the usual footer.
     await evaluate("checkedFixture.show()");
@@ -158,8 +175,94 @@ test("sessions checked in the saved sessions are archived, restored and deleted 
     assert.equal(await wait(`${dialog}.querySelectorAll('.session-browser-results .bp6-table-cell.session-browser-messages').length===12`), true);
     assert.equal(await evaluate(`!!${dialog}.querySelector('button[data-column="messages"]')`), true);
   } finally {
-    socket?.close();
-    await endBrowser(browser);
-    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    await close();
+  }
+});
+
+// A hand presses, the page draws, then the hand lets go: what moved under the pointer in between gets no click.
+test("a mouse checks the session whose box or cell it presses, and sorts and checks every session from the header, the rows staying where they are",
+  { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const { command, evaluate, wait, close } = await openFixture();
+  try {
+    const scroller = `${dialog}.querySelector('.bp6-table-quadrant-main .bp6-table-quadrant-scroll-container')`;
+    const scrollTop = () => evaluate<number>(`${scroller}.scrollTop`);
+    const selectedTitle = `${dialog}.querySelector('.session-browser-selected.session-browser-title .session-browser-name')?.textContent`;
+    const cell = (title: string) => `${box(title)}.closest('.bp6-table-cell')`;
+    // The header as it is shown, over the rows: the main part of the table draws one too, which scrolls away under it.
+    const header = (selector: string) => `${dialog}.querySelector('.bp6-table-quadrant-top ${selector}')`;
+    type Point = { x: number; y: number };
+    // The center of an element, moved by `dx` pixels across.
+    const point = (element: string, dx = 0) => evaluate<Point>(`(()=>{const rect=(${element}).getBoundingClientRect();return {x:rect.left+rect.width/2+${dx},y:rect.top+rect.height/2}})()`);
+    const under = (element: string, { x, y }: Point) => evaluate<boolean>(`(${element}).contains(document.elementFromPoint(${x},${y}))`);
+    // A press and a release where the pointer is, with Shift (8) when asked, and a drawn page in between; the second click of a
+    // double-click counts 2.
+    const press = async ({ x, y }: Point, shift = false, clickCount = 1) => {
+      const modifiers = shift ? 8 : 0;
+      await command("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers });
+      await command("Input.dispatchMouseEvent", { type: "mousePressed", x, y, modifiers, button: "left", buttons: 1, clickCount });
+      await evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(resolve,50))))");
+      await command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, modifiers, button: "left", buttons: 0, clickCount });
+    };
+
+    // Twenty-four sessions: more rows than the table shows, and draws, at once.
+    await evaluate("checkedFixture.show(20)");
+    assert.equal(await wait(`${dialog} && !!${box("Older session 2")} && ${scroller}.scrollHeight>${scroller}.clientHeight`), true);
+    assert.equal(await evaluate(selectedTitle), "Write the tests");
+
+    // The box of the sixth row checks its session, and the rows stay where they are, the first one still selected.
+    const sixth = await point(box("Older session 2"));
+    assert.equal(await under(box("Older session 2"), sixth), true);
+    await press(sixth);
+    assert.equal(await wait(`${status}==='1 selected'`), true, `Not checked; the table scrolled to ${await scrollTop()}.`);
+    assert.equal(await scrollTop(), 0);
+    assert.equal(await evaluate(selectedTitle), "Write the tests");
+
+    // Beside the box, in its cell: the same; with Shift, the rows from the one checked last.
+    const beside = await point(cell("Older session 3"), -13);
+    assert.equal(await under(cell("Older session 3"), beside) && !await under(box("Older session 3"), beside), true);
+    await press(beside);
+    assert.equal(await wait(`${status}==='2 selected'`), true);
+    await press(await point(cell("Older session 6"), 13), true);
+    assert.equal(await wait(`${status}==='5 selected'`), true);
+    assert.deepEqual(await evaluate(checkedTitles), ["Older session 2", "Older session 3", "Older session 4", "Older session 5", "Older session 6"]);
+    assert.equal(await scrollTop(), 0);
+    assert.equal(await evaluate(selectedTitle), "Write the tests");
+
+    // A press on the title of a row in view selects it where it is; the arrows scroll to a row out of view.
+    await press(await point(`[...${dialog}.querySelectorAll('.session-browser-name')].find(name=>name.textContent==='Older session 8')`));
+    assert.equal(await wait(`${selectedTitle}==='Older session 8'`), true);
+    assert.equal(await scrollTop(), 0);
+    for (let row = 0; row < 12; row++) {
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+    }
+    assert.equal(await wait(`${selectedTitle}==='Older session 20'`), true);
+    assert.equal(await wait(`(()=>{const view=${scroller}.getBoundingClientRect();const row=${cell("Older session 20")}.getBoundingClientRect();return ${scroller}.scrollTop>0&&row.bottom<=view.top+${scroller}.clientHeight+0.5})()`), true,
+      "The last row is scrolled into view.");
+
+    // The box of the header checks every session shown, then none.
+    const every = await point(header('input[aria-label="Select every session shown"]'));
+    assert.equal(await under(header('input[aria-label="Select every session shown"]'), every), true, "The box of the header is under the pointer, not the header around it.");
+    await press(every);
+    assert.equal(await wait(`${status}==='24 selected'`), true);
+    await press(every);
+    assert.equal(await wait(`!${status}`), true);
+
+    // A sort button of the header sorts: by title, the first in the order of the alphabet first.
+    const byTitle = await point(header('button.session-browser-sort[data-column="title"]'));
+    assert.equal(await under(header('button.session-browser-sort[data-column="title"]'), byTitle), true, "The sort button is under the pointer.");
+    await press(byTitle);
+    assert.equal(await wait(`${header('button.session-browser-sort[data-column="title"]')}.textContent.endsWith('sorted ascending')`), true);
+    await evaluate(`${scroller}.scrollTo(0,0)`);
+    assert.equal(await wait(`${titles}[0]==='Older session 1'`), true);
+
+    // A double-click on a row in view opens its session, not the one scrolled under the pointer after the first click.
+    const fifteenth = await point(`[...${dialog}.querySelectorAll('.session-browser-name')].find(name=>name.textContent==='Older session 4')`);
+    await press(fifteenth);
+    await press(fifteenth, false, 2);
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await evaluate("checkedFixture.state.opened"), ["older-3"]);
+  } finally {
+    await close();
   }
 });

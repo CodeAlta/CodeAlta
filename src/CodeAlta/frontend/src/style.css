@@ -2335,8 +2335,14 @@ dialog.session-browser > .app-window > .app-window-body { gap: 10px; padding: 12
 .session-browser-sort[data-column="messages"] { justify-content: flex-end; }
 .session-browser-sort .sort-ascending { transform: rotate(180deg); }
 .session-browser-results .session-browser-check { text-align: center; }
+.session-browser-results .bp6-table-cell.session-browser-check { padding: 0; }
+.session-browser-check-target { display: block; cursor: pointer; }
+.session-browser-check-target:has(input:disabled) { cursor: default; }
 .session-browser-results .session-browser-check input { margin: 0; vertical-align: middle; cursor: pointer; }
 .session-browser-results .session-browser-check input:disabled { cursor: default; }
+/* Blueprint lets presses through the name of a column to its header (pointer-events: none), and gives them back to its own
+   EditableName: the box and the sort buttons drawn there take them the same way. */
+.session-browser-results .bp6-table-column-name-text :is(input, button) { pointer-events: auto; }
 .session-browser-results > p { margin: 0; padding: 14px; }
 .session-browser-footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
 /* The footer spans the body of the window, whose padding is 14 px. */
