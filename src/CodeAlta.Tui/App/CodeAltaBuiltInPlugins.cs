@@ -1,6 +1,7 @@
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.DesignSystem;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
@@ -57,6 +58,16 @@ internal static class CodeAltaBuiltInPlugins
             EnabledByDefault = true,
             PluginType = typeof(ArtifactsPlugin),
             Factory = static () => new ArtifactsPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = DesignSystemPlugin.Id,
+            DisplayName = SR.T("Design System"),
+            Description = SR.T("Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters."),
+            EnabledByDefault = true,
+            PluginType = typeof(DesignSystemPlugin),
+            Factory = static () => new DesignSystemPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         registry.Add(new BuiltInPluginDefinition

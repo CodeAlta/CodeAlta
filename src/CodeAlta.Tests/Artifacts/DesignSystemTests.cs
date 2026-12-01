@@ -1,0 +1,219 @@
+using System.Text;
+using System.Text.Json;
+using CodeAlta.Artifacts;
+using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.DesignSystem;
+
+namespace CodeAlta.Tests.Artifacts;
+
+/// <summary>Phase 1 tests for CodeAlta.Plugin.DesignSystem: DTCG 2025.10 tokens, deterministic compiler, WCAG/APCA auditor, presets, and artifact operations.</summary>
+[TestClass]
+public sealed class DesignSystemTests
+{
+    private string _root = null!;
+
+    [TestInitialize]
+    public void CreateRoot() => Directory.CreateDirectory(_root = Path.Combine(Path.GetTempPath(), "codealta-ds-tests-" + Guid.NewGuid().ToString("N")));
+
+    [TestCleanup]
+    public void DeleteRoot() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    public void AllSixStarterPresets_CompileDeterministically_AndPassWcag22AAInLightAndDark()
+    {
+        foreach (var preset in DesignSystemPresets.All)
+        {
+            var folder = Path.Combine(_root, preset.Id);
+            Directory.CreateDirectory(folder);
+            DesignSystemPresets.Scaffold(folder, preset.DisplayName, preset);
+            var first = DesignSystemCompiler.Compile(folder, preset.DisplayName, force: true);
+
+            Assert.IsTrue(first.Model.IsValid, $"{preset.Id}: {string.Join("; ", first.Model.Diagnostics)}");
+            Assert.AreEqual(0, first.Audit.WcagFailureCount,
+                $"Preset `{preset.Id}` has WCAG 2.2 AA contrast failures: {string.Join("; ", first.Audit.Contrast.Where(static c => c.WcagStatus == "fail").Select(static c => $"{c.Mode}:{c.ForegroundToken}/{c.BackgroundToken}={c.WcagRatio}"))}");
+            Assert.AreEqual("board", first.Board.DefaultView);
+            Assert.IsTrue(first.Board.Artboards.Count >= 8, $"{preset.Id} should emit all core spatial artboards.");
+
+            // Byte-identical rebuild check
+            var firstCss = File.ReadAllBytes(Path.Combine(folder, "generated", "tokens.css"));
+            var firstIndex = File.ReadAllBytes(Path.Combine(folder, "index.html"));
+            var firstReceipt = File.ReadAllBytes(Path.Combine(folder, "generated", "build.json"));
+
+            var second = DesignSystemCompiler.Compile(folder, preset.DisplayName, force: false);
+            CollectionAssert.AreEqual(firstCss, File.ReadAllBytes(Path.Combine(folder, "generated", "tokens.css")), $"{preset.Id} tokens.css must be byte-deterministic.");
+            CollectionAssert.AreEqual(firstIndex, File.ReadAllBytes(Path.Combine(folder, "index.html")), $"{preset.Id} index.html must be byte-deterministic.");
+            CollectionAssert.AreEqual(firstReceipt, File.ReadAllBytes(Path.Combine(folder, "generated", "build.json")), $"{preset.Id} build.json must be byte-deterministic (zero timestamps).");
+            Assert.IsFalse(second.DriftBeforeCompile.HasManualEdits);
+        }
+    }
+
+    [TestMethod]
+    public void DtcgResolver_PreservesForeignExtensions_ResolvesAliasesAndPointers_AndDetectsCyclesAndInvalidUnits()
+    {
+        var folder = Path.Combine(_root, "dtcg");
+        Directory.CreateDirectory(Path.Combine(folder, "tokens", "modes"));
+        File.WriteAllText(Path.Combine(folder, "tokens", "base.tokens.json"), """
+            {
+              "color": {
+                "$type": "color",
+                "brand": {
+                  "$value": { "colorSpace": "oklch", "components": [0.55, 0.16, 250], "alpha": 1 },
+                  "$extensions": { "com.figma": { "variableId": "VariableID:1:2" } }
+                },
+                "primary": { "$value": "{color.brand}" },
+                "pointerAlias": { "$value": { "$ref": "#/color/primary/$value" } }
+              },
+              "space": {
+                "$type": "dimension",
+                "bad": { "$value": { "value": 12, "unit": "parsecs" } }
+              }
+            }
+            """);
+        File.WriteAllText(Path.Combine(folder, "tokens", "theme.resolver.json"), """
+            { "schemaVersion": 1, "defaultMode": "light", "baseSets": ["tokens/base.tokens.json"], "modes": { "light": [] } }
+            """);
+
+        var model = DesignSystemTokens.LoadAndResolve(folder);
+        var light = model.ByMode["light"];
+        Assert.AreEqual("oklch(0.55 0.16 250)", light["color.brand"].CssValue);
+        Assert.IsTrue(light["color.primary"].IsAlias);
+        Assert.AreEqual("color.brand", light["color.primary"].AliasTarget);
+        Assert.AreEqual("oklch(0.55 0.16 250)", light["color.pointerAlias"].CssValue);
+        Assert.IsTrue(model.Diagnostics.Any(static d => d.Code == "ds.token.invalidUnit"));
+
+        // Updating color.brand via SetToken must preserve foreign com.figma $extensions!
+        DesignSystemTokens.SetToken(folder, "color.brand", Json("\"#1D4ED8\""), mode: "light");
+        var rawAfter = File.ReadAllText(Path.Combine(folder, "tokens", "base.tokens.json"));
+        Assert.Contains("com.figma", rawAfter);
+        Assert.Contains("VariableID:1:2", rawAfter);
+        Assert.Contains("io.codealta", rawAfter);
+
+        // Rename color.brand -> color.cobalt rewrites {color.brand} alias cleanly!
+        var (_, rewritten) = DesignSystemTokens.RenameToken(folder, "color.brand", "color.cobalt");
+        Assert.AreEqual(1, rewritten);
+        var afterRename = DesignSystemTokens.LoadAndResolve(folder);
+        Assert.AreEqual("color.cobalt", afterRename.ByMode["light"]["color.primary"].AliasTarget);
+
+        // Cyclic alias is detected as an error diagnostic (never StackOverflow!)
+        DesignSystemTokens.SetToken(folder, "color.cobalt", Json("\"{color.primary}\""), mode: "light");
+        var cyclic = DesignSystemTokens.LoadAndResolve(folder);
+        Assert.IsFalse(cyclic.IsValid);
+        Assert.IsTrue(cyclic.Diagnostics.Any(static d => d.Code == "ds.token.cycle"));
+    }
+
+    [TestMethod]
+    public void Wcag22AA_AndAdvisoryApca_ComputeAccurateContrastAndAlphaCompositing()
+    {
+        Assert.IsTrue(DesignSystemAuditor.TryParseColor("#000000", out var black));
+        Assert.IsTrue(DesignSystemAuditor.TryParseColor("#FFFFFF", out var white));
+        Assert.IsTrue(DesignSystemAuditor.TryParseColor("rgba(0, 0, 0, 0.5)", out var halfBlack));
+        Assert.IsTrue(DesignSystemAuditor.TryParseColor("oklch(0.6 0.15 240)", out var oklchBlue));
+
+        Assert.AreEqual(21.0, Math.Round(DesignSystemAuditor.ComputeWcagContrast(black, white), 2));
+        // Dark text on white has positive APCA Lc (~+106); white text on black has negative APCA Lc (~-108).
+        Assert.IsGreaterThan(100.0, DesignSystemAuditor.ComputeApcaLc(black, white));
+        Assert.IsLessThan(-100.0, DesignSystemAuditor.ComputeApcaLc(white, black));
+
+        // 50% black composited over white = #808080 (~3.95:1 against white).
+        var semiRatio = DesignSystemAuditor.ComputeWcagContrast(halfBlack, white);
+        Assert.IsTrue(semiRatio is > 3.8 and < 4.1, $"Expected ~3.95:1 for rgba(0,0,0,0.5) over white, got {semiRatio:0.00}.");
+        Assert.IsTrue(oklchBlue.B > oklchBlue.R, "OKLCH hue 240 should convert to blue-dominant sRGB.");
+    }
+
+    [TestMethod]
+    public async Task DesignSystemArtifactType_EndToEnd_OperationsDriftProtectionProjectionRightsAndPageBinding()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+
+        var dsFolder = Path.Combine(_root, "acme-studio");
+        var pageFolder = Path.Combine(_root, "q4-page");
+
+        // 1. Create from DESIGN.md import (with both YAML front matter and prose)
+        var created = await service.CreateAsync(new()
+        {
+            Folder = dsFolder,
+            Type = DesignSystemArtifactType.TypeId,
+            Title = "Acme Studio",
+            Input = Json("""
+                {
+                  "preset": "swiss-editorial",
+                  "designMd": "---\ntitle: Acme Studio\ncolors:\n  accent: \"#0F766E\"\n---\n\n# Acme Studio\n\nKeep margins generous and never stack shadows.\n"
+                }
+                """),
+        }, CancellationToken.None);
+
+        Assert.IsTrue((await service.CheckAsync(dsFolder, null, CancellationToken.None)).IsValid);
+        var css = File.ReadAllText(Path.Combine(dsFolder, "generated", "tokens.css"));
+        Assert.Contains("--ds-color-accent: #0F766E;", css);
+        Assert.Contains("Keep margins generous and never stack shadows.", File.ReadAllText(Path.Combine(dsFolder, "DESIGN.md")));
+
+        // 2. set-token is HotApply=true, updates CSS & front matter, preserves prose, and returns Undo!
+        var setOutcome = await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "color.accent", "value": "#1E40AF", "mode": "light" }"""), created.Revision, null, CancellationToken.None);
+        Assert.IsTrue(setOutcome.HotApplied);
+        Assert.IsNotNull(setOutcome.Undo);
+        Assert.Contains("--ds-color-accent: #1E40AF;", File.ReadAllText(Path.Combine(dsFolder, "generated", "tokens.css")));
+        Assert.Contains("Keep margins generous and never stack shadows.", File.ReadAllText(Path.Combine(dsFolder, "DESIGN.md")));
+
+        // Apply Undo payload restores #0F766E!
+        var undoOutcome = await service.RunOperationAsync(dsFolder, setOutcome.Undo!.Operation, setOutcome.Undo.Input, setOutcome.Revision, null, CancellationToken.None);
+        Assert.Contains("--ds-color-accent: #0F766E;", File.ReadAllText(Path.Combine(dsFolder, "generated", "tokens.css")));
+
+        // 3. inspect returns declarative Blueprint Inspector fields with contrast metadata
+        var inspected = await service.RunOperationAsync(dsFolder, "inspect", Json("""{ "selection": ["color.on-accent"], "mode": "light" }"""), null, null, CancellationToken.None);
+        Assert.IsTrue(inspected.Output.HasValue);
+        Assert.AreEqual("color.on-accent", inspected.Output.Value.GetProperty("title").GetString());
+
+        // 4. 3-way drift safety: manually editing generated/tokens.css blocks sync unless force=true
+        File.AppendAllText(Path.Combine(dsFolder, "generated", "tokens.css"), "\n/* manual user tweak */\n");
+        var driftEx = await Assert.ThrowsExactlyAsync<CodeAlta.Plugins.Abstractions.ArtifactOperationException>(async () =>
+            await service.RunOperationAsync(dsFolder, "sync", Json("""{}"""), null, null, CancellationToken.None));
+        Assert.AreEqual("ds.drift.manualEdits", driftEx.Code);
+        await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
+
+        // 5. Asset redistribution rights gate on projection: redistributable font copied, internal-only omitted with warning!
+        Directory.CreateDirectory(Path.Combine(dsFolder, "assets", "fonts"));
+        File.WriteAllBytes(Path.Combine(dsFolder, "assets", "fonts", "open.woff2"), [0x77, 0x4F, 0x46, 0x32, 0x01]);
+        File.WriteAllBytes(Path.Combine(dsFolder, "assets", "fonts", "corp-secret.woff2"), [0x77, 0x4F, 0x46, 0x32, 0x02]);
+        File.WriteAllText(Path.Combine(dsFolder, "assets", "catalog.json"), """
+            {
+              "schemaVersion": 1,
+              "assets": [
+                { "path": "assets/fonts/open.woff2", "kind": "font", "family": "Acme Open", "weight": "400", "rights": "redistributable" },
+                { "path": "assets/fonts/corp-secret.woff2", "kind": "font", "family": "Corp Private", "weight": "700", "rights": "internal-only" }
+              ]
+            }
+            """);
+
+        // Bind design-system into a real page artifact!
+        var page = await service.CreateAsync(new()
+        {
+            Folder = pageFolder,
+            Type = PageArtifactType.TypeId,
+            Title = "Q4 Dashboard",
+            Inputs = [new() { Slot = "theme", ProviderFolder = dsFolder, ProviderKey = "acme-studio" }],
+        }, CancellationToken.None);
+
+        Assert.IsTrue(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "tokens.css")));
+        Assert.IsTrue(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "tokens.json")));
+        Assert.IsTrue(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "DESIGN.md")));
+        Assert.IsTrue(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "assets", "fonts", "open.woff2")), "Redistributable font must be projected.");
+        Assert.IsFalse(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "assets", "fonts", "corp-secret.woff2")), "Internal-only font must NEVER be projected into consumer.");
+        Assert.IsFalse(Directory.Exists(Path.Combine(pageFolder, "inputs", "theme", "generated")), "Specimen boards must not bloat consumer projection.");
+
+        var preview = await service.PreviewInputAsync(pageFolder, new() { Slot = "theme", ProviderFolder = dsFolder }, null, CancellationToken.None);
+        Assert.IsTrue(preview.Warnings.Any(static w => w.Contains("corp-secret.woff2", StringComparison.Ordinal)), "Projection must explicitly warn about omitted internal-only asset.");
+    }
+
+    private static JsonElement Json(string text)
+    {
+        using var doc = JsonDocument.Parse(text);
+        return doc.RootElement.Clone();
+    }
+}

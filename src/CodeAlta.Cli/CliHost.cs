@@ -9,6 +9,7 @@ using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.DesignSystem;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.CopilotSdk;
@@ -318,6 +319,13 @@ internal sealed class CliHost : IAsyncDisposable
                 Id = ArtifactsPlugin.Id, DisplayName = "Artifacts",
                 Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
                 PluginType = typeof(ArtifactsPlugin), Factory = static () => new ArtifactsPlugin(),
+                Frontends = PluginFrontends.All | PluginFrontends.Cli,
+            },
+            new()
+            {
+                Id = DesignSystemPlugin.Id, DisplayName = "Design System",
+                Description = "Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters.",
+                PluginType = typeof(DesignSystemPlugin), Factory = static () => new DesignSystemPlugin(),
                 Frontends = PluginFrontends.All | PluginFrontends.Cli,
             },
             new()

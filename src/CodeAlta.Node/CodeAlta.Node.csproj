@@ -76,6 +76,7 @@
     <ProjectReference Include="..\CodeAlta.Orchestration\CodeAlta.Orchestration.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Acp\CodeAlta.Plugin.Acp.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Artifacts\CodeAlta.Plugin.Artifacts.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.DesignSystem\CodeAlta.Plugin.DesignSystem.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.CodexCli\CodeAlta.Plugin.CodexCli.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.CopilotSdk\CodeAlta.Plugin.CopilotSdk.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Git\CodeAlta.Plugin.Git.csproj" />

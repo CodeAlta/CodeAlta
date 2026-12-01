@@ -104,6 +104,13 @@ internal static class NodeBuiltInPlugins
         },
         new()
         {
+            Id = CodeAlta.Plugin.DesignSystem.DesignSystemPlugin.Id, DisplayName = "Design System",
+            Description = "Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters.",
+            PluginType = typeof(CodeAlta.Plugin.DesignSystem.DesignSystemPlugin), Factory = static () => new CodeAlta.Plugin.DesignSystem.DesignSystemPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
             Id = AcpPlugin.PluginId, DisplayName = "ACP",
             Description = "Runs the agents of the Agent Client Protocol (ACP) as model providers.",
             PluginType = typeof(AcpPlugin), Factory = static () => new AcpPlugin(),

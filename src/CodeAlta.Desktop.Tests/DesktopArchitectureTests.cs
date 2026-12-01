@@ -29,7 +29,7 @@ public sealed class DesktopArchitectureTests
                 Assert.IsTrue(reference.Name is "CodeAlta.Catalog" or "CodeAlta.Agent" or "CodeAlta.Hosting" or "CodeAlta.Orchestration" or "CodeAlta.LiveTool" or "CodeAlta.Plugins" or "CodeAlta.Plugins.Abstractions" or "CodeAlta.Plugin.Mcp" or "CodeAlta.Plugin.Git" or "CodeAlta.Plugin.Jira" or "CodeAlta.Plugin.Statistics"
                     // The artifacts: the format, the service the window and the commands go through, and the built-in
                     // plugin that brings the page type.
-                    or "CodeAlta.Artifacts.Format" or "CodeAlta.Artifacts" or "CodeAlta.Plugin.Artifacts"
+                    or "CodeAlta.Artifacts.Format" or "CodeAlta.Artifacts" or "CodeAlta.Plugin.Artifacts" or "CodeAlta.Plugin.DesignSystem"
                     // The built-in plugin that keeps artifacts in the drives of the user.
                     or "CodeAlta.Plugin.ArtifactDrives"
                     // The pseudonymization of confidential sessions, a plugin of the window.
