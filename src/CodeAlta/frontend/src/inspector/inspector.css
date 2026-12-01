@@ -777,6 +777,11 @@
   flex: 0 0 auto;
 }
 
+.ca-ds-export-bar .bp6-html-select select {
+  padding-right: 26px;
+  text-overflow: ellipsis;
+}
+
 .ca-ds-export-copy {
   white-space: nowrap;
   flex-shrink: 0;

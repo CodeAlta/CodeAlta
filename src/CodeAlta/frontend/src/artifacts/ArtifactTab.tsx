@@ -971,6 +971,9 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               setUpdatingInput(null);
               if (res.status === "ok") {
                 reloadLatest.current(false);
+              } else if (res.status === "changed") {
+                reloadLatest.current(false);
+                setInputNote("The artifact changed on disk and has been reloaded. Click Update pin again to apply.");
               } else {
                 setInputNote(res.error || `Could not update input (${res.status}).`);
               }

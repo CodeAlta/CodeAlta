@@ -189,7 +189,7 @@
   color: var(--muted);
   white-space: nowrap;
   pointer-events: none;
-  transform: translateY(calc(-10px * (var(--stage-inv-zoom, 1) - 1)));
+  transform: translateY(calc(-20px * var(--stage-inv-zoom, 1) - 6px));
 }
 
 .stage-artboard {
