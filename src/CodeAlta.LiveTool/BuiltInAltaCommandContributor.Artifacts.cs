@@ -50,6 +50,11 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact pull", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact revisions", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact link", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact inputs list", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact inputs preview", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact inputs bind", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact inputs update", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact inputs detach", requiresRuntime: false, supportsCatalogOnlyContext: true),
     ];
 
     private static Command CreateArtifactCommand(AltaCommandContext context)
@@ -79,6 +84,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactPullCommand(context));
         group.Add(CreateArtifactRevisionsCommand(context));
         group.Add(CreateArtifactLinkCommand(context));
+        group.Add(CreateArtifactInputsCommand(context));
         AddHelpText(
             group,
             "An artifact is a folder with a manifest `artifact.json` (its card: title, description, icon; its type; what it asks for) and the files of its type. Its project declares it in its map, `.alta/projects.toml`, so it is listed like a sub-project.",
@@ -321,6 +327,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("title=", "Its title; its name by default.", value => options.Title = value);
         command.Add("description=", "What it is, in a sentence.", value => options.Description = value);
         command.Add("label=", "A label of the artifact, kept in its manifest. Repeat it for several.", value => { if (value is not null) options.Labels.Add(value); });
+        command.Add("use=", "Bind a provider artifact to an input slot as `<slot>=<ref>` (or `<slot>:<key>=<ref>`). Repeat for multiple inputs.", value => { if (value is not null) options.Uses.Add(value); });
         command.Add("stdin", "Read from stdin what its type starts from, as JSON (`createInputSchema` of the type).", value => options.UseStdin = value is not null);
         command.Add("scratch", "Keep it apart, with the calling session, instead of adding it to a project.", value => options.Scratch = value is not null);
         command.Add(async (_, _) => await HandleArtifactCreateAsync(context, options).ConfigureAwait(false));
@@ -1068,6 +1075,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             record["createdAt"] = manifest.Provenance?.CreatedAt;
             record["updatedAt"] = manifest.Provenance?.UpdatedAt;
             record["remixedFrom"] = manifest.Provenance?.RemixedFrom;
+            if (manifest.Uses is { Count: > 0 } uses) record["uses"] = UsesRecords(uses);
         }
 
         // Without the plugin of its type, an artifact is read and checked, and no operation changes it.
@@ -1165,6 +1173,21 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["pluginId"] = registration.PluginId,
                 ["projectPath"] = registration.ProjectPath,
                 ["createInputSchema"] = SchemaValue(type.CreateInputSchema),
+                ["offeredProtocols"] = type.OfferedProtocols.Select(static offered => new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["protocol"] = offered.Protocol,
+                    ["displayName"] = offered.DisplayName,
+                    ["description"] = offered.Description,
+                }).ToArray(),
+                ["inputSlots"] = type.InputSlots.Select(static slot => new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["slot"] = slot.Slot,
+                    ["displayName"] = slot.DisplayName,
+                    ["description"] = slot.Description,
+                    ["acceptedProtocols"] = slot.AcceptedProtocols,
+                    ["required"] = slot.Required,
+                    ["maxCount"] = slot.MaxCount,
+                }).ToArray(),
                 ["operations"] = OperationRecords(type.Handler),
                 // The formats an artifact of this type is exported to (`alta artifact export --format`).
                 ["exporters"] = artifacts.GetExporters(scope, type.Id).Select(static exporter => new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -1569,6 +1592,8 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         var (input, inputExit) = await ReadArtifactInputAsync(context, options.UseStdin, CommandPath).ConfigureAwait(false);
         if (inputExit != AltaExitCodes.Success) return inputExit;
+        var (resolvedUses, usesExit) = await ResolveCreateUsesAsync(context, options.Uses, CommandPath).ConfigureAwait(false);
+        if (usesExit != AltaExitCodes.Success) return usesExit;
         var existed = Directory.Exists(folder);
         ArtifactSnapshot artifact;
         try
@@ -1581,6 +1606,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 Description = NormalizeOptionalText(options.Description),
                 Labels = options.Labels.Count > 0 ? options.Labels : null,
                 Input = input,
+                Inputs = resolvedUses.Count > 0 ? resolvedUses : null,
                 ProjectPath = scope,
             }, context.CancellationToken).ConfigureAwait(false);
         }
@@ -2473,6 +2499,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         public string? Title { get; set; }
         public string? Description { get; set; }
         public List<string> Labels { get; } = [];
+        public List<string> Uses { get; } = [];
         public bool UseStdin { get; set; }
         public bool Scratch { get; set; }
     }

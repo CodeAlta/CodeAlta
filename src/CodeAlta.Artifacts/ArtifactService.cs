@@ -172,13 +172,18 @@ public sealed record ArtifactCreateRequest
 
     /// <summary>Gets the model that writes it, for its provenance; null to write none.</summary>
     public string? Model { get; init; }
+
+    /// <summary>Gets the typed inputs to bind and materialize into <c>inputs/</c> when the artifact is created; null for none.</summary>
+    public IReadOnlyList<ArtifactInputBindingRequest>? Inputs { get; init; }
 }
 
 /// <summary>What running an operation of a type on an artifact gave.</summary>
 /// <param name="Revision">The revision of the artifact after the operation.</param>
 /// <param name="Changed">The files the operation wrote or removed, as paths relative to the artifact; the manifest when it changed.</param>
 /// <param name="Output">What the operation answers; null for nothing.</param>
-public sealed record ArtifactOperationOutcome(string Revision, IReadOnlyList<string> Changed, JsonElement? Output);
+/// <param name="HotApplied">Whether the host may apply the update live without remounting the artifact viewer iframe.</param>
+/// <param name="Undo">An optional inverse operation payload the host may invoke to undo this mutation.</param>
+public sealed record ArtifactOperationOutcome(string Revision, IReadOnlyList<string> Changed, JsonElement? Output, bool HotApplied = false, ArtifactUndoOperation? Undo = null);
 
 /// <summary>
 /// Thrown when an artifact is not the one its caller read: the revision the caller names is not the revision the
@@ -331,11 +336,24 @@ public sealed partial class ArtifactService
             Labels = request.Labels is { Count: > 0 } ? [.. request.Labels] : null,
             Provenance = new ArtifactProvenance { CreatedAt = now, UpdatedAt = now, Model = request.Model, AppVersion = _options.ApplicationVersion },
         };
-        // The request is checked before anything is written: a title that is not one makes no folder.
+        // The request is checked before anything is written: a title that is not one, or a missing required input slot, makes no folder.
         if (ArtifactManifestValidator.Validate(manifest) is { Count: > 0 } invalid) throw new ArgumentException(Reasons("The artifact cannot be created", invalid), nameof(request));
+        var preparedInputs = await PrepareInputsForCreateAsync(type.Contribution, request.Inputs, folder, request.ProjectPath, cancellationToken).ConfigureAwait(false);
+        if (preparedInputs.Count > 0)
+        {
+            manifest = manifest with { Uses = [.. preparedInputs.Select(static prepared => prepared.Binding)] };
+            if (ArtifactManifestValidator.Validate(manifest) is { Count: > 0 } invalidWithUses)
+                throw new ArgumentException(Reasons("The artifact inputs cannot be bound", invalidWithUses), nameof(request));
+        }
+
         Directory.CreateDirectory(folder);
         try
         {
+            foreach (var prepared in preparedInputs)
+            {
+                await MaterializeProjectedFilesAsync(folder, prepared.MountPath, prepared.Files, cancellationToken).ConfigureAwait(false);
+            }
+
             var created = await type.Contribution.Handler.CreateAsync(new ArtifactCreateContext(folder, Clone(manifest)) { Input = request.Input }, cancellationToken).ConfigureAwait(false);
             WriteManifest(folder, OwnedBy(manifest, created ?? throw new InvalidDataException("The type gave no manifest back.")));
             var check = ArtifactCheck.Run(folder);
@@ -638,7 +656,7 @@ public sealed partial class ArtifactService
         }
 
         IReadOnlyList<string> changedFiles = result.Manifest is null ? result.Changed : [.. result.Changed, ArtifactManifest.FileName];
-        return new(ArtifactArchive.ContentHash(full, includeReview: true), changedFiles, result.Output);
+        return new(ArtifactArchive.ContentHash(full, includeReview: true), changedFiles, result.Output, HotApplied: declared.HotApply && !declared.ReadOnly, Undo: declared.ReadOnly ? null : result.Undo);
     }
 
     /// <summary>Changes the card and the labels of an artifact.</summary>
@@ -732,6 +750,8 @@ public sealed partial class ArtifactService
         var absent = GetMissingLibraries(full, artifact.Manifest.Manifest)
             .Select(id => new ArtifactProblem("library.missing", LibraryMissing(id, artifact.Manifest.Manifest), "capabilities.libraries")).ToArray();
         if (absent.Length > 0) check = check with { Problems = [.. check.Problems, .. absent] };
+        var inputProblems = CheckInputs(full, artifact.Manifest.Manifest, artifact.Type?.Contribution);
+        if (inputProblems.Count > 0) check = check with { Problems = [.. check.Problems, .. inputProblems] };
         if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;
         var own = await type.Contribution.Handler.ValidateAsync(new ArtifactTypeContext(full, Clone(manifest)), cancellationToken).ConfigureAwait(false);
         return own is { Count: > 0 } ? check with { Problems = [.. check.Problems, .. own] } : check;
@@ -1724,9 +1744,9 @@ public sealed partial class ArtifactService
         _ => Reasons("The manifest of the artifact is refused", artifact.Manifest.Problems.Count > 0 ? artifact.Manifest.Problems : [new("manifest.missing", $"The folder has no `{ArtifactManifest.FileName}`.")]),
     };
 
-    // What a type gives back is the manifest of the same artifact: its identity, its type and the versions are the host's.
+    // What a type gives back is the manifest of the same artifact: its identity, its type, the versions and host-managed input bindings are the host's.
     private static ArtifactManifest OwnedBy(ArtifactManifest own, ArtifactManifest given)
-        => given with { SchemaVersion = own.SchemaVersion, Id = own.Id, Type = own.Type, TypeVersion = own.TypeVersion };
+        => given with { SchemaVersion = own.SchemaVersion, Id = own.Id, Type = own.Type, TypeVersion = own.TypeVersion, Uses = own.Uses };
 
     private void WriteManifest(string folder, ArtifactManifest manifest)
     {

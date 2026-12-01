@@ -32,6 +32,27 @@ public sealed class PageArtifactType : IArtifactType
         SkillName = "artifact-page",
         AgentPromptName = "artifact-page",
         CreateInputSchema = """{"type":"object","properties":{"format":{"type":"string","enum":["html","markdown"],"description":"What the page is written in; html by default."},"content":{"type":"string","description":"The text of the page; without it the page starts with its title."}},"additionalProperties":false}""",
+        InputSlots =
+        [
+            new()
+            {
+                Slot = "theme",
+                DisplayName = "Design system",
+                Description = "Optional design tokens and styling mounted at inputs/theme/ (tokens.css, DESIGN.md).",
+                AcceptedProtocols = ["design.tokens/v1"],
+                Required = false,
+                MaxCount = 4,
+            },
+            new()
+            {
+                Slot = "partner",
+                DisplayName = "Secondary design system",
+                Description = "Optional secondary or co-brand design system mounted at inputs/partner/ with --ds-partner-* tokens.",
+                AcceptedProtocols = ["design.tokens/v1"],
+                Required = false,
+                MaxCount = 1,
+            },
+        ],
         Handler = new PageArtifactType(),
     };
 
@@ -83,7 +104,8 @@ public sealed class PageArtifactType : IArtifactType
         if (format is not ("html" or "markdown")) throw new ArgumentException($"The format of a page is `html` or `markdown`, not `{format}`.", nameof(context));
         var title = context.Manifest.Card?.Title ?? "Untitled";
         var entry = format == "html" ? "index.html" : "index.md";
-        var content = Text(input, "content") ?? (format == "html" ? Skeleton(title) : "# " + title + "\n");
+        var themeLinks = format == "html" ? ThemeStylesheetLinks(context.Folder, context.Manifest.Uses) : [];
+        var content = Text(input, "content") ?? (format == "html" ? Skeleton(title, themeLinks) : "# " + title + "\n");
         await SafeFile.WriteAllBytesAsync(ArtifactPath.Combine(context.Folder, entry), Utf8.GetBytes(content), cancellationToken).ConfigureAwait(false);
         return context.Manifest with { Entry = entry };
     }
@@ -190,23 +212,43 @@ public sealed class PageArtifactType : IArtifactType
     private static double? Number(JsonElement element, string name)
         => element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.Number ? property.GetDouble() : null;
 
+    private static IReadOnlyList<string> ThemeStylesheetLinks(string folder, IReadOnlyList<ArtifactInputBinding>? uses)
+    {
+        if (uses is not { Count: > 0 }) return [];
+        var links = new List<string>();
+        foreach (var binding in uses)
+        {
+            var mount = (binding.Lock?.Path ?? $"{ArtifactPath.InputsFolder}/{binding.EffectiveKey}/").TrimEnd('/');
+            var cssRel = $"{mount}/tokens.css";
+            if (File.Exists(ArtifactPath.Combine(folder, cssRel))) links.Add(cssRel);
+        }
+
+        return links;
+    }
+
     // The page a new artifact starts with: its title, readable in the light and in the dark theme of who opens it: the
     // theme of the window that shows it (`data-codealta-theme`, which the helper of the host sets), else the one of the system.
-    private static string Skeleton(string title)
+    private static string Skeleton(string title, IReadOnlyList<string> themeLinks)
     {
         var encoded = WebUtility.HtmlEncode(title);
+        var links = themeLinks.Count == 0
+            ? string.Empty
+            : "\n" + string.Join('\n', themeLinks.Select(static href => $"  <link rel=\"stylesheet\" href=\"{WebUtility.HtmlEncode(href)}\">"));
+        var themedBody = themeLinks.Count == 0
+            ? "body { margin: 2rem; font: 16px/1.5 system-ui, sans-serif; }"
+            : "body { margin: 2rem; font-family: var(--ds-font-body, system-ui, sans-serif); background: var(--ds-color-surface, Canvas); color: var(--ds-color-ink, CanvasText); line-height: 1.5; }";
         return $$"""
             <!doctype html>
             <html lang="en">
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
-              <title>{{encoded}}</title>
+              <title>{{encoded}}</title>{{links}}
               <style>
                 :root { color-scheme: light dark; }
                 :root[data-codealta-theme="light"] { color-scheme: light; }
                 :root[data-codealta-theme="dark"] { color-scheme: dark; }
-                body { margin: 2rem; font: 16px/1.5 system-ui, sans-serif; }
+                {{themedBody}}
               </style>
             </head>
             <body>

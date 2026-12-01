@@ -27,6 +27,16 @@ public sealed record ArtifactManifest
     /// <returns>Whether it is the id of a type.</returns>
     public static bool IsTypeId(string? value) => ArtifactManifestValidator.IsTypeId(value);
 
+    /// <summary>Says whether a text is a versioned artifact input protocol id, such as <c>design.tokens/v1</c>.</summary>
+    /// <param name="value">The text.</param>
+    /// <returns>Whether it is a valid protocol id.</returns>
+    public static bool IsProtocolId(string? value) => ArtifactManifestValidator.IsProtocolId(value);
+
+    /// <summary>Says whether a text is a content payload digest (<c>sha256:&lt;64 lowercase hex&gt;</c>).</summary>
+    /// <param name="value">The text.</param>
+    /// <returns>Whether it is a valid digest.</returns>
+    public static bool IsPayloadDigest(string? value) => ArtifactManifestValidator.IsPayloadDigest(value);
+
     /// <summary>Gets the version of the format of the manifest and of the layout of the artifact.</summary>
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
@@ -51,8 +61,8 @@ public sealed record ArtifactManifest
     /// <summary>Gets the labels that travel with the artifact.</summary>
     public IReadOnlyList<string>? Labels { get; set; }
 
-    /// <summary>Gets the design system a copy of which is in the artifact.</summary>
-    public ArtifactDesignSystem? DesignSystem { get; set; }
+    /// <summary>Gets the typed inputs from other artifacts materialized into this artifact under <c>inputs/</c>.</summary>
+    public IReadOnlyList<ArtifactInputBinding>? Uses { get; set; }
 
     /// <summary>Gets where the review record is and whether an export for others carries it.</summary>
     public ArtifactReviewSettings? Review { get; set; }
@@ -114,20 +124,70 @@ public sealed record ArtifactCard
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
-/// <summary>The design system an artifact used, a copy of which travels in it.</summary>
-public sealed record ArtifactDesignSystem
+/// <summary>A typed input from another artifact, materialized as a pinned data snapshot under <c>inputs/</c>.</summary>
+public sealed record ArtifactInputBinding
 {
-    /// <summary>Gets the identity of the design system artifact the copy was taken from.</summary>
+    /// <summary>The policy of a binding whose projected bytes are pinned locally in the consumer artifact.</summary>
+    public const string PinnedPolicy = "pinned";
+
+    /// <summary>Gets the name of the consumer input slot, such as <c>theme</c>, <c>partner</c>, or <c>dataset</c>.</summary>
+    public string? Slot { get; set; }
+
+    /// <summary>Gets the optional item key within a multi-binding slot (<c>MaxCount &gt; 1</c>).</summary>
+    public string? Key { get; set; }
+
+    /// <summary>Gets the mount key for this binding: <see cref="Key"/> when set, otherwise <see cref="Slot"/>.</summary>
+    [JsonIgnore]
+    public string EffectiveKey => string.IsNullOrEmpty(Key) ? Slot ?? string.Empty : Key;
+
+    /// <summary>Gets the versioned data protocol offered by the provider, such as <c>design.tokens/v1</c>.</summary>
+    public string? Protocol { get; set; }
+
+    /// <summary>Gets the portable identity of the provider artifact the snapshot was projected from.</summary>
+    public ArtifactInputSource? Source { get; set; }
+
+    /// <summary>Gets the update policy; <see cref="PinnedPolicy"/> by default.</summary>
+    public string? Policy { get; set; } = PinnedPolicy;
+
+    /// <summary>Gets the pinned content digest and local mount folder of the materialized input.</summary>
+    public ArtifactInputLock? Lock { get; set; }
+
+    /// <summary>Gets the members this version of CodeAlta does not know.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+/// <summary>Portable provenance of a provider artifact referenced by an <see cref="ArtifactInputBinding"/>.</summary>
+public sealed record ArtifactInputSource
+{
+    /// <summary>Gets the stable lowercase UUID of the provider artifact.</summary>
     public string? Id { get; set; }
 
-    /// <summary>Gets the name of the design system.</summary>
+    /// <summary>Gets the display name of the provider artifact when the binding was materialized.</summary>
     public string? Name { get; set; }
 
-    /// <summary>Gets its version.</summary>
-    public string? Version { get; set; }
+    /// <summary>Gets an optional symbolic project locator (<c>.</c> for the same project, or a project slug); never an OS path.</summary>
+    public string? Project { get; set; }
 
-    /// <summary>Gets the folder of the copy, relative to the artifact.</summary>
-    public string? Path { get; set; } = "design-system";
+    /// <summary>Gets an optional artifact key in the provider project's map (<c>.alta/projects.toml</c>).</summary>
+    public string? Key { get; set; }
+
+    /// <summary>Gets the members this version of CodeAlta does not know.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+/// <summary>The reproducible content lock of a materialized artifact input.</summary>
+public sealed record ArtifactInputLock
+{
+    /// <summary>Gets the deterministic content payload digest (<c>sha256:&lt;64 lowercase hex&gt;</c>).</summary>
+    public string? Digest { get; set; }
+
+    /// <summary>Gets the relative folder inside the consumer artifact where the projected files live, under <c>inputs/</c>.</summary>
+    public string? Path { get; set; }
+
+    /// <summary>Gets an optional human-readable release or version label of the provider.</summary>
+    public string? Release { get; set; }
 
     /// <summary>Gets the members this version of CodeAlta does not know.</summary>
     [JsonExtensionData]

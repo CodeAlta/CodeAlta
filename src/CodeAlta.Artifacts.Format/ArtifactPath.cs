@@ -15,11 +15,14 @@ public static class ArtifactPath
     /// <summary>The prefix of the paths the host serves and never stores in an artifact.</summary>
     public const string HostPrefix = "_codealta";
 
+    /// <summary>The folder at the root of an artifact where materialized inputs from other artifacts are kept.</summary>
+    public const string InputsFolder = "inputs";
+
     /// <summary>The file beside an unpacked artifact in which the host keeps where it came from. It is never packed or served.</summary>
     public const string SourceFileName = ".source.json";
 
     // The folders of an artifact whose content the core gives a meaning to. Every other path is the type's.
-    private static readonly string[] ReservedFolders = ["card", "design-system", "review", "plugin", "vendor", HostPrefix];
+    private static readonly string[] ReservedFolders = ["card", InputsFolder, "review", "plugin", "vendor", HostPrefix];
 
     // What an artifact never carries, at any depth. A name that starts with a dot is refused whole: the folders and the
     // files tools read as settings or secrets are nearly all such names (`.git`, `.github`, `.vscode`, `.env`, `.npmrc`,

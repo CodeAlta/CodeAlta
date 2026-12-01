@@ -122,6 +122,26 @@ internal sealed class DesktopArtifactContexts
         if (threads > 0) text.Append("- Open threads of its review: ").Append(threads).Append(" (`alta artifact comment list <folder> --status open`)\n");
         if (!everything) return text.Append("</artifact-view-context>").ToString();
         if (manifest.Card?.Title is { Length: > 0 } title) text.Append("- Title: ").Append(Quoted(title, 120)).Append('\n');
+        if (manifest.Uses is { Count: > 0 } uses)
+        {
+            foreach (var binding in uses.Take(8))
+            {
+                var mount = binding.Lock?.Path ?? $"{ArtifactPath.InputsFolder}/{binding.EffectiveKey}/";
+                var digest = binding.Lock?.Digest is { Length: > 19 } fullDigest ? fullDigest[..19] : binding.Lock?.Digest ?? "pinned";
+                text.Append("- Bound input ")
+                    .Append(Quoted(binding.Slot ?? string.Empty, 64))
+                    .Append(": ")
+                    .Append(Quoted(binding.Source?.Name ?? binding.Source?.Id ?? string.Empty, 80))
+                    .Append(" (")
+                    .Append(Quoted(binding.Protocol ?? string.Empty, 64))
+                    .Append(", ")
+                    .Append(Quoted(digest, 32))
+                    .Append(") at ")
+                    .Append(Quoted(mount, 128))
+                    .Append('\n');
+            }
+        }
+
         if (shown.Page is { Length: > 0 } page) text.Append("- Document shown: ").Append(Quoted(page, 260)).Append('\n');
         if (shown.Selector is { Length: > 0 } selector)
             text.Append("- The user points at: ").Append(Quoted(selector, 512)).Append(shown.Text is { Length: > 0 } read ? " (" + Quoted(read, 200) + ")" : string.Empty).Append('\n');

@@ -144,7 +144,7 @@ public static class ArtifactManifestFile
                 "bridgeVersion" => manifest with { BridgeVersion = null },
                 "entry" => manifest with { Entry = null },
                 "labels" => manifest with { Labels = null },
-                "designSystem.name" or "designSystem.path" => manifest with { DesignSystem = null },
+                "uses" => manifest with { Uses = null },
                 "review.path" => manifest with { Review = null },
                 "plugin.entry" or "plugin.minHostApiVersion" => manifest with { Plugin = new ArtifactPluginSettings { Entry = null } },
                 "viewport" or "viewport.mode" => manifest with { Viewport = null },

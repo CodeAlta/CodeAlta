@@ -23,7 +23,7 @@ public sealed class ArtifactArchiveTests
         // No plugin of the type `acme.deck` exists here: the files it owns travel all the same.
         var folder = Folder("deck",
             ("artifact.json", Manifest), ("index.html", "<h1>Deck</h1>"), ("slides.json", """{ "slides": [1, 2] }"""), ("DESIGN.md", "# Tokens"),
-            ("slides/01 intro.html", "<section>Intro</section>"), ("card/icon.svg", "<svg/>"), ("design-system/tokens.json", "{}"),
+            ("slides/01 intro.html", "<section>Intro</section>"), ("card/icon.svg", "<svg/>"), ("inputs/theme/tokens.json", "{}"),
             ("review/comments.json", """{ "schemaVersion": 1, "threads": [] }"""), ("review/brief.md", "For the board."),
             (".source.json", """{ "store": "zip" }"""), (".DS_Store", "noise"), ("assets/.DS_Store", "noise"));
         File.WriteAllBytes(Path.Combine(folder, "assets", "logo.bin"), [0, 1, 2, 255, 254, 13, 10]);

@@ -344,7 +344,9 @@ public sealed class ArtifactManifestTests
     [TestMethod]
     [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"review\": { \"path\": \"plugin\" }", "manifest.review.path")]
     [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"review\": { \"path\": \"meta/review\" }", "manifest.review.path")]
-    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"designSystem\": { \"name\": \"Acme\", \"path\": \".git\" }", "manifest.designSystem.path")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"uses\": [{ \"slot\": \"theme\", \"protocol\": \"invalid\", \"source\": { \"id\": \"019a2f7c-3e18-7b20-9a14-8d2f41c0e112\", \"name\": \"Acme\" }, \"policy\": \"pinned\", \"lock\": { \"digest\": \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", \"path\": \"inputs/theme\" } }]", "manifest.uses")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"uses\": [{ \"slot\": \"theme\", \"protocol\": \"design.tokens/v1\", \"source\": { \"id\": \"019a2f7c-3e18-7b20-9a14-8d2f41c0e112\", \"name\": \"Acme\" }, \"policy\": \"pinned\", \"lock\": { \"digest\": \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", \"path\": \"outside/theme\" } }]", "manifest.uses")]
+    [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"uses\": [{ \"slot\": \"theme\", \"protocol\": \"design.tokens/v1\", \"source\": { \"id\": \"019a2f7c-3e18-7b20-9a14-8d2f41c0e112\", \"name\": \"Acme\" }, \"policy\": \"auto\", \"lock\": { \"digest\": \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", \"path\": \"inputs/theme\" } }]", "manifest.uses")]
     [DataRow("\"entry\": \"index.html\"", "\"entry\": \".github/index.html\"", "manifest.entry")]
     [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"plugin\": { \"minHostApiVersion\": \"not-a-version\" }", "manifest.plugin.minHostApiVersion")]
     [DataRow("\"entry\": \"index.html\"", "\"entry\": \"index.html\", \"tweaks\": [{ \"id\": \"a\", \"label\": \"A\", \"kind\": \"number\", \"min\": 100, \"max\": 10 }]", "manifest.tweaks")]
@@ -406,7 +408,7 @@ public sealed class ArtifactManifestTests
     [TestMethod]
     public void ThePathsTheCoreKeeps_AreReserved_AndEveryOtherIsTheTypes()
     {
-        foreach (var path in new[] { "artifact.json", "Artifact.JSON", ".source.json", "card/icon.svg", "design-system/DESIGN.md", "review/comments.json", "plugin/plugin.cs", "vendor/x@1/x.js", "_codealta/helper.js" })
+        foreach (var path in new[] { "artifact.json", "Artifact.JSON", ".source.json", "card/icon.svg", "inputs/theme/tokens.css", "review/comments.json", "plugin/plugin.cs", "vendor/x@1/x.js", "_codealta/helper.js" })
             Assert.IsTrue(ArtifactPath.IsReserved(path), path);
         foreach (var path in new[] { "index.html", "slides.json", "DESIGN.md", "assets/logo.png", "cards/one.html", "card" })
             Assert.IsFalse(ArtifactPath.IsReserved(path), path);

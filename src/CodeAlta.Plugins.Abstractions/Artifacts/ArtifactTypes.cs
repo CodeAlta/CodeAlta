@@ -65,6 +65,12 @@ public sealed record ArtifactTypeContribution
     /// <summary>Gets a JSON Schema, as text, of what a caller gives to start an artifact of the type (<see cref="ArtifactCreateContext.Input"/>), or <see langword="null"/> for a type that takes nothing.</summary>
     public string? CreateInputSchema { get; init; }
 
+    /// <summary>Gets the versioned data protocols an artifact of this type can project to other artifacts (such as <c>design.tokens/v1</c>).</summary>
+    public IReadOnlyList<ArtifactOfferedProtocol> OfferedProtocols { get; init; } = [];
+
+    /// <summary>Gets the optional or required named input slots an artifact of this type accepts from other artifacts.</summary>
+    public IReadOnlyList<ArtifactInputSlot> InputSlots { get; init; } = [];
+
     /// <summary>Gets the oldest version of the type whose artifacts <see cref="IArtifactType.MigrateAsync"/> upgrades.</summary>
     public int MinTypeVersion { get; init; } = 1;
 
@@ -96,6 +102,24 @@ public sealed record ArtifactTypeContribution
             || editor.Modules.Any(static module => module.Value is not { Length: <= PluginScript.MaximumSourceLength })))
         {
             return "has an editor whose script names no entry, or has more modules or longer ones than a script may";
+        }
+
+        if (OfferedProtocols is null) return "has no list of offered protocols";
+        var offeredIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var protocol in OfferedProtocols)
+        {
+            if (protocol is null) return "has an offered protocol that is null";
+            if (protocol.Validate() is { } reason) return $"has an offered protocol '{protocol.Protocol}' that {reason}";
+            if (!offeredIds.Add(protocol.Protocol)) return $"offers protocol '{protocol.Protocol}' twice";
+        }
+
+        if (InputSlots is null) return "has no list of input slots";
+        var slotIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var slot in InputSlots)
+        {
+            if (slot is null) return "has an input slot that is null";
+            if (slot.Validate() is { } reason) return $"has an input slot '{slot.Slot}' that {reason}";
+            if (!slotIds.Add(slot.Slot)) return $"declares input slot '{slot.Slot}' twice";
         }
 
         if (Handler is null) return "has no handler";
@@ -206,6 +230,17 @@ public interface IArtifactType
     /// <param name="cancellationToken">A token to cancel the description.</param>
     /// <returns>The description, or <see langword="null"/> when the type has nothing to add to the card.</returns>
     ValueTask<string?> DescribeAsync(ArtifactTypeContext context, CancellationToken cancellationToken) => new((string?)null);
+
+    /// <summary>
+    /// Projects the allowlisted, data-only runtime files of this artifact for a consumer binding a declared protocol
+    /// (such as <c>design.tokens/v1</c> or <c>data.table/v1</c>). Never projects <c>plugin/</c>, <c>review/</c>,
+    /// <c>card/</c>, <c>.source.json</c>, or executable code.
+    /// </summary>
+    /// <param name="context">The provider artifact and requested protocol/slot.</param>
+    /// <param name="cancellationToken">A token to cancel the projection.</param>
+    /// <returns>The projected files, release label, and optional warnings.</returns>
+    ValueTask<ArtifactProjectionResult> ProjectAsync(ArtifactProjectContext context, CancellationToken cancellationToken)
+        => throw new NotSupportedException($"This artifact type does not project protocol '{context.Protocol}'.");
 }
 
 /// <summary>An artifact, as a member of its type receives it.</summary>
@@ -268,6 +303,12 @@ public sealed record ArtifactOperation
     /// </summary>
     public bool Staged { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the editor's live preview patch already reflects the visual result of this
+    /// operation, so the host may adopt the updated revision/stamp without tearing down and reloading the artifact frame.
+    /// </summary>
+    public bool HotApply { get; init; }
+
     /// <summary>Gets the handler that runs the operation.</summary>
     public required ArtifactOperationHandler Handler { get; init; }
 
@@ -304,4 +345,106 @@ public sealed record ArtifactOperationResult
 
     /// <summary>Gets what the operation answers its caller; null for nothing.</summary>
     public JsonElement? Output { get; init; }
+
+    /// <summary>
+    /// Gets an optional inverse operation descriptor (<c>{ "operation": "...", "input": ... }</c>) that reverts this
+    /// operation cleanly in the Desktop host's per-tab undo stack.
+    /// </summary>
+    public ArtifactUndoOperation? Undo { get; init; }
+}
+
+/// <summary>An inverse operation that reverts an <see cref="ArtifactOperation"/> in an interactive editing session.</summary>
+/// <param name="Operation">The name of the operation to run to undo the change.</param>
+/// <param name="Input">The input to pass to that operation; null for none.</param>
+/// <param name="Label">Optional human-readable label for the undo entry, such as <c>Set color.accent</c>.</param>
+public sealed record ArtifactUndoOperation(string Operation, JsonElement? Input = null, string? Label = null);
+
+/// <summary>A versioned data protocol an artifact type can project to other artifacts.</summary>
+public sealed record ArtifactOfferedProtocol
+{
+    /// <summary>Gets the versioned protocol id, such as <c>design.tokens/v1</c> or <c>data.table/v1</c>.</summary>
+    public required string Protocol { get; init; }
+
+    /// <summary>Gets the short display name shown in pickers and help.</summary>
+    public required string DisplayName { get; init; }
+
+    /// <summary>Gets an optional one-line description of what this protocol projects.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Returns why the protocol declaration is invalid, or <see langword="null"/> when valid.</summary>
+    public string? Validate()
+    {
+        if (!ArtifactManifest.IsProtocolId(Protocol)) return "is not a versioned protocol id such as `design.tokens/v1`";
+        if (ArtifactTypeContribution.NameProblem(DisplayName) is { } name) return name;
+        if (Description is not null && (Description.Length > ArtifactTypeContribution.MaximumDescriptionLength || Description.Any(char.IsControl)))
+            return $"has a description longer than {ArtifactTypeContribution.MaximumDescriptionLength} characters or not on one line";
+        return null;
+    }
+}
+
+/// <summary>A named optional or required input slot a consumer artifact type accepts from other artifacts.</summary>
+public sealed record ArtifactInputSlot
+{
+    /// <summary>Gets the slot name (1 to 64 lowercase letters, digits and hyphens), such as <c>theme</c>, <c>partner</c>, or <c>dataset</c>.</summary>
+    public required string Slot { get; init; }
+
+    /// <summary>Gets the display name shown in dialogs and inspector pickers.</summary>
+    public required string DisplayName { get; init; }
+
+    /// <summary>Gets the versioned protocols accepted by this slot.</summary>
+    public required IReadOnlyList<string> AcceptedProtocols { get; init; }
+
+    /// <summary>Gets a value indicating whether an artifact of this type must have this slot bound at creation and validation time.</summary>
+    public bool Required { get; init; }
+
+    /// <summary>Gets the maximum number of provider bindings allowed in this slot (1 by default).</summary>
+    public int MaxCount { get; init; } = 1;
+
+    /// <summary>Gets an optional one-line description explaining how the consumer uses this input.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Returns why the slot declaration is invalid, or <see langword="null"/> when valid.</summary>
+    public string? Validate()
+    {
+        if (!ArtifactName.IsValid(Slot)) return "has a slot name that is not 1 to 64 lowercase letters, digits and hyphens";
+        if (ArtifactTypeContribution.NameProblem(DisplayName) is { } name) return name;
+        if (AcceptedProtocols is null || AcceptedProtocols.Count == 0) return "accepts no protocol";
+        foreach (var protocol in AcceptedProtocols)
+        {
+            if (!ArtifactManifest.IsProtocolId(protocol)) return $"names an invalid protocol '{protocol}'";
+        }
+
+        if (MaxCount is < 1 or > 16) return "must have a MaxCount between 1 and 16";
+        if (Description is not null && (Description.Length > ArtifactTypeContribution.MaximumDescriptionLength || Description.Any(char.IsControl)))
+            return $"has a description longer than {ArtifactTypeContribution.MaximumDescriptionLength} characters or not on one line";
+        return null;
+    }
+}
+
+/// <summary>Context passed to <see cref="IArtifactType.ProjectAsync"/> when materializing an input for a consumer.</summary>
+/// <param name="Folder">The provider artifact folder on disk (read-only).</param>
+/// <param name="Manifest">The provider artifact manifest.</param>
+/// <param name="Protocol">The requested protocol id (one of <see cref="ArtifactTypeContribution.OfferedProtocols"/>).</param>
+/// <param name="Slot">The consumer slot name (used when namespacing projected CSS variables for non-primary slots).</param>
+public sealed record ArtifactProjectContext(string Folder, ArtifactManifest Manifest, string Protocol, string Slot);
+
+/// <summary>One data file emitted by <see cref="IArtifactType.ProjectAsync"/> into a consumer's <c>inputs/&lt;slot&gt;/</c> folder.</summary>
+/// <param name="RelativePath">Relative path inside the slot's mount folder (forward slashes, safe, non-reserved).</param>
+/// <param name="Content">File bytes (either generated in memory or copied from an approved provider file).</param>
+public sealed record ArtifactProjectedFile(string RelativePath, byte[] Content);
+
+/// <summary>The data-only files and metadata produced by <see cref="IArtifactType.ProjectAsync"/>.</summary>
+public sealed record ArtifactProjectionResult
+{
+    /// <summary>Gets an empty projection containing no files.</summary>
+    public static ArtifactProjectionResult Empty { get; } = new() { Files = [] };
+
+    /// <summary>Gets the projected files to write into the consumer's <c>inputs/&lt;slot&gt;/</c> folder.</summary>
+    public required IReadOnlyList<ArtifactProjectedFile> Files { get; init; }
+
+    /// <summary>Gets an optional human-readable release or version label of the provider.</summary>
+    public string? Release { get; init; }
+
+    /// <summary>Gets optional non-fatal warnings (for example, an internal-only licensed font omitted from projection).</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
 }

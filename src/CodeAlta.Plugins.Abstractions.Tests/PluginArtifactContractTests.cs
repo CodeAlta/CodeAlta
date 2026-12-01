@@ -47,6 +47,17 @@ public sealed class PluginArtifactContractTests
         Assert.Contains("versions", (valid with { MinTypeVersion = 3, CurrentTypeVersion = 2 }).Validate()!);
         Assert.Contains("versions", (valid with { MinTypeVersion = 0 }).Validate()!);
         Assert.Contains("handler", (valid with { Handler = null! }).Validate()!);
+
+        Assert.IsNull((valid with
+        {
+            OfferedProtocols = [new() { Protocol = "design.tokens/v1", DisplayName = "Design Tokens", Description = "Design tokens" }],
+            InputSlots = [new() { Slot = "dataset", DisplayName = "Dataset", AcceptedProtocols = ["data.table/v1"], Required = true, MaxCount = 2 }],
+        }).Validate());
+        Assert.Contains("protocol", (valid with { OfferedProtocols = [new() { Protocol = "invalid", DisplayName = "Invalid" }] }).Validate()!);
+        Assert.Contains("twice", (valid with { OfferedProtocols = [new() { Protocol = "design.tokens/v1", DisplayName = "A" }, new() { Protocol = "design.tokens/v1", DisplayName = "B" }] }).Validate()!);
+        Assert.Contains("slot", (valid with { InputSlots = [new() { Slot = "Bad Slot", DisplayName = "Bad", AcceptedProtocols = ["data.table/v1"] }] }).Validate()!);
+        Assert.Contains("protocol", (valid with { InputSlots = [new() { Slot = "dataset", DisplayName = "Data", AcceptedProtocols = [] }] }).Validate()!);
+        Assert.Contains("MaxCount", (valid with { InputSlots = [new() { Slot = "dataset", DisplayName = "Data", AcceptedProtocols = ["data.table/v1"], MaxCount = 0 }] }).Validate()!);
     }
 
     [TestMethod]

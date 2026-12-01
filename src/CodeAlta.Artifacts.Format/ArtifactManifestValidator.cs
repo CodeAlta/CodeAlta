@@ -11,6 +11,7 @@ internal static partial class ArtifactManifestValidator
 
     // The most entries a list of a manifest holds: a manifest is read whole by everything that shows an artifact.
     private const int MaximumLabels = 32;
+    private const int MaximumUses = 32;
     private const int MaximumTweaks = 64;
     private const int MaximumOrigins = 16;
     private const int MaximumLibraries = 32;
@@ -31,16 +32,12 @@ internal static partial class ArtifactManifestValidator
         if (manifest.BridgeVersion is null || !BridgeVersion().IsMatch(manifest.BridgeVersion))
             Add("bridgeVersion", "`bridgeVersion` must be a major and a minor number, such as `1.0`.");
         if (!ArtifactPath.IsSafe(manifest.Entry) || ArtifactPath.IsReserved(manifest.Entry!) || ArtifactPath.ForbiddenReason(manifest.Entry!) is not null || !HasExtension(manifest.Entry!, EntryExtensions))
-            Add("entry", "`entry` must be the relative path of an .html or .md file of the artifact, outside the folders the core keeps (card, design-system, review, plugin, vendor).");
+            Add("entry", "`entry` must be the relative path of an .html or .md file of the artifact, outside the folders the core keeps (card, inputs, review, plugin, vendor).");
 
         ValidateCard(manifest.Card, Add);
         if (manifest.Labels is { } labels && (labels.Count > MaximumLabels || labels.Any(static label => string.IsNullOrWhiteSpace(label) || label.Length > MaximumLabelLength || label.Any(char.IsControl))))
             Add("labels", $"An artifact has at most {MaximumLabels} labels, each of 1 to {MaximumLabelLength} characters on one line.");
-        if (manifest.DesignSystem is { } designSystem)
-        {
-            if (string.IsNullOrWhiteSpace(designSystem.Name)) Add("designSystem.name", "`designSystem.name` is required.");
-            if (!IsOwnFolder(designSystem.Path, "design-system")) Add("designSystem.path", "`designSystem.path` must be the name of one folder at the root of the artifact, which is not one the core keeps for something else.");
-        }
+        ValidateUses(manifest.Uses, Add);
 
         if (manifest.Review is { } review && !IsOwnFolder(review.Path, "review")) Add("review.path", "`review.path` must be the name of one folder at the root of the artifact, which is not one the core keeps for something else.");
         ValidateCapabilities(manifest.Capabilities, Add);
@@ -61,6 +58,114 @@ internal static partial class ArtifactManifestValidator
     internal static bool IsTypeId(string? value) => value is not null && TypeId().IsMatch(value);
 
     internal static bool IsColor(string? value) => value is not null && Color().IsMatch(value);
+
+    internal static bool IsProtocolId(string? value) => value is not null && ProtocolId().IsMatch(value);
+
+    internal static bool IsPayloadDigest(string? value) => value is not null && PayloadDigest().IsMatch(value);
+
+    private static void ValidateUses(IReadOnlyList<ArtifactInputBinding>? uses, Action<string, string> add)
+    {
+        if (uses is null) return;
+        if (uses.Count > MaximumUses)
+        {
+            add("uses", $"An artifact binds at most {MaximumUses} inputs.");
+            return;
+        }
+
+        var slotKeys = new HashSet<string>(StringComparer.Ordinal);
+        var paths = new List<string>(uses.Count);
+        foreach (var binding in uses)
+        {
+            if (binding is null || !ArtifactName.IsValid(binding.Slot))
+            {
+                add("uses", "Each entry of `uses` must have a valid `slot` name (1 to 64 lowercase letters, digits and hyphens).");
+                return;
+            }
+
+            if (binding.Key is not null && !ArtifactName.IsValid(binding.Key))
+            {
+                add("uses", $"The input `{binding.Slot}` has a `key` that is not 1 to 64 lowercase letters, digits and hyphens.");
+                return;
+            }
+
+            var compositeKey = binding.Key is null ? binding.Slot! : $"{binding.Slot}/{binding.Key}";
+            if (!slotKeys.Add(compositeKey))
+            {
+                add("uses", $"The input slot `{compositeKey}` is bound more than once.");
+                return;
+            }
+
+            if (!IsProtocolId(binding.Protocol))
+            {
+                add("uses", $"The input `{binding.Slot}` must name a versioned `protocol`, such as `design.tokens/v1`.");
+                return;
+            }
+
+            if (binding.Policy is not (null or ArtifactInputBinding.PinnedPolicy))
+            {
+                add("uses", $"The input `{binding.Slot}` has an unsupported `policy` (`pinned` is supported).");
+                return;
+            }
+
+            if (binding.Source is null || binding.Source.Id is null || !Guid.TryParseExact(binding.Source.Id, "D", out _)
+                || !binding.Source.Id.Equals(binding.Source.Id.ToLowerInvariant(), StringComparison.Ordinal))
+            {
+                add("uses", $"The input `{binding.Slot}` must have a `source.id` that is a lowercase UUID.");
+                return;
+            }
+
+            if (binding.Source.Name is { Length: > ArtifactCard.MaximumTitleLength } || (binding.Source.Name is { } sourceName && sourceName.Any(char.IsControl)))
+            {
+                add("uses", $"The input `{binding.Slot}` has a `source.name` that is too long or not on one line.");
+                return;
+            }
+
+            if (binding.Source.Project is { } project && (string.IsNullOrWhiteSpace(project) || project.Length > 128 || project.Any(char.IsControl) || project.Contains('/') || project.Contains('\\')))
+            {
+                add("uses", $"The input `{binding.Slot}` has a `source.project` that must be `.` or a symbolic project slug, never a path.");
+                return;
+            }
+
+            if (binding.Source.Key is { } key && !ArtifactName.IsValid(key))
+            {
+                add("uses", $"The input `{binding.Slot}` has a `source.key` that is not a valid artifact key.");
+                return;
+            }
+
+            if (binding.Lock is null || !IsPayloadDigest(binding.Lock.Digest))
+            {
+                add("uses", $"The input `{binding.Slot}` must have a `lock.digest` formatted as `sha256:<64 lowercase hex digits>`.");
+                return;
+            }
+
+            if (!ArtifactPath.IsSafe(binding.Lock.Path) || !ArtifactPath.IsUnder(binding.Lock.Path!, ArtifactPath.InputsFolder)
+                || ArtifactPath.ForbiddenReason(binding.Lock.Path!) is not null)
+            {
+                add("uses", $"The input `{binding.Slot}` must have a `lock.path` inside `{ArtifactPath.InputsFolder}/`.");
+                return;
+            }
+
+            if (binding.Lock.Release is { } release && (release.Length > 64 || release.Any(char.IsControl)))
+            {
+                add("uses", $"The input `{binding.Slot}` has a `lock.release` that is too long or not on one line.");
+                return;
+            }
+
+            var path = binding.Lock.Path!;
+            foreach (var existing in paths)
+            {
+                if (path.Equals(existing, StringComparison.OrdinalIgnoreCase)
+                    || path.StartsWith(existing + "/", StringComparison.OrdinalIgnoreCase)
+                    || existing.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    add("uses", $"The input `{binding.Slot}` mounts at `{path}`, which overlaps `{existing}`.");
+                    return;
+                }
+            }
+
+            paths.Add(path);
+        }
+    }
 
     private static void ValidateCard(ArtifactCard? card, Action<string, string> add)
     {
@@ -171,4 +276,10 @@ internal static partial class ArtifactManifestValidator
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
     private static partial Regex TweakId();
+
+    [GeneratedRegex(@"^[a-z][a-z0-9-]{0,31}(\.[a-z][a-z0-9-]{0,31}){0,3}/v[1-9][0-9]{0,3}$")]
+    private static partial Regex ProtocolId();
+
+    [GeneratedRegex(@"^sha256:[0-9a-f]{64}$")]
+    private static partial Regex PayloadDigest();
 }

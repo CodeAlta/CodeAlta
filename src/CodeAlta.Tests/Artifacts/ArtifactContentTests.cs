@@ -39,6 +39,11 @@ public sealed class ArtifactContentTests
         Assert.AreEqual("application/octet-stream", ArtifactContent.Resolve(_folder, "data/values.bin")!.ContentType);
         // The manifest is a file of the artifact a page may read: its card says nothing a page does not show.
         Assert.AreEqual("application/json; charset=utf-8", ArtifactContent.Resolve(_folder, "artifact.json")!.ContentType);
+        // Materialized pinned inputs under inputs/ are served to the page (while plugin/, review/, .source.json remain blocked).
+        Write("inputs/theme/tokens.css", ":root { --ds-color-accent: #2d72d2; }");
+        Write("inputs/theme/fonts/inter.woff2", "woff2");
+        Assert.AreEqual("text/css; charset=utf-8", ArtifactContent.Resolve(_folder, "inputs/theme/tokens.css")!.ContentType);
+        Assert.AreEqual("font/woff2", ArtifactContent.Resolve(_folder, "inputs/theme/fonts/inter.woff2")!.ContentType);
         Assert.IsNull(ArtifactContent.Resolve(_folder, "none.html"));
         Assert.IsNull(ArtifactContent.Resolve(_folder, "assets/"), "A folder without an index document is no document.");
     }
