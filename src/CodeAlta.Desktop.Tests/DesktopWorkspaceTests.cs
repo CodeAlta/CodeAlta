@@ -592,6 +592,37 @@ public sealed class DesktopWorkspaceTests
         Assert.AreEqual("old-row", snapshot.Sessions.Single(static session => session.Id == "new-child").ParentSessionId);
     }
 
+    // The session browser shows every project of the space as one table: its "Show more" asks for one list, whatever the
+    // number of projects, and a session comes with the sessions below it in other projects, to be checked and deleted whole (#548).
+    [TestMethod]
+    public void Projection_TheListOfEveryProject_HasTheNewestRowsOfAllOfThem_EachWithItsWholeTree()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        // The newest session of the workspace, in the quiet project, has the oldest session of the busy project below it.
+        Add(sessions, headers, "lead", "quiet", DateTimeOffset.UnixEpoch.AddDays(31));
+        sessions[699] = sessions[699] with { ParentSessionId = "lead" };
+        Assert.IsFalse(WorkspaceService.ProjectSnapshot(projects, sessions, headers).Sessions.Any(static session => session.Id == "busy-699"));
+        // A list of one project has the sessions below its rows in that project only.
+        Assert.IsFalse(WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("quiet", 9)] }).Sessions.Any(static session => session.Id == "busy-699"));
+
+        var one = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new(null, 1) { All = true }] });
+        Assert.AreEqual("lead", one.Sessions.Single(static session => session.Id == "busy-699").ParentSessionId);
+
+        // The rows of every list, the newest first: lead with its child, then the 599 newest rows of the busy project.
+        var snapshot = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("ignored", 600) { All = true }] });
+        CollectionAssert.AreEqual(Enumerable.Range(0, 599).Select(static index => $"busy-{index:D3}").Append("busy-699").ToArray(), Ids(snapshot, "busy"));
+        Assert.AreEqual(100, snapshot.Projects.Single(static project => project.Id == "busy").OmittedSessions);
+        Assert.HasCount(9, Ids(snapshot, "quiet"));
+        Assert.AreEqual(3, snapshot.Sessions.Count(static session => session.ScopeKind == "global"));
+        Assert.IsNull(snapshot.WantedTruncated);
+
+        // A search of every list finds as many as a search of one list, in every project.
+        WorkspaceSnapshot Search(string text, bool scoped, string? project) => WorkspaceService.ProjectSnapshot(projects, sessions, headers,
+            wanted: new() { Searches = [new(text, scoped, project) { All = true }] });
+        Assert.HasCount(700, Ids(Search("busy", false, null), "busy"));
+        Assert.HasCount(700, Ids(Search("busy", true, "quiet"), "busy"), "The list of a search of every list is not looked at.");
+    }
+
     [TestMethod]
     public void Projection_ASearchOfTheWindow_FindsTheSessionsLeftOut_ByTheirTitleOrTheirId()
     {

@@ -78,7 +78,7 @@ import { SessionBrowser, type ArchivedSessionControls, type CheckedSessionContro
 import { createRuntimeObservations, maximumRuntimeRows, runtimeTarget } from "./runtimeObservations";
 import { archiveScopeCurrent, createProjectArchive, type ArchiveScope } from "./projectArchive";
 import { createProjectDeletion, projectDeleteCurrent, type ProjectDeleteTarget } from "./projectDeletion";
-import { browserActivation } from "./sessionBrowser";
+import { browserActivation, browserWants, type BrowserScope } from "./sessionBrowser";
 import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionTabsKey, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs as SessionTabsState } from "./sessionTabs";
 import { activateFileTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab,bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab } from "./fileTabs";
@@ -1388,7 +1388,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [sidebarText, setSidebarText] = useState("");
   // What the search of the window and the saved sessions look for, which the list of the sessions is read with.
   const [searchWant, setSearchWant] = useState<WorkspaceWantedSearch | null>(null);
-  const [browserWant, setBrowserWant] = useState<Readonly<{ projectId: string | null; text: string; rows: number }> | null>(null);
+  const [browserWant, setBrowserWant] = useState<Readonly<{ scope: BrowserScope; text: string; rows: number }> | null>(null);
   const sidebarWords = useMemo(() => readQuery(sidebarText).words, [sidebarText]);
   // The Claude Code sessions started elsewhere the search and the filter look through, read when one of them is used.
   const [searchedClaudeCode, setSearchedClaudeCode] = useState<ClaudeCodeConversations | null>(null);
@@ -2992,6 +2992,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const typedFilter = useSettled(sidebarWords.join(" "), 200);
   const typedSearch = useSettled(searchOpen ? searchWant : null, 200);
   const typedBrowser = useSettled(dialog === "sessions" ? browserWant : null, 200);
+  const browserWanted = typedBrowser && browserWants(typedBrowser.scope, typedBrowser.text, typedBrowser.rows);
   const openTabSessions = tabs.open.map(tab => tab.sessionId).join("\n");
   // The space whose sessions alone are listed; none for a window that lists those of every space.
   const shownSpaceOnly = useMemo(() => { const view = spaceView(spacesState.spaces, spaceId, showOthers); return view.everything ? null : view.space.id; },
@@ -3000,9 +3001,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     sessions: [...openTabSessions.split("\n"), sessionId, ...tabs.closed.map(tab => tab.sessionId), ...(restoredTabs?.open.map(tab => tab.sessionId) ?? []), ...storedSessions,
       ...[...spaceTabs.current.values()].flatMap(kept => kept.tabs.open.map(tab => tab.sessionId))],
     lists: [...new Set([scopeKey(projectId), ...projectTree.expanded])].map(key => ({ projectId: key === globalScope ? null : key,
-      count: recentSessionCount + (sessionExtras.get(key) ?? 0) })).concat(typedBrowser ? [{ projectId: typedBrowser.projectId, count: typedBrowser.rows }] : []),
-    searches: [typedFilter ? { text: typedFilter, scoped: false, projectId: null } : null, typedSearch,
-      typedBrowser?.text ? { text: typedBrowser.text, scoped: true, projectId: typedBrowser.projectId } : null],
+      count: recentSessionCount + (sessionExtras.get(key) ?? 0) })).concat(browserWanted ? [browserWanted.list] : []),
+    searches: [typedFilter ? { text: typedFilter, scoped: false, projectId: null } : null, typedSearch, browserWanted?.search ?? null],
     archived: typedBrowser !== null,
     space: shownSpaceOnly,
   }), [shownSpaceOnly, openTabSessions, tabs.closed, sessionId, restoredTabs, storedSessions, projectId, projectTree.expanded, recentSessionCount, sessionExtras, typedFilter, typedSearch, typedBrowser, spaceId]);
@@ -7283,7 +7283,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {dialog === "sessions" && browserCapture && <SessionBrowser snapshot={browserCapture.snapshot} projectId={browserCapture.projectId} observations={runtimeObservationControls()} recentCount={recentSessionCount} activeSessionId={sessionId}
       archived={archivedSessionControls()} checking={checkedSessionControls()}
       stale={browserCapture.revision !== browserRevision.current || browserCapture.hostReady !== (mutation?.capability.canMutate() ?? false) || view !== "workspace" || settingsOpen}
-      onWant={(scope, text, rows) => setBrowserWant({ projectId: scope, text, rows })}
+      onWant={(scope, text, rows) => setBrowserWant({ scope, text, rows })}
       close={() => { setBrowserWant(null); setDialog(null); }} open={tab => {
         if (view !== "workspace" || settingsVisible.current || browserCapture.hostReady !== (mutation?.capability.canMutate() ?? false)
           || !browserActivation(currentSnapshot.current, tab, browserCapture.revision, browserRevision.current)) return false;

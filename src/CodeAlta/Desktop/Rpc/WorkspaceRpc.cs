@@ -402,7 +402,8 @@ internal sealed partial class WorkspaceService
     /// The sessions a window asks for beyond what every list shows at first, as positions in <paramref name="ordered"/>, the
     /// most wanted first: the sessions it names (those of its tabs, one it opens) with the sessions they are under; the
     /// sessions a text it searches finds, the newest first and at most <see cref="MaximumFoundSessions"/> more than those
-    /// listed at first (<see cref="MaximumFoundInList"/> for a search of one list); the first rows of the lists it extends, each with its sub-agents; then the archived sessions, when
+    /// listed at first (<see cref="MaximumFoundInList"/> for a search of one list, or of every list as one); the first rows of the lists it extends, each with its sub-agents
+    /// (the list of every project of the space has a tree as a row, whatever the lists of its sessions); then the archived sessions, when
     /// it shows them. A text finds a session that has each of its words in its title, its identifier or the name of its
     /// project, and one of them at least in its title or its identifier.
     /// </summary>
@@ -441,33 +442,43 @@ internal sealed partial class WorkspaceService
         {
             var live = 0;
             while (live < ordered.Count && ordered[live].ViewState?.Archived != true) live++;
-            // The row each live session is under, itself for a row: found once for every list asked for.
-            var rows = new int[live];
-            Array.Fill(rows, -1);
-            int RowOf(int position)
+            // The row each live session is under, itself for a row: found once for every list asked for. In a list, a session
+            // is under its parent of the same list; in the list of every project, under its parent wherever the window lists it.
+            int[]? rows = null, allRows = null;
+            int ParentShown(int position)
+            {
+                var parent = ordered[position].ParentSessionId ?? ordered[position].ViewState?.ParentSessionId;
+                return !string.IsNullOrWhiteSpace(parent) && positions.TryGetValue(parent, out var above) && above != position
+                    && ordered[above].ViewState?.Archived != true && shown(above) ? above : -1;
+            }
+            int RowOf(int[] found, bool all, int position)
             {
                 var path = new List<int>();
                 var current = position;
-                while (rows[current] < 0 && !path.Contains(current))
+                while (found[current] < 0 && !path.Contains(current))
                 {
                     path.Add(current);
-                    var above = ParentInList(ordered, positions, listOf, current);
+                    var above = all ? ParentShown(current) : ParentInList(ordered, positions, listOf, current);
                     if (above < 0) break;
                     current = above;
                 }
                 // A lineage that loops has no row above it: the session it came back to is the row.
-                var row = rows[current] >= 0 ? rows[current] : current;
-                foreach (var member in path) rows[member] = row;
+                var row = found[current] >= 0 ? found[current] : current;
+                foreach (var member in path) found[member] = row;
                 return row;
             }
+            int[] NoRows() { var found = new int[live]; Array.Fill(found, -1); return found; }
             foreach (var list in lists)
             {
+                var all = list.All == true;
+                var found = all ? allRows ??= NoRows() : rows ??= NoRows();
+                bool InList(int position) => all || listOf(position) == list.ProjectId;
                 // The rows of a list are in the order of what was done last under them: the first session of each tree.
                 var chosen = new HashSet<int>();
                 for (var position = 0; position < live && chosen.Count < list.Count; position++)
-                    if (listOf(position) == list.ProjectId && shown(position)) chosen.Add(RowOf(position));
+                    if (InList(position) && shown(position)) chosen.Add(RowOf(found, all, position));
                 for (var position = 0; position < live; position++)
-                    if (listOf(position) == list.ProjectId && chosen.Contains(RowOf(position))) Add(position, ofList: true);
+                    if (InList(position) && chosen.Contains(RowOf(found, all, position))) Add(position, ofList: true);
             }
         }
 
@@ -490,10 +501,11 @@ internal sealed partial class WorkspaceService
             var words = query.Split((char[]?)null, 16, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (words.Length == 0) continue;
             var found = 0;
-            var most = search.Scoped ? MaximumFoundInList : MaximumFoundSessions;
+            var everyList = search.All == true;
+            var most = search.Scoped || everyList ? MaximumFoundInList : MaximumFoundSessions;
             for (var position = 0; position < ordered.Count && found < most; position++)
             {
-                if (search.Scoped && listOf(position) != search.ProjectId || !shown(position)) continue;
+                if (!everyList && search.Scoped && listOf(position) != search.ProjectId || !shown(position)) continue;
                 string? text = null, project = null;
                 var (all, own) = (true, false);
                 foreach (var word in words)
@@ -667,12 +679,28 @@ internal sealed record WorkspaceRequest
 /// <param name="Text">The words: a session found has each of them in its title or its identifier, whatever the case.</param>
 /// <param name="Scoped">Whether one list is searched; every list otherwise.</param>
 /// <param name="ProjectId">The project of that list, or null for the chats.</param>
-internal sealed record WorkspaceWantedSearch(string Text, bool Scoped, string? ProjectId);
+internal sealed record WorkspaceWantedSearch(string Text, bool Scoped, string? ProjectId)
+{
+    /// <summary>
+    /// Whether every list of the space shown is searched as one, as the session browser shows every project: it finds as
+    /// many sessions as a search of one list. <see cref="Scoped"/> and <see cref="ProjectId"/> are then not looked at.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? All { get; init; }
+}
 
 /// <summary>A list of sessions a window shows, and how many of its rows.</summary>
 /// <param name="ProjectId">The project of the list, or null for the chats.</param>
 /// <param name="Count">The rows wanted, from the newest: each comes with its sub-agents.</param>
-internal sealed record WorkspaceWantedList(string? ProjectId, int Count);
+internal sealed record WorkspaceWantedList(string? ProjectId, int Count)
+{
+    /// <summary>
+    /// Whether the list is every list of the space shown as one, as the session browser shows every project with its chats:
+    /// a row is a session with all that is below it, wherever they are listed. <see cref="ProjectId"/> is then not looked at.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? All { get; init; }
+}
 internal sealed record WorkspaceSnapshot(bool Configured, WorkspaceProject[] Projects, WorkspaceSession[] Sessions,
     bool ProjectsTruncated, bool SessionsTruncated, bool DisplayTextTruncated)
 {
