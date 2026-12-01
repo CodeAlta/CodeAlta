@@ -1814,12 +1814,33 @@ public sealed class ArtifactsRpcTests
         StringAssert.Contains(catalogText, "assets/images/mark.png");
         StringAssert.Contains(catalogText, "redistributable");
 
-        // Spoofed PNG bytes (actually HTML) are rejected before touching disk.
+        // Spoofed PNG bytes (actually HTML) and truncated 4-byte PNG header are rejected before touching disk.
         var badPngPath = Path.Combine(importDir, "evil.png");
         await File.WriteAllBytesAsync(badPngPath, "<html><script>alert(1)</script></html>"u8.ToArray());
         var bad = await _service.ImportAssetAsync(new(Epoch, view.Token, badPngPath, "redistributable"), CancellationToken.None);
         Assert.AreEqual("refused", bad.Status);
         Assert.IsFalse(File.Exists(Path.Combine(report, "assets", "images", "evil.png")));
+
+        var shortPngPath = Path.Combine(importDir, "short.png");
+        await File.WriteAllBytesAsync(shortPngPath, [0x89, 0x50, 0x4E, 0x47, 0x00, 0x00]);
+        Assert.AreEqual("refused", (await _service.ImportAssetAsync(new(Epoch, view.Token, shortPngPath, "redistributable"), CancellationToken.None)).Status);
+
+        // SVG with embedded <script> is refused; clean SVG passes!
+        var xssSvg = Path.Combine(importDir, "xss.svg");
+        await File.WriteAllTextAsync(xssSvg, """<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>""");
+        Assert.AreEqual("refused", (await _service.ImportAssetAsync(new(Epoch, view.Token, xssSvg, "redistributable"), CancellationToken.None)).Status);
+
+        var cleanSvg = Path.Combine(importDir, "logo.svg");
+        await File.WriteAllTextAsync(cleanSvg, """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>""");
+        Assert.AreEqual("ok", (await _service.ImportAssetAsync(new(Epoch, view.Token, cleanSvg, "redistributable"), CancellationToken.None)).Status);
+
+        // Board RPC returns generated/board.json when present and not_found when absent.
+        Assert.AreEqual("not_found", _service.Board(new(Epoch, view.Token)).Status);
+        Directory.CreateDirectory(Path.Combine(report, "generated"));
+        await File.WriteAllTextAsync(Path.Combine(report, "generated", "board.json"), """{"schemaVersion":1,"defaultView":"board","pages":[{"id":"p1","name":"P1"}],"artboards":[]}""");
+        var boardReply = _service.Board(new(Epoch, view.Token));
+        Assert.AreEqual("ok", boardReply.Status);
+        StringAssert.Contains(boardReply.BoardJson, "\"defaultView\":\"board\"");
     }
 
     // Stands for the person at the computer.

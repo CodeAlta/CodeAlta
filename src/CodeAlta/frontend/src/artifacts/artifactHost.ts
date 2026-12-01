@@ -153,6 +153,7 @@ export type ArtifactsApi = Readonly<{
   inputsStatus?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; slots?: readonly ArtifactInputSlotStatus[] | null }>>;
   inputsUpdate?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   inputsDetach?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+  board?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; boardJson?: string | null }>>;
 }>;
 
 /** Live status of one bound input on a consumer artifact. */
@@ -203,6 +204,8 @@ export type ArtifactsHost = Readonly<{
   inputsUpdate?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   /** Atomically detaches an optional input slot. */
   inputsDetach?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+  /** Reads a bounded, link-safe `generated/board.json` via RPC without violating Desktop's connect-src CSP. */
+  board?(view: ArtifactViewOpened): Promise<unknown | null>;
   /** Asks the person at the computer to trust what a view showed: the system asks them, and the page cannot answer for them. */
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
   /** Takes back the trust of the artifact of a view; false when it could not be. */
@@ -309,6 +312,16 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     },
     async exportDecide(view, exportId, allow) {
       try { return exported(await api.exportDecide({ expectedEpoch: epoch, token: view.token, exportId, allow })); } catch { return { status: "failed", findings: [], losses: [] }; }
+    },
+    async board(view) {
+      if (!api.board) return null;
+      try {
+        const reply = await api.board({ expectedEpoch: epoch, token: view.token });
+        if (reply.status !== "ok" || !reply.boardJson) return null;
+        return JSON.parse(reply.boardJson) as unknown;
+      } catch {
+        return null;
+      }
     },
     async operate(view, operation, input, revision) {
       // Always at a revision: without one, nothing says that the artifact is the one the editor shows.

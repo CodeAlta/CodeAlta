@@ -238,7 +238,10 @@ export class ArtifactBridge {
       nodeStyles?: Record<string, Record<string, string>>;
       clear?: boolean;
     } = {};
-    const safeCssVal = (v: unknown): v is string => typeof v === "string" && v.length <= 240 && !/[{};]|url\s*\(|expression\s*\(|@import/iu.test(v);
+    const safeCssVal = (v: unknown): v is string =>
+      typeof v === "string"
+      && v.length <= 240
+      && !/[{};\\]|(?:url|image-set|image|cross-fade|element|attr|expression|behavior)\s*\(|@import/iu.test(v);
     const allowedProps = new Set([
       "color", "backgroundColor", "borderColor", "borderRadius", "borderWidth", "opacity",
       "fontSize", "fontWeight", "lineHeight", "letterSpacing", "fontFamily",

@@ -21,6 +21,7 @@ export type ArtboardCanvasProps = Readonly<{
   onViewModeChange: (mode: StageViewMode) => void;
   onActivePageChange: (pageId: string) => void;
   onSelect: (ids: readonly string[]) => void;
+  onArtboardResizeStart?: () => void;
   onArtboardResize?: (id: string, width: number, height: number) => void;
   onRegisterPreviewForwarder?: (fn: ((patch: ArtifactPreviewPatch) => void) | null) => void;
 }>;
@@ -49,6 +50,7 @@ export function ArtboardCanvas({
   onViewModeChange,
   onActivePageChange,
   onSelect,
+  onArtboardResizeStart,
   onArtboardResize,
   onRegisterPreviewForwarder,
 }: ArtboardCanvasProps) {
@@ -256,9 +258,17 @@ export function ArtboardCanvas({
     panStart.current = null;
   };
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { resizeCleanupRef.current?.(); }, []);
+
   const startResize = (artboard: BoardArtboard, event: React.PointerEvent) => {
     event.stopPropagation();
     event.preventDefault();
+    resizeCleanupRef.current?.();
+    const pointerId = event.pointerId;
+    const target = event.currentTarget as HTMLElement;
+    try { target.setPointerCapture(pointerId); } catch { /* ignore */ }
+    onArtboardResizeStart?.();
     const startX = event.clientX;
     const startY = event.clientY;
     const startW = artboard.width;
@@ -267,20 +277,33 @@ export function ArtboardCanvas({
     let latestH = startH;
     setResizing({ id: artboard.id, width: startW, height: startH });
 
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      target.removeEventListener("lostpointercapture", onCancel);
+      try { if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId); } catch { /* ignore */ }
+      resizeCleanupRef.current = null;
+      setResizing(null);
+    };
     const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
       const z = cameraRef.current.zoom;
       latestW = Math.max(320, Math.min(3840, Math.round(startW + (e.clientX - startX) / z)));
       latestH = Math.max(240, Math.min(3840, Math.round(startH + (e.clientY - startY) / z)));
       setResizing({ id: artboard.id, width: latestW, height: latestH });
     };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      setResizing(null);
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      cleanup();
       if (latestW !== startW || latestH !== startH) onArtboardResize?.(artboard.id, latestW, latestH);
     };
+    const onCancel = () => { cleanup(); };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    target.addEventListener("lostpointercapture", onCancel);
   };
 
   // Grid View: scannable gallery cards of every artboard across pages.
@@ -427,8 +450,13 @@ export function ArtboardCanvas({
                   <iframe
                     key={`${viewToken}:${b.id}`}
                     ref={el => {
-                      if (el) frameMapRef.current.set(b.id, el);
-                      else frameMapRef.current.delete(b.id);
+                      if (el) {
+                        frameMapRef.current.set(b.id, el);
+                      } else {
+                        frameMapRef.current.delete(b.id);
+                        bridgeMapRef.current.get(b.id)?.stop();
+                        bridgeMapRef.current.delete(b.id);
+                      }
                     }}
                     className="stage-artboard-frame"
                     src={`${viewPrefix}${b.file}`}

@@ -91,11 +91,33 @@ export function problemOf(answer: CatalogAnswer | null | undefined): string | nu
 
 /** The types of artifact of an answer of `alta artifact types`. */
 export function typesOf(answer: CatalogAnswer | null | undefined): CatalogType[] {
-  return recordsOf(answer).filter(record => record.type === "alta.artifact.type" && text(record.id)).map(record => ({
-    id: record.id as string, name: text(record.name) ?? record.id as string, description: text(record.description) ?? "",
-    icon: text(record.icon), color: text(record.color), command: text(record.command),
-    ...(text(record.agentPrompt) ? { agentPrompt: text(record.agentPrompt) } : {}),
-  }));
+  return recordsOf(answer).filter(record => record.type === "alta.artifact.type" && text(record.id)).map(record => {
+    const offeredProtocols = Array.isArray(record.offeredProtocols)
+      ? record.offeredProtocols
+          .map(item => typeof item === "string" ? item : (item && typeof item === "object" ? text((item as Wire).protocol) : null))
+          .filter((p): p is string => !!p)
+      : undefined;
+    const inputSlots = Array.isArray(record.inputSlots)
+      ? record.inputSlots
+          .filter((item): item is Wire => !!item && typeof item === "object" && !!text((item as Wire).slot))
+          .map(item => {
+            const rawAccepts = Array.isArray(item.acceptedProtocols) ? item.acceptedProtocols : Array.isArray(item.accepts) ? item.accepts : [];
+            return {
+              slot: item.slot as string,
+              displayName: text(item.displayName) ?? (item.slot as string),
+              required: item.required === true,
+              accepts: rawAccepts.filter((p): p is string => typeof p === "string" && p.length > 0),
+            };
+          })
+      : undefined;
+    return {
+      id: record.id as string, name: text(record.name) ?? record.id as string, description: text(record.description) ?? "",
+      icon: text(record.icon), color: text(record.color), command: text(record.command),
+      ...(text(record.agentPrompt) ? { agentPrompt: text(record.agentPrompt) } : {}),
+      ...(offeredProtocols && offeredProtocols.length > 0 ? { offeredProtocols } : {}),
+      ...(inputSlots && inputSlots.length > 0 ? { inputSlots } : {}),
+    };
+  });
 }
 
 /** The artifacts of an answer of `alta artifact list`, in the order the command gave them (the best matches first for a search). */

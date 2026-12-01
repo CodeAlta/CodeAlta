@@ -113,19 +113,23 @@ export default function DesignSystemEditor() {
 
   const gesture = usePropertyGesture<string>(sendPreview);
   const revisionRef = useRef("");
+  const loadGenRef = useRef(0);
 
   const loadModel = useCallback(async () => {
+    const gen = ++loadGenRef.current;
     try {
       const res = await alta.rpc.invoke("get-model", {}) as { output?: DsModel | null };
+      if (gen !== loadGenRef.current) return;
       if (res?.output) {
         setModel(res.output);
         setMode(prev => (res.output!.modes.includes(prev) ? prev : res.output!.defaultMode));
         setError(null);
       }
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       setError(err instanceof Error ? err.message : "Could not load design system model.");
     } finally {
-      setLoading(false);
+      if (gen === loadGenRef.current) setLoading(false);
     }
   }, [alta]);
 
@@ -147,7 +151,10 @@ export default function DesignSystemEditor() {
       revisionRef.current = st.revision;
       setEditorState(st);
       if (revChanged) void loadModel();
-    }).then(unsub => { stop = unsub; }).catch(() => undefined);
+    }).then(unsub => {
+      if (!active) unsub();
+      else stop = unsub;
+    }).catch(() => undefined);
 
     return () => { active = false; stop?.(); };
   }, [alta, loadModel]);
@@ -218,10 +225,15 @@ export default function DesignSystemEditor() {
       await loadModel();
     } catch (err) {
       if (err instanceof AltaError && err.code === "artifact.conflict") {
+        // Refresh state to obtain the authoritative latest revision before presenting reconciliation choices.
+        const latestState = await alta.rpc.invoke("artifact.state").catch(() => null) as ArtifactEditorState | null;
+        const authoritativeRev = latestState?.revision || revisionRef.current;
+        if (authoritativeRev) revisionRef.current = authoritativeRev;
+        await loadModel();
         setConflict({
           label: tok.path,
           baseRevision: rev,
-          currentRevision: revisionRef.current,
+          currentRevision: authoritativeRev,
           originalValue: originalValue ?? tok.cssValue,
           mineValue: nextValue,
           onKeepCurrent: () => {
@@ -230,10 +242,10 @@ export default function DesignSystemEditor() {
             void loadModel();
           },
           onApplyMine: () => {
-            void alta.rpc.invoke("set-token", payload).then(() => { setConflict(null); void loadModel(); });
+            void runTokenCommit(tok, nextValue, authoritativeRev, originalValue, opMode);
           },
           onRestoreBefore: () => {
-            void alta.rpc.invoke("set-token", { ...payload, value: originalValue ?? tok.cssValue }).then(() => { setConflict(null); void loadModel(); });
+            void runTokenCommit(tok, originalValue ?? tok.cssValue, authoritativeRev, originalValue, opMode);
           },
         });
       } else {

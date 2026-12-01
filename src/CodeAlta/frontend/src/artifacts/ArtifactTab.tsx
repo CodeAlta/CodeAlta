@@ -510,12 +510,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   }, []);
 
   useEffect(() => {
-    if (!view || view.document) { setBoard(null); return; }
-    // Only fetch generated/board.json when the artifact type uses boards (design-system, slides, design) or has an editor.
+    if (!view || view.document || !host?.board) { setBoard(null); return; }
+    // Load generated/board.json via view-token RPC so Desktop's connect-src CSP is never widened to artifact://.
     if (!view.editor && view.typeId !== "design-system") { setBoard(null); return; }
     let cancelled = false;
-    void fetch(`${view.prefix}generated/board.json`, { cache: "no-store" })
-      .then(res => res.ok ? res.json() : null)
+    void host.board(view)
       .then(data => {
         if (cancelled) return;
         const parsed = parseBoardManifest(data);
@@ -527,7 +526,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       })
       .catch(() => { if (!cancelled) setBoard(null); });
     return () => { cancelled = true; };
-  }, [view]);
+  }, [host, view]);
 
   // Bound input statuses (to show non-blocking "Upstream input updated · Update pin" banner).
   const [inputSlots, setInputSlots] = useState<readonly ArtifactInputSlotStatus[]>([]);
@@ -541,11 +540,23 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   }, [host, view, visible]);
   const driftedInputs = useMemo(() => inputSlots.flatMap(s => s.bindings).filter(b => b.hasUpstreamUpdate), [inputSlots]);
 
-  // Per-tab bounded Undo/Redo stack (<= 50 gestures).
-  const undoStackRef = useRef<ArtifactUndoPayload[]>([]);
-  const redoStackRef = useRef<ArtifactUndoPayload[]>([]);
+  // Per-tab bounded Undo/Redo stack (<= 50 gestures), pinned to each resulting revision so external edits invalidate stale history.
+  type UndoEntry = Readonly<{ undo: ArtifactUndoPayload; expectedRevision: string }>;
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  const redoStackRef = useRef<UndoEntry[]>([]);
+  const undoBusyRef = useRef(false);
+  const resizeBaseRevRef = useRef<string | null>(null);
   const [undoCounts, setUndoCounts] = useState({ undo: 0, redo: 0 });
   useEffect(() => { undoStackRef.current = []; redoStackRef.current = []; setUndoCounts({ undo: 0, redo: 0 }); }, [folder]);
+  useEffect(() => {
+    // If an external reload arrived at a revision that diverges from the top Undo entry, invalidate stale history!
+    const top = undoStackRef.current.at(-1);
+    if (view?.revision && top && top.expectedRevision !== view.revision) {
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setUndoCounts({ undo: 0, redo: 0 });
+    }
+  }, [view?.revision]);
 
   // Resizable right Inspector (260px - 440px).
   const [inspectorWidth, setInspectorWidth] = useState(332);
@@ -590,9 +601,17 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
     if (reply.status === "ok" && reply.revision && reply.revision !== revision && viewShown.current?.token === sent.token && revisionOf.current === revision) {
       revisionOf.current = reply.revision;
-      if (reply.stamp && reply.hotApplied) stampOf.current = reply.stamp;
+      if (reply.stamp && reply.hotApplied && (operation === "set-token" || operation === "batch-set-tokens")) {
+        stampOf.current = reply.stamp;
+      } else if ((operation === "resize-artboard" || operation === "move-artboard") && host.board) {
+        if (reply.stamp && reply.hotApplied) stampOf.current = reply.stamp;
+        void host.board(sent).then(data => {
+          const parsed = parseBoardManifest(data);
+          if (parsed && viewShown.current?.token === sent.token) setBoard(parsed);
+        }).catch(() => undefined);
+      }
       if (recordUndo && reply.undo) {
-        undoStackRef.current = [...undoStackRef.current.slice(-49), reply.undo];
+        undoStackRef.current = [...undoStackRef.current.slice(-49), { undo: reply.undo, expectedRevision: reply.revision }];
         redoStackRef.current = [];
         setUndoCounts({ undo: undoStackRef.current.length, redo: 0 });
       }
@@ -601,32 +620,55 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     return reply;
   };
   const performUndo = async () => {
+    if (undoBusyRef.current) return null;
     const entry = undoStackRef.current.at(-1);
     if (!entry || !revisionOf.current) return null;
-    const parsedInput = entry.input ? (() => { try { return JSON.parse(entry.input); } catch { return null; } })() : null;
-    const reply = await runHostOperation(entry.operation, parsedInput, revisionOf.current, false);
-    if (reply.status === "ok") {
-      undoStackRef.current = undoStackRef.current.slice(0, -1);
-      if (reply.undo) redoStackRef.current = [...redoStackRef.current.slice(-49), reply.undo];
-      setUndoCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
-      bridgeOf.current?.previewPatch({ clear: true });
-      boardPreviewRef.current?.({ clear: true });
+    if (entry.expectedRevision !== revisionOf.current) {
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setUndoCounts({ undo: 0, redo: 0 });
+      return { status: "changed" };
     }
-    return reply;
+    undoBusyRef.current = true;
+    try {
+      const parsedInput = entry.undo.input ? (() => { try { return JSON.parse(entry.undo.input); } catch { return null; } })() : null;
+      const reply = await runHostOperation(entry.undo.operation, parsedInput, entry.expectedRevision, false);
+      if (reply.status === "ok" && reply.revision) {
+        undoStackRef.current = undoStackRef.current.slice(0, -1);
+        if (reply.undo) redoStackRef.current = [...redoStackRef.current.slice(-49), { undo: reply.undo, expectedRevision: reply.revision }];
+        setUndoCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+        bridgeOf.current?.previewPatch({ clear: true });
+        boardPreviewRef.current?.({ clear: true });
+      }
+      return reply;
+    } finally {
+      undoBusyRef.current = false;
+    }
   };
   const performRedo = async () => {
+    if (undoBusyRef.current) return null;
     const entry = redoStackRef.current.at(-1);
     if (!entry || !revisionOf.current) return null;
-    const parsedInput = entry.input ? (() => { try { return JSON.parse(entry.input); } catch { return null; } })() : null;
-    const reply = await runHostOperation(entry.operation, parsedInput, revisionOf.current, false);
-    if (reply.status === "ok") {
-      redoStackRef.current = redoStackRef.current.slice(0, -1);
-      if (reply.undo) undoStackRef.current = [...undoStackRef.current.slice(-49), reply.undo];
-      setUndoCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
-      bridgeOf.current?.previewPatch({ clear: true });
-      boardPreviewRef.current?.({ clear: true });
+    if (entry.expectedRevision !== revisionOf.current) {
+      redoStackRef.current = [];
+      setUndoCounts({ undo: undoStackRef.current.length, redo: 0 });
+      return { status: "changed" };
     }
-    return reply;
+    undoBusyRef.current = true;
+    try {
+      const parsedInput = entry.undo.input ? (() => { try { return JSON.parse(entry.undo.input); } catch { return null; } })() : null;
+      const reply = await runHostOperation(entry.undo.operation, parsedInput, entry.expectedRevision, false);
+      if (reply.status === "ok" && reply.revision) {
+        redoStackRef.current = redoStackRef.current.slice(0, -1);
+        if (reply.undo) undoStackRef.current = [...undoStackRef.current.slice(-49), { undo: reply.undo, expectedRevision: reply.revision }];
+        setUndoCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+        bridgeOf.current?.previewPatch({ clear: true });
+        boardPreviewRef.current?.({ clear: true });
+      }
+      return reply;
+    } finally {
+      undoBusyRef.current = false;
+    }
   };
   const undoRef = useRef(performUndo); undoRef.current = performUndo;
   const redoRef = useRef(performRedo); redoRef.current = performRedo;
@@ -971,8 +1013,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onViewModeChange={mode => setStageViewMode(mode)}
               onActivePageChange={pageId => setActiveBoardPage(pageId)}
               onSelect={ids => setSelection([...ids])}
+              onArtboardResizeStart={() => { resizeBaseRevRef.current = revisionOf.current; }}
               onArtboardResize={(id, width, height) => {
-                if (editorCalls) void editorCalls.rpc.invoke("resize-artboard", { id, width, height }).catch(() => undefined);
+                const baseRev = resizeBaseRevRef.current || revisionOf.current;
+                resizeBaseRevRef.current = null;
+                if (editorCalls) void editorCalls.rpc.invoke("artifact.operate", { operation: "resize-artboard", input: { id, width, height }, expectedRevision: baseRev }).catch(() => undefined);
               }}
               onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
             />

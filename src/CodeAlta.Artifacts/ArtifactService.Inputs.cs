@@ -650,4 +650,47 @@ public sealed partial class ArtifactService
 
         return problems;
     }
+
+    /// <summary>
+    /// Atomically writes one or more validated relative files inside an artifact folder under the artifact lock using
+    /// <see cref="ArtifactFolderChange.ApplyAsync"/> (used by host-mediated binary asset import so binary bytes and
+    /// <c>assets/catalog.json</c> commit together or roll back cleanly).
+    /// </summary>
+    /// <param name="folder">The artifact folder.</param>
+    /// <param name="prepareFiles">Callback invoked under the artifact lock receiving the folder path and returning files to write atomically.</param>
+    /// <param name="projectPath">The project folder containing the artifact, if any.</param>
+    /// <param name="cancellationToken">A token to cancel the write.</param>
+    /// <returns>The updated artifact snapshot.</returns>
+    public async ValueTask<ArtifactSnapshot> WriteFilesAtomicallyAsync(
+        string folder,
+        Func<string, CancellationToken, ValueTask<IReadOnlyList<(string RelativePath, byte[] Content)>>> prepareFiles,
+        string? projectPath,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(prepareFiles);
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var before = Read(full, projectPath);
+        if (before.Manifest is not { IsWritable: true }) throw new InvalidOperationException(NotWritable(before));
+        var files = await prepareFiles(full, cancellationToken).ConfigureAwait(false);
+        foreach (var (rel, _) in files)
+        {
+            if (!ArtifactPath.IsSafe(rel) || ArtifactPath.IsReserved(rel) || ArtifactPath.ForbiddenReason(rel) is not null)
+                throw new InvalidDataException($"File path '{rel}' is not allowed inside an artifact.");
+        }
+
+        await ArtifactFolderChange.ApplyAsync(full, async (copy, token) =>
+        {
+            foreach (var (rel, content) in files)
+            {
+                var dest = ArtifactPath.Combine(copy, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                await SafeFile.WriteAllBytesAsync(dest, content, token).ConfigureAwait(false);
+            }
+
+            RefuseIfChangedSince(full, before.Revision);
+        }, cancellationToken).ConfigureAwait(false);
+
+        return Read(full, projectPath);
+    }
 }

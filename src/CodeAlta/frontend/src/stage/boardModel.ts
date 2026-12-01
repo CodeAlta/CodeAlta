@@ -41,7 +41,15 @@ export type WorldBounds = Readonly<{ minX: number; minY: number; maxX: number; m
 
 const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/u.test(value);
 const safeRelFile = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0 && value.length <= 260 && !value.startsWith("/") && !value.includes("..") && !value.includes("\\");
+  typeof value === "string"
+  && value.length > 0
+  && value.length <= 260
+  && !value.startsWith("/")
+  && !value.includes("..")
+  && !value.includes("\\")
+  && !value.includes("%")
+  && !value.includes("://")
+  && /^[A-Za-z0-9_./-]+$/u.test(value);
 const finite = (value: unknown, fallback: number): number => typeof value === "number" && Number.isFinite(value) ? value : fallback;
 
 /** Safely parses an untrusted `generated/board.json` payload into a bounded `BoardManifest`, or null when invalid. */

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Core.IO;
@@ -16,6 +17,36 @@ namespace CodeAlta.Desktop.Rpc;
 /// </content>
 internal sealed partial class ArtifactsService
 {
+    private const int MaximumBoardJsonBytes = 256 * 1024;
+
+    /// <summary>
+    /// Reads a bounded, link-safe <c>generated/board.json</c> manifest for an open artifact view via RPC so the host
+    /// window can render multi-page Board View without widening Desktop's <c>connect-src</c> CSP to <c>artifact://</c>.
+    /// </summary>
+    [NeoRpcMethod("board")]
+    public ArtifactBoardResponse Board(ArtifactViewRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        try
+        {
+            var full = ArtifactPath.Combine(view.Folder, "generated/board.json");
+            var info = new FileInfo(full);
+            if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                return new("not_found");
+            if (info.Length is <= 0 or > MaximumBoardJsonBytes)
+                return new("invalid");
+            var text = File.ReadAllText(full, Encoding.UTF8);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return new("invalid");
+            return new("ok", text);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return new("invalid");
+        }
+    }
+
     private static readonly Dictionary<string, (string Kind, string Subfolder)> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         [".woff2"] = ("font", "assets/fonts"),
@@ -298,43 +329,49 @@ internal sealed partial class ArtifactsService
             if (!MatchesMagicBytes(ext, bytes))
                 return new("refused", Error: $"File bytes do not match expected `{ext}` format.");
 
-            var destFull = ArtifactPath.Combine(view.Folder, relPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(destFull)!);
-            await SafeFile.WriteAllBytesAsync(destFull, bytes, cancellationToken).ConfigureAwait(false);
-
-            // Upsert into assets/catalog.json if this artifact uses an asset catalog (or create one).
-            var catalogPath = ArtifactPath.Combine(view.Folder, "assets/catalog.json");
-            JsonObject catalogRoot;
-            if (File.Exists(catalogPath))
+            var snap = await Of(view).WriteFilesAtomicallyAsync(view.Folder, async (lockedFolder, ct) =>
             {
-                catalogRoot = JsonNode.Parse(await File.ReadAllTextAsync(catalogPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false)) as JsonObject ?? new JsonObject();
-            }
-            else
-            {
-                catalogRoot = new JsonObject { ["schemaVersion"] = 1, ["assets"] = new JsonArray() };
-            }
+                // Validate and update assets/catalog.json BEFORE writing any files so malformed JSON never leaves an orphaned binary.
+                var catalogPath = ArtifactPath.Combine(lockedFolder, "assets/catalog.json");
+                JsonObject catalogRoot;
+                if (File.Exists(catalogPath))
+                {
+                    var existingInfo = new FileInfo(catalogPath);
+                    if (existingInfo.LinkTarget is not null || (existingInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("assets/catalog.json must not be a symbolic link.");
+                    var parsedNode = JsonNode.Parse(await File.ReadAllTextAsync(catalogPath, Encoding.UTF8, ct).ConfigureAwait(false));
+                    if (parsedNode is not JsonObject obj)
+                        throw new InvalidDataException("assets/catalog.json root must be a JSON object.");
+                    catalogRoot = obj;
+                }
+                else
+                {
+                    catalogRoot = new JsonObject { ["schemaVersion"] = 1, ["assets"] = new JsonArray() };
+                }
 
-            var assetsArr = catalogRoot["assets"] as JsonArray ?? new JsonArray();
-            catalogRoot["assets"] = assetsArr;
-            for (var i = assetsArr.Count - 1; i >= 0; i--)
-            {
-                if (assetsArr[i] is JsonObject existing && string.Equals(existing["path"]?.GetValue<string>(), relPath, StringComparison.OrdinalIgnoreCase))
-                    assetsArr.RemoveAt(i);
-            }
+                var assetsArr = catalogRoot["assets"] as JsonArray ?? new JsonArray();
+                catalogRoot["assets"] = assetsArr;
+                for (var i = assetsArr.Count - 1; i >= 0; i--)
+                {
+                    if (assetsArr[i] is JsonObject existing && string.Equals(existing["path"]?.GetValue<string>(), relPath, StringComparison.OrdinalIgnoreCase))
+                        assetsArr.RemoveAt(i);
+                }
 
-            var entry = new JsonObject
-            {
-                ["path"] = relPath,
-                ["kind"] = spec.Kind,
-                ["rights"] = rights,
-            };
-            if (!string.IsNullOrWhiteSpace(request.Family)) entry["family"] = request.Family.Trim();
-            if (!string.IsNullOrWhiteSpace(request.Weight)) entry["weight"] = request.Weight.Trim();
-            if (!string.IsNullOrWhiteSpace(request.License)) entry["license"] = request.License.Trim();
-            assetsArr.Add(entry);
+                var entry = new JsonObject
+                {
+                    ["path"] = relPath,
+                    ["kind"] = spec.Kind,
+                    ["rights"] = rights,
+                };
+                if (!string.IsNullOrWhiteSpace(request.Family)) entry["family"] = request.Family.Trim();
+                if (!string.IsNullOrWhiteSpace(request.Weight)) entry["weight"] = request.Weight.Trim();
+                if (!string.IsNullOrWhiteSpace(request.License)) entry["license"] = request.License.Trim();
+                assetsArr.Add(entry);
 
-            await SafeFile.WriteAllBytesAsync(catalogPath, Encoding.UTF8.GetBytes(catalogRoot.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"), cancellationToken).ConfigureAwait(false);
-            var snap = Of(view).Open(view.Folder, place.Repository?.ProjectPath);
+                var catalogBytes = Encoding.UTF8.GetBytes(catalogRoot.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+                return [(relPath, bytes), ("assets/catalog.json", catalogBytes)];
+            }, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+
             return new("ok", relPath, snap.Revision);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
@@ -396,14 +433,67 @@ internal sealed partial class ArtifactsService
             ".woff" => bytes[0] == 'w' && bytes[1] == 'O' && bytes[2] == 'F' && bytes[3] == 'F',
             ".ttf" => (bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00) || (bytes[0] == 't' && bytes[1] == 'r' && bytes[2] == 'u' && bytes[3] == 'e'),
             ".otf" => bytes[0] == 'O' && bytes[1] == 'T' && bytes[2] == 'T' && bytes[3] == 'O',
-            ".png" => bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G',
+            ".png" => bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A,
             ".jpg" or ".jpeg" => bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
             ".webp" => bytes.Length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P',
-            ".svg" => Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 512)).Contains("<svg", StringComparison.OrdinalIgnoreCase),
+            ".svg" => IsSafeBoundedSvg(bytes),
             _ => false,
         };
     }
+
+    private static bool IsSafeBoundedSvg(byte[] bytes)
+    {
+        if (bytes.Length is 0 or > 2 * 1024 * 1024) return false;
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 2 * 1024 * 1024,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+            };
+            using var reader = XmlReader.Create(ms, settings);
+            var sawRoot = false;
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element) continue;
+                var local = reader.LocalName;
+                if (!sawRoot)
+                {
+                    if (!string.Equals(local, "svg", StringComparison.OrdinalIgnoreCase)) return false;
+                    sawRoot = true;
+                }
+
+                if (string.Equals(local, "script", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(local, "foreignObject", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                if (reader.HasAttributes)
+                {
+                    while (reader.MoveToNextAttribute())
+                    {
+                        if (reader.LocalName.StartsWith("on", StringComparison.OrdinalIgnoreCase)) return false;
+                        if (reader.Value.Contains("javascript:", StringComparison.OrdinalIgnoreCase)) return false;
+                    }
+
+                    reader.MoveToElement();
+                }
+            }
+
+            return sawRoot;
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
+    }
 }
+
+/// <summary>Response for <c>artifacts.board</c>.</summary>
+internal sealed record ArtifactBoardResponse(string Status, string? BoardJson = null);
 
 /// <summary>Live status of one bound input on a consumer artifact.</summary>
 internal sealed record ArtifactInputBindingStatusDto(

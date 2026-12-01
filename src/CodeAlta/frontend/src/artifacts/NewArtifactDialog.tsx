@@ -299,7 +299,20 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   const fullRelativePath = normalizedParent ? `${normalizedParent}/${slugBase || "artifact"}` : (slugBase || "artifact");
   const validSlug = isArtifactName(slugBase);
   const validFolder = isValidRelativeFolder(parentFolder);
-  const hasMissingRequiredSlot = declaredSlots.some(slot => slot.required && !(selectedInputs[slot.slot] ?? "").trim());
+  // Reconcile selected inputs against the current slot's compatible provider list so switching types never submits stale/incompatible providers.
+  const reconciledInputs = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const slot of declaredSlots) {
+      const chosen = (selectedInputs[slot.slot] ?? "").trim();
+      if (!chosen) continue;
+      const providers = providersBySlot[slot.slot];
+      if (!providers || providers.some(p => p.folder === chosen)) {
+        out[slot.slot] = chosen;
+      }
+    }
+    return out;
+  }, [declaredSlots, selectedInputs, providersBySlot]);
+  const hasMissingRequiredSlot = declaredSlots.some(slot => slot.required && !reconciledInputs[slot.slot]);
   const canSubmit = !creating && !!selectedProject && !!activeType && validSlug && validFolder && !hasMissingRequiredSlot;
 
   const submit = async () => {
@@ -308,7 +321,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
     setError(null);
     try {
       const chosenUses = declaredSlots
-        .map(slot => ({ slot: slot.slot, key: null, providerRef: (selectedInputs[slot.slot] ?? "").trim() }))
+        .map(slot => ({ slot: slot.slot, key: null, providerRef: reconciledInputs[slot.slot] ?? "" }))
         .filter(item => item.providerRef.length > 0);
       const tryCreate = async (slug: string) => {
         const relPath = normalizedParent ? `${normalizedParent}/${slug}` : slug;
