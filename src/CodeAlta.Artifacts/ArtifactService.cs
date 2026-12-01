@@ -323,7 +323,19 @@ public sealed partial class ArtifactService
         var folder = FullPath(request.Folder);
         var type = GetTypes(request.ProjectPath).FirstOrDefault(candidate => candidate.Contribution.Id == request.Type)
             ?? throw new ArgumentException($"No type of artifact `{request.Type}` is available here.", nameof(request));
-        using var held = await _options.Locks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
+        var lockPaths = new List<string> { folder };
+        if (request.Inputs is { Count: > 0 })
+        {
+            foreach (var input in request.Inputs)
+            {
+                var provider = FullPath(input.ProviderFolder);
+                if (string.Equals(provider, folder, PathComparison))
+                    throw new ArgumentException("An artifact cannot bind itself as an input.", nameof(request));
+                lockPaths.Add(provider);
+            }
+        }
+
+        using var held = await AcquireAllOrderedAsync(lockPaths, cancellationToken).ConfigureAwait(false);
         var existed = Directory.Exists(folder);
         if (File.Exists(folder) || (existed && Directory.EnumerateFileSystemEntries(folder).Any())) throw new IOException($"'{request.Folder}' exists and is not empty: an artifact is created in a new folder.");
         var now = _options.Time.GetUtcNow();

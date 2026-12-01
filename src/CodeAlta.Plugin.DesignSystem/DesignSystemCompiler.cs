@@ -36,12 +36,67 @@ public static partial class DesignSystemCompiler
         IReadOnlyList<string> WrittenFiles,
         DesignSystemDriftReport DriftBeforeCompile);
 
+    private static readonly HashSet<string> KnownCompilerOutputs = new(StringComparer.Ordinal)
+    {
+        "generated/tokens.css",
+        "generated/slides.css",
+        "generated/board.json",
+        "generated/boards/overview.html",
+        "generated/boards/colors.html",
+        "generated/boards/typography.html",
+        "generated/boards/spacing-elevation.html",
+        "generated/boards/components-light.html",
+        "generated/boards/components-dark.html",
+        "generated/boards/deck-masters.html",
+        "generated/boards/guidelines.html",
+        "index.html",
+    };
+
+    /// <summary>Updates only <c>generated/board.json</c> and its receipt digest in <c>generated/build.json</c>, preserving all other generated files.</summary>
+    public static IReadOnlyList<string> UpdateBoardLayoutOnly(string artifactFolder, DesignSystemBoardManifest updatedBoard)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(artifactFolder);
+        ArgumentNullException.ThrowIfNull(updatedBoard);
+        var boardFull = ArtifactPath.Combine(artifactFolder, "generated/board.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(boardFull)!);
+        var boardBytes = Utf8.GetBytes(JsonSerializer.Serialize(updatedBoard, DesignSystemJsonContext.Default.DesignSystemBoardManifest) + "\n");
+        File.WriteAllBytes(boardFull, boardBytes);
+
+        var written = new List<string> { "generated/board.json" };
+        var receiptPath = ArtifactPath.Combine(artifactFolder, "generated/build.json");
+        var receiptInfo = new FileInfo(receiptPath);
+        if (receiptInfo.Exists && receiptInfo.LinkTarget is null && (receiptInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+        {
+            try
+            {
+                var receipt = JsonSerializer.Deserialize(File.ReadAllText(receiptPath, Utf8), DesignSystemJsonContext.Default.DesignSystemBuildReceipt);
+                if (receipt is not null)
+                {
+                    var nextOutputs = new SortedDictionary<string, string>(receipt.Outputs, StringComparer.Ordinal)
+                    {
+                        ["generated/board.json"] = HashBytes(boardBytes),
+                    };
+                    var nextReceipt = receipt with { Outputs = nextOutputs };
+                    File.WriteAllBytes(receiptPath, Utf8.GetBytes(JsonSerializer.Serialize(nextReceipt, DesignSystemJsonContext.Default.DesignSystemBuildReceipt) + "\n"));
+                    written.Add("generated/build.json");
+                }
+            }
+            catch (JsonException)
+            {
+                // Leave malformed receipt untouched.
+            }
+        }
+
+        return written;
+    }
+
     /// <summary>Checks 3-way drift between canonical inputs, <c>generated/build.json</c>, and current generated files on disk.</summary>
     public static DesignSystemDriftReport CheckDrift(string artifactFolder)
     {
         ArgumentException.ThrowIfNullOrEmpty(artifactFolder);
-        var receiptPath = Path.Combine(artifactFolder, "generated", "build.json");
-        if (!File.Exists(receiptPath))
+        var receiptPath = ArtifactPath.Combine(artifactFolder, "generated/build.json");
+        var receiptInfo = new FileInfo(receiptPath);
+        if (!receiptInfo.Exists || receiptInfo.LinkTarget is not null || (receiptInfo.Attributes & FileAttributes.ReparsePoint) != 0)
             return new DesignSystemDriftReport(HasReceipt: false, InputsChanged: [], ManualEdits: [], MissingOutputs: []);
 
         DesignSystemBuildReceipt? receipt;
@@ -74,8 +129,13 @@ public static partial class DesignSystemCompiler
         var missingOutputs = new List<string>();
         foreach (var (path, recordedHash) in receipt.Outputs)
         {
-            var full = Path.Combine(artifactFolder, path.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(full))
+            // Never read or hash untrusted/unknown paths supplied by a tampered build receipt.
+            if (!KnownCompilerOutputs.Contains(path) || !ArtifactPath.IsSafe(path))
+                continue;
+
+            var full = ArtifactPath.Combine(artifactFolder, path);
+            var info = new FileInfo(full);
+            if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             {
                 missingOutputs.Add(path);
                 continue;
@@ -455,19 +515,30 @@ public static partial class DesignSystemCompiler
         var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
         void AddFile(string rel)
         {
-            var full = Path.Combine(artifactFolder, rel.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(full)) result[rel] = HashBytes(File.ReadAllBytes(full));
+            if (!ArtifactPath.IsSafe(rel)) return;
+            var full = ArtifactPath.Combine(artifactFolder, rel);
+            var info = new FileInfo(full);
+            if (info.Exists && info.LinkTarget is null && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                result[rel] = HashBytes(File.ReadAllBytes(full));
+        }
+
+        void WalkFolder(DirectoryInfo dir, string relPrefix)
+        {
+            if (!dir.Exists || dir.LinkTarget is not null || (dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            foreach (var entry in dir.EnumerateFileSystemInfos().OrderBy(static e => e.Name, StringComparer.Ordinal))
+            {
+                if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                var rel = string.IsNullOrEmpty(relPrefix) ? entry.Name : $"{relPrefix}/{entry.Name}";
+                if (entry is DirectoryInfo subDir) WalkFolder(subDir, rel);
+                else if (entry is FileInfo file) result[rel] = HashBytes(File.ReadAllBytes(file.FullName));
+            }
         }
 
         void AddFolder(string relFolder)
         {
-            var dir = Path.Combine(artifactFolder, relFolder.Replace('/', Path.DirectorySeparatorChar));
-            if (!Directory.Exists(dir)) return;
-            foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
-            {
-                var rel = Path.GetRelativePath(artifactFolder, file).Replace('\\', '/');
-                result[rel] = HashBytes(File.ReadAllBytes(file));
-            }
+            if (!ArtifactPath.IsSafe(relFolder)) return;
+            var full = ArtifactPath.Combine(artifactFolder, relFolder);
+            WalkFolder(new DirectoryInfo(full), relFolder);
         }
 
         AddFile(DesignSystemMarkdown.FileName);

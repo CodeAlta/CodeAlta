@@ -409,7 +409,7 @@ public static class DesignSystemPresets
         var darkJson = BuildDarkModeTokensJson(preset, provenance);
         File.WriteAllText(Path.Combine(folder, "tokens", "modes", "dark.tokens.json"), darkJson, utf8);
 
-        // 3. tokens/theme.resolver.json
+        // 3. tokens/theme.resolver.json (W3C DTCG 2025.10 local Resolver format)
         var resolver = new DesignSystemResolverFile
         {
             SchemaVersion = 1,
@@ -421,8 +421,7 @@ public static class DesignSystemPresets
                 ["dark"] = ["tokens/modes/dark.tokens.json"],
             },
         };
-        File.WriteAllText(Path.Combine(folder, "tokens", "theme.resolver.json"),
-            JsonSerializer.Serialize(resolver, DesignSystemJsonContext.Default.DesignSystemResolverFile) + "\n", utf8);
+        DesignSystemTokens.WriteResolver(folder, resolver);
 
         // 4. patterns/deck.json
         var deck = DefaultDeckPatterns(title);

@@ -70,7 +70,12 @@ public sealed class DesignSystemTests
             }
             """);
         File.WriteAllText(Path.Combine(folder, "tokens", "theme.resolver.json"), """
-            { "schemaVersion": 1, "defaultMode": "light", "baseSets": ["tokens/base.tokens.json"], "modes": { "light": [] } }
+            {
+              "version": "2025.10",
+              "sets": { "base": { "sources": [{ "$ref": "base.tokens.json" }] } },
+              "modifiers": { "mode": { "default": "light", "contexts": { "light": [] } } },
+              "resolutionOrder": [{ "$ref": "#/sets/base" }, { "$ref": "#/modifiers/mode" }]
+            }
             """);
 
         var model = DesignSystemTokens.LoadAndResolve(folder);
@@ -209,6 +214,126 @@ public sealed class DesignSystemTests
 
         var preview = await service.PreviewInputAsync(pageFolder, new() { Slot = "theme", ProviderFolder = dsFolder }, null, CancellationToken.None);
         Assert.IsTrue(preview.Warnings.Any(static w => w.Contains("corp-secret.woff2", StringComparison.Ordinal)), "Projection must explicitly warn about omitted internal-only asset.");
+    }
+
+    [TestMethod]
+    public async Task Review1Fixes_DataOnlyProjection_ArtboardDrift_WcagRounding_Resolver_AndMultiModeUndo()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+        var dsFolder = Path.Combine(_root, "review1-ds");
+        var pageFolder = Path.Combine(_root, "review1-page");
+
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Review1 Studio" }, CancellationToken.None);
+
+        // 1. W3C DTCG 2025.10 Resolver emitted by default; invalid/unsupported resolver reports error diagnostic (never silently defaults).
+        var resolverJson = File.ReadAllText(Path.Combine(dsFolder, "tokens", "theme.resolver.json"));
+        StringAssert.Contains(resolverJson, "\"version\": \"2025.10\"");
+        StringAssert.Contains(resolverJson, "\"resolutionOrder\"");
+        var badDs = Path.Combine(_root, "bad-resolver");
+        Directory.CreateDirectory(Path.Combine(badDs, "tokens"));
+        File.WriteAllText(Path.Combine(badDs, "tokens", "theme.resolver.json"), """{ "version": "9999.0" }""");
+        var badModel = DesignSystemTokens.LoadAndResolve(badDs);
+        Assert.IsFalse(badModel.IsValid);
+        Assert.IsTrue(badModel.Diagnostics.Any(static d => d.Code == "ds.resolver.unsupportedVersion"));
+
+        // 2. Data-only projection refuses HTML/JS even when explicitly marked redistributable.
+        Directory.CreateDirectory(Path.Combine(dsFolder, "assets", "scripts"));
+        File.WriteAllText(Path.Combine(dsFolder, "assets", "scripts", "evil.js"), "alert(1)");
+        File.WriteAllText(Path.Combine(dsFolder, "assets", "scripts", "evil.html"), "<script>alert(1)</script>");
+        File.WriteAllText(Path.Combine(dsFolder, "assets", "catalog.json"), """
+            {
+              "schemaVersion": 1,
+              "assets": [
+                { "path": "assets/scripts/evil.js", "kind": "script", "rights": "redistributable" },
+                { "path": "assets/scripts/evil.html", "kind": "page", "rights": "redistributable" }
+              ]
+            }
+            """);
+        await service.CreateAsync(new()
+        {
+            Folder = pageFolder,
+            Type = PageArtifactType.TypeId,
+            Title = "Consumer Page",
+            Inputs = [new() { Slot = "theme", ProviderFolder = dsFolder }],
+        }, CancellationToken.None);
+        Assert.IsFalse(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "assets", "scripts", "evil.js")));
+        Assert.IsFalse(File.Exists(Path.Combine(pageFolder, "inputs", "theme", "assets", "scripts", "evil.html")));
+
+        // 3. Moving an artboard preserves manually edited generated/tokens.css (no silent clobbering!).
+        var tokensCssPath = Path.Combine(dsFolder, "generated", "tokens.css");
+        var manualComment = "\n/* manual-override-preserved */\n";
+        File.AppendAllText(tokensCssPath, manualComment);
+        var moveRes = await service.RunOperationAsync(dsFolder, "move-artboard", Json("""{ "id": "colors", "x": 120, "y": 40 }"""), null, null, CancellationToken.None);
+        Assert.IsTrue(File.ReadAllText(tokensCssPath).Contains("manual-override-preserved", StringComparison.Ordinal), "move-artboard must not overwrite manual edits to generated/tokens.css.");
+        Assert.IsFalse(moveRes.Changed.Contains("generated/tokens.css", StringComparer.Ordinal));
+        await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
+
+        // 4. apply-import with a non-empty decisions array succeeds via AOT source-generated metadata.
+        var importRes = await service.RunOperationAsync(dsFolder, "apply-import", Json("""
+            {
+              "decisions": [
+                { "id": "dec-1", "group": "colors", "title": "Accent conflict", "status": "pending" }
+              ]
+            }
+            """), null, null, CancellationToken.None);
+        Assert.IsTrue(importRes.Changed.Contains("meta/decisions.json", StringComparer.Ordinal));
+        StringAssert.Contains(File.ReadAllText(Path.Combine(dsFolder, "meta", "decisions.json")), "Accent conflict");
+
+        // 5. WCAG gate compares unrounded ratio (4.49x fails 4.5:1) and flags translucent bg without known backdrop as manual-review.
+        // #767676 on #FFFFFF has ratio ~4.54 (pass); #777777 on #FFFFFF has ratio ~4.478 (fail); #767777 is ~4.499 (MUST fail 4.5!).
+        var borderlineModel = new DesignSystemResolvedModel
+        {
+            DefaultMode = "dark",
+            Modes = ["dark"],
+            ByMode = new Dictionary<string, IReadOnlyDictionary<string, ResolvedDesignToken>>
+            {
+                ["dark"] = new Dictionary<string, ResolvedDesignToken>
+                {
+                    ["color.borderline-fg"] = new() { Path = "color.borderline-fg", Id = "1", Type = "color", Group = "color", CssVariable = "--ds-color-borderline-fg", CssValue = "#767777", SourceFile = "tokens/base.tokens.json", ContrastAgainst = "color.white-bg", ContrastRole = "normal-text" },
+                    ["color.white-bg"] = new() { Path = "color.white-bg", Id = "2", Type = "color", Group = "color", CssVariable = "--ds-color-white-bg", CssValue = "#FFFFFF", SourceFile = "tokens/base.tokens.json" },
+                    ["color.translucent-surface"] = new() { Path = "color.translucent-surface", Id = "3", Type = "color", Group = "color", CssVariable = "--ds-color-translucent-surface", CssValue = "rgba(20, 20, 30, 0.5)", SourceFile = "tokens/base.tokens.json" },
+                    ["color.on-translucent"] = new() { Path = "color.on-translucent", Id = "4", Type = "color", Group = "color", CssVariable = "--ds-color-on-translucent", CssValue = "#FFFFFF", SourceFile = "tokens/base.tokens.json", ContrastAgainst = "color.translucent-surface", ContrastRole = "normal-text" },
+                },
+            },
+        };
+        var audit = DesignSystemAuditor.Audit(borderlineModel);
+        var borderlineEntry = audit.Contrast.Single(static c => c.ForegroundToken == "color.borderline-fg");
+        Assert.AreEqual("fail", borderlineEntry.WcagStatus, "Unrounded contrast ~4.499 must NOT round up to pass 4.5:1.");
+        var translucentEntry = audit.Contrast.Single(static c => c.ForegroundToken == "color.on-translucent");
+        Assert.AreEqual("manual-review", translucentEntry.WcagStatus, "Translucent background with unknown backdrop must report manual-review.");
+
+        // 6. Cross-mode delete-token undo restores DISTINCT light and dark authored values & batch-set-tokens undo deletes newly created tokens.
+        await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "color.brand-test", "value": "#112233", "type": "color", "mode": "light" }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "color.brand-test", "value": "#AABBCC", "type": "color", "mode": "dark" }"""), null, null, CancellationToken.None);
+        var delRes = await service.RunOperationAsync(dsFolder, "delete-token", Json("""{ "path": "color.brand-test" }"""), null, null, CancellationToken.None);
+        Assert.IsNotNull(delRes.Undo);
+        Assert.IsFalse(DesignSystemTokens.LoadAndResolve(dsFolder).ByMode["light"].ContainsKey("color.brand-test"));
+        Assert.IsFalse(DesignSystemTokens.LoadAndResolve(dsFolder).ByMode["dark"].ContainsKey("color.brand-test"));
+        await service.RunOperationAsync(dsFolder, delRes.Undo!.Operation, delRes.Undo.Input, null, null, CancellationToken.None);
+        var afterUndo = DesignSystemTokens.LoadAndResolve(dsFolder);
+        Assert.AreEqual("#112233", afterUndo.ByMode["light"]["color.brand-test"].CssValue);
+        Assert.AreEqual("#AABBCC", afterUndo.ByMode["dark"]["color.brand-test"].CssValue);
+
+        var batchRes = await service.RunOperationAsync(dsFolder, "batch-set-tokens", Json("""
+            {
+              "tokens": [
+                { "path": "color.newly-added", "value": "#334455", "type": "color" },
+                { "path": "color.brand-test", "value": "#000000", "mode": "light" }
+              ]
+            }
+            """), null, null, CancellationToken.None);
+        Assert.IsNotNull(batchRes.Undo);
+        await service.RunOperationAsync(dsFolder, batchRes.Undo!.Operation, batchRes.Undo.Input, null, null, CancellationToken.None);
+        var afterBatchUndo = DesignSystemTokens.LoadAndResolve(dsFolder);
+        Assert.IsFalse(afterBatchUndo.ByMode["light"].ContainsKey("color.newly-added"), "Undoing batch-set-tokens must remove newly added tokens.");
+        Assert.AreEqual("#112233", afterBatchUndo.ByMode["light"]["color.brand-test"].CssValue);
     }
 
     private static JsonElement Json(string text)

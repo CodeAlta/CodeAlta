@@ -152,7 +152,7 @@ public sealed class ArtifactInputsTests
         var dsB = Path.Combine(repoB, "artifacts", "ds-b");
         var dsBClone = Path.Combine(repoB, "artifacts", "ds-b-copy");
 
-        await service.CreateAsync(new() { Folder = dsA, Type = "test.theme", Title = "Zebra Local", Input = Json("""{ "primary": "#111111" }""") }, CancellationToken.None);
+        var aSnap = await service.CreateAsync(new() { Folder = dsA, Type = "test.theme", Title = "Zebra Local", Input = Json("""{ "primary": "#111111" }""") }, CancellationToken.None);
         var bSnap = await service.CreateAsync(new() { Folder = dsB, Type = "test.theme", Title = "Alpha Remote", Input = Json("""{ "primary": "#222222" }""") }, CancellationToken.None);
         // Copy dsB with the exact same UUID into another folder to test duplicate-UUID disambiguation.
         Directory.CreateDirectory(dsBClone);
@@ -177,6 +177,16 @@ public sealed class ArtifactInputsTests
         var ambiguous = await refs.ResolveProviderAsync(new ArtifactInputSource { Id = bSnap.Manifest.Manifest!.Id, Name = "Alpha Remote" }, repoA, CancellationToken.None);
         Assert.IsTrue(ambiguous.Ambiguous);
         Assert.AreEqual(2, ambiguous.AmbiguousCandidates.Count);
+
+        // Explicit remote project hint MUST be respected even when a local duplicate UUID copy exists!
+        var refsWithLocal = CreateReferenceService(service, [(dsA, "repo-a", "alpha"), (dsB, "repo-b", "alpha-remote")]);
+        // Make dsA and dsB share the exact same UUID so local copy exists alongside remote!
+        var sharedId = aSnap.Manifest.Manifest!.Id!;
+        var bManifest = File.ReadAllText(Path.Combine(dsB, "artifact.json")).Replace(bSnap.Manifest.Manifest!.Id!, sharedId, StringComparison.Ordinal);
+        File.WriteAllText(Path.Combine(dsB, "artifact.json"), bManifest);
+        var explicitRemote = await refsWithLocal.ResolveProviderAsync(new ArtifactInputSource { Id = sharedId, Project = "repo-b", Key = "alpha-remote" }, repoA, CancellationToken.None);
+        Assert.IsFalse(explicitRemote.Ambiguous);
+        Assert.AreEqual(dsB, explicitRemote.Provider!.Folder, "Explicit remote project/key hint must win over a local duplicate UUID copy.");
     }
 
     private static ArtifactService CreateService() => new(new ArtifactServiceOptions

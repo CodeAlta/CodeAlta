@@ -211,22 +211,29 @@ public sealed class ArtifactReferenceService
         if (byId.Length == 0) return new(null, []);
         if (byId.Length == 1) return new(byId[0], []);
 
-        // 1. Prefer same-project match when unique.
+        // 1. Respect explicit recorded project / key selection hints first so a local copy never hijacks an explicitly bound remote provider.
+        var hasProjectHint = !string.IsNullOrWhiteSpace(source.Project);
+        var hasKeyHint = !string.IsNullOrWhiteSpace(source.Key);
+        if (hasProjectHint || hasKeyHint)
+        {
+            var byHints = byId.Where(c =>
+                (!hasProjectHint
+                    || (string.Equals(source.Project, ".", StringComparison.Ordinal) ? c.SameProject
+                        : string.Equals(c.ProjectSlug, source.Project, StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(c.ProjectId, source.Project, StringComparison.OrdinalIgnoreCase)))
+                && (!hasKeyHint || string.Equals(c.Key, source.Key, StringComparison.OrdinalIgnoreCase))).ToArray();
+            if (byHints.Length == 1) return new(byHints[0], []);
+            if (byHints.Length > 1)
+            {
+                var hintSameProject = byHints.Where(static c => c.SameProject).ToArray();
+                if (hintSameProject.Length == 1) return new(hintSameProject[0], []);
+                return new(null, byHints);
+            }
+        }
+
+        // 2. For unqualified references (no explicit project/key match), prefer a unique same-project match.
         var sameProject = byId.Where(static c => c.SameProject).ToArray();
         if (sameProject.Length == 1) return new(sameProject[0], []);
-
-        // 2. Disambiguate using symbolic project + key hint.
-        var byHints = byId.Where(c =>
-            (source.Project is null || string.Equals(c.ProjectSlug, source.Project, StringComparison.OrdinalIgnoreCase) || string.Equals(c.ProjectId, source.Project, StringComparison.OrdinalIgnoreCase))
-            && (source.Key is null || string.Equals(c.Key, source.Key, StringComparison.OrdinalIgnoreCase))).ToArray();
-        if (byHints.Length == 1) return new(byHints[0], []);
-
-        // 3. Disambiguate using key hint within same project.
-        if (sameProject.Length > 1 && source.Key is not null)
-        {
-            var sameProjectKey = sameProject.Where(c => string.Equals(c.Key, source.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (sameProjectKey.Length == 1) return new(sameProjectKey[0], []);
-        }
 
         return new(null, byId);
     }
@@ -317,7 +324,7 @@ public sealed class ArtifactReferenceService
             ProviderProject = provider.ProjectSlug ?? provider.ProjectId,
             ProviderKey = provider.Key,
             ProviderProjectPath = provider.ProjectPath,
-        }, expectedRevision, consumerProjectPath, cancellationToken).ConfigureAwait(false);
+        }, expectedRevision ?? snapshot.Revision, consumerProjectPath, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

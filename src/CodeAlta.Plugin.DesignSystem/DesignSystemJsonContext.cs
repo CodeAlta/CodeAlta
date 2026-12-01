@@ -15,6 +15,7 @@ namespace CodeAlta.Plugin.DesignSystem;
 [JsonSerializable(typeof(DesignSystemComponentRecipe))]
 [JsonSerializable(typeof(DesignSystemAssetCatalog))]
 [JsonSerializable(typeof(DesignSystemReviewDecisionSet))]
+[JsonSerializable(typeof(List<DesignSystemReviewDecision>))]
 [JsonSerializable(typeof(DesignSystemBoardManifest))]
 [JsonSerializable(typeof(DesignSystemBuildReceipt))]
 [JsonSerializable(typeof(DesignSystemAuditReport))]

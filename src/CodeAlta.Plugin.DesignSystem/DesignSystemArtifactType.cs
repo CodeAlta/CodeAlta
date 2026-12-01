@@ -292,9 +292,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
         // 2. Flat resolved tokens.json per mode
         files.Add(new("tokens.json", Utf8.GetBytes(DesignSystemCompiler.EmitResolvedTokensJson(model))));
 
-        // 3. DESIGN.md agent brief
-        var designMdFull = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
-        if (File.Exists(designMdFull))
+        // 3. DESIGN.md agent brief (bounded inside artifact folder; never follow symlinks)
+        var designMdFull = ArtifactPath.Combine(context.Folder, DesignSystemMarkdown.FileName);
+        var designMdInfo = new FileInfo(designMdFull);
+        if (designMdInfo.Exists && designMdInfo.LinkTarget is null && (designMdInfo.Attributes & FileAttributes.ReparsePoint) == 0)
             files.Add(new(DesignSystemMarkdown.FileName, File.ReadAllBytes(designMdFull)));
 
         // 4. Deck theme extras when requested
@@ -305,11 +306,23 @@ public sealed class DesignSystemArtifactType : IArtifactType
             files.Add(new("deck.json", Utf8.GetBytes(deckJson)));
         }
 
-        // 5. Allowlisted redistributable local assets (never internal-only fonts!)
+        // 5. Allowlisted redistributable data/media assets under `assets/` (never internal-only fonts or active HTML/JS!)
         foreach (var asset in assets.Assets.OrderBy(static a => a.Path, StringComparer.Ordinal))
         {
-            if (!ArtifactPath.IsSafe(asset.Path) || ArtifactPath.IsReserved(asset.Path) || ArtifactPath.ForbiddenReason(asset.Path) is not null)
+            if (!ArtifactPath.IsSafe(asset.Path) || !ArtifactPath.IsUnder(asset.Path, "assets")
+                || ArtifactPath.IsReserved(asset.Path) || ArtifactPath.ForbiddenReason(asset.Path) is not null)
+            {
+                warnings.Add($"Asset `{asset.Path}` is outside `assets/` or disallowed and was omitted from projection.");
                 continue;
+            }
+
+            var ext = Path.GetExtension(asset.Path);
+            if (!AllowedProjectedAssetExtensions.Contains(ext))
+            {
+                warnings.Add($"Asset `{asset.Path}` has unsupported or active extension `{ext}` and was omitted from data-only projection.");
+                continue;
+            }
+
             if (!string.Equals(asset.Rights, "redistributable", StringComparison.OrdinalIgnoreCase))
             {
                 warnings.Add($"Asset `{asset.Path}` has rights `{asset.Rights}` and was omitted from projection; fallback stack will be used.");
@@ -317,9 +330,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
             }
 
             var full = ArtifactPath.Combine(context.Folder, asset.Path);
-            if (!File.Exists(full))
+            var assetInfo = new FileInfo(full);
+            if (!assetInfo.Exists || assetInfo.LinkTarget is not null || (assetInfo.Attributes & FileAttributes.ReparsePoint) != 0)
             {
-                warnings.Add($"Asset `{asset.Path}` is missing on disk and was omitted from projection.");
+                warnings.Add($"Asset `{asset.Path}` is missing or a symbolic link and was omitted from projection.");
                 continue;
             }
 
@@ -738,13 +752,56 @@ public sealed class DesignSystemArtifactType : IArtifactType
         });
     }
 
+    private static readonly HashSet<string> AllowedProjectedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".woff2", ".woff", ".ttf", ".otf",
+        ".svg", ".png", ".jpg", ".jpeg", ".webp",
+        ".json",
+    };
+
     private static ValueTask<ArtifactOperationResult> BatchSetTokensAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
     {
-        if (context.Input is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("tokens", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            throw new ArgumentException("`tokens` array is required.");
         var force = GetBool(context.Input, "force");
         var changedFiles = new HashSet<string>(StringComparer.Ordinal);
-        var undoTokens = new JsonArray();
+
+        // Exact per-file authored node restore path used by Undo for multi-mode deletes and batch edits.
+        if (context.Input is { ValueKind: JsonValueKind.Object } restoreRoot
+            && restoreRoot.TryGetProperty("restore", out var restoreArr)
+            && restoreArr.ValueKind == JsonValueKind.Array)
+        {
+            var restoreList = new List<(string File, string Path, JsonObject? Node)>();
+            var forwardUndo = new JsonArray();
+            foreach (var entry in restoreArr.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object) continue;
+                var file = RequireString(entry, "file");
+                var path = RequireString(entry, "path");
+                JsonObject? node = entry.TryGetProperty("node", out var nEl) && nEl.ValueKind == JsonValueKind.Object
+                    ? JsonNode.Parse(nEl.GetRawText()) as JsonObject
+                    : null;
+
+                // Capture current state before restoring so Redo works cleanly too.
+                var beforeNow = DesignSystemTokens.CaptureAuthoredState(context.Folder, path).FirstOrDefault(s => string.Equals(s.File, file, StringComparison.Ordinal));
+                var fwd = new JsonObject { ["file"] = file, ["path"] = path, ["node"] = beforeNow.Node is { } bn ? JsonNode.Parse(bn.ToJsonString()) : null };
+                forwardUndo.Add(fwd);
+                restoreList.Add((file, path, node));
+            }
+
+            foreach (var f in DesignSystemTokens.RestoreAuthoredState(context.Folder, restoreList)) changedFiles.Add(f);
+            var restoredCompile = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
+            foreach (var w in restoredCompile.WrittenFiles) changedFiles.Add(w);
+            return new(new ArtifactOperationResult
+            {
+                Changed = [.. changedFiles],
+                Undo = forwardUndo.Count > 0 ? new("batch-set-tokens", ToElement(new JsonObject { ["restore"] = forwardUndo, ["force"] = true }), $"Restore {restoreList.Count} token(s)") : null,
+                Output = ToElement(new JsonObject { ["restored"] = restoreList.Count, ["wcagFailures"] = restoredCompile.Audit.WcagFailureCount }),
+            });
+        }
+
+        if (context.Input is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("tokens", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("`tokens` array is required.");
+        var undoSnapshots = new JsonArray();
+        var seenCapture = new HashSet<(string File, string Path)>();
 
         foreach (var item in arr.EnumerateArray())
         {
@@ -752,20 +809,29 @@ public sealed class DesignSystemArtifactType : IArtifactType
             var path = RequireString(item, "path");
             if (!item.TryGetProperty("value", out var value)) throw new ArgumentException($"Token `{path}` requires `value`.");
             var mode = GetString(item, "mode");
-            var (file, prevValue, prevType) = DesignSystemTokens.SetToken(context.Folder, path, value, GetString(item, "type"), mode, GetString(item, "description"), GetString(item, "provenance"));
-            changedFiles.Add(file);
-            if (prevValue is { } prev)
+            var targetMode = string.IsNullOrWhiteSpace(mode) ? DesignSystemTokens.LoadResolver(context.Folder, []).DefaultMode : mode.Trim();
+            foreach (var snap in DesignSystemTokens.CaptureAuthoredState(context.Folder, path, targetMode))
             {
-                var u = new JsonObject { ["path"] = path, ["value"] = JsonNode.Parse(prev.GetRawText()) };
-                if (mode is not null) u["mode"] = mode;
-                if (prevType is not null) u["type"] = prevType;
-                undoTokens.Add(u);
+                if (seenCapture.Add((snap.File, snap.Path)))
+                {
+                    undoSnapshots.Add(new JsonObject
+                    {
+                        ["file"] = snap.File,
+                        ["path"] = snap.Path,
+                        ["node"] = snap.Node is { } n ? JsonNode.Parse(n.ToJsonString()) : null,
+                    });
+                }
             }
+
+            var (file, _, _) = DesignSystemTokens.SetToken(context.Folder, path, value, GetString(item, "type"), mode, GetString(item, "description"), GetString(item, "provenance"));
+            changedFiles.Add(file);
         }
 
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
         foreach (var w in compiled.WrittenFiles) changedFiles.Add(w);
-        ArtifactUndoOperation? undo = undoTokens.Count > 0 ? new("batch-set-tokens", ToElement(new JsonObject { ["tokens"] = undoTokens, ["force"] = true }), $"Batch update {undoTokens.Count} token(s)") : null;
+        ArtifactUndoOperation? undo = undoSnapshots.Count > 0
+            ? new("batch-set-tokens", ToElement(new JsonObject { ["restore"] = undoSnapshots, ["force"] = true }), $"Batch update {undoSnapshots.Count} token(s)")
+            : null;
         return new(new ArtifactOperationResult
         {
             Changed = [.. changedFiles],
@@ -800,16 +866,26 @@ public sealed class DesignSystemArtifactType : IArtifactType
         var path = RequireString(context.Input, "path");
         var mode = GetString(context.Input, "mode");
         var force = GetBool(context.Input, "force");
-        var beforeModel = DesignSystemTokens.LoadAndResolve(context.Folder);
-        var targetMode = mode ?? beforeModel.DefaultMode;
-        var prevToken = beforeModel.ByMode.TryGetValue(targetMode, out var dict) ? dict.GetValueOrDefault(path) : null;
+        var beforeSnapshots = DesignSystemTokens.CaptureAuthoredState(context.Folder, path, mode);
 
         var (changed, removed) = DesignSystemTokens.DeleteToken(context.Folder, path, mode);
         if (!removed) throw new ArtifactOperationException("token.notFound", $"Token `{path}` was not found.");
 
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
-        ArtifactUndoOperation? undo = prevToken is not null
-            ? new("set-token", ToElement(new JsonObject { ["path"] = path, ["value"] = JsonNode.Parse(prevToken.AuthoredValue.GetRawText()), ["type"] = prevToken.Type, ["mode"] = mode, ["force"] = true }), $"Delete {path}")
+        var restoreEntries = new JsonArray();
+        foreach (var snap in beforeSnapshots)
+        {
+            if (snap.Node is null) continue;
+            restoreEntries.Add(new JsonObject
+            {
+                ["file"] = snap.File,
+                ["path"] = snap.Path,
+                ["node"] = JsonNode.Parse(snap.Node.ToJsonString()),
+            });
+        }
+
+        ArtifactUndoOperation? undo = restoreEntries.Count > 0
+            ? new("batch-set-tokens", ToElement(new JsonObject { ["restore"] = restoreEntries, ["force"] = true }), $"Delete {path}")
             : null;
         return new(new ArtifactOperationResult { Changed = [.. changed, .. compiled.WrittenFiles], Undo = undo });
     }
@@ -932,7 +1008,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
             var set = new DesignSystemReviewDecisionSet
             {
                 SchemaVersion = 1,
-                Decisions = JsonSerializer.Deserialize<List<DesignSystemReviewDecision>>(decEl.GetRawText(), DesignSystemJsonContext.Default.Options) ?? [],
+                Decisions = JsonSerializer.Deserialize(decEl.GetRawText(), DesignSystemJsonContext.Default.ListDesignSystemReviewDecision) ?? [],
             };
             var rel = "meta/decisions.json";
             var full = ArtifactPath.Combine(context.Folder, rel);
@@ -987,10 +1063,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
         {
             Artboards = [.. board.Artboards.Select(b => string.Equals(b.Id, id, StringComparison.Ordinal) ? b with { X = Math.Round(x, 1), Y = Math.Round(y, 1) } : b)],
         };
-        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force: true, preservedBoardLayout: updatedBoard);
+        var written = DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedBoard);
         return new(new ArtifactOperationResult
         {
-            Changed = compiled.WrittenFiles,
+            Changed = written,
             Undo = new("move-artboard", ToElement(new JsonObject { ["id"] = id, ["x"] = prev.X, ["y"] = prev.Y }), $"Move artboard {prev.Title}"),
         });
     }
@@ -1015,10 +1091,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
         {
             Artboards = [.. board.Artboards.Select(b => string.Equals(b.Id, id, StringComparison.Ordinal) ? next : b)],
         };
-        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force: true, preservedBoardLayout: updatedBoard);
+        var written = DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedBoard);
         return new(new ArtifactOperationResult
         {
-            Changed = compiled.WrittenFiles,
+            Changed = written,
             Undo = new("resize-artboard", ToElement(new JsonObject { ["id"] = id, ["width"] = prev.Width, ["height"] = prev.Height, ["sizing"] = prev.Sizing, ["radius"] = prev.Radius }), $"Resize artboard {prev.Title}"),
         });
     }

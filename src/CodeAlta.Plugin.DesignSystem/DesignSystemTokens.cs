@@ -66,14 +66,66 @@ public static partial class DesignSystemTokens
         return sb.ToString();
     }
 
-    /// <summary>Reads <c>tokens/theme.resolver.json</c> (or synthesizes a default resolver if absent).</summary>
+    /// <summary>Writes <c>tokens/theme.resolver.json</c> in the W3C DTCG 2025.10 local Resolver format.</summary>
+    public static void WriteResolver(string artifactFolder, DesignSystemResolverFile resolver)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(artifactFolder);
+        ArgumentNullException.ThrowIfNull(resolver);
+        static string ToTokensRelativeRef(string rel)
+            => rel.StartsWith("tokens/", StringComparison.Ordinal) ? rel["tokens/".Length..] : rel;
+
+        var baseSources = new JsonArray();
+        foreach (var set in resolver.BaseSets)
+            baseSources.Add(new JsonObject { ["$ref"] = ToTokensRelativeRef(set) });
+
+        var contexts = new JsonObject();
+        foreach (var (modeName, files) in resolver.Modes.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            var arr = new JsonArray();
+            foreach (var f in files) arr.Add(new JsonObject { ["$ref"] = ToTokensRelativeRef(f) });
+            contexts[modeName] = arr;
+        }
+
+        if (!contexts.ContainsKey(resolver.DefaultMode))
+            contexts[resolver.DefaultMode] = new JsonArray();
+
+        var doc = new JsonObject
+        {
+            ["version"] = "2025.10",
+            ["sets"] = new JsonObject
+            {
+                ["base"] = new JsonObject { ["sources"] = baseSources },
+            },
+            ["modifiers"] = new JsonObject
+            {
+                ["mode"] = new JsonObject
+                {
+                    ["default"] = resolver.DefaultMode,
+                    ["contexts"] = contexts,
+                },
+            },
+            ["resolutionOrder"] = new JsonArray
+            {
+                new JsonObject { ["$ref"] = "#/sets/base" },
+                new JsonObject { ["$ref"] = "#/modifiers/mode" },
+            },
+        };
+
+        var resolverPath = ArtifactPath.Combine(artifactFolder, "tokens/theme.resolver.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(resolverPath)!);
+        WriteCanonicalJson(resolverPath, doc);
+    }
+
+    /// <summary>Reads <c>tokens/theme.resolver.json</c> (W3C DTCG 2025.10 local Resolver contract) or synthesizes a default resolver when absent.</summary>
     public static DesignSystemResolverFile LoadResolver(string artifactFolder, List<DesignSystemDiagnostic> diagnostics)
     {
-        var resolverPath = Path.Combine(artifactFolder, "tokens", "theme.resolver.json");
-        if (!File.Exists(resolverPath))
+        var resolverPath = ArtifactPath.Combine(artifactFolder, "tokens/theme.resolver.json");
+        var info = new FileInfo(resolverPath);
+        if (!info.Exists)
         {
             var modes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["light"] = [] };
-            if (File.Exists(Path.Combine(artifactFolder, "tokens", "modes", "dark.tokens.json")))
+            var darkPath = ArtifactPath.Combine(artifactFolder, "tokens/modes/dark.tokens.json");
+            if (File.Exists(darkPath))
                 modes["dark"] = ["tokens/modes/dark.tokens.json"];
             return new DesignSystemResolverFile
             {
@@ -83,22 +135,150 @@ public static partial class DesignSystemTokens
             };
         }
 
+        if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            diagnostics.Add(new("ds.resolver.symlink", "error", "tokens/theme.resolver.json must not be a symbolic link.", "tokens/theme.resolver.json"));
+            return new DesignSystemResolverFile { BaseSets = [], Modes = new(StringComparer.Ordinal) };
+        }
+
         try
         {
-            var json = File.ReadAllText(resolverPath, Encoding.UTF8);
-            var parsed = JsonSerializer.Deserialize(json, DesignSystemJsonContext.Default.DesignSystemResolverFile);
-            if (parsed is null)
+            using var doc = JsonDocument.Parse(File.ReadAllText(resolverPath, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
             {
-                diagnostics.Add(new("ds.resolver.empty", "error", "tokens/theme.resolver.json is empty.", "tokens/theme.resolver.json"));
-                return new DesignSystemResolverFile();
+                diagnostics.Add(new("ds.resolver.invalidRoot", "error", "tokens/theme.resolver.json must be a JSON object.", "tokens/theme.resolver.json"));
+                return new DesignSystemResolverFile { BaseSets = [], Modes = new(StringComparer.Ordinal) };
             }
 
-            return parsed;
+            // Standard W3C DTCG 2025.10 Resolver format (`version`, `sets`, `modifiers`, `resolutionOrder`).
+            if (!root.TryGetProperty("version", out var versionProp) || versionProp.ValueKind != JsonValueKind.String)
+            {
+                diagnostics.Add(new("ds.resolver.unsupported", "error", "tokens/theme.resolver.json must declare a supported W3C DTCG Resolver `version` (expected \"2025.10\").", "tokens/theme.resolver.json"));
+                return new DesignSystemResolverFile { BaseSets = [], Modes = new(StringComparer.Ordinal) };
+            }
+
+            var version = versionProp.GetString();
+            if (!string.Equals(version, "2025.10", StringComparison.Ordinal))
+            {
+                diagnostics.Add(new("ds.resolver.unsupportedVersion", "error", $"Unsupported DTCG Resolver version `{version}` (expected \"2025.10\").", "tokens/theme.resolver.json"));
+                return new DesignSystemResolverFile { BaseSets = [], Modes = new(StringComparer.Ordinal) };
+            }
+
+            static string? ResolveLocalRef(string rawRef, List<DesignSystemDiagnostic> diags)
+            {
+                if (string.IsNullOrWhiteSpace(rawRef)) return null;
+                if (rawRef.Contains("://", StringComparison.Ordinal) || rawRef.StartsWith("/", StringComparison.Ordinal) || rawRef.StartsWith("#", StringComparison.Ordinal))
+                {
+                    diags.Add(new("ds.resolver.remoteRef", "error", $"Resolver source `{rawRef}` must be a local relative file path under `tokens/`.", "tokens/theme.resolver.json"));
+                    return null;
+                }
+
+                var clean = rawRef.Replace('\\', '/');
+                if (clean.StartsWith("./", StringComparison.Ordinal)) clean = clean[2..];
+                var rel = clean.StartsWith("tokens/", StringComparison.Ordinal) ? clean : $"tokens/{clean}";
+                if (!ArtifactPath.IsSafe(rel) || ArtifactPath.IsReserved(rel))
+                {
+                    diags.Add(new("ds.resolver.unsafePath", "error", $"Resolver source `{rawRef}` escapes the artifact boundary.", "tokens/theme.resolver.json"));
+                    return null;
+                }
+
+                return rel;
+            }
+
+            static List<string> ReadSources(JsonElement arrayEl, List<DesignSystemDiagnostic> diags)
+            {
+                var list = new List<string>();
+                if (arrayEl.ValueKind != JsonValueKind.Array) return list;
+                foreach (var item in arrayEl.EnumerateArray())
+                {
+                    string? raw = item.ValueKind == JsonValueKind.String
+                        ? item.GetString()
+                        : item.ValueKind == JsonValueKind.Object && item.TryGetProperty("$ref", out var refEl) && refEl.ValueKind == JsonValueKind.String
+                            ? refEl.GetString()
+                            : null;
+                    if (raw is null)
+                    {
+                        diags.Add(new("ds.resolver.invalidSource", "error", "Resolver source entries must specify a local `$ref` file path.", "tokens/theme.resolver.json"));
+                        continue;
+                    }
+
+                    if (ResolveLocalRef(raw, diags) is { } resolved) list.Add(resolved);
+                }
+
+                return list;
+            }
+
+            var sets = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            if (root.TryGetProperty("sets", out var setsEl) && setsEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var setProp in setsEl.EnumerateObject())
+                {
+                    if (setProp.Value.ValueKind == JsonValueKind.Object && setProp.Value.TryGetProperty("sources", out var srcEl))
+                        sets[setProp.Name] = ReadSources(srcEl, diagnostics);
+                }
+            }
+
+            var defaultMode = "light";
+            var modes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            if (root.TryGetProperty("modifiers", out var modsEl) && modsEl.ValueKind == JsonValueKind.Object
+                && modsEl.TryGetProperty("mode", out var modeMod) && modeMod.ValueKind == JsonValueKind.Object)
+            {
+                if (modeMod.TryGetProperty("default", out var defEl) && defEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(defEl.GetString()))
+                    defaultMode = defEl.GetString()!.Trim();
+                if (modeMod.TryGetProperty("contexts", out var ctxEl) && ctxEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var ctx in ctxEl.EnumerateObject())
+                        modes[ctx.Name] = ReadSources(ctx.Value, diagnostics);
+                }
+            }
+
+            var baseSets = new List<string>();
+            if (root.TryGetProperty("resolutionOrder", out var orderEl) && orderEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var step in orderEl.EnumerateArray())
+                {
+                    if (step.ValueKind == JsonValueKind.Object && step.TryGetProperty("$ref", out var refProp) && refProp.ValueKind == JsonValueKind.String)
+                    {
+                        var r = refProp.GetString()!;
+                        if (r.StartsWith("#/sets/", StringComparison.Ordinal))
+                        {
+                            var setName = r["#/sets/".Length..];
+                            if (sets.TryGetValue(setName, out var files)) baseSets.AddRange(files);
+                            else diagnostics.Add(new("ds.resolver.missingSet", "error", $"Resolver resolutionOrder references unknown set `{setName}`.", "tokens/theme.resolver.json"));
+                        }
+                        else if (!r.StartsWith("#/modifiers/", StringComparison.Ordinal))
+                        {
+                            diagnostics.Add(new("ds.resolver.unsupportedOrder", "error", $"Unsupported resolutionOrder reference `{r}`.", "tokens/theme.resolver.json"));
+                        }
+                    }
+                }
+            }
+            else if (sets.TryGetValue("base", out var defaultBase))
+            {
+                baseSets.AddRange(defaultBase);
+            }
+
+            if (baseSets.Count == 0 && modes.Count == 0)
+            {
+                diagnostics.Add(new("ds.resolver.empty", "error", "tokens/theme.resolver.json declares no token sets or mode contexts.", "tokens/theme.resolver.json"));
+            }
+
+            if (!modes.ContainsKey(defaultMode))
+                modes[defaultMode] = [];
+
+            return new DesignSystemResolverFile
+            {
+                SchemaVersion = 1,
+                DefaultMode = defaultMode,
+                BaseSets = baseSets,
+                Modes = modes,
+            };
         }
         catch (JsonException ex)
         {
             diagnostics.Add(new("ds.resolver.invalidJson", "error", $"tokens/theme.resolver.json is not valid JSON: {ex.Message}", "tokens/theme.resolver.json"));
-            return new DesignSystemResolverFile();
+            return new DesignSystemResolverFile { BaseSets = [], Modes = new(StringComparer.Ordinal) };
         }
     }
 
@@ -326,9 +506,7 @@ public static partial class DesignSystemTokens
         if (!resolver.Modes.ContainsKey(modeName))
         {
             resolver.Modes[modeName] = [rel];
-            var resolverPath = Path.Combine(artifactFolder, "tokens", "theme.resolver.json");
-            Directory.CreateDirectory(Path.GetDirectoryName(resolverPath)!);
-            File.WriteAllText(resolverPath, JsonSerializer.Serialize(resolver, DesignSystemJsonContext.Default.DesignSystemResolverFile) + "\n", new UTF8Encoding(false));
+            WriteResolver(artifactFolder, resolver);
         }
 
         var full = ArtifactPath.Combine(artifactFolder, rel);
@@ -339,6 +517,72 @@ public static partial class DesignSystemTokens
         }
 
         return rel;
+    }
+
+    /// <summary>Captures the raw authored JSON object for <paramref name="tokenPath"/> across all target files (or one mode file) for exact Undo restoration.</summary>
+    public static IReadOnlyList<(string File, string Path, JsonObject? Node)> CaptureAuthoredState(string artifactFolder, string tokenPath, string? mode = null)
+    {
+        ValidateTokenPath(tokenPath);
+        var resolver = LoadResolver(artifactFolder, []);
+        var files = mode is null
+            ? resolver.BaseSets.Concat(resolver.Modes.Values.SelectMany(static list => list)).Distinct(StringComparer.Ordinal).ToArray()
+            : [ResolveTargetFileForMode(artifactFolder, resolver, mode)];
+        var segments = tokenPath.Split('.');
+        var snapshots = new List<(string File, string Path, JsonObject? Node)>(files.Length);
+        foreach (var rel in files)
+        {
+            var full = ArtifactPath.Combine(artifactFolder, rel);
+            JsonObject? cloned = null;
+            if (File.Exists(full) && JsonNode.Parse(File.ReadAllText(full, Encoding.UTF8)) is JsonObject root)
+            {
+                if (FindNested(root, segments) is JsonObject existing)
+                    cloned = JsonNode.Parse(existing.ToJsonString()) as JsonObject;
+            }
+
+            snapshots.Add((rel, tokenPath, cloned));
+        }
+
+        return snapshots;
+    }
+
+    /// <summary>Restores exact per-file authored token objects (or removes newly added tokens when <c>Node</c> is null).</summary>
+    public static IReadOnlyList<string> RestoreAuthoredState(string artifactFolder, IReadOnlyList<(string File, string Path, JsonObject? Node)> snapshots)
+    {
+        var changed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in snapshots.GroupBy(static s => s.File, StringComparer.Ordinal))
+        {
+            var rel = group.Key;
+            if (!ArtifactPath.IsSafe(rel) || ArtifactPath.IsReserved(rel) || !ArtifactPath.IsUnder(rel, "tokens"))
+                throw new ArgumentException($"Unsafe token file path `{rel}`.");
+            var full = ArtifactPath.Combine(artifactFolder, rel);
+            var root = File.Exists(full) && JsonNode.Parse(File.ReadAllText(full, Encoding.UTF8)) is JsonObject existingRoot
+                ? existingRoot
+                : new JsonObject();
+            var dirty = false;
+            foreach (var (_, path, node) in group)
+            {
+                ValidateTokenPath(path);
+                var segments = path.Split('.');
+                if (node is null)
+                {
+                    if (RemoveNested(root, segments, 0)) dirty = true;
+                }
+                else
+                {
+                    InsertNested(root, segments, JsonNode.Parse(node.ToJsonString())!);
+                    dirty = true;
+                }
+            }
+
+            if (dirty)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                WriteCanonicalJson(full, root);
+                changed.Add(rel);
+            }
+        }
+
+        return [.. changed];
     }
 
     /// <summary>Validates that a canonical dot-separated token path is safe and well-formed.</summary>

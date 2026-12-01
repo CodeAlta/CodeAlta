@@ -121,9 +121,9 @@ public static partial class DesignSystemAuditor
     }
 
     /// <summary>Computes normative WCAG 2.2 contrast ratio (<c>1.0</c> to <c>21.0</c>), alpha-compositing foreground over background.</summary>
-    public static double ComputeWcagContrast(RgbaColor foreground, RgbaColor background)
+    public static double ComputeWcagContrast(RgbaColor foreground, RgbaColor background, RgbaColor? backdrop = null)
     {
-        var bg = background.A < 1.0 ? CompositeOver(background, new(1, 1, 1, 1)) : background;
+        var bg = background.A < 1.0 ? CompositeOver(background, backdrop ?? new(1, 1, 1, 1)) : background;
         var fg = foreground.A < 1.0 ? CompositeOver(foreground, bg) : foreground;
         var l1 = RelativeLuminance(fg);
         var l2 = RelativeLuminance(bg);
@@ -137,9 +137,9 @@ public static partial class DesignSystemAuditor
     /// Positive values indicate dark text on light background; negative values indicate light text on dark background.
     /// Explicitly advisory — never used as the normative WCAG pass/fail gate.
     /// </summary>
-    public static double ComputeApcaLc(RgbaColor foreground, RgbaColor background)
+    public static double ComputeApcaLc(RgbaColor foreground, RgbaColor background, RgbaColor? backdrop = null)
     {
-        var bg = background.A < 1.0 ? CompositeOver(background, new(1, 1, 1, 1)) : background;
+        var bg = background.A < 1.0 ? CompositeOver(background, backdrop ?? new(1, 1, 1, 1)) : background;
         var fg = foreground.A < 1.0 ? CompositeOver(foreground, bg) : foreground;
 
         static double ApcaY(RgbaColor c)
@@ -247,12 +247,44 @@ public static partial class DesignSystemAuditor
             };
         }
 
-        var ratio = Math.Round(ComputeWcagContrast(fgColor, bgColor), 2);
-        var lc = Math.Round(ComputeApcaLc(fgColor, bgColor), 1);
+        // Translucent backgrounds require an explicit opaque surface backdrop (never assume #FFFFFF in dark mode).
+        RgbaColor? backdrop = null;
+        if (bgColor.A < 1.0)
+        {
+            if (!string.Equals(bgPath, "color.surface", StringComparison.Ordinal)
+                && tokens.TryGetValue("color.surface", out var surfaceTok)
+                && TryParseColor(surfaceTok.CssValue, out var surfaceColor)
+                && surfaceColor.A >= 1.0)
+            {
+                backdrop = surfaceColor;
+            }
+            else
+            {
+                return new DesignSystemContrastEntry
+                {
+                    Mode = mode,
+                    ForegroundToken = fgPath,
+                    ForegroundColor = fgCss,
+                    BackgroundToken = bgPath,
+                    BackgroundColor = bgCss,
+                    Role = role,
+                    WcagRatio = null,
+                    RequiredRatio = required,
+                    WcagStatus = "manual-review",
+                    ApcaLc = null,
+                    Note = "Translucent background has no known opaque backdrop in this mode: manual review required.",
+                };
+            }
+        }
+
+        // Compare the unrounded WCAG contrast ratio against the normative threshold; round only for display.
+        var rawRatio = ComputeWcagContrast(fgColor, bgColor, backdrop);
+        var ratio = Math.Round(rawRatio, 2);
+        var lc = Math.Round(ComputeApcaLc(fgColor, bgColor, backdrop), 1);
         var aaaThreshold = string.Equals(role, "normal-text", StringComparison.OrdinalIgnoreCase) ? 7.0 : 4.5;
-        var status = ratio >= aaaThreshold ? "pass-aaa" : ratio >= required ? "pass-aa" : "fail";
+        var status = rawRatio >= aaaThreshold ? "pass-aaa" : rawRatio >= required ? "pass-aa" : "fail";
         var note = status == "fail"
-            ? $"WCAG 2.2 AA requires at least {required:0.0}:1 for {role} (got {ratio:0.00}:1)."
+            ? $"WCAG 2.2 AA requires at least {required:0.0}:1 for {role} (got {rawRatio:0.00}:1)."
             : null;
 
         return new DesignSystemContrastEntry

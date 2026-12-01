@@ -295,7 +295,7 @@ public sealed partial class ArtifactService
             if (string.Equals(provider, targetFolder, PathComparison))
                 throw new ArgumentException("An artifact cannot bind itself as an input.", nameof(requestedInputs));
 
-            using var heldProvider = await _options.Locks.AcquireAsync(provider, cancellationToken).ConfigureAwait(false);
+            // Provider locks were already acquired in canonical sorted order by CreateAsync alongside targetFolder.
             var slot = FindDeclaredSlot(consumerType, request.Slot);
             var mountKey = ResolveMountKey(slot, request.Key);
             if (!usedKeys.Add(mountKey))
@@ -417,6 +417,45 @@ public sealed partial class ArtifactService
         return (manifest, projection, digest);
     }
 
+    // Active/executable extensions that are strictly forbidden inside data-only materialized `inputs/` mounts.
+    private static readonly HashSet<string> ActiveProjectedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".html", ".htm", ".xhtml", ".shtml", ".mhtml",
+        ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
+        ".cs", ".csx", ".vb", ".fs", ".dll", ".exe", ".com", ".msi", ".scr", ".pif",
+        ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".sh", ".bash", ".zsh", ".vbs", ".wsf", ".hta",
+        ".wasm", ".jar", ".py", ".rb", ".php", ".pl",
+    };
+
+    private async ValueTask<IDisposable> AcquireAllOrderedAsync(IEnumerable<string> folders, CancellationToken cancellationToken)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var ordered = folders.Distinct(comparer).OrderBy(static p => p, comparer).ToArray();
+        var acquired = new List<IDisposable>(ordered.Length);
+        try
+        {
+            foreach (var path in ordered)
+            {
+                acquired.Add(await _options.Locks.AcquireAsync(path, cancellationToken).ConfigureAwait(false));
+            }
+
+            return new MultiLockLease(acquired);
+        }
+        catch
+        {
+            for (var i = acquired.Count - 1; i >= 0; i--) acquired[i].Dispose();
+            throw;
+        }
+    }
+
+    private sealed class MultiLockLease(List<IDisposable> leases) : IDisposable
+    {
+        public void Dispose()
+        {
+            for (var i = leases.Count - 1; i >= 0; i--) leases[i].Dispose();
+        }
+    }
+
     private static void ValidateProjection(ArtifactProjectionResult projection)
     {
         var limits = ArtifactArchiveLimits.Default;
@@ -432,6 +471,9 @@ public sealed partial class ArtifactService
                 throw new InvalidDataException($"A provider projection cannot emit reserved artifact path '{file.RelativePath}'.");
             if (ArtifactPath.ForbiddenReason(file.RelativePath) is { } forbidden)
                 throw new InvalidDataException($"A provider projection emitted a forbidden path '{file.RelativePath}': {forbidden}");
+            var ext = Path.GetExtension(file.RelativePath);
+            if (!string.IsNullOrEmpty(ext) && ActiveProjectedExtensions.Contains(ext))
+                throw new InvalidDataException($"A provider projection emitted active/executable file '{file.RelativePath}': pinned inputs must be data-only.");
             if (!seen.Add(file.RelativePath))
                 throw new InvalidDataException($"A provider projection emitted duplicate path '{file.RelativePath}'.");
             if (file.Content.Length > limits.MaximumFileBytes)
