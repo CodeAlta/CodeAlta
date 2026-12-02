@@ -46,6 +46,7 @@ import { sessionLinkMessages } from "./sessionLinkMessages";
 import { referencePickerMessages } from "./referencePickerMessages";
 import { fontMessages } from "./fonts/messages";
 import { timelineActivityMessages } from "./timelineActivity/messages";
+import { titleBarMessages } from "./titleBar/messages";
 import { localSearchMessages } from "./search/localSearchMessages";
 import { skillSearchMessages } from "./search/skillMessages";
 import { searchCanvasMessages } from "./search/canvas/messages";
@@ -3172,6 +3173,7 @@ export const messages = dictionary({
   ...referencePickerMessages,
   ...fontMessages,
   ...timelineActivityMessages,
+  ...titleBarMessages,
   ...skillSearchMessages,
   ...localSearchMessages,
   ...searchCanvasMessages,

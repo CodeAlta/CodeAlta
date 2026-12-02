@@ -25,6 +25,7 @@ import { createKeptPanes, leaveHiddenPane, type KeptPanes } from "./keptPanes";
 import { dockTab, dockTabs, tabsToClose, type DockTab, type DockTabs, type TabCloseCommand } from "./sessionTabClosing";
 import { isSessionContextKey } from "./sessionRowActions";
 import { takeKeyContextMenu } from "./keyContextMenu";
+import { titleBarRoomChangedEvent } from "./titleBar/titleBarFold";
 
 export type SessionTabDrafts = Readonly<{ indicators: DraftIndicators; selectedId: string | null }>;
 
@@ -57,12 +58,23 @@ function markTitleBars(host: HTMLElement) {
     return box && box.width > 0 && Math.abs(box.top - bounds.top) < 2 ? box : null;
   };
   const brand = over(shell?.querySelector(":scope > .window-brand"));
-  const actions = [over(shell?.querySelector(":scope > .window-actions")), over(shell?.querySelector(":scope > .window-controls"))].filter(box => !!box);
+  const actionsElement = shell?.querySelector<HTMLElement>(":scope > .window-actions");
+  const controlsBox = over(shell?.querySelector(":scope > .window-controls"));
+  const roomValue = shell?.closest<HTMLElement>(".ide-shell")?.style.getPropertyValue("--window-actions-room");
+  const reservedRoom = roomValue ? parseFloat(roomValue) : NaN;
+  let actionsLeft: number | null = null;
+  if (actionsElement) {
+    const box = actionsElement.getBoundingClientRect();
+    // Folded or peeking, use the reserved folded room so crowding agrees with the tab strip padding and never flips during peek.
+    if (box.width > 0 && (Math.abs(box.top - bounds.top) < 2 || Number.isFinite(reservedRoom)))
+      actionsLeft = Number.isFinite(reservedRoom) ? box.right - reservedRoom : box.left;
+  }
+  if (controlsBox) actionsLeft = actionsLeft === null ? controlsBox.left : Math.min(actionsLeft, controlsBox.left);
   host.querySelectorAll<HTMLElement>(".flexlayout__tabset_tabbar_outer").forEach(bar => {
     // Reserved title-bar padding can exceed a narrow pane. Its stable bounds, not the padded bar's,
     // determine the edges; otherwise the end marker repeatedly removes and reapplies its own padding.
     const box = (bar.closest(".flexlayout__tabset") ?? bar).getBoundingClientRect();
-    const place = titleBarPlace(box, bounds, brand ? brand.right : null, actions.length ? Math.min(...actions.map(value => value.left)) : null);
+    const place = titleBarPlace(box, bounds, brand ? brand.right : null, actionsLeft);
     bar.toggleAttribute("data-neoastra-drag-region", place.top);
     bar.toggleAttribute("data-titlebar-start", place.start);
     bar.toggleAttribute("data-titlebar-end", place.end);
@@ -251,7 +263,8 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     mark();
     const resized = new ResizeObserver(markTitleBar.current);
     resized.observe(host);
-    return () => { markTitleBar.current = () => { }; cancelAnimationFrame(frame); resized.disconnect(); };
+    window.addEventListener(titleBarRoomChangedEvent, markTitleBar.current);
+    return () => { markTitleBar.current = () => { }; cancelAnimationFrame(frame); resized.disconnect(); window.removeEventListener(titleBarRoomChangedEvent, markTitleBar.current); };
   }, []);
   const label = (tab: SessionTab | null) => tab ? `${plainTitle(snapshot && resolveSessionTab(snapshot, tab)?.title || t("Unavailable session"))} - ${
     tab.projectId === null ? t("Chat") : snapshot?.projects.find(project => project.id === tab.projectId)?.name ?? t("Unavailable project")}` : newSessionLabel ?? t("New session");
