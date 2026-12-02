@@ -59,6 +59,7 @@ export function TokenMatrixTable({
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [editing, setEditing] = useState<Readonly<{ path: string; mode: string; draft: string }> | null>(null);
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
 
   const groups = useMemo(() => {
     const set = new Set<string>();
@@ -138,9 +139,14 @@ export function TokenMatrixTable({
                 </tr>
                 {section.items.map(row => {
                   const isSelected = selectedPath === row.path;
+                  const isConfirming = confirmDeletePath === row.path;
                   const shortName = shortTokenName(row.path, row.group);
                   return (
-                    <tr key={row.path} className={isSelected ? "is-selected" : undefined} onClick={() => onSelect?.(row.path)}>
+                    <tr
+                      key={row.path}
+                      className={[isSelected ? "is-selected" : "", isConfirming ? "is-confirming-delete" : ""].filter(Boolean).join(" ") || undefined}
+                      onClick={() => onSelect?.(row.path)}
+                    >
                       <td className="ca-token-matrix-name" title={`${row.path} (${row.cssVariable}) · ${row.type}`}>
                         <span className="ca-token-path">{shortName}</span>
                       </td>
@@ -185,15 +191,41 @@ export function TokenMatrixTable({
                         );
                       })}
                       {onDelete && (
-                        <td className="ca-token-matrix-actions-col">
-                          <Button
-                            size="small"
-                            minimal
-                            className="ca-token-delete-btn"
-                            icon={<AppIcon name="trash" size={12} />}
-                            aria-label={`Delete ${row.path}`}
-                            onClick={e => { e.stopPropagation(); onDelete(row.path); }}
-                          />
+                        <td className="ca-token-matrix-actions-col" onClick={e => e.stopPropagation()}>
+                          {isConfirming ? (
+                            <span className="ca-token-confirm-group">
+                              <Button
+                                size="small"
+                                intent="danger"
+                                onClick={() => {
+                                  setConfirmDeletePath(null);
+                                  onDelete(row.path);
+                                }}
+                              >
+                                Delete
+                              </Button>
+                              <Tooltip content="Cancel">
+                                <Button
+                                  size="small"
+                                  minimal
+                                  icon={<AppIcon name="close" size={11} />}
+                                  aria-label="Cancel delete"
+                                  onClick={() => setConfirmDeletePath(null)}
+                                />
+                              </Tooltip>
+                            </span>
+                          ) : (
+                            <Tooltip content={`Delete ${row.path}`}>
+                              <Button
+                                size="small"
+                                minimal
+                                className="ca-token-delete-btn"
+                                icon={<AppIcon name="trash" size={12} />}
+                                aria-label={`Delete ${row.path}`}
+                                onClick={() => setConfirmDeletePath(row.path)}
+                              />
+                            </Tooltip>
+                          )}
                         </td>
                       )}
                     </tr>

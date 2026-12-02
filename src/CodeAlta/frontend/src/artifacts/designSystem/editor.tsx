@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, Spinner, Tab, Tabs, Tag } from "@blueprintjs/core";
+import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, Spinner, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
 import { useAlta } from "../../pluginScript/PluginScript";
 import { AltaError } from "../../pluginScript/alta";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
+import { findTokenDependents, formatApcaLc, formatWcagRatio, isContrastAttention, safePreviewColor } from "./auditModel";
 import {
   FontPicker,
   InspectorHeader,
@@ -42,14 +43,14 @@ type DsToken = Readonly<{
 type DsContrastEntry = Readonly<{
   mode: string;
   foregroundToken: string;
-  foregroundColor: string;
+  foregroundColor?: string | null;
   backgroundToken: string;
-  backgroundColor: string;
+  backgroundColor?: string | null;
   role: string;
-  wcagRatio: number | null;
-  requiredRatio: number;
+  wcagRatio?: number | null;
+  requiredRatio?: number | null;
   wcagStatus: string;
-  apcaLc: number | null;
+  apcaLc?: number | null;
   note?: string | null;
 }>;
 
@@ -108,6 +109,7 @@ export default function DesignSystemEditor() {
   const [newVal, setNewVal] = useState("#0EA5E9");
   const [auditModeFilter, setAuditModeFilter] = useState<string>("all");
   const [showPassingPairs, setShowPassingPairs] = useState(false);
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
 
   const sendPreview = useCallback((patch: Record<string, unknown>) => {
     void alta.rpc.invoke("artifact.preview", patch).catch(() => undefined);
@@ -258,12 +260,17 @@ export default function DesignSystemEditor() {
 
   const handleDeleteToken = useCallback(async (path: string) => {
     try {
+      setConfirmDeletePath(null);
       await alta.rpc.invoke("delete-token", { path });
+      const curSel = editorState?.selection?.[0];
+      if (curSel === `tok:${path}` || curSel === path) {
+        await alta.rpc.invoke("artifact.select", { ids: [] });
+      }
       await loadModel();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete token.");
     }
-  }, [alta, loadModel]);
+  }, [alta, editorState?.selection, loadModel]);
 
   const handleAddToken = useCallback(async () => {
     const cleanPath = newPath.trim();
@@ -286,6 +293,13 @@ export default function DesignSystemEditor() {
     if (primarySelection.startsWith("type:")) return tokenMap.get(`typography.${primarySelection.slice(5)}`) ?? null;
     return tokenMap.get(primarySelection) ?? null;
   }, [primarySelection, tokenMap]);
+
+  useEffect(() => { setConfirmDeletePath(null); }, [selectedToken?.path]);
+
+  const selectedTokenDependents = useMemo(
+    () => (selectedToken ? findTokenDependents(model?.tokensByMode, selectedToken.path) : []),
+    [model?.tokensByMode, selectedToken],
+  );
 
   const selectedArtboard = useMemo(() => {
     if (!primarySelection || !primarySelection.startsWith("board:") || !model?.board) return null;
@@ -336,6 +350,10 @@ export default function DesignSystemEditor() {
 
   const wcagFailures = useMemo(
     () => (model?.audit.contrast ?? []).filter(c => c.wcagStatus === "fail"),
+    [model],
+  );
+  const manualReviewPairs = useMemo(
+    () => (model?.audit.contrast ?? []).filter(c => c.wcagStatus === "manual-review"),
     [model],
   );
 
@@ -423,7 +441,9 @@ export default function DesignSystemEditor() {
             onRedo={() => void alta.rpc.invoke("artifact.redo").then(() => loadModel())}
             actions={
               selectedToken || selectedArtboard ? (
-                <Button size="small" minimal icon={<AppIcon name="close" size={12} />} aria-label="Clear selection" onClick={() => void alta.rpc.invoke("artifact.select", { ids: [] })} />
+                <Tooltip content="Clear selection">
+                  <Button size="small" minimal icon={<AppIcon name="close" size={12} />} aria-label="Clear selection" onClick={() => void alta.rpc.invoke("artifact.select", { ids: [] })} />
+                </Tooltip>
               ) : undefined
             }
           />
@@ -472,7 +492,15 @@ export default function DesignSystemEditor() {
                 </PropertySection>
 
                 {selectedArtboard && (
-                  <PropertySection title="Artboard Frame" defaultOpen>
+                  <PropertySection
+                    title="Artboard Frame"
+                    defaultOpen
+                    action={
+                      <Tooltip content="Clear selection">
+                        <Button size="small" minimal icon={<AppIcon name="close" size={12} />} aria-label="Clear artboard selection" onClick={() => void alta.rpc.invoke("artifact.select", { ids: [] })} />
+                      </Tooltip>
+                    }
+                  >
                     <PropertyRow label="Size">
                       <SizeAxisInput
                         width={selectedArtboard.width}
@@ -498,7 +526,9 @@ export default function DesignSystemEditor() {
                     title="Selected Token"
                     defaultOpen
                     action={
-                      <Button size="small" minimal intent="danger" icon={<AppIcon name="trash" size={12} />} aria-label="Delete token" onClick={() => void handleDeleteToken(selectedToken.path)} />
+                      <Tooltip content="Clear selection">
+                        <Button size="small" minimal icon={<AppIcon name="close" size={12} />} aria-label="Clear token selection" onClick={() => void alta.rpc.invoke("artifact.select", { ids: [] })} />
+                      </Tooltip>
                     }
                   >
                     {selectedToken.type === "color" && renderColorTokenRow(selectedToken)}
@@ -547,6 +577,35 @@ export default function DesignSystemEditor() {
                         <span style={{ opacity: 0.8 }}>{selectedToken.description}</span>
                       </PropertyRow>
                     )}
+                    <div className="ca-ds-token-danger-footer">
+                      {confirmDeletePath === selectedToken.path ? (
+                        <Callout intent="danger" compact className="ca-ds-delete-confirm" title={`Delete ${selectedToken.path}?`}>
+                          <p>
+                            {selectedTokenDependents.length > 0
+                              ? `Referenced by ${selectedTokenDependents.join(", ")}. Deleting it will leave unresolved reference(s). `
+                              : "Removes this token from all modes. "}
+                            You can restore it with Undo (Ctrl+Z).
+                          </p>
+                          <div className="ca-ds-delete-confirm-actions">
+                            <Button size="small" minimal onClick={() => setConfirmDeletePath(null)}>Cancel</Button>
+                            <Button size="small" intent="danger" onClick={() => void handleDeleteToken(selectedToken.path)}>Delete</Button>
+                          </div>
+                        </Callout>
+                      ) : (
+                        <Tooltip content="Permanently delete this token from all modes">
+                          <Button
+                            size="small"
+                            minimal
+                            intent="danger"
+                            alignText="start"
+                            icon={<AppIcon name="trash" size={12} />}
+                            onClick={() => setConfirmDeletePath(selectedToken.path)}
+                          >
+                            Delete token…
+                          </Button>
+                        </Tooltip>
+                      )}
+                    </div>
                   </PropertySection>
                 )}
 
@@ -613,68 +672,73 @@ export default function DesignSystemEditor() {
 
           <Tab
             id="audit"
-            title={wcagFailures.length > 0 ? `Audit (${wcagFailures.length})` : "Audit"}
-            panel={(() => {
-              const allPairs = model.audit.contrast.filter(c => auditModeFilter === "all" || c.mode === auditModeFilter);
-              const isAttention = (c: DsContrastEntry) =>
-                c.wcagStatus === "fail"
-                || c.wcagStatus === "manual-review"
-                || (c.wcagRatio !== null && c.wcagRatio < c.requiredRatio + 0.5);
-              const attentionPairs = allPairs.filter(isAttention).sort((a, b) => (a.wcagRatio ?? 0) - (b.wcagRatio ?? 0));
-              const passingPairs = allPairs.filter(c => !isAttention(c));
-              const renderPair = (entry: DsContrastEntry, idx: number, showFix: boolean) => (
-                <div key={`${entry.mode}-${entry.foregroundToken}-${entry.backgroundToken}-${idx}`} className="ca-ds-audit-item">
-                  <div className="ca-ds-audit-pair">
-                    <span
-                      className="ca-color-contrast-sample"
-                      style={{ background: entry.backgroundColor, color: entry.foregroundColor, width: 28, height: 22, fontSize: 11 }}
-                    >
-                      Aa
-                    </span>
-                    <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                        title={`${entry.foregroundToken} on ${entry.backgroundToken}`}
+            title={(wcagFailures.length + manualReviewPairs.length) > 0 ? `Audit (${wcagFailures.length + manualReviewPairs.length})` : "Audit"}
+            panel={tab === "audit" ? (() => {
+              const allPairs = (model.audit?.contrast ?? []).filter(c => auditModeFilter === "all" || c.mode === auditModeFilter);
+              const attentionPairs = allPairs.filter(isContrastAttention).sort((a, b) => (a.wcagRatio ?? -1) - (b.wcagRatio ?? -1));
+              const passingPairs = allPairs.filter(c => !isContrastAttention(c));
+              const renderPair = (entry: DsContrastEntry, idx: number, showFix: boolean) => {
+                const ratioText = formatWcagRatio(entry.wcagRatio);
+                const apcaText = formatApcaLc(entry.apcaLc);
+                const fgPreview = safePreviewColor(entry.foregroundColor, "var(--text, #e2e8f0)");
+                const bgPreview = safePreviewColor(entry.backgroundColor, "var(--panel-2, #1e242c)");
+                const canJumpToToken = (model.tokensByMode[entry.mode] ?? []).some(t => t.path === entry.foregroundToken);
+                return (
+                  <div key={`${entry.mode}-${entry.foregroundToken}-${entry.backgroundToken}-${idx}`} className="ca-ds-audit-item" title={entry.note ?? undefined}>
+                    <div className="ca-ds-audit-pair">
+                      <span
+                        className="ca-color-contrast-sample"
+                        style={{ background: bgPreview, color: fgPreview, width: 28, height: 22, fontSize: 11 }}
                       >
-                        {entry.foregroundToken.replace(/^color\./u, "")} <span style={{ opacity: 0.55 }}>on</span> {entry.backgroundToken.replace(/^color\./u, "")}
-                      </div>
-                      <div style={{ fontSize: 10.5, opacity: 0.72, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                        {entry.mode} · {entry.wcagRatio !== null ? `${entry.wcagRatio.toFixed(2)}:1` : "n/a"}
-                        {entry.apcaLc !== null ? ` · Lc ${entry.apcaLc > 0 ? `+${entry.apcaLc.toFixed(0)}` : entry.apcaLc.toFixed(0)}` : ""}
+                        Aa
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                          title={`${entry.foregroundToken} on ${entry.backgroundToken}`}
+                        >
+                          {entry.foregroundToken.replace(/^color\./u, "")} <span style={{ opacity: 0.55 }}>on</span> {entry.backgroundToken.replace(/^color\./u, "")}
+                        </div>
+                        <div style={{ fontSize: 10.5, opacity: 0.72, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {entry.mode} · {ratioText}
+                          {apcaText ? ` · ${apcaText}` : ""}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="ca-ds-audit-actions">
-                    <Tag
-                      minimal
-                      intent={entry.wcagStatus === "fail" ? "danger" : entry.wcagStatus === "manual-review" ? "warning" : "success"}
-                    >
-                      {entry.wcagStatus === "pass-aaa" ? "AAA" : entry.wcagStatus === "pass-aa" ? "AA" : entry.wcagStatus === "fail" ? "FAIL" : "Review"}
-                    </Tag>
-                    {showFix && (
-                      <Button
-                        size="small"
+                    <div className="ca-ds-audit-actions">
+                      <Tag
                         minimal
-                        onClick={() => {
-                          setMode(entry.mode);
-                          sendPreview({ mode: entry.mode });
-                          void alta.rpc.invoke("artifact.select", { ids: [`tok:${entry.foregroundToken}`] });
-                          setTab("properties");
-                        }}
+                        intent={entry.wcagStatus === "fail" ? "danger" : entry.wcagStatus === "manual-review" ? "warning" : "success"}
                       >
-                        Fix
-                      </Button>
-                    )}
+                        {entry.wcagStatus === "pass-aaa" ? "AAA" : entry.wcagStatus === "pass-aa" ? "AA" : entry.wcagStatus === "fail" ? "FAIL" : "Review"}
+                      </Tag>
+                      {showFix && canJumpToToken && (
+                        <Button
+                          size="small"
+                          minimal
+                          onClick={() => {
+                            setMode(entry.mode);
+                            sendPreview({ mode: entry.mode });
+                            void alta.rpc.invoke("artifact.select", { ids: [`tok:${entry.foregroundToken}`] });
+                            setTab("properties");
+                          }}
+                        >
+                          Fix
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
+                );
+              };
 
               return (
                 <div className="ca-ds-audit-list">
-                  <Callout intent={wcagFailures.length === 0 ? "success" : "danger"} compact>
-                    {wcagFailures.length === 0
-                      ? `All ${model.audit.contrast.length} checked contrast pairs meet WCAG 2.2 AA.`
-                      : `${wcagFailures.length} WCAG 2.2 AA contrast failure(s) need attention.`}
+                  <Callout intent={wcagFailures.length > 0 ? "danger" : manualReviewPairs.length > 0 ? "warning" : "success"} compact>
+                    {wcagFailures.length > 0
+                      ? `${wcagFailures.length} WCAG 2.2 AA contrast failure(s) need attention.`
+                      : manualReviewPairs.length > 0
+                        ? `${manualReviewPairs.length} contrast pair(s) require manual review (unresolved alias or translucent color).`
+                        : `All ${model.audit.contrast.length} checked contrast pairs meet WCAG 2.2 AA.`}
                   </Callout>
 
                   {model.modes.length > 1 && (
@@ -736,7 +800,7 @@ export default function DesignSystemEditor() {
                   </div>
                 </div>
               );
-            })()}
+            })() : undefined}
           />
 
           <Tab

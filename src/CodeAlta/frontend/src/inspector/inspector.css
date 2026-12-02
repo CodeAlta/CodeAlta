@@ -640,10 +640,21 @@
 }
 
 .ca-token-matrix-actions-col {
-  width: 26px;
+  width: 28px;
   padding-left: 2px !important;
   padding-right: 4px !important;
   text-align: right;
+  white-space: nowrap;
+}
+
+.ca-token-matrix-table tbody tr.is-confirming-delete .ca-token-matrix-actions-col {
+  width: auto;
+}
+
+.ca-token-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 
 .ca-token-delete-btn {
@@ -655,6 +666,30 @@
 .ca-token-matrix-table tbody tr.is-selected .ca-token-delete-btn,
 .ca-token-delete-btn:focus-visible {
   opacity: 1;
+}
+
+.ca-ds-token-danger-footer {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.16));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ca-ds-delete-confirm {
+  font-size: 11.5px;
+}
+
+.ca-ds-delete-confirm p {
+  margin: 2px 0 8px;
+  line-height: 1.4;
+}
+
+.ca-ds-delete-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 /* Strengthen selected segmented control button contrast in Light theme */
