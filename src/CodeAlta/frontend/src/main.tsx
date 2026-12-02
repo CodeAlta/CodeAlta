@@ -3122,7 +3122,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (next !== releaseNotesPreferences) keepReleaseNotesPreferences(next);
     if (show) setReleaseNotesShown({ version: null });
   }, [owned, status?.version]);
-  const storageMaintenance = useStorageMaintenance(storage, owned ? status!.hostEpoch : null, language.locale, !hostLost, !secondary);
+  const storageMaintenance = useStorageMaintenance(storage, owned ? status!.hostEpoch : null, language.locale, !hostLost);
   // Speech to prompt: the microphones of the composers and the download of a model follow it by themselves.
   const speech = useSpeechInstall(speechApi, owned && !hostLost ? status!.hostEpoch : null, language.locale);
   // Settings covers the workspace: the pane of a session stops being observed, and the prompt of a new session is told here.

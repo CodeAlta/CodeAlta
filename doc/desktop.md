@@ -261,7 +261,7 @@ icons, localization, Markdown) stays at the root.
   its boxes moved, and on Windows the host's UI thread then spends kernel time on every frame, until the mouse of the
   whole desktop lags. What animates there changes opacity, color or paint only (a painted angle, `clip-path`), and
   `regionChurn.browser.test.ts` measures it. Toasts are no region: they sit below the title bar, and Blueprint slides
-  each one in, the ones of every start included.
+  each one in.
 - **The regions of the window stay few and plain.** `app-region` is inherited, and every box that has one goes to the
   window, so a popover, a dialog or the tab strip is one box and what is inside takes `app-region: initial` (Chromium
   takes `none` for `no-drag`). The window has a child window for each rectangle of the area that moves it, made again
