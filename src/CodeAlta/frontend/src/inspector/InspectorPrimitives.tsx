@@ -109,17 +109,18 @@ export function PropertySection({ title, collapsible = true, defaultOpen = true,
   );
 }
 
-/** Compact 2-column inspector row (`Label` | `Control` + optional reset button). */
-export function PropertyRow({ label, htmlFor, hint, overridden, onReset, children }: Readonly<{
+/** Compact 2-column inspector row (`Label` | `Control` + optional reset button), or stacked when `stacked` is set. */
+export function PropertyRow({ label, htmlFor, hint, overridden, stacked, onReset, children }: Readonly<{
   label: string;
   htmlFor?: string;
   hint?: string;
   overridden?: boolean;
+  stacked?: boolean;
   onReset?: () => void;
   children: ReactNode;
 }>) {
   return (
-    <div className="ca-prop-row" data-overridden={overridden || undefined}>
+    <div className="ca-prop-row" data-overridden={overridden || undefined} data-stacked={stacked || undefined}>
       <label className="ca-prop-label" htmlFor={htmlFor} title={hint ?? label}>
         <span>{label}</span>
         {overridden && <span className="ca-prop-override-dot" title="Local override" />}
@@ -326,15 +327,46 @@ export function SizeAxisInput({ width, height, sizing, disabled, onChange }: Rea
   );
 }
 
-/** Segmented option control wrapping Blueprint's `SegmentedControl`. */
+/** Returns true when a segmented control's options need a full-width stacked row to stay readable in narrow (260–320px) inspectors. */
+export function shouldStackSegmentedOptions(options: readonly Readonly<{ label: string }>[]): boolean {
+  if (options.length >= 3) return true;
+  let totalChars = 0;
+  for (const option of options) {
+    if (option.label.length > 9) return true;
+    totalChars += option.label.length;
+  }
+  return totalChars > 16;
+}
+
+/** Returns true when too many options exist for a single-row segmented bar and a compact select is clearer. */
+export function shouldUseSelectForSegmented(options: readonly Readonly<{ label: string }>[]): boolean {
+  return options.length > 4;
+}
+
+/** Segmented option control wrapping Blueprint's `SegmentedControl` (falls back to a compact select for 5+ options). */
 export function SegmentedProperty({ value, options, disabled, onChange }: Readonly<{
   value: string;
   options: readonly Readonly<{ value: string; label: string }>[];
   disabled?: boolean;
   onChange: (value: string) => void;
 }>) {
+  if (shouldUseSelectForSegmented(options)) {
+    return (
+      <HTMLSelect
+        className="ca-segmented-select"
+        minimal
+        fill
+        disabled={disabled}
+        value={value}
+        onChange={e => onChange(e.currentTarget.value)}
+      >
+        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </HTMLSelect>
+    );
+  }
   return (
     <SegmentedControl
+      className="ca-segmented-prop"
       size="small"
       fill
       disabled={disabled}

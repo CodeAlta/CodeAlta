@@ -13,6 +13,7 @@ import {
   PropertySection,
   ScrubNumericInput,
   SegmentedProperty,
+  shouldStackSegmentedOptions,
   SizeAxisInput,
   TextStylePicker,
   TokenColorPicker,
@@ -953,16 +954,21 @@ export default function DesignSystemEditor() {
                       </div>
                     </div>
                   )}
-                  <PropertyRow label="Theme mode">
-                    <SegmentedProperty
-                      value={mode}
-                      options={model.modes.map(m => ({ value: m, label: m[0]!.toUpperCase() + m.slice(1) }))}
-                      onChange={next => {
-                        setMode(next);
-                        sendPreview({ mode: next });
-                      }}
-                    />
-                  </PropertyRow>
+                  {(() => {
+                    const modeOptions = model.modes.map(m => ({ value: m, label: m[0]!.toUpperCase() + m.slice(1) }));
+                    return (
+                      <PropertyRow label="Theme mode" stacked={shouldStackSegmentedOptions(modeOptions)}>
+                        <SegmentedProperty
+                          value={mode}
+                          options={modeOptions}
+                          onChange={next => {
+                            setMode(next);
+                            sendPreview({ mode: next });
+                          }}
+                        />
+                      </PropertyRow>
+                    );
+                  })()}
                 </PropertySection>
 
                 {selectedArtboard && (

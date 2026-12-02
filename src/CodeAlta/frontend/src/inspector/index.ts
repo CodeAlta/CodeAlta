@@ -21,6 +21,8 @@ export {
   PropertySection,
   ScrubNumericInput,
   SegmentedProperty,
+  shouldStackSegmentedOptions,
+  shouldUseSelectForSegmented,
   SizeAxisInput,
   SliderProperty,
   SpacingBoxInput,

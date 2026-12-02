@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { computeApcaLc, computeWcagRatio, evaluateNumericExpression, parseCssColor, rgbaToHex } from "./index";
+import { computeApcaLc, computeWcagRatio, evaluateNumericExpression, parseCssColor, rgbaToHex, shouldStackSegmentedOptions, shouldUseSelectForSegmented } from "./index";
 
 test("evaluateNumericExpression evaluates safe arithmetic with optional CSS units and rejects unsafe input", () => {
   assert.equal(evaluateNumericExpression("16"), 16);
@@ -40,4 +41,18 @@ test("WCAG 2.2 AA contrast and advisory APCA Lc compute unrounded ratios and res
   // Advisory APCA: dark text on light bg is positive; light text on dark bg is negative.
   assert.ok(computeApcaLc("#111827", "#ffffff")! > 80);
   assert.ok(computeApcaLc("#f8fafc", "#0f172a")! < -80);
+});
+
+test("SegmentedProperty stacks wide/multi-option rows, switches to select for 5+ options, and prevents mid-word wrapping in CSS", () => {
+  assert.equal(shouldStackSegmentedOptions([{ label: "Light" }, { label: "Dark" }]), false);
+  assert.equal(shouldStackSegmentedOptions([{ label: "Light" }, { label: "Dark" }, { label: "High-contrast" }]), true);
+  assert.equal(shouldStackSegmentedOptions([{ label: "Text style" }, { label: "Font stack" }]), true);
+
+  assert.equal(shouldUseSelectForSegmented([{ label: "Light" }, { label: "Dark" }, { label: "High-contrast" }, { label: "Sepia" }]), false);
+  assert.equal(shouldUseSelectForSegmented([{ label: "A" }, { label: "B" }, { label: "C" }, { label: "D" }, { label: "E" }]), true);
+
+  const css = readFileSync(new URL("./inspector.css", import.meta.url), "utf8");
+  assert.ok(/\.ca-prop-row\[data-stacked\]\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/u.test(css));
+  assert.ok(/\.ca-segmented-prop\s+\.bp6-button-text\s*\{[^}]*white-space:\s*nowrap/u.test(css));
+  assert.ok(/\.ca-segmented-prop\s+\.bp6-button-text\s*\{[^}]*text-overflow:\s*ellipsis/u.test(css));
 });

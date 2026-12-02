@@ -141,6 +141,11 @@
   min-height: 24px;
 }
 
+.ca-prop-row[data-stacked] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
 .ca-prop-label {
   display: flex;
   align-items: center;
@@ -690,6 +695,27 @@
   display: flex;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* Keep segmented buttons single-line and proportioned to their labels so narrow inspectors never split words mid-letter. */
+.ca-segmented-prop {
+  width: 100%;
+  max-width: 100%;
+}
+
+.ca-segmented-prop .bp6-button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.ca-segmented-prop .bp6-button-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 /* Strengthen selected segmented control button contrast in Light theme */

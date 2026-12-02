@@ -1,5 +1,5 @@
 import { HTMLSelect, InputGroup, Switch } from "@blueprintjs/core";
-import { PropertyRow, PropertySection, ScrubNumericInput, SegmentedProperty, SliderProperty } from "./InspectorPrimitives";
+import { PropertyRow, PropertySection, ScrubNumericInput, SegmentedProperty, shouldStackSegmentedOptions, SliderProperty } from "./InspectorPrimitives";
 import { TokenColorPicker } from "./TokenColorPicker";
 import { FontPicker } from "./TypographyControls";
 import type { InspectDescriptor, InspectField, InspectorTokenOption } from "./types";
@@ -35,11 +35,15 @@ export function SchemaPropertyPanel({
           defaultOpen={section.defaultOpen !== false}
           badge={section.fields.length}
         >
-          {section.fields.map(field => (
-            <PropertyRow key={field.id} label={field.label} hint={field.cssVar ?? field.id}>
-              {renderField(field, tokens, localFonts, onBegin, onPreview, onCommit, onCancel)}
-            </PropertyRow>
-          ))}
+          {section.fields.map(field => {
+            const stacked = field.kind === "segmented"
+              && shouldStackSegmentedOptions((field.options ?? []).map(label => ({ label })));
+            return (
+              <PropertyRow key={field.id} label={field.label} hint={field.cssVar ?? field.id} stacked={stacked}>
+                {renderField(field, tokens, localFonts, onBegin, onPreview, onCommit, onCancel)}
+              </PropertyRow>
+            );
+          })}
         </PropertySection>
       ))}
     </div>
