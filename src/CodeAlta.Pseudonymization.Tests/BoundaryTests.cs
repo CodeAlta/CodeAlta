@@ -112,6 +112,25 @@ public sealed class BoundaryTests
     }
 
     [TestMethod]
+    public async Task AlwaysHideAndKnownNames_PreserveLiteralMatchesAndUnicodeWordBoundaries()
+    {
+        // A closing smart quote after 'Ã' looks like a Windows-1252 mojibake pair (`Ã”` -> `Ô`), but must not defeat an exact AlwaysHide match.
+        var quotedBoundary = CreateBoundary(alwaysHide: [(PiiEntities.Location, "CANAÃ")]);
+        Assert.AreEqual("“[LOCATION_001]”", await quotedBoundary.PseudonymizeAsync("“CANAÃ”", CancellationToken.None));
+
+        // A rejected boundary match must not skip a later standalone match overlapping the rejected span.
+        var table = new PseudonymTable();
+        table.TokenFor(PiiEntities.Person, "Ana Ana");
+        table.TokenFor(PiiEntities.Person, "Celine");
+        table.TokenFor(PiiEntities.Person, "Rene");
+        var boundary = new PseudonymizingBoundary(new PiiAnalyzer([]), table, new PseudonymCache(), new PseudonymizerOptions());
+        Assert.AreEqual("xANA [PERSON_001]", await boundary.PseudonymizeAsync("xANA Ana Ana", CancellationToken.None));
+        // Combining marks and supplementary letters count as word characters, not word breaks; trailing combining marks are replaced whole.
+        Assert.AreEqual("e\u0301Celine \U00010400Celine [PERSON_003].",
+            await boundary.PseudonymizeAsync("e\u0301Celine \U00010400Celine Rene\u0301.", CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task APseudonymSplitBetweenTheParts_OfAStream_IsRestoredWhole()
     {
         var boundary = CreateBoundary();

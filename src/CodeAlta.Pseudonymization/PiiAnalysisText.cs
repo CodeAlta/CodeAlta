@@ -11,6 +11,7 @@ internal readonly struct PiiAnalysisText
 
     private readonly List<int>? _repairedEnds;
     public string Text { get; }
+    public bool HasRepairs => _repairedEnds is not null;
 
     private PiiAnalysisText(string text, List<int>? repairedEnds) => (Text, _repairedEnds) = (text, repairedEnds);
 

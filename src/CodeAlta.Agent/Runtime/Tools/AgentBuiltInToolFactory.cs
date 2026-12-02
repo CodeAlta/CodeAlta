@@ -2242,11 +2242,20 @@ public static partial class AgentBuiltInToolFactory
             }
             """;
 
-        return string.Concat(
-            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)", Environment.NewLine,
+        var inner = string.Concat(
             command,
             command.EndsWith('\n') ? string.Empty : Environment.NewLine,
             postlude);
+        // Set UTF-8 output before parsing the command so `using`, `param(...)`, and non-ASCII parse errors all work on both Windows PowerShell and pwsh.
+        // PowerShell treats curly single quotes (U+2018..U+201B) as string delimiters inside `'...'`, so Base64-encode when present.
+        const string prelude = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); . ([scriptblock]::Create(";
+        if (inner.AsSpan().IndexOfAny("\u2018\u2019\u201A\u201B") >= 0)
+        {
+            var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner));
+            return $"{prelude}[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{encoded}'))))";
+        }
+
+        return string.Concat(prelude, "'", inner.Replace("'", "''", StringComparison.Ordinal), "'))");
     }
 
     private static string FormatSeconds(TimeSpan value)

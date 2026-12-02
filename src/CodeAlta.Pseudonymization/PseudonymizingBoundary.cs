@@ -398,8 +398,10 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
             List<PiiSpan>? explicitlyHidden = null;
             foreach (var (entity, value) in owner._options.AlwaysHide)
             {
-                AddOccurrences(text, view, entity, PiiAnalysisText.LookupValue(entity, value),
-                    2, CompareOptions.OrdinalIgnoreCase, explicitlyHidden ??= []);
+                var lookup = PiiAnalysisText.LookupValue(entity, value);
+                AddOccurrences(text, view, entity, lookup, 2, CompareOptions.OrdinalIgnoreCase, explicitlyHidden ??= []);
+                if (!string.Equals(value, lookup, StringComparison.Ordinal))
+                    AddOccurrences(text, PiiAnalysisText.Original(text), entity, value, 2, CompareOptions.OrdinalIgnoreCase, explicitlyHidden);
             }
             if (explicitlyHidden is not null) candidates.AddRange(explicitlyHidden);
             var spans = PiiAnalyzer.Resolve(text, candidates);
@@ -427,19 +429,56 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
         private static void AddOccurrences(string original, PiiAnalysisText view, string entity, string value, int minimumLength, CompareOptions comparison, List<PiiSpan> candidates)
         {
             if (value.Length < minimumLength) return;
-            if (PiiEntities.IsNamed(entity)) comparison = PiiAnalysisText.NameComparison;
-            else view = PiiAnalysisText.Original(original);
+            var named = PiiEntities.IsNamed(entity);
+            if (named) comparison = PiiAnalysisText.NameComparison;
+            // Always match against the untouched text so a false-positive mojibake repair (such as `Ã”`) never hides a literal match.
+            ScanOccurrences(PiiAnalysisText.Original(original), entity, value, comparison, candidates);
+            if (named && view.HasRepairs) ScanOccurrences(view, entity, value, comparison, candidates);
+        }
+
+        private static void ScanOccurrences(PiiAnalysisText view, string entity, string value, CompareOptions comparison, List<PiiSpan> candidates)
+        {
             var text = view.Text;
             for (var start = 0; start < text.Length;)
             {
                 var offset = CultureInfo.InvariantCulture.CompareInfo.IndexOf(text.AsSpan(start), value, comparison, out var length);
                 if (offset < 0 || length == 0) break;
                 var index = start + offset;
-                start = index + length;
-                var before = index == 0 || !char.IsLetterOrDigit(text[index - 1]);
-                var after = start == text.Length || !char.IsLetterOrDigit(text[start]);
-                if (before && after) candidates.Add(view.ToOriginal(new PiiSpan(entity, index, length, 1, "known")));
+                var end = index + length;
+                // Consume any trailing combining marks on the final character so decomposed text (e.g. "Rene\u0301") is replaced whole.
+                while (end < text.Length && IsCombiningMark(text[end])) end++;
+                var before = index == 0 || !IsWordCharBefore(text, index);
+                var after = end == text.Length || !IsWordCharAt(text, end);
+                if (before && after)
+                {
+                    candidates.Add(view.ToOriginal(new PiiSpan(entity, index, end - index, 1, "known")));
+                    start = end;
+                }
+                else
+                {
+                    // Advance by one Unicode scalar on boundary rejection so a later valid match starting inside this span is not skipped.
+                    start = index + (char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]) ? 2 : 1);
+                }
             }
+        }
+
+        private static bool IsCombiningMark(char ch) => char.GetUnicodeCategory(ch) is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+
+        private static bool IsWordCharAt(string text, int index)
+        {
+            if (Rune.DecodeFromUtf16(text.AsSpan(index), out var rune, out _) == OperationStatus.Done)
+                return Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark
+                    or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+            return char.IsLetterOrDigit(text[index]) || IsCombiningMark(text[index]);
+        }
+
+        private static bool IsWordCharBefore(string text, int index)
+        {
+            if (Rune.DecodeLastFromUtf16(text.AsSpan(0, index), out var rune, out _) == OperationStatus.Done)
+                return Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark
+                    or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+            return char.IsLetterOrDigit(text[index - 1]) || IsCombiningMark(text[index - 1]);
         }
     }
 

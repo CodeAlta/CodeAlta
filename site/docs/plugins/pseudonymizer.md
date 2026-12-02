@@ -23,7 +23,7 @@ sequenceDiagram
     CodeAlta->>You: "Sophie Martin asks for…"
 ```
 
-- **One value, one pseudonym.** A value keeps its pseudonym for the whole session, so the model can follow who is who. Names that differ only in case or accents share one pseudonym; answers restore the first spelling seen. Pseudonyms are numbered by kind in the order they appear.
+- **One value, one pseudonym.** A value keeps its pseudonym for the whole session, so the model can follow who is who. Names that differ only in case, accents, or equivalent Latin spellings (such as `ß`/`ss`) share one pseudonym; answers restore the first spelling seen. Pseudonyms are numbered by kind in the order they appear.
 - **The model is told.** It is asked to copy each pseudonym exactly, never to guess what it stands for.
 - **Your tools get the real values.** A command, a file edit or a search on your computer runs with the real values. The tools that send their arguments away from your computer (web search and fetch, a browser page) get the pseudonyms: see **Tools that get pseudonyms** below.
 - **What you see is real.** The conversation, its history and the files keep the real values. Only the requests to the provider hold pseudonyms.

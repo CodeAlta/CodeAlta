@@ -717,6 +717,43 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    public async Task ShellCommandTool_SupportsUsingParamQuotesAndUnicodeParseErrorsOnWindows()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows PowerShell script wrapper.");
+
+        using var temp = TestTempDirectory.Create();
+        var tool = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path)).Single(static tool => tool.Spec.Name == "shell_command");
+        async Task<JsonElement> RunAsync(string command)
+        {
+            var args = JsonSerializer.SerializeToElement(new { command });
+            var result = await tool.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool.Spec.Name, args),
+                CancellationToken.None).ConfigureAwait(false);
+            Assert.IsNotNull(result.Structured, result.Error);
+            return result.Structured!.Value;
+        }
+
+        // `using namespace` and `param(...)` must remain valid at line 1 of the user script, and curly quotes / multiline text must round-trip.
+        var usingRes = await RunAsync("using namespace System.Text\n[StringBuilder]::new(\"café’s\").ToString()");
+        Assert.AreEqual(0, usingRes.GetProperty("exitCode").GetInt32(), usingRes.GetProperty("stderr").GetString());
+        Assert.AreEqual("café’s", usingRes.GetProperty("stdout").GetString()!.TrimEnd());
+
+        var paramRes = await RunAsync("param($v = 'ok')\nWrite-Output $v");
+        Assert.AreEqual(0, paramRes.GetProperty("exitCode").GetInt32());
+        Assert.AreEqual("ok", paramRes.GetProperty("stdout").GetString()!.TrimEnd());
+
+        var exitRes = await RunAsync("exit 23");
+        Assert.AreEqual(23, exitRes.GetProperty("exitCode").GetInt32());
+
+        var nativeExitRes = await RunAsync("cmd /c exit 37");
+        Assert.AreEqual(37, nativeExitRes.GetProperty("exitCode").GetInt32());
+
+        // Non-ASCII parse errors occur after UTF-8 output encoding is set, so stderr stays UTF-8 and exits non-zero.
+        var parseErrRes = await RunAsync("café )");
+        Assert.AreNotEqual(0, parseErrRes.GetProperty("exitCode").GetInt32());
+        StringAssert.Contains(parseErrRes.GetProperty("stderr").GetString()!, "café");
+    }
+
+    [TestMethod]
     public async Task ShellCommandTool_PreservesFinalExternalExitCodeOnWindows()
     {
         if (!OperatingSystem.IsWindows())
