@@ -34,11 +34,14 @@ let extra = 0;
 const state = { archived: [] as string[][], restored: [] as string[][], removed: [] as string[][], worktrees: [] as string[][], checked: [] as string[][], opened: [] as string[] };
 
 let show: ((value: number | null) => void) | undefined;
+let dropSession: ((id: string) => void) | undefined;
 function Fixture() {
   const [shown, setShown] = useState<number | null>(null);
-  show = setShown;
+  const [dropped, setDropped] = useState<readonly string[]>([]);
+  show = value => { setDropped([]); setShown(value); };
+  dropSession = id => setDropped(current => [...current, id]);
   return <div className="ide-shell" style={{ display: "block", padding: 16 }}>
-    {shown !== null && <SessionBrowser key={shown} snapshot={{ ...snapshot, sessions: [...snapshot.sessions, ...older(extra)] }} projectId="p1" stale={false}
+    {shown !== null && <SessionBrowser key={shown} snapshot={{ ...snapshot, sessions: [...snapshot.sessions, ...older(extra)].filter(row => !dropped.includes(row.id)) }} projectId="p1" stale={false}
       open={tab => { state.opened.push(tab.sessionId); setShown(null); return true; }} close={() => setShown(null)}
       archived={{ sessions: archived, busy: false, deleteAsks: true, restore: () => { }, info: () => { }, remove: async () => null }}
       checking={{ catalog: [...sessions, elsewhere, ...archived], busy: false, projectName: id => id === "p1" ? "Parser" : "Docs",
@@ -53,7 +56,7 @@ function Fixture() {
 }
 
 let revision = 0;
-Object.assign(window, { checkedFixture: { state, show(more = 0) { extra = more; flushSync(() => show!(++revision)); } } });
+Object.assign(window, { checkedFixture: { state, show(more = 0) { extra = more; flushSync(() => show!(++revision)); }, drop(id: string) { flushSync(() => dropSession!(id)); } } });
 createRoot(document.getElementById("root")!).render(<StrictMode>
   <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: () => { } }}><Fixture /></ShellLanguageContext.Provider>
 </StrictMode>);

@@ -98,6 +98,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // Counts the moves of the arrows: each one shows the selected row.
   const [reveals, setReveals] = useState(0);
+  // Suppresses auto-reveal only for pointer-origin row selections so a row clicked or double-clicked stays under the pointer,
+  // while keyboard moves and data-driven refreshes (e.g., archiving the selected row) still bring the new selection into view.
+  const pointerSelected = useRef(false);
   const [sort, setSort] = useState<{ column: SortColumn; descending: boolean }>({ column: "updated", descending: true });
   const observed = useSyncExternalStore(observations?.store.subscribe ?? noSubscribe, observations?.store.getSnapshot ?? noSnapshot);
   const [refused, setRefused] = useState(false);
@@ -221,10 +224,15 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   }
   const project = snapshot.projects.filter(row => row.id === projectId);
   const scopeName = scope === null ? t("Chats") : project.length === 1 ? project[0].name : t("ambiguous or missing");
+  const selectedRowKey = rows[selected] ? tabKey(rows[selected].tab) : null;
   useEffect(() => { const element = dialog.current!; element.showModal(); search.current?.focus(); return () => element.close(); }, []);
-  // The arrows, a search, a sort, the scope or the view show the selected row. A row selected with the mouse stays where it is,
-  // under the pointer, for the click that ends the press or the second one of a double-click.
-  useEffect(() => { if (rows[selected]) reveal(selected); }, [reveals, query, sort, scope, showArchived]);
+  // The arrows, a search, a sort, the scope, the view or a data refresh show the selected row. A row selected with the mouse stays
+  // where it is, under the pointer, for the click that ends the press or the second one of a double-click.
+  useEffect(() => {
+    if (!rows[selected]) return;
+    if (pointerSelected.current) { pointerSelected.current = false; return; }
+    reveal(selected);
+  }, [selected, selectedRowKey, reveals, query, sort, scope, showArchived]);
   useEffect(() => {
     const element = results.current;
     if (!element) return;
@@ -238,7 +246,8 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   function reveal(index: number) {
     const view = results.current?.querySelector<HTMLElement>(".bp6-table-quadrant-main .bp6-table-quadrant-scroll-container");
     if (!view) return;
-    const top = index * rowHeight, shown = view.clientHeight - headerHeight;
+    const topHeight = view.querySelector<HTMLElement>(".bp6-table-top-container")?.offsetHeight || headerHeight;
+    const top = index * rowHeight, shown = view.clientHeight - topHeight;
     if (top < view.scrollTop) view.scrollTop = top;
     else if (top + rowHeight > view.scrollTop + shown) view.scrollTop = top + rowHeight - shown;
   }
@@ -271,7 +280,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
       if (event.target instanceof HTMLElement && event.target !== search.current && event.target.closest("select, button, input")
         && !(arrow && event.target.closest(".session-browser-results"))) return;
       if (arrow) {
-        event.preventDefault(); setSelected(Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)))); setReveals(count => count + 1);
+        event.preventDefault(); pointerSelected.current = false; setSelected(Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)))); setReveals(count => count + 1);
       } else if (event.key === "Enter") { event.preventDefault(); activate(selected); }
     }}>
     <AppWindowSurface storageKey="codealta.desktop.window.session-browser.v2" title={t("Sessions · {name}", { name: scopeName })} titleId="session-browser-title"
@@ -305,7 +314,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
         // A press in the check column checks a session: the selected row stays.
         selectedRegionTransform={region => checking && region.cols?.[0] === 0 ? Regions.row(selected) : region.rows ? Regions.row(region.rows[0]) : region}
         selectedRegions={[Regions.row(selected)]}
-        onSelection={regions => { const index = regions[0]?.rows?.[0]; if (index !== undefined && rows[index]) setSelected(index); }}
+        onSelection={regions => { const index = regions[0]?.rows?.[0]; if (index !== undefined && rows[index]) { pointerSelected.current = true; setSelected(index); } }}
         // What the cells show, as values that stay the same while it does: a new list of the same rows draws nothing again.
         cellRendererDependencies={[rows.map(item => [tabKey(item.tab), item.depth, item.match, item.valid, checkable(item), item.row.title, item.row.fullTitle,
           item.row.providerKey, time(item.row), item.row.messageCount].join("\u0000")).join("\n"), [...shownChecked].join("\n"), selected, stale, observed, !!archive, locale, sort.column, sort.descending]}>
@@ -313,16 +322,16 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
           <input type="checkbox" aria-label={t("Select every session shown")} disabled={shownCheckable.length === 0}
             checked={shownMatches.length > 0 && shownMatches.every(id => shownChecked.has(id))}
             ref={element => { if (element) element.indeterminate = shownCheckable.some(id => shownChecked.has(id)) && !shownMatches.every(id => shownChecked.has(id)); }}
-            onChange={() => { const all = shownMatches.every(id => shownChecked.has(id)); anchor.current = null; setChecked(current => checkTree(current, shownMatches, !all)); }} />} />}
-          // The label fills the cell: a click anywhere in it is a click of the box, with Shift too.
+            onChange={event => { event.currentTarget.focus({ preventScroll: true }); const all = shownMatches.every(id => shownChecked.has(id)); anchor.current = null; setChecked(current => checkTree(current, shownMatches, !all)); }} />} />}
+          // The label fills the cell: a click anywhere in it is a click of the box, with Shift too. Focus explicitly so macOS WebKit keeps Enter on the box.
           cellRenderer={index => <Cell interactive className={cellClass(index, "session-browser-check")}><label className="session-browser-check-target">
             <input type="checkbox" aria-label={t("Select {title}", { title: titleOf(rows[index].row) })}
               checked={shownChecked.has(rows[index].row.id)} disabled={!checkable(rows[index])}
               ref={element => { if (element) element.indeterminate = !shownChecked.has(rows[index].row.id) && treeCheckState(shownChecked, scopeSessions, rows[index].row.id) === "partial"; }}
-              onClick={event => check(rows[index].row.id, event)} onChange={() => { }} /></label></Cell>} />] : []),
+              onClick={event => { event.currentTarget.focus({ preventScroll: true }); check(rows[index].row.id, event); }} onChange={() => { }} /></label></Cell>} />] : []),
           ...(archive ? archivedColumns : columns).map(([column, label]) => <Column key={column} columnHeaderCellRenderer={() => <ColumnHeaderCell
             nameRenderer={() => <button type="button" className="session-browser-sort" data-column={column}
-              onClick={() => setSort(current => ({ column, descending: current.column === column ? !current.descending : column === "updated" || column === "messages" }))}>
+              onClick={event => { event.currentTarget.focus({ preventScroll: true }); pointerSelected.current = false; setSort(current => ({ column, descending: current.column === column ? !current.descending : column === "updated" || column === "messages" })); }}>
               {t(label)}{sort.column === column && <><AppIcon name="chevronDown" size={12} className={sort.descending ? undefined : "sort-ascending"} />
                 <span className="sr-only">{t(sort.descending ? "sorted descending" : "sorted ascending")}</span></>}</button>} />}
             cellRenderer={index => <Cell className={cellClass(index, `session-browser-${column}`)} tooltip={column === "title" ? `${rows[index].row.fullTitle || rows[index].row.title}\n${rows[index].row.id}` : undefined}>

@@ -195,8 +195,10 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     // The header as it is shown, over the rows: the main part of the table draws one too, which scrolls away under it.
     const header = (selector: string) => `${dialog}.querySelector('.bp6-table-quadrant-top ${selector}')`;
     type Point = { x: number; y: number };
-    // The center of an element, moved by `dx` pixels across.
-    const point = (element: string, dx = 0) => evaluate<Point>(`(()=>{const rect=(${element}).getBoundingClientRect();return {x:rect.left+rect.width/2+${dx},y:rect.top+rect.height/2}})()`);
+    // The center of the visible intersection of an element with the results area (so clipped rows stay clickable), moved by `dx` across.
+    const point = (element: string, dx = 0) => evaluate<Point>(`(()=>{const el=(${element}), rect=el.getBoundingClientRect(), box=(${scroller}).getBoundingClientRect();
+      const top=el.closest('.bp6-table-quadrant-top')?rect.top:Math.max(rect.top,box.top), bottom=el.closest('.bp6-table-quadrant-top')?rect.bottom:Math.min(rect.bottom,box.bottom);
+      return {x:rect.left+rect.width/2+${dx},y:(top+bottom)/2}})()`);
     const under = (element: string, { x, y }: Point) => evaluate<boolean>(`(${element}).contains(document.elementFromPoint(${x},${y}))`);
     // A press and a release where the pointer is, with Shift (8) when asked, and a drawn page in between; the second click of a
     // double-click counts 2.
@@ -320,6 +322,17 @@ test("a mouse checks the session whose box or cell it presses, and sorts and che
     await key("Enter");
     assert.equal(await wait(`${sortByTitle}.textContent.endsWith('sorted descending')`), true, "Enter on a sort button sorts.");
     assert.equal(await evaluate(`!!${dialog}`), true);
+    // Double-clicking a check cell toggles checks without opening a session.
+    await show();
+    const checkPoint = await point(cell("Older session 2"), -13);
+    await doubleClick(checkPoint);
+    assert.equal(await evaluate(`!!${dialog}`), true, "Double-clicking a check cell does not open a session.");
+
+    // A data-driven removal of the selected row while scrolled down falls back to row 0 and scrolls it back into view.
+    await press(await point(sortByTitle));
+    assert.equal(await wait(`${sortByTitle}.textContent.endsWith('sorted ascending') && ${scroller}.scrollTop > 0`), true);
+    await evaluate(`checkedFixture.drop('tests')`);
+    assert.equal(await wait(`${selectedTitle}==='Older session 1' && ${scroller}.scrollTop===0`), true, "Removing the selected row while scrolled down reveals the fallback row.");
     assert.deepEqual(await opened(), [`older-${cut - 3}`, `older-${cut - 4}`, "tests"]);
   } finally {
     await close();
