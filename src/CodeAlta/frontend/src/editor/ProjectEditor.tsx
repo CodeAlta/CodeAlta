@@ -355,18 +355,23 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   const activePath = files.active;
   const shownDocument = activePath === null ? undefined : documents.get(activePath);
   const previewKind = activePath === null ? null : documentPreview(activePath) ?? (shownDocument?.language === "markdown" ? "markdown" : null);
-  // A file opens in the view last chosen for its kind: at first a drawing for SVG, the text for a page.
-  const mode = activePath !== null && previewKind ? modes.get(activePath) ?? (preferences.previews.includes(previewKind) ? "preview" : "source") : "source";
+  // A file opens in the view last chosen for its kind: visual Markdown editor for Markdown, drawing for SVG.
+  const mode = activePath !== null && previewKind
+    ? modes.get(activePath) ?? (previewKind === "markdown" ? preferences.markdownView : (preferences.previews.includes(previewKind) ? "preview" : "source"))
+    : "source";
   const markdownScrollRef = useRef<number | null>(null);
   function view(path: string, next: "source" | "preview" | "rich") {
     if (path === activePath) {
       if (mode === "rich") markdownScrollRef.current = markdownEditor.current?.getScrollTop() ?? null;
       else if (mode === "preview") markdownScrollRef.current = markdownBox?.scrollTop ?? null;
     }
-    const kind = documentPreview(path);
+    const kind = documentPreview(path) ?? (documents.get(path)?.language === "markdown" ? "markdown" : null);
     setModes(current => new Map(current).set(path, next));
-    if (kind && next !== "rich" && preferences.previews.includes(kind) !== (next === "preview"))
+    if (kind === "markdown") {
+      if (preferences.markdownView !== next) prefer({ markdownView: next });
+    } else if (kind && next !== "rich" && preferences.previews.includes(kind) !== (next === "preview")) {
       prefer({ previews: next === "preview" ? [...preferences.previews, kind] : preferences.previews.filter(value => value !== kind) });
+    }
     focusEditor();
   }
   const textReady = shownDocument?.kind === "text" && shownDocument.phase === "ready";
@@ -465,7 +470,10 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     const attempt = () => {
       if (!alive.current) return;
       if (modalOpen() && tries++ < 40) { window.setTimeout(attempt, 25); return; }
-      if (!modalOpen()) surface.current?.focus();
+      if (!modalOpen()) {
+        if (showRichMarkdown) markdownEditor.current?.focus();
+        else surface.current?.focus();
+      }
     };
     window.setTimeout(attempt, 25);
   }

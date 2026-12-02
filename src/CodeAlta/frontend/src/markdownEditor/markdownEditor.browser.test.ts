@@ -126,9 +126,14 @@ test("MarkdownEditor renders live preview, Mermaid, interactive table, checkboxe
     await evaluate("document.querySelector('.cm-md-checkbox').click()");
     assert.equal(await wait("window.markdownEditorFixture.getValue().includes('- [x] Audit contrast')"), true, "Checkbox click should update Markdown source");
 
-    // 4. Click a table cell, edit it, and verify Markdown updates cleanly
+    // 4. Click a table cell, verify visual icon toolbar (no text labels), edit it, and verify Markdown updates cleanly
     await evaluate("document.querySelector('.ca-md-table tbody td .ca-md-table-cell-view').click()");
     assert.equal(await wait("document.querySelector('.ca-md-table-cell-input')"), true, "Clicking table cell should open inline input");
+    const toolbarButtons = await evaluate<{ label: string | null; text: string; hasSvg: boolean }[]>(
+      "[...document.querySelectorAll('.ca-md-table-toolbar button')].map(b => ({ label: b.getAttribute('aria-label'), text: (b.textContent ?? '').trim(), hasSvg: Boolean(b.querySelector('svg')) }))"
+    );
+    assert.equal(toolbarButtons.length, 11, "Table toolbar should expose all 11 icon controls");
+    assert.ok(toolbarButtons.every(b => b.hasSvg && b.text === ""), `All table toolbar controls must be icon-only with SVG icons: ${JSON.stringify(toolbarButtons)}`);
     await evaluate(`(() => {
       const input = document.querySelector('.ca-md-table-cell-input');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;

@@ -96,11 +96,12 @@ test("each project's editor and the preferences are stored without undoing what 
   assert.deepEqual(restoreEditorStorage(read), { preferences: defaultEditorPreferences, projects: {} });
   assert.equal(storedEditor(restoreEditorStorage(read), "p"), emptyStoredEditor);
 
+  assert.equal(defaultEditorPreferences.markdownView, "rich");
   assert.ok(updateEditorStorage(read, write, { projectId: "p", editor: { files: ["a.ts", "b.ts"], active: "b.ts", side: null, expanded: ["src"] } }));
-  assert.ok(updateEditorStorage(read, write, { preferences: { width: 9999, wrap: false, minimap: true, ignored: true, previews: ["markdown"] } }));
+  assert.ok(updateEditorStorage(read, write, { preferences: { width: 9999, wrap: false, minimap: true, ignored: true, previews: ["markdown"], markdownView: "source" } }));
   assert.ok(updateEditorStorage(read, write, { projectId: "q", editor: { files: [], active: null, side: "search", expanded: [] } }));
   const storage = restoreEditorStorage(read);
-  assert.deepEqual(storage.preferences, { width: editorSideWidth(9999), wrap: false, minimap: true, ignored: true, previews: ["markdown"] });
+  assert.deepEqual(storage.preferences, { width: editorSideWidth(9999), wrap: false, minimap: true, ignored: true, previews: ["markdown"], markdownView: "source" });
   assert.deepEqual(storedEditor(storage, "p"), { files: ["a.ts", "b.ts"], active: "b.ts", side: null, expanded: ["src"] });
   assert.deepEqual(storedEditor(storage, "q"), { files: [], active: null, side: "search", expanded: [] });
   assert.deepEqual([editorSideWidth(10), editorSideWidth(300.4)], [170, 300]);
@@ -120,6 +121,9 @@ test("malformed storage restores the defaults, entry by entry", () => {
     assert.deepEqual(restoreEditorStorage(read), { preferences: defaultEditorPreferences, projects: {} });
   assert.deepEqual(restoreEditorStorage(json({ version: 1, preferences: { previews: ["markdown", "pdf", 4, "svg"] } })).preferences.previews, ["svg", "markdown"]);
   assert.deepEqual(restoreEditorStorage(json({ version: 1, preferences: { previews: [] } })).preferences.previews, []);
+  assert.equal(restoreEditorStorage(json({ version: 1, preferences: { previews: ["svg"] } })).preferences.markdownView, "rich");
+  assert.equal(restoreEditorStorage(json({ version: 1, preferences: { markdownView: "bogus" } })).preferences.markdownView, "rich");
+  assert.equal(restoreEditorStorage(json({ version: 1, preferences: { markdownView: "preview" } })).preferences.markdownView, "preview");
   const storage = restoreEditorStorage(json({ version: 1, preferences: { width: "wide", wrap: "yes", minimap: true, previews: "all" }, projects: {
     good: { files: ["a.ts", "a.ts", "b.ts"], active: "missing.ts", side: "panel", expanded: ["src", "src"] },
     bad: { files: [4], expanded: [] }, worse: "text", "": emptyStoredEditor, empty: { files: [], active: "a.ts", expanded: [] } } }));
@@ -150,6 +154,7 @@ test("a new file is named Untitled on its tab, and is not told apart by a folder
 
 test("the editor request another window sent is read back, and what is not a request is refused", () => {
   assert.deepEqual(readEditorRequest(JSON.stringify({ path: "a.md", line: 3, column: 0, explorer: false, view: "preview" })), { path: "a.md", line: 3, column: 0, explorer: false, view: "preview" });
+  assert.deepEqual(readEditorRequest(JSON.stringify({ path: "a.md", line: null, column: null, explorer: false, view: "rich" })), { path: "a.md", line: null, column: null, explorer: false, view: "rich" });
   assert.deepEqual(readEditorRequest(JSON.stringify({ path: null, line: null, column: null, explorer: true })), { path: null, line: null, column: null, explorer: true });
   assert.deepEqual(readEditorRequest(JSON.stringify({ path: "a", line: -1, column: 1.5, explorer: "yes", view: "bogus" })), { path: "a", line: null, column: null, explorer: null });
   for (const text of [null, undefined, "", "not json", "null", "3", "{}", JSON.stringify({ path: 3 })]) assert.equal(readEditorRequest(text), null, String(text));

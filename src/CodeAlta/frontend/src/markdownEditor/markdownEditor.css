@@ -749,12 +749,29 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   border: 1px solid var(--md-ed-line, var(--line));
   border-radius: 7px;
   background: var(--panel);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
   font-size: 11.5px;
+}
+
+.ca-md-table-toolbar .bp6-button.bp6-minimal {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+
+.ca-md-table-toolbar .bp6-button.bp6-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.ca-md-table-toolbar .ca-md-table-danger-btn:hover:not(:disabled) {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 
 .ca-md-table-scroll {

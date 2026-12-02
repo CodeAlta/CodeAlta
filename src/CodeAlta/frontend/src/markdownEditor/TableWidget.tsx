@@ -29,6 +29,69 @@ export type TableWidgetProps = Readonly<{
 
 type CellCoord = Readonly<{ row: number; col: number }>; // row === -1 is header
 
+type TableActionIconKind = "rowAbove" | "rowBelow" | "deleteRow" | "colLeft" | "colRight" | "deleteCol";
+
+/** Crisp Lucide-matched 24×24 SVG icons for table row and column insertion/deletion. */
+function TableActionIcon({ kind, size = 15 }: Readonly<{ kind: TableActionIconKind; size?: number }>) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {kind === "rowAbove" && (
+        <>
+          <rect x="3" y="14" width="18" height="6" rx="1.5" />
+          <path d="M9 14v6M15 14v6" opacity="0.65" />
+          <path d="M12 4v6M9 7h6" />
+        </>
+      )}
+      {kind === "rowBelow" && (
+        <>
+          <rect x="3" y="4" width="18" height="6" rx="1.5" />
+          <path d="M9 4v6M15 4v6" opacity="0.65" />
+          <path d="M12 14v6M9 17h6" />
+        </>
+      )}
+      {kind === "deleteRow" && (
+        <>
+          <rect x="3" y="5" width="18" height="6" rx="1.5" />
+          <path d="M9 5v6M15 5v6" opacity="0.65" />
+          <path d="M9.5 15l5 5M14.5 15l-5 5" />
+        </>
+      )}
+      {kind === "colLeft" && (
+        <>
+          <rect x="14" y="3" width="6" height="18" rx="1.5" />
+          <path d="M14 9h6M14 15h6" opacity="0.65" />
+          <path d="M4 12h6M7 9v6" />
+        </>
+      )}
+      {kind === "colRight" && (
+        <>
+          <rect x="4" y="3" width="6" height="18" rx="1.5" />
+          <path d="M4 9h6M4 15h6" opacity="0.65" />
+          <path d="M14 12h6M17 9v6" />
+        </>
+      )}
+      {kind === "deleteCol" && (
+        <>
+          <rect x="5" y="3" width="6" height="18" rx="1.5" />
+          <path d="M5 9h6M5 15h6" opacity="0.65" />
+          <path d="M15 9.5l5 5M20 9.5l-5 5" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 /**
  * Lightweight, safe React renderer for common inline Markdown inside table cells
  * (`code`, **bold**, *italic*, ~~strike~~, [links](url)) so inactive cells match rendered HTML.
@@ -347,7 +410,7 @@ export function TableWidget({
             <Tooltip content="Insert row above">
               <Button
                 size="small"
-                text="+ Row ↑"
+                icon={<TableActionIcon kind="rowAbove" />}
                 aria-label="Insert row above"
                 disabled={activeRow < 0}
                 onClick={() => applyMutation(m => insertTableRow(m, Math.max(0, activeRow)), { row: Math.max(0, activeRow), col: activeCol })}
@@ -356,7 +419,7 @@ export function TableWidget({
             <Tooltip content="Insert row below">
               <Button
                 size="small"
-                text="+ Row ↓"
+                icon={<TableActionIcon kind="rowBelow" />}
                 aria-label="Insert row below"
                 onClick={() => {
                   const target = activeRow < 0 ? 0 : activeRow + 1;
@@ -367,8 +430,8 @@ export function TableWidget({
             <Tooltip content="Delete selected row">
               <Button
                 size="small"
-                icon={<AppIcon name="trash" size={12} />}
-                text="Row"
+                className="ca-md-table-danger-btn"
+                icon={<TableActionIcon kind="deleteRow" />}
                 aria-label="Delete selected row"
                 disabled={activeRow < 0 || parsed.rows.length === 0}
                 onClick={() => applyMutation(m => deleteTableRow(m, activeRow), null)}
@@ -382,7 +445,7 @@ export function TableWidget({
             <Tooltip content="Insert column left">
               <Button
                 size="small"
-                text="+ Col ←"
+                icon={<TableActionIcon kind="colLeft" />}
                 aria-label="Insert column left"
                 onClick={() => applyMutation(m => insertTableColumn(m, activeCol), { row: -1, col: activeCol })}
               />
@@ -390,7 +453,7 @@ export function TableWidget({
             <Tooltip content="Insert column right">
               <Button
                 size="small"
-                text="+ Col →"
+                icon={<TableActionIcon kind="colRight" />}
                 aria-label="Insert column right"
                 onClick={() => applyMutation(m => insertTableColumn(m, activeCol + 1), { row: -1, col: activeCol + 1 })}
               />
@@ -398,8 +461,8 @@ export function TableWidget({
             <Tooltip content="Delete selected column">
               <Button
                 size="small"
-                icon={<AppIcon name="trash" size={12} />}
-                text="Col"
+                className="ca-md-table-danger-btn"
+                icon={<TableActionIcon kind="deleteCol" />}
                 aria-label="Delete selected column"
                 disabled={parsed.headers.length <= 1}
                 onClick={() => applyMutation(m => deleteTableColumn(m, activeCol), null)}
@@ -413,7 +476,7 @@ export function TableWidget({
             <Tooltip content="Align column left">
               <Button
                 size="small"
-                text="L"
+                icon={<AppIcon name="alignLeft" size={14} />}
                 aria-label="Align column left"
                 aria-pressed={activeAlign === "left" || activeAlign === null}
                 active={activeAlign === "left" || activeAlign === null}
@@ -423,7 +486,7 @@ export function TableWidget({
             <Tooltip content="Align column center">
               <Button
                 size="small"
-                text="C"
+                icon={<AppIcon name="alignCenter" size={14} />}
                 aria-label="Align column center"
                 aria-pressed={activeAlign === "center"}
                 active={activeAlign === "center"}
@@ -433,7 +496,7 @@ export function TableWidget({
             <Tooltip content="Align column right">
               <Button
                 size="small"
-                text="R"
+                icon={<AppIcon name="alignRight" size={14} />}
                 aria-label="Align column right"
                 aria-pressed={activeAlign === "right"}
                 active={activeAlign === "right"}
@@ -445,11 +508,10 @@ export function TableWidget({
           <span className="ca-md-toolbar-spacer" />
 
           <ButtonGroup minimal>
-            <Tooltip content="Edit raw Markdown pipes">
+            <Tooltip content="Edit raw Markdown">
               <Button
                 size="small"
-                icon={<AppIcon name="code" size={12} />}
-                text="Markdown"
+                icon={<AppIcon name="code" size={14} />}
                 aria-label="Edit raw Markdown pipes"
                 onClick={() => {
                   commitActiveEdit();
@@ -461,7 +523,7 @@ export function TableWidget({
               <Button
                 size="small"
                 intent="danger"
-                icon={<AppIcon name="trash" size={12} />}
+                icon={<AppIcon name="trash" size={14} />}
                 aria-label="Delete table"
                 onClick={onDeleteTable}
               />
