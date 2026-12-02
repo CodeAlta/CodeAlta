@@ -29,6 +29,7 @@ import {
   appliedSelection, chipText, modeDescription, modeName, pickedChanges, pickSessionModel, providerPermissionMode, queueFirstKey, shownSelection, type Picked,
 } from "./selection";
 import { safeColor, sessionMeta, showSpaces } from "./sessionMeta";
+import { createListSearch } from "./listSearch";
 import { createSessionList } from "./sessionList";
 import { topLevelCount } from "./sessionTree";
 import { createSheet } from "./sheet";
@@ -175,7 +176,8 @@ export function startMobile(window: Window & typeof globalThis) {
     return line;
   }
 
-  const sessionList = createSessionList({ window, list, sessions, store, visible: () => !$("home").hidden,
+  // The list is out of sight while the results of a search take its place.
+  const sessionList = createSessionList({ window, list, sessions, store, visible: () => !$("home").hidden && !$("home").classList.contains("searching"),
     // The machine of a card, when the list holds the sessions of several: on the cards of the others, never on those of this computer.
     machine: view => {
       if (isLocalMachine(machineOf(view.id)) || sessions.scope !== allMachines) return null;
@@ -183,6 +185,29 @@ export function startMobile(window: Window & typeof globalThis) {
       return { name: ability.name ?? view.machine ?? machineOf(view.id), state: ability.state };
     },
     canArchive: view => { const ability = abilityFor(view.id); return ability.local || (ability.offers("archive") && ability.canDrive); } });
+
+  // ---- The search of this computer's sessions (listSearch.ts), from the magnifier of the list ----
+  // A message found opens its session with the find bar on the words, once its latest page is read.
+  let findOnOpen: { id: string; text: string } | null = null;
+  const listSearch = createListSearch({
+    window, home: $("home"),
+    // The projects the list keeps to are this computer's when it shows this computer.
+    search: (query, signal) => api.search(query, isLocalMachine(listMachine()) ? sessions.filter : [], signal),
+    card: session => {
+      if (!sessions.listed(session.id)) sessions.applySession(session);
+      return sessionList.cardOf(sessions.view(session.id)!);
+    },
+    elsewhere: () => sessions.scope !== null && !isLocalMachine(sessions.scope),
+    onList: () => { const hash = window.location.hash; return parseSessionHash(hash) === null && hash !== "#/new"; },
+    openMessage: (message, text) => { findOnOpen = { id: message.sessionId, text }; window.location.hash = sessionHash(message.sessionId); },
+    restore: async session => {
+      await api.restore(session.id);
+      scheduleListRead(0);
+      window.location.hash = sessionHash(session.id);
+    },
+    failure: error => error instanceof SignedOutError ? null : failureText(error, host),
+  });
+  $<HTMLButtonElement>("search").addEventListener("click", () => listSearch.open());
   // The runs that wait for the person, read with the list: of this computer, and of the machines of their servers.
   const waitingRuns = createWaitingRuns({ document, root: $("waiting"), api, host });
   function renderList() {
@@ -853,7 +878,14 @@ export function startMobile(window: Window & typeof globalThis) {
     void readChoices(id);
     readAsks(id);
     if (!sessions.listed(id) || !sessions.view(id)?.title) void readSessionAlone(id);
-    void readDetail().then(() => { if (detail.id === id) toBottom(); });
+    void readDetail().then(() => {
+      if (detail.id !== id) return;
+      toBottom();
+      if (findOnOpen?.id !== id) return;
+      const { text } = findOnOpen;
+      findOnOpen = null;
+      void sessionFind.find(text);
+    });
   }
   function closeDetail() {
     sessionFind.bar.dismiss();
@@ -1875,6 +1907,7 @@ export function startMobile(window: Window & typeof globalThis) {
     $("home").hidden = !!id || creating;
     $("detail").hidden = !id;
     $("create").hidden = !creating;
+    listSearch.pageShown(!id && !creating);
     back.hidden = !id && !creating;
     const plus = $("new");
     plus.classList.toggle("on", creating);
@@ -1903,6 +1936,7 @@ export function startMobile(window: Window & typeof globalThis) {
     heading.hidden = !session;
     $("detail-find").hidden = !session;
     plus.hidden = $("refresh").hidden = session;
+    $("search").hidden = page !== "home";
     showFilterButton();
     for (const item of Array.from(document.querySelectorAll<HTMLElement>("#bar-menu [data-in-session]"))) item.hidden = !session;
     // A machine that does not archive from the phone leaves the command out.

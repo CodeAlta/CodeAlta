@@ -251,7 +251,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         var server = new MobileServer(new MobileServerOptions
         {
             Port = port, Access = _access!, Hosts = () => _state.PublicHost is { } host ? [host] : [],
-            Files = Services.AppFiles, Sessions = sessions, Api = api,
+            Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions),
             Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger,
         });
         try

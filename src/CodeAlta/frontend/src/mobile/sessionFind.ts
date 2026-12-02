@@ -89,6 +89,19 @@ export function createSessionFind(options: Readonly<{
 
   return {
     bar,
+    /**
+     * Opens the search on a text without the keyboard, as a message found by the search of the sessions opens it, and reads
+     * older pages until the timeline holds the text, as many as "Search older messages" reads at most.
+     */
+    async find(text: string) {
+      bar.open(text);
+      for (let pages = 0; pages < searchedOlderPages && bar.isOpen() && bar.count() === 0 && options.hasOlder(); pages++) {
+        const first = options.firstHeld();
+        await options.readOlder();
+        if (options.firstHeld() === first) break;
+        bar.refresh();
+      }
+    },
     /** Whether the search opens a block that the user did not open. */
     opens: (block: TimelineBlock, expanded: ReadonlySet<string>): boolean => !expanded.has(block.key) && !folded.has(block.key) && holds(block),
     /**

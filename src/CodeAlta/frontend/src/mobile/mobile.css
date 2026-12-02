@@ -856,6 +856,21 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .find-bar-more:disabled { color: var(--muted); cursor: default; }
 /* While a session is searched, its composer, its approvals and its ask make room for what is found. */
 body.session-finding :is(#composer, #ask) { display: none !important; }
+/* The search of the sessions (listSearch.ts): its bar covers the top bar of the list, and its results take the place of the
+   list, which stays under them as it was. */
+.find-bar.list-search { position: fixed; top: 0; left: 0; right: 0; z-index: 4; }
+#home.searching > :not(.search-results) { display: none !important; }
+.search-note:empty { display: none; }
+.search-group + .search-group { margin-top: 1rem; }
+.search-group-title { margin: .5rem .25rem .375rem; color: var(--muted); font-size: .75rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.search-card .card-link { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.search-card .meta { overflow: hidden; color: var(--muted); font-size: .75rem; white-space: nowrap; text-overflow: ellipsis; }
+.search-snippet { display: -webkit-box; margin: .25rem 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+  font-size: .8125rem; line-height: 1.35; overflow-wrap: anywhere; }
+.search-snippet mark { border-radius: 2px; background: color-mix(in srgb, var(--yellow) 35%, transparent); color: inherit; }
+.search-restore { display: inline-flex; align-items: center; gap: .375rem; min-height: 32px; margin-top: .375rem; padding: 0 .625rem; border: 1px solid var(--line);
+  border-radius: 999px; color: var(--accent); font-size: .8125rem; font-weight: 600; }
+.search-restore .ico svg { width: 16px; height: 16px; }
 .output-viewer[data-finding] .output-viewer-bar { display: none; }
 /* The places found, as the desktop marks them; the place shown brighter. */
 ::highlight(find-in-page) { background-color: #5c4a14; }

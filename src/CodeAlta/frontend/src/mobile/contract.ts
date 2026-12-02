@@ -182,6 +182,32 @@ export type SessionPage = Readonly<{
   error: string | null;
 }>;
 
+/** A message of a conversation that the index of search found: a prompt or a final answer. */
+export type SearchMessage = Readonly<{
+  sessionId: string;
+  /** The title of its session. */
+  title: string | null;
+  project: string | null;
+  /** The part of the message around what was found, as plain text. */
+  snippet: string;
+  at: string | null;
+  role: string | null;
+}>;
+
+/** What `GET /api/search` found on this computer, in the projects the phone keeps to. */
+export type SearchPage = Readonly<{
+  query: string;
+  /** The sessions whose title, project or id holds every word, the best first. */
+  sessions: readonly Session[];
+  /** The archived sessions found the same way, which the phone restores to open them. */
+  archived: readonly Session[];
+  messages: readonly SearchMessage[];
+  /** The index of search is off on this computer: only the titles were searched. */
+  searchOff: boolean;
+  machine: string;
+  error: string | null;
+}>;
+
 /**
  * A file of a user message: its title, its type and the id of its saved copy, a name without a folder (never a path of the
  * computer), by which a later page can ask for an image.

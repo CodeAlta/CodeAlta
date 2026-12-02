@@ -43,6 +43,9 @@ internal sealed record MobileServerOptions
     /// <summary>Gets the live state of the sessions.</summary>
     public required MobileLive Live { get; init; }
 
+    /// <summary>Gets the search of the sessions of this computer; null in a fixture that does not search.</summary>
+    public MobileSearch? Search { get; init; }
+
     /// <summary>Gets Web Push delivery for installed apps; null when the host does not provide it.</summary>
     public MobilePush? Push { get; init; }
 
@@ -177,7 +180,10 @@ internal sealed partial class MobileServer : IAsyncDisposable
                 ? await machines.SessionsAsync(machine, offset ?? 0, limit ?? MobileSessions.DefaultPageSize, project, ct).ConfigureAwait(false)
                 : machine is null or MobileMachines.Local ? await _options.Sessions.ListAsync(offset ?? 0, limit ?? MobileSessions.DefaultPageSize, project, ct).ConfigureAwait(false) : null));
         MapMachines(api);
-        api.MapGet("/sessions/{id}", async (string id, CancellationToken ct) => Json(await _options.Sessions.GetAsync(id, ct).ConfigureAwait(false)));
+        // The search of this computer's sessions, of the projects the phone keeps to: ?q=words&project=a&project=b.
+        api.MapGet("/search", async (string? q, string[]? project, CancellationToken ct) => _options.Search is { } search
+            ? Json(await search.SearchAsync(q, project, ct).ConfigureAwait(false)) : Results.NotFound());
+        api.MapGet("/sessions/{id}",async (string id, CancellationToken ct) => Json(await _options.Sessions.GetAsync(id, ct).ConfigureAwait(false)));
         api.MapGet("/sessions/{id}/events", async (string id, long? since, CancellationToken ct) =>
             Json(await _options.Sessions.EventsAsync(id, Math.Max(0, since ?? 0), ct).ConfigureAwait(false)));
         // The timeline from its end: the phone opens a session on its latest events, and reads older ones as it scrolls up.

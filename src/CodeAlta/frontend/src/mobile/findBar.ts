@@ -242,18 +242,28 @@ export function createFindBar(options: FindBarOptions) {
   const ownEntry = () => !!(window.history.state as Record<string, unknown> | null)?.[historyKey];
   const popped = () => { if (!ownEntry()) end(); };
 
-  /** Opens the bar on the text looked for last, with the keyboard: called from a tap, as the keyboard opens only then. */
-  function start() {
-    if (open) { input.focus(); input.select(); return; }
-    open = true;
-    bar.hidden = false;
-    window.history.pushState({ ...(window.history.state as object | null ?? {}), [historyKey]: true }, "");
-    window.addEventListener("popstate", popped);
-    options.onOpen?.();
-    input.value = text;
+  /**
+   * Opens the bar on the text looked for last, with the keyboard: called from a tap, as the keyboard opens only then. With
+   * `given`, opens it on that text without the keyboard: the page is searched for it at once.
+   */
+  function start(given?: string) {
+    const opening = !open;
+    if (opening) {
+      open = true;
+      bar.hidden = false;
+      window.history.pushState({ ...(window.history.state as object | null ?? {}), [historyKey]: true }, "");
+      window.addEventListener("popstate", popped);
+      options.onOpen?.();
+      input.value = text;
+    }
+    if (given !== undefined) {
+      input.value = given;
+      if (!take() && opening) search(true);
+      return;
+    }
     input.focus();
     input.select();
-    if (text) search(true); else show();
+    if (opening) { if (text) search(true); else show(); }
   }
   // Closes the bar by its entry in the history, when it is the one shown.
   function leave() {
@@ -288,6 +298,8 @@ export function createFindBar(options: FindBarOptions) {
     close: leave,
     dismiss: end,
     isOpen: (): boolean => open,
+    /** How many places the page holds of what is looked for. */
+    count: (): number => ranges.length,
     /** Searches the page again, keeping the place shown. */
     refresh: () => { if (open) search(false); },
     /** Shows again what the bar says of the page: whether it holds all of what can be searched. */

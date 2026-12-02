@@ -139,6 +139,17 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     internal async Task<JsonObject> SpaceAsync(string spaceId, CancellationToken cancellationToken)
         => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Space(spaceId);
 
+    /// <summary>The names of the projects, by their ids.</summary>
+    internal async Task<IReadOnlyDictionary<string, string>> ProjectNamesAsync(CancellationToken cancellationToken)
+        => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Projects;
+
+    /// <summary>Sessions of <c>alta session list</c> as the list shows them; <paramref name="parentTitles"/> names the parents of sub-agents.</summary>
+    internal async Task<JsonObject[]> DescribeAsync(IEnumerable<JsonObject> items, IReadOnlyDictionary<string, string?> parentTitles, CancellationToken cancellationToken)
+    {
+        var names = await NamesAsync(cancellationToken).ConfigureAwait(false);
+        return [.. items.Select(item => Describe(item, names, parentTitles))];
+    }
+
     /// <summary>The name of a provider, as the desktop shows it; its key when alta names it not.</summary>
     internal async Task<string> ProviderNameAsync(string providerKey, CancellationToken cancellationToken)
         => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Providers.GetValueOrDefault(providerKey) ?? providerKey;
@@ -444,11 +455,13 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         return text.Length <= MaximumSummary ? text : text[..(MaximumSummary - 1)] + "…";
     }
 
-    private static bool IsArchived(JsonObject item)
+    /// <summary>Whether a session of <c>alta session list</c> or <c>alta session status</c> is archived.</summary>
+    internal static bool IsArchived(JsonObject item)
         => string.Equals(MobileAlta.Text(item, "state"), "archived", StringComparison.OrdinalIgnoreCase)
            || string.Equals(MobileAlta.Text(item, "status"), "archived", StringComparison.OrdinalIgnoreCase);
 
-    private static DateTimeOffset LastActivity(JsonObject item)
+    /// <summary>When a session was last active; <see cref="DateTimeOffset.MinValue"/> when it does not say.</summary>
+    internal static DateTimeOffset LastActivity(JsonObject item)
     {
         foreach (var name in (string[])["lastActiveAt", "updatedAt", "createdAt"])
             if (MobileAlta.Text(item, name) is { } text && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))

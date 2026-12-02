@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { browserExecutable } from "../browserTarget";
+import type { TimelineEvent } from "./contract";
+import { session } from "./fixtureServer";
+import { openPhone } from "./phoneBrowser";
+import { testLimit } from "../testTime";
+
+// Where the pictures of this test go, when a person wants to look at them.
+const shots = process.env.CODEALTA_SHOTS ?? "";
+
+test("the phone searches the sessions of the computer from the list, and a message found opens its session on the words", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const now = new Date().toISOString();
+  const events: TimelineEvent[] = [];
+  let seq = 0;
+  // Thirty turns: the words are in an answer of the third, pages before the latest one.
+  for (let turn = 0; turn < 30; turn++) {
+    events.push({ seq: ++seq, at: now, kind: "user.message", text: `Prompt ${turn}.`, activityId: null });
+    events.push({ seq: ++seq, at: now, kind: "assistant.message", text: turn === 2 ? "Found it: the parser of the header runs twice." : `Answer ${turn}.`, activityId: null });
+  }
+  const phone = await openPhone(server => {
+    server.state.sessions = [
+      session("s1", "Fix the parser", "p1", 1), session("s3", "Site header", "p2", 3), session("s2", "Parser speed", "p1", 5),
+      ...Array.from({ length: 10 }, (_, index) => session(`other${index}`, `Other work ${index}`, "p2", 10 + index)),
+    ];
+    server.archived.set("old", session("old", "Old parser notes", "p1", 500));
+    server.state.events.set("s3", events);
+    server.state.messagesPerPage = 10;
+    server.state.searchMessages = [{ sessionId: "s3", title: "Site header", project: "site", snippet: "…Found it: the parser of the header runs twice.", at: now, role: "assistant" }];
+  }, shots);
+  const { server, evaluate, waitFor, click, shot } = phone;
+  const bar = ".list-search";
+  const type = (text: string) => evaluate(`(() => { const box = document.querySelector("${bar} .find-bar-query"); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+  const searches = () => server.requests.filter(request => request.path === "/api/search");
+  const shownIds = (group: string) => evaluate<string[]>(`[...document.querySelectorAll('.search-group ul[aria-label="${group}"] > li')].map(item => item.dataset.id ?? item.querySelector(".title").textContent)`);
+  const hidden = (selector: string) => evaluate<boolean>(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).display === "none"`);
+  try {
+    await phone.signIn();
+    await click("#more");
+    await waitFor('document.querySelectorAll("#sessions .row").length >= 12', "a list longer than the screen");
+    await evaluate("window.scrollTo(0, 120)");
+    const listScroll = await evaluate<number>("window.scrollY");
+    assert.ok(listScroll > 0);
+
+    // ---- The magnifier opens the box over the top bar, with the keyboard; a character searches nothing ----
+    await click("#search");
+    await waitFor(`!document.querySelector("${bar}").hidden`, "the box");
+    assert.equal(await evaluate(`document.activeElement === document.querySelector("${bar} .find-bar-query")`), true, "the box has the keyboard");
+    assert.equal(await evaluate(`document.querySelector("${bar}").getBoundingClientRect().top`), 0);
+    assert.equal(await evaluate("history.state?.listSearch"), true, "an entry of its own in the history");
+    await type("p");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(searches().length, 0);
+    assert.equal(await hidden("#sessions"), false, "the list stays");
+
+    // ---- Typing waits for a pause: one search, whose results take the place of the list ----
+    await evaluate(`(() => { const box = document.querySelector("${bar} .find-bar-query"); for (const text of ["pa", "pars", "parser"]) { box.value = text; box.dispatchEvent(new InputEvent("input", { bubbles: true })); } })()`);
+    await waitFor('document.querySelector(".search-group")', "the results");
+    assert.deepEqual(searches().map(request => request.query), ["?q=parser"]);
+    assert.equal(await hidden("#sessions"), true, "the results replace the list");
+    assert.deepEqual(await shownIds("Sessions"), ["s1", "s2"]);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.search-group-title')].map(e => e.textContent)"), ["Sessions", "In conversations", "Archived"]);
+    assert.equal(await evaluate('document.querySelector(".search-row .card .title").textContent'), "Fix the parser", "a session found is a card of the list");
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".search-snippet mark")].map(e => e.textContent)'), ["parser"]);
+    assert.ok(await evaluate<boolean>(`document.querySelector(".search-results").getBoundingClientRect().top >= document.querySelector("${bar}").getBoundingClientRect().bottom - 1`), "under the box");
+    assert.ok(await evaluate<boolean>("document.documentElement.scrollWidth <= innerWidth"), "the results fit the phone");
+    await shot("search-results.png");
+
+    // ---- A message opens its session, its find bar on the words, older pages read until the timeline holds them ----
+    await click(".search-message");
+    await waitFor(`location.hash === "#/session/s3"`, "the session of the message");
+    await waitFor(`!document.querySelector(".session-find").hidden && document.querySelector(".session-find .find-bar-query").value === "parser"`, "the find bar on the words");
+    await waitFor(`/^1 of 1/.test(document.querySelector(".session-find .find-bar-count").textContent)`, "the words found in an older page", testLimit(20_000));
+    assert.notEqual(await evaluate("document.activeElement?.className"), "find-bar-query", "no keyboard: the place is shown");
+    assert.equal(await evaluate(`document.querySelector("${bar}").hidden`), true, "the search waits");
+    await shot("search-opened.png");
+
+    // ---- Back to the list: the results as they were; ✕ brings the list back where it was ----
+    await click("#back");
+    await waitFor(`location.hash === "#/" && !document.querySelector("${bar}").hidden && document.querySelector(".search-group")`, "the results again");
+    assert.equal(await evaluate(`document.querySelector("${bar} .find-bar-query").value`), "parser");
+    assert.equal(await evaluate("history.state?.listSearch"), true, "Back closes the search here too");
+    await click(`${bar} .find-bar-close`);
+    await waitFor(`document.querySelector("${bar}").hidden`, "the search closed");
+    assert.equal(await hidden("#sessions"), false);
+    assert.equal(await evaluate("history.state?.listSearch ?? false"), false);
+
+    // ---- Opened again on the words looked for last; Back closes it, the list where it was ----
+    await evaluate(`window.scrollTo(0, ${listScroll})`);
+    await click("#search");
+    await waitFor('document.querySelector(".search-group")', "the results of the words looked for last");
+    await evaluate("history.back()");
+    await waitFor(`document.querySelector("${bar}").hidden && getComputedStyle(document.querySelector("#sessions")).display !== "none"`, "the list back");
+    assert.equal(await evaluate("window.scrollY"), listScroll, "the list scrolled as it was");
+
+    // ---- An archived session found is restored and opened ----
+    await click("#search");
+    await type("old parser");
+    await waitFor(`document.querySelector('.search-group ul[aria-label="Archived"] .search-archived')`, "the archived session");
+    assert.deepEqual(await shownIds("Sessions"), [], "nothing else holds both words");
+    await click(".search-archived");
+    await waitFor(`location.hash === "#/session/old"`, "the restored session");
+    assert.ok(server.requests.some(request => request.path === "/api/sessions/old/restore"));
+    assert.ok(server.state.sessions.some(s => s.id === "old"));
+    await click("#back");
+    await waitFor(`!document.querySelector("${bar}").hidden`, "the search again");
+    await click(`${bar} .find-bar-close`);
+
+    // ---- Where search is off, the titles are still found, and the phone says so ----
+    server.state.searchOff = true;
+    await click("#search");
+    await type("header");
+    await waitFor('document.querySelector(".search-note").textContent.includes("Search is off on this computer")', "search off");
+    assert.deepEqual(await shownIds("Sessions"), ["s3"]);
+    await type("nothing like it");
+    await waitFor('document.querySelector(".search-note").textContent.includes("Nothing found.")', "nothing found");
+    assert.deepEqual(phone.failures, []);
+  } finally { await phone.close(); }
+});
