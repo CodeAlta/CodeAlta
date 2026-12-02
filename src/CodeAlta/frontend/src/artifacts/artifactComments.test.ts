@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
 import { commentAuthor, commentProblem, maximumThreadMarks, openThreads, sendProblem, threadAbout, threadAboutLine, threadLook, threadMarks } from "./ArtifactComments";
+import { inlineTargetLabel, matchingThreadsForPin, positionInlinePopover } from "./ArtifactInlineComment";
 
 test("a thread says what it is about, and how far it went", () => {
   // The element as the page described it; the page is named when it is not the first one.
@@ -53,4 +54,30 @@ test("the open threads of the document that shows mark their elements, each once
   assert.deepEqual(threadMarks(threads, "pages/two.html"), [{ selector: "#title", count: 1 }]);
   assert.deepEqual(threadMarks(threads, null), []);
   assert.equal(threadMarks(Array.from({ length: 200 }, (_, index) => thread(`n${index}`, "open", "index.html", `#e${index}`)), "index.html").length, maximumThreadMarks);
+});
+
+test("inline comment popover clamps to stage edges and matches element, area, and artboard pins", () => {
+  const placed = positionInlinePopover({ x: 120, y: 80, width: 160, height: 40 }, { width: 900, height: 600 }, { width: 320, height: 150 });
+  assert.ok(placed.card.left >= 12 && placed.card.left + 320 <= 900 - 12);
+  assert.ok(placed.card.top >= 12 && placed.card.top + 150 <= 600 - 12);
+
+  // Near the bottom-right corner, flips left and clamps upward instead of overflowing the stage.
+  const corner = positionInlinePopover({ x: 860, y: 560, width: 40, height: 40 }, { width: 900, height: 600 }, { width: 320, height: 150 });
+  assert.ok(corner.card.left >= 12 && corner.card.left + 320 <= 900 - 12);
+  assert.ok(corner.card.top >= 12 && corner.card.top + 150 <= 600 - 12);
+  assert.ok(corner.card.left < corner.pin.x, "Popover should flip left of pin near right edge.");
+
+  const threads = [
+    { id: "t1", status: "open", kind: "element", page: "generated/boards/colors.html", selector: "#swatch-accent", text: "accent", comments: [] },
+    { id: "t2", status: "resolved", kind: "element", page: "generated/boards/colors.html", selector: "#swatch-accent", text: "accent", comments: [] },
+    { id: "t3", status: "open", kind: "area", page: "generated/boards/colors.html", selector: null, rect: { x: 40, y: 80, width: 120, height: 60 }, comments: [] },
+    { id: "t4", status: "open", kind: "document", page: "generated/boards/colors.html", selector: null, text: "Colors & Contrast", comments: [] },
+  ];
+  assert.deepEqual(matchingThreadsForPin(threads, { page: "generated/boards/colors.html", selector: "#swatch-accent", rect: null }).map(t => t.id), ["t1"]);
+  assert.deepEqual(matchingThreadsForPin(threads, { page: "generated/boards/colors.html", selector: "", rect: { x: 41, y: 79, width: 120, height: 60 } }).map(t => t.id), ["t3"]);
+  assert.deepEqual(matchingThreadsForPin(threads, { page: "generated/boards/colors.html", selector: "", rect: null }).map(t => t.id), ["t4"]);
+
+  const titles = (file: string) => file === "generated/boards/colors.html" ? "Colors & Contrast" : null;
+  assert.equal(inlineTargetLabel({ page: "generated/boards/colors.html", selector: "#swatch-accent", text: "accent", rect: null }, titles), "Colors & Contrast · accent");
+  assert.equal(inlineTargetLabel({ page: "generated/boards/colors.html", selector: "", text: "Colors & Contrast", rect: null }, titles), "Colors & Contrast");
 });

@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Button, ButtonGroup, Card, Divider, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
-import { ArtifactBridge, originOfView, type ArtifactPreviewPatch } from "../artifacts/artifactBridge";
+import { ArtifactBridge, originOfView, pageOfPath, type ArtifactPick, type ArtifactPreviewPatch, type ArtifactThreadClick } from "../artifacts/artifactBridge";
+import { threadMarks } from "../artifacts/ArtifactComments";
+import type { ArtifactThread } from "../artifacts/artifactHost";
 import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import { boundsOfArtboards, isArtboardVisible, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
 import { useCanvasCamera } from "./useCanvasCamera";
@@ -27,6 +29,13 @@ export type ArtboardCanvasProps = Readonly<{
   onArtboardResizeStart?: () => void;
   onArtboardResize?: (id: string, width: number, height: number) => void;
   onRegisterPreviewForwarder?: (fn: ((patch: ArtifactPreviewPatch) => void) | null) => void;
+  /** Inline commenting state wired from ArtifactTab so pointing & pin badges work on every artboard. */
+  commenting?: boolean;
+  pointing?: boolean;
+  pickSeq?: number;
+  threads?: readonly ArtifactThread[] | null;
+  onCommentPick?: (pick: ArtifactPick | null, iframe: HTMLIFrameElement | null, artboard: BoardArtboard | null, headerRect?: DOMRect | null) => void;
+  onThreadPinClick?: (hit: ArtifactThreadClick, iframe: HTMLIFrameElement | null, artboard: BoardArtboard | null, headerRect?: DOMRect | null) => void;
   /** Inline WYSIWYG Markdown editing state for Markdown-backed artboards. */
   editingBoardId?: string | null;
   editingMarkdown?: string;
@@ -84,6 +93,12 @@ export function ArtboardCanvas({
   onArtboardResizeStart,
   onArtboardResize,
   onRegisterPreviewForwarder,
+  commenting = false,
+  pointing = false,
+  pickSeq = 0,
+  threads = null,
+  onCommentPick,
+  onThreadPinClick,
   editingBoardId = null,
   editingMarkdown = "",
   editingLoaded = false,
@@ -112,6 +127,7 @@ export function ArtboardCanvas({
   // Ref callbacks are cached per key so ordinary React re-renders (selecting, zooming, panning) never detach/stop live bridges.
   const frameMapRef = useRef(new Map<string, HTMLIFrameElement>());
   const bridgeMapRef = useRef(new Map<string, ArtifactBridge>());
+  const bridgePageMapRef = useRef(new Map<string, string>());
   const refCallbacksRef = useRef(new Map<string, (el: HTMLIFrameElement | null) => void>());
   const getFrameRef = useCallback((id: string) => {
     let cb = refCallbacksRef.current.get(id);
@@ -123,6 +139,7 @@ export function ArtboardCanvas({
           frameMapRef.current.delete(id);
           bridgeMapRef.current.get(id)?.stop();
           bridgeMapRef.current.delete(id);
+          bridgePageMapRef.current.delete(id);
         }
       };
       refCallbacksRef.current.set(id, cb);
@@ -223,27 +240,66 @@ export function ArtboardCanvas({
   selectRef.current = onSelect;
   const focusHintRef = useRef(onFocusedBoardHint);
   focusHintRef.current = onFocusedBoardHint;
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  const focusedBoardRef = useRef(focusedBoard);
+  focusedBoardRef.current = focusedBoard;
+  const commentingRef = useRef(commenting);
+  commentingRef.current = commenting;
+  const pointingRef = useRef(pointing);
+  pointingRef.current = pointing;
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const commentPickRef = useRef(onCommentPick);
+  commentPickRef.current = onCommentPick;
+  const threadPinClickRef = useRef(onThreadPinClick);
+  threadPinClickRef.current = onThreadPinClick;
+
+  const pageForBridge = useCallback((id: string): string => {
+    const known = bridgePageMapRef.current.get(id);
+    if (known) return known;
+    if (id === "__focused__") return focusedBoardRef.current?.file ?? "index.html";
+    return boardRef.current.artboards.find(b => b.id === id)?.file ?? "index.html";
+  }, []);
+
+  const syncBridgeMarks = useCallback((id: string, bridge: ArtifactBridge) => {
+    const list = commentingRef.current && threadsRef.current ? threadMarks(threadsRef.current, pageForBridge(id)) : [];
+    bridge.markThreads(list);
+  }, [pageForBridge]);
+
   const zoomAtStageRef = useRef<(deltaY: number, sx: number, sy: number) => void>(() => {});
   zoomAtStageRef.current = (deltaY, sx, sy) => {
     const factor = Math.exp(-deltaY * 0.0022);
     zoomByFactor(factor, sx, sy);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const origin = originOfView(viewPrefix);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== origin || !event.ports?.[0]) return;
       for (const [id, iframe] of frameMapRef.current) {
         if (iframe.contentWindow !== event.source) continue;
         bridgeMapRef.current.get(id)?.stop();
+        const resolveArtboard = () => id === "__focused__"
+          ? focusedBoardRef.current
+          : (boardRef.current.artboards.find(b => b.id === id) ?? null);
         const bridge = new ArtifactBridge({
           theme: () => themeRef.current,
           proposeLink: () => false,
-          onDocument: () => undefined,
+          onDocument: path => {
+            bridgePageMapRef.current.set(id, pageOfPath(path));
+            syncBridgeMarks(id, bridge);
+          },
+          onLoaded: () => {
+            syncBridgeMarks(id, bridge);
+            if (pointingRef.current) bridge.pickMode(true);
+          },
           onError: () => undefined,
           onFocus: () => undefined,
           scrollOf: () => null,
           onScroll: () => undefined,
+          onPick: pick => commentPickRef.current?.(pick, iframe, resolveArtboard()),
+          onThreadClick: hit => threadPinClickRef.current?.(hit, iframe, resolveArtboard()),
           onSelection: ids => {
             if (id !== "__focused__") {
               setLastFocusedBoardId(id);
@@ -263,6 +319,8 @@ export function ArtboardCanvas({
         });
         bridge.connect(event.data, event.ports[0]);
         bridgeMapRef.current.set(id, bridge);
+        syncBridgeMarks(id, bridge);
+        if (pointingRef.current) bridge.pickMode(true);
         break;
       }
     };
@@ -271,8 +329,20 @@ export function ArtboardCanvas({
       window.removeEventListener("message", onMessage);
       for (const b of bridgeMapRef.current.values()) b.stop();
       bridgeMapRef.current.clear();
+      bridgePageMapRef.current.clear();
     };
-  }, [viewPrefix, viewToken, cameraRef]);
+  }, [viewPrefix, viewToken, cameraRef, syncBridgeMarks]);
+
+  // Propagate point-to-comment mode across every mounted artboard iframe (both Board and Focus views).
+  // `pickSeq` ensures re-arming after a comment submission/cancel always re-sends `pickMode(true)`.
+  useEffect(() => {
+    for (const bridge of bridgeMapRef.current.values()) bridge.pickMode(pointing);
+  }, [pointing, pickSeq]);
+
+  // Propagate open thread pin marks to every mounted artboard iframe whenever comments change.
+  useEffect(() => {
+    for (const [id, bridge] of bridgeMapRef.current) syncBridgeMarks(id, bridge);
+  }, [commenting, threads, viewMode, activePage, focusedBoard?.id, syncBridgeMarks]);
 
   // Register live preview forwarder so Blueprint Inspector 60fps preview patches broadcast to EVERY mounted artboard iframe!
   useEffect(() => {
@@ -347,7 +417,7 @@ export function ArtboardCanvas({
   }, [viewMode, zoomByFactor, panBy]);
 
   const effectiveHand = tool === "hand" || spacePanning;
-  const shieldActive = effectiveHand || panning || tool === "select" || tool === "comment" || resizing !== null;
+  const shieldActive = effectiveHand || panning || resizing !== null || (tool === "select" && !pointing);
 
   const onStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (viewMode !== "board") return;
@@ -621,6 +691,9 @@ export function ArtboardCanvas({
           const isSelected = selectedBoardId === b.id;
           const isEditingBoard = editingBoardId === b.id;
           const mounted = isEditingBoard || isArtboardVisible(b, camera, viewport);
+          const boardCommentCount = commenting && threads
+            ? threads.filter(th => th.status === "open" && th.page === b.file && !th.selector && th.kind !== "area").length
+            : 0;
           return (
             <div
               key={b.id}
@@ -632,11 +705,41 @@ export function ArtboardCanvas({
             >
               <div
                 className="stage-artboard-head"
-                onClick={e => { e.stopPropagation(); onSelect([`board:${b.id}`]); }}
-                onDoubleClick={e => { e.stopPropagation(); onSelect([`board:${b.id}`]); onViewModeChange("focused"); }}
+                data-commenting={pointing || undefined}
+                title={pointing ? `Click to comment on "${b.title}"` : undefined}
+                onClick={e => {
+                  e.stopPropagation();
+                  if (pointing && onCommentPick) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    onCommentPick({ page: b.file, selector: "", tag: "", text: b.title, rect: null, seen: null }, frameMapRef.current.get(b.id) ?? null, b, rect);
+                    return;
+                  }
+                  onSelect([`board:${b.id}`]);
+                }}
+                onDoubleClick={e => {
+                  if (pointing) return;
+                  e.stopPropagation();
+                  onSelect([`board:${b.id}`]);
+                  onViewModeChange("focused");
+                }}
               >
                 <span className="stage-artboard-title">{b.title}</span>
                 <span className="stage-artboard-head-right">
+                  {boardCommentCount > 0 && onThreadPinClick && (
+                    <button
+                      type="button"
+                      className="stage-artboard-comment-pin"
+                      aria-label={`${boardCommentCount} open artboard comment${boardCommentCount === 1 ? "" : "s"}`}
+                      title="View artboard comments"
+                      onPointerDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.stopPropagation();
+                        onThreadPinClick({ page: b.file, selector: "", rect: null, seen: null }, frameMapRef.current.get(b.id) ?? null, b, e.currentTarget.getBoundingClientRect());
+                      }}
+                    >
+                      {boardCommentCount}
+                    </button>
+                  )}
                   {b.docId && onStartEditBoard && (
                     <button
                       type="button"

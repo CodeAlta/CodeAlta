@@ -263,7 +263,7 @@
   // the one that pressed while the window asked: once it draws, wherever it goes (`pressed`), also outside the frame.
   // Another pointer, a press that started before the window asked, a click the keyboard makes, and what the page
   // makes up, choose nothing.
-  let from = null, area = null, drawn = null, pressed = null;
+  let from = null, area = null, drawn = null, pressed = null, clickedMark = null;
   // A press is the page's or the helper's from its start to its end. One whose start the helper kept from the page
   // (`kept`: it started while the person pointed) is not the page's when it ends either, also after the mode ended:
   // what ends it (the release, mouseup, touchend, the click) is eaten until the browser is done with it (`eating`).
@@ -313,15 +313,31 @@
     const element = document.elementFromPoint(x, y);
     return element && element !== document.documentElement && (!overlay || element !== overlay.element) ? element : null;
   };
+  const markFromEvent = event => {
+    if (threadMarks.length === 0 || typeof event.composedPath !== "function") return null;
+    const pathNodes = event.composedPath();
+    for (const node of pathNodes) {
+      for (const mark of threadMarks) if (mark.badge === node) return mark;
+    }
+    return null;
+  };
   const taken = event => { event.preventDefault(); event.stopImmediatePropagation(); };
   // (What the page makes up after the mode ended is the page's: only what the browser tells of a press is eaten.)
   const swallow = event => {
+    if (clickedMark && event.isTrusted) { taken(event); return; }
     if (passing && ending.has(event.type)) return;
     if (picking || (eating && event.isTrusted && ending.has(event.type))) taken(event);
   };
   // (These two before what keeps the press from the page, which ends the hearing of it.)
   addEventListener("pointerdown", event => {
     if (!event.isTrusted) return;
+    const hitMark = event.button === 0 && event.isPrimary ? markFromEvent(event) : null;
+    if (hitMark) {
+      clickedMark = { mark: hitMark, pointer: event.pointerId };
+      taken(event);
+      eat();
+      return;
+    }
     // (A pointer that presses again: the end of its press before was not heard, and is awaited no more. Nor are
     // presses without end remembered.)
     kept.delete(event.pointerId); pages.delete(event.pointerId);
@@ -332,6 +348,19 @@
   }, true);
   addEventListener("pointerup", event => {
     if (!event.isTrusted) return;
+    if (clickedMark && event.pointerId === clickedMark.pointer) {
+      const hit = clickedMark.mark;
+      clickedMark = null;
+      taken(event);
+      eat();
+      const box = hit.box.getBoundingClientRect();
+      notify("artifact/thread.clicked", {
+        selector: hit.selector || "",
+        rect: hit.rect || null,
+        seen: { x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height) },
+      });
+      return;
+    }
     if (pages.delete(event.pointerId)) { if (picking) pass(); return; }
     const mine = kept.delete(event.pointerId);
     if (!picking || !from || event.pointerId !== from.pointer) {
@@ -368,9 +397,10 @@
       seen: { x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width), height: Math.round(box.height) },
     });
   }, true);
-  const giveUp = () => { if (!from) return; const drawing = !!area; endPress(); if (drawing && picking) show(null); };
+  const giveUp = () => { clickedMark = null; if (!from) return; const drawing = !!area; endPress(); if (drawing && picking) show(null); };
   addEventListener("pointercancel", event => {
     if (!event.isTrusted) return;
+    if (clickedMark && event.pointerId === clickedMark.pointer) clickedMark = null;
     kept.delete(event.pointerId); pages.delete(event.pointerId);
     if (from && event.pointerId === from.pointer) giveUp();
   }, true);
@@ -435,15 +465,16 @@
       if (!rect && (typeof mark.selector !== "string" || mark.selector.length > 512)) continue;
       const box = document.createElement("div");
       box.className = "mark";
-      box.style.cssText = "position:fixed;z-index:0;pointer-events:none;box-sizing:border-box;border:2px dashed #d1980b;border-radius:3px;margin:0;padding:0;";
+      box.style.cssText = "position:fixed;z-index:0;pointer-events:none;box-sizing:border-box;border:2px dashed #2d72d2;border-radius:4px;background:rgba(45,114,210,.06);margin:0;padding:0;";
       const count = document.createElement("span");
       count.textContent = String(Number.isInteger(mark.count) && mark.count > 0 ? Math.min(mark.count, 99) : 1);
-      count.style.cssText = "position:absolute;top:-10px;right:-10px;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#d1980b;color:#111;font:600 11px/18px system-ui,sans-serif;text-align:center;";
+      count.title = "View comment thread";
+      count.style.cssText = "position:absolute;top:-9px;right:4px;min-width:22px;height:22px;box-sizing:border-box;padding:0 6px;border-radius:11px 11px 11px 3px;background:#2d72d2;color:#fff;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.28);font:600 11px/18px system-ui,sans-serif;text-align:center;pointer-events:auto;cursor:pointer;";
       box.append(count);
       const root = layer();
       if (!root) break;
       root.append(box);
-      threadMarks.push({ selector: rect ? null : mark.selector, rect, box });
+      threadMarks.push({ selector: rect ? null : mark.selector, rect, box, badge: count });
     }
     placeThreadMarks();
     // (A page draws again without scrolling: the frames are put back on their elements now and then.)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ArtifactBridge, actsInFrame, artifactBridgeVersion, compactSteps, downloadPause, pictureRegionOf, shownPartOf, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, actsInFrame, artifactBridgeVersion, compactSteps, downloadPause, pictureRegionOf, shownPartOf, downloadContentOf, invokeInputOf, maximumDownloadBytes, maximumInvokeLength, maximumInvokes, isElementSelector, isTweakId, maximumDraftLength, maximumPageTweaks, originOfView, pageOfPath, pageTweaksOf, tweakValuesOf, type ArtifactBridgeHost, type ArtifactPageError, type ArtifactPort, type ArtifactScroll, type ArtifactThreadClick } from "./artifactBridge";
 
 function harness(overrides: Partial<ArtifactBridgeHost> = {}) {
   const events: string[] = [];
@@ -717,4 +717,33 @@ test("studio bridge forwards bounded preview patches, agent presence, and stage 
 
   page.say({ jsonrpc: "2.0", method: "artifact/stage.key", params: { code: "Space", down: true } });
   assert.deepEqual(keys, [{ code: "Space", down: true }]);
+});
+
+test("clicking an inline comment pin badge forwards validated thread click details", () => {
+  const clicks: ArtifactThreadClick[] = [];
+  const { bridge, port, initialize } = harness({ onThreadClick: hit => clicks.push(hit) });
+  const page = port();
+  bridge.connect(initialize("generated/boards/colors.html"), page);
+
+  page.say({
+    jsonrpc: "2.0",
+    method: "artifact/thread.clicked",
+    params: { selector: "#swatch-accent", rect: null, seen: { x: 40.4, y: 80.6, width: 120, height: 48 } },
+  });
+  page.say({
+    jsonrpc: "2.0",
+    method: "artifact/thread.clicked",
+    params: { selector: "", rect: { x: 10, y: 20, width: 100, height: 50 }, seen: { x: 10, y: 20, width: 100, height: 50 } },
+  });
+  // Invalid selector with no rect is ignored.
+  page.say({
+    jsonrpc: "2.0",
+    method: "artifact/thread.clicked",
+    params: { selector: "body *, script", rect: null },
+  });
+
+  assert.deepEqual(clicks, [
+    { page: "generated/boards/colors.html", selector: "#swatch-accent", rect: null, seen: { x: 40, y: 81, width: 120, height: 48 } },
+    { page: "generated/boards/colors.html", selector: "", rect: { x: 10, y: 20, width: 100, height: 50 }, seen: { x: 10, y: 20, width: 100, height: 50 } },
+  ]);
 });

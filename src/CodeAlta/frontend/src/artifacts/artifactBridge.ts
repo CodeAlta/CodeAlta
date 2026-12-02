@@ -53,6 +53,14 @@ export type ArtifactPick = Readonly<{
   seen?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
 }>;
 
+/** An existing comment pin badge the person clicked inside a page. */
+export type ArtifactThreadClick = Readonly<{
+  page: string;
+  selector: string;
+  rect: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+  seen?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+}>;
+
 /** Bounded live visual preview patch applied inside the artifact frame without touching disk. */
 export type ArtifactPreviewPatch = Readonly<{
   cssVars?: Readonly<Record<string, string | null>>;
@@ -100,6 +108,8 @@ export type ArtifactBridgeHost = Readonly<{
   tweaks?(): Readonly<Record<string, string>>;
   /** The person pointed at an element while the window asked them to; null when they left the mode in the page (Escape). */
   onPick?(pick: ArtifactPick | null): void;
+  /** The person clicked an existing comment pin badge on the page to inspect/reply inline. */
+  onThreadClick?(hit: ArtifactThreadClick): void;
   /** The elements selected in the document that shows, by the ids its markup gives them (`data-alta-id`); none for a document that starts. */
   onSelection?(ids: readonly string[]): void;
   /**
@@ -377,6 +387,22 @@ export class ArtifactBridge {
         if (!this.picking) return;
         this.picking = false;
         this.host.onPick?.(null);
+        return;
+      }
+      case "artifact/thread.clicked": {
+        const { selector, rect, seen } = params;
+        const boxOf = (value: unknown) => record(value) && [value.x, value.y, value.width, value.height].every(v => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= maximumPageUnit)
+          && (value.width as number) >= 0 && (value.height as number) >= 0
+          ? { x: Math.round(value.x as number), y: Math.round(value.y as number), width: Math.round(value.width as number), height: Math.round(value.height as number) } : null;
+        const cleanSelector = typeof selector === "string" && isElementSelector(selector) ? selector : "";
+        const cleanRect = boxOf(rect);
+        if (!cleanSelector && !cleanRect) return;
+        this.host.onThreadClick?.({
+          page: pageOfPath(this.path),
+          selector: cleanSelector,
+          rect: cleanRect,
+          ...boxOf(seen) ? { seen: boxOf(seen) } : {},
+        });
         return;
       }
       case "artifact/open-link": {

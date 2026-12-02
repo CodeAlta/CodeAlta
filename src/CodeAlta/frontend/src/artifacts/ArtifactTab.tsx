@@ -7,7 +7,7 @@ import { askPluginComposer } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
 import { DeleteArtifactDialog, RenameArtifactDialog } from "./ArtifactDialogs";
 import { ArtifactShellContext } from "./artifactShell";
-import { ArtifactBridge, actsInFrame, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, shownPartOf, type ArtifactPageError, type ArtifactPreviewPatch, type ArtifactScroll } from "./artifactBridge";
+import { ArtifactBridge, actsInFrame, maximumPageErrors, originOfView, pageOfPath, pictureRegionOf, shownPartOf, type ArtifactPageError, type ArtifactPick, type ArtifactPreviewPatch, type ArtifactScroll, type ArtifactThreadClick } from "./artifactBridge";
 import { ArtifactEditor } from "./ArtifactEditor";
 import { createArtifactEditorCalls, type ArtifactEditorState, type ArtifactUndoPayload } from "./artifactEditorCalls";
 import { ArtifactExport } from "./ArtifactExport";
@@ -15,6 +15,7 @@ import { keptAfterFailure, keptAfterOpen, keptAfterReload, recoveryNext, type Ar
 import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelValues, pageReset, pageSaid, pageShown, pageTweakValues, pageViewChanged, type ArtifactPageTweaks } from "./artifactPageTweaks";
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
+import { ArtifactInlineComposer, ArtifactInlineThreadPopover, matchingThreadsForPin, type InlineAnchorBox } from "./ArtifactInlineComment";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
@@ -316,11 +317,20 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [commenting, setCommenting] = useState(false);
   const [threads, setThreads] = useState<readonly ArtifactThread[] | null>(null);
   const [pointing, setPointing] = useState(false);
+  const [pickSeq, setPickSeq] = useState(0);
   const [draft, setDraft] = useState<ArtifactCommentDraft | null>(null);
+  const [activePin, setActivePin] = useState<Readonly<{ hit: ArtifactThreadClick; box: InlineAnchorBox }> | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [reviewProblem, setReviewProblem] = useState<MessageKey | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewNote, setReviewNote] = useState<number | null>(null);
   const bridgeOf = useRef<ArtifactBridge | null>(null);
+  const stageWrapRef = useRef<HTMLDivElement>(null);
+  const [stageWrapSize, setStageWrapSize] = useState({ width: 800, height: 600 });
+  const pointingRef = useRef(pointing);
+  pointingRef.current = pointing;
+  const handleCommentPickRef = useRef<(pick: ArtifactPick | null, iframe: HTMLIFrameElement | null, artboard?: BoardArtboard | null, headerRect?: DOMRect | null) => void>(() => {});
+  const handleThreadPinClickRef = useRef<(hit: ArtifactThreadClick, iframe: HTMLIFrameElement | null, artboard?: BoardArtboard | null, headerRect?: DOMRect | null) => void>(() => {});
   // The token of the view whose document started its conversation; and the document of it that was read and ran its
   // scripts, by the count of the documents of the view (a link of the page leads to the next one).
   const [started, setStarted] = useState<string | null>(null);
@@ -338,20 +348,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       // The person pointed at an element, or left the mode in the page.
       // What a page the person does not see yet selects is not what they selected.
       onSelection: ids => unseen.current ? undefined : setSelection(known => known.length === ids.length && known.every((id, index) => id === ids[index]) ? known : ids),
-      onPick: pick => {
-        setPointing(false);
-        if (!pick) return;
-        const anchor = { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect };
-        setDraft({ anchor });
-        // A picture of it, as the person sees it now (the page still shows what they chose): taken of that part of
-        // the window, and kept with the comment they write. A comment is written as well without one.
-        // Only of what the frame shows: a frame wider than the box it scrolls in lies behind the panels beside it.
-        const shown = frame.current, box = shown?.getBoundingClientRect(), stage = shown?.closest(".artifact-stage"), clip = stage?.getBoundingClientRect();
-        const region = shown && box && shows.current ? pictureRegionOf(pick.seen, { left: box.left + shown.clientLeft, top: box.top + shown.clientTop, width: box.width, height: box.height,
-          innerWidth: shown.clientWidth, innerHeight: shown.clientHeight }, shownPartOf({ width: window.innerWidth, height: window.innerHeight },
-          stage && clip ? { left: clip.left + stage.clientLeft, top: clip.top + stage.clientTop, width: stage.clientWidth, height: stage.clientHeight } : null)) : null;
-        if (region && host) void host.capture(view, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(picture => { if (picture) setDraft(current => current?.anchor === anchor ? { anchor, picture } : current); });
-      },
+      onPick: pick => handleCommentPickRef.current(pick, frame.current, null, null),
+      onThreadClick: hit => handleThreadPinClickRef.current(hit, frame.current, null, null),
       theme: () => document.documentElement.dataset.theme === "light" ? "light" : "dark",
       // A document starts with the values the person set for the tweaks of the manifest, those it could not have by
       // itself; its own controls get theirs when it declares them.
@@ -393,7 +391,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         // The controls of the document before were its own; what the person set stays for the same document read again.
         setPageControls(pageDocumentStarted(pageTweaksNow.current, pageOfPath(path), unseen.current));
       },
-      onLoaded: () => setLoaded(`${view.token}:${documents.current}`),
+      onLoaded: () => {
+        setLoaded(`${view.token}:${documents.current}`);
+        if (pointingRef.current) bridge.pickMode(true);
+      },
       onError: error => setErrors(known => [...known, error].slice(-maximumPageErrors)),
       onFocus: () => undefined,
       scrollOf: path => scrolls.current.get(path) ?? null,
@@ -408,7 +409,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     // Only the frame of this view starts a conversation, and only from the origin of the view.
     const received = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow || event.origin !== origin) return;
-      bridge.connect(event.data, event.ports[0]);
+      if (bridge.connect(event.data, event.ports[0]) && pointingRef.current) bridge.pickMode(true);
     };
     window.addEventListener("message", received);
     const themed = new MutationObserver(() => bridge.contextChanged());
@@ -968,14 +969,150 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     },
   }), [host, editorPath]);
   useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view, stageViewMode, activeBoardPage, undoCounts]);
-  const point = (on: boolean) => { setPointing(on); if (on) setDraft(null); bridgeOf.current?.pickMode(on); };
-  // Escape leaves the mode from the window too: the keys go to the page only while it has them.
+  const point = (on: boolean) => {
+    setPointing(on);
+    if (on) { setDraft(null); setActivePin(null); setPickSeq(s => s + 1); }
+    bridgeOf.current?.pickMode(on);
+  };
+  const openComments = () => {
+    setCommenting(true);
+    setDraft(null);
+    setActivePin(null);
+    setReviewProblem(null);
+    setReviewNote(null);
+    setPointing(true);
+    setPickSeq(s => s + 1);
+    bridgeOf.current?.pickMode(true);
+  };
+  const computeInlineTarget = (
+    seen: Readonly<{ x: number; y: number; width: number; height: number }> | null | undefined,
+    iframe: HTMLIFrameElement | null,
+    headerRect?: DOMRect | null,
+  ) => {
+    const wrap = stageWrapRef.current;
+    const wrapBox = wrap?.getBoundingClientRect();
+    let inlineBox: InlineAnchorBox | null = null;
+    if (wrapBox) {
+      if (seen && iframe) {
+        const frameBox = iframe.getBoundingClientRect();
+        const scaleX = iframe.clientWidth > 0 ? frameBox.width / iframe.clientWidth : 1;
+        const scaleY = iframe.clientHeight > 0 ? frameBox.height / iframe.clientHeight : 1;
+        inlineBox = {
+          x: Math.round(frameBox.left + iframe.clientLeft + seen.x * scaleX - wrapBox.left),
+          y: Math.round(frameBox.top + iframe.clientTop + seen.y * scaleY - wrapBox.top),
+          width: Math.max(20, Math.round(seen.width * scaleX)),
+          height: Math.max(20, Math.round(seen.height * scaleY)),
+        };
+      } else if (headerRect) {
+        inlineBox = {
+          x: Math.round(headerRect.left - wrapBox.left),
+          y: Math.round(headerRect.top - wrapBox.top),
+          width: Math.max(20, Math.round(headerRect.width)),
+          height: Math.max(20, Math.round(headerRect.height)),
+        };
+      } else if (iframe) {
+        const frameBox = iframe.getBoundingClientRect();
+        inlineBox = {
+          x: Math.round(frameBox.left - wrapBox.left + 16),
+          y: Math.round(frameBox.top - wrapBox.top + 16),
+          width: Math.max(20, Math.round(frameBox.width)),
+          height: 32,
+        };
+      }
+    }
+    const shownClip = shownPartOf(
+      { width: window.innerWidth, height: window.innerHeight },
+      wrap && wrapBox ? { left: wrapBox.left + wrap.clientLeft, top: wrapBox.top + wrap.clientTop, width: wrap.clientWidth, height: wrap.clientHeight } : null,
+    );
+    let region: { x: number; y: number; width: number; height: number } | null = null;
+    if (iframe && shows.current) {
+      const frameBox = iframe.getBoundingClientRect();
+      if (seen) {
+        region = pictureRegionOf(seen, {
+          left: frameBox.left + iframe.clientLeft,
+          top: frameBox.top + iframe.clientTop,
+          width: frameBox.width,
+          height: frameBox.height,
+          innerWidth: iframe.clientWidth,
+          innerHeight: iframe.clientHeight,
+        }, shownClip);
+      } else if (frameBox.width >= 32 && frameBox.height >= 32) {
+        const left = Math.max(frameBox.left, shownClip.left);
+        const top = Math.max(frameBox.top, shownClip.top);
+        const right = Math.min(frameBox.right, shownClip.right);
+        const bottom = Math.min(frameBox.bottom, shownClip.bottom);
+        if (right - left >= 16 && bottom - top >= 16) {
+          region = { x: Math.floor(left), y: Math.floor(top), width: Math.ceil(right - left), height: Math.ceil(bottom - top) };
+        }
+      }
+    }
+    return { inlineBox, region };
+  };
+  handleCommentPickRef.current = (pick, iframe, _artboard, headerRect) => {
+    if (!pick) {
+      setPointing(false);
+      setDraft(null);
+      bridgeOf.current?.pickMode(false);
+      return;
+    }
+    setActivePin(null);
+    const anchor = { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect };
+    const { inlineBox, region } = computeInlineTarget(pick.seen, iframe, headerRect);
+    setDraft({ anchor, box: inlineBox });
+    const currentView = open.current ?? viewShown.current;
+    if (region && host && currentView) {
+      void host.capture(currentView, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(picture => {
+        if (picture) setDraft(current => current?.anchor === anchor ? { ...current, picture } : current);
+      });
+    }
+  };
+  handleThreadPinClickRef.current = (hit, iframe, _artboard, headerRect) => {
+    setDraft(null);
+    const { inlineBox } = computeInlineTarget(hit.seen, iframe, headerRect);
+    if (!inlineBox) return;
+    setActivePin({ hit, box: inlineBox });
+    const matched = threads ? matchingThreadsForPin(threads, hit) : [];
+    if (matched[0]) setActiveThreadId(matched[0].id);
+  };
+  // Track stage wrapper size so inline comment popovers clamp cleanly inside the viewport on resize.
   useEffect(() => {
-    if (!pointing) return;
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setPointing(false); bridgeOf.current?.pickMode(false); } };
+    const el = stageWrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      const nextW = el.clientWidth;
+      const nextH = el.clientHeight;
+      setStageWrapSize(prev => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [view?.token, board !== null]);
+  // Dismiss transient inline overlays when switching stage view mode or board page.
+  useEffect(() => { setActivePin(null); }, [stageViewMode, activeBoardPage, view?.token]);
+  // Escape leaves pointing mode (or cancels open inline popover) from the window too.
+  useEffect(() => {
+    if (!pointing && !activePin && !draft) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (draft) {
+        event.preventDefault();
+        const wasInline = Boolean(draft.anchor && draft.box);
+        setDraft(null);
+        if (commenting && wasInline) point(true);
+        else unmark();
+      } else if (activePin) {
+        event.preventDefault();
+        setActivePin(null);
+      } else if (pointing) {
+        event.preventDefault();
+        setPointing(false);
+        bridgeOf.current?.pickMode(false);
+      }
+    };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [pointing]);
+  }, [pointing, activePin, draft, commenting]);
   // A tab that shows no more is pointed at no more: what its page says then is no choice of the person.
   useEffect(() => { if (!visible && pointing) { setPointing(false); bridgeOf.current?.pickMode(false); } }, [visible, pointing]);
   // A change of the review; resolves to whether it was kept.
@@ -1003,7 +1140,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   };
   // The page marks nothing once the person is done with what they pointed at.
   const unmark = () => { setPointing(false); bridgeOf.current?.pickMode(false); };
-  const closeComments = () => { setCommenting(false); setDraft(null); setReviewProblem(null); setReviewNote(null); unmark(); };
+  const closeComments = () => { setCommenting(false); setDraft(null); setActivePin(null); setActiveThreadId(null); setReviewProblem(null); setReviewNote(null); unmark(); };
 
   // The decision of the person: the system asks them to confirm, and the view is opened again with what they decided.
   const [deciding, setDeciding] = useState(false);
@@ -1117,6 +1254,47 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
   }, [stageViewMode, focusedBoard, lastFocusedBoardId]);
 
+  const pageTitleOf = useMemo(() => {
+    if (!board) return undefined;
+    const map = new Map(board.artboards.map(b => [b.file, b.title] as const));
+    return (file: string) => map.get(file) ?? null;
+  }, [board]);
+  const activeCommentArtboard = board ? (focusedBoard ?? board.artboards.find(b => b.id === selectedBoardId) ?? null) : null;
+  const activePinThreads = useMemo(
+    () => (activePin && threads ? matchingThreadsForPin(threads, activePin.hit) : []),
+    [activePin, threads],
+  );
+  useEffect(() => {
+    if (activePin && threads && activePinThreads.length === 0) setActivePin(null);
+  }, [activePin, threads, activePinThreads.length]);
+  const submitDraftComment = (body: string) => {
+    const currentDraft = draft;
+    const keepPointing = commenting && Boolean(currentDraft?.anchor && currentDraft?.box);
+    void reviewed(
+      current => host!.comment(current, currentDraft?.anchor ?? null, body, currentDraft?.picture ?? null),
+      () => {
+        setDraft(null);
+        if (keepPointing) point(true);
+        else unmark();
+      },
+    );
+  };
+  const cancelDraftComment = () => {
+    const keepPointing = commenting && Boolean(draft?.anchor && draft?.box);
+    setDraft(null);
+    if (keepPointing) point(true);
+    else unmark();
+  };
+  const selectThreadInPanel = (thread: ArtifactThread) => {
+    setActiveThreadId(thread.id);
+    if (!board || !thread.page) return;
+    const match = board.artboards.find(b => b.file === thread.page);
+    if (!match) return;
+    setActiveBoardPage(match.page);
+    setLastFocusedBoardId(match.id);
+    setSelection([`board:${match.id}`]);
+  };
+
   const shownPath = view ? targetOfView(view) : folder;
   const openChatBeside = () => {
     if (!shell || openingChat || plain) return;
@@ -1147,7 +1325,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         icon={<AppIcon name="code" size={15} />} aria-label={t("Open files in editor")} title={t("Open files in editor")}
         onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
       {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
-        onClick={() => commenting ? closeComments() : setCommenting(true)}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
+        onClick={() => commenting ? closeComments() : openComments()}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
         onClick={() => { const shown = editing && !commenting && !tweaking; setEditing(!shown); if (!shown) { setTweaking(false); if (commenting) closeComments(); } }} />}
       {view && tweaks.length > 0 && <Button variant="minimal" size="small" active={tweaking} icon={<AppIcon name="filter" size={16} />} aria-label={t("Tweaks")} title={t("Tweaks")}
@@ -1335,57 +1513,107 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 onPointerDown={startPaneResize("rail", railWidth, "right", 150, 360, setRailWidth)} title="Drag to resize pages rail" />
             )}
           </>}
-          {board && view ? (
-            <ArtboardCanvas
-              board={board}
-              viewPrefix={view.prefix}
-              viewToken={view.token}
-              viewUrl={view.url}
-              title={name}
-              sandbox={sandbox}
-              theme={desktopTheme}
-              activePage={activePageId}
-              viewMode={stageViewMode}
-              tool={commenting ? "comment" : stageTool}
-              selection={selection}
-              focusedBoardId={lastFocusedBoardId}
-              onFocusedBoardHint={boardId => setLastFocusedBoardId(boardId)}
-              onToolChange={next => setStageTool(next)}
-              onViewModeChange={mode => setStageViewMode(mode)}
-              onActivePageChange={pageId => setActiveBoardPage(pageId)}
-              onSelect={ids => setSelection([...ids])}
-              onArtboardResizeStart={() => { resizeBaseRevRef.current = revisionOf.current; }}
-              onArtboardResize={(id, width, height) => {
-                const baseRev = resizeBaseRevRef.current || revisionOf.current;
-                resizeBaseRevRef.current = null;
-                if (editorCalls) void editorCalls.rpc.invoke("artifact.operate", { operation: "resize-artboard", input: { id, width, height }, expectedRevision: baseRev }).catch(() => undefined);
-              }}
-              onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
-              editingBoardId={editingBoardId}
-              editingMarkdown={editingMarkdown}
-              editingLoaded={editingLoaded}
-              editingDirty={editingDirty}
-              editingSaving={editingSaving}
-              editingLoading={editingLoading}
-              editingError={editingError}
-              artboardEditorRef={artboardEditorRef}
-              onStartEditBoard={view.typeId === "design-system" && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
-              onChangeEditMarkdown={next => { editingMarkdownRef.current = next; setEditingMarkdown(next); setEditingDirty(next !== editingSavedMarkdownRef.current); }}
-              onSaveEditBoard={() => { void saveEditArtboard(); }}
-              onDiscardEditBoard={discardEditArtboard}
-              onExitEditBoard={() => { void exitEditArtboard(); }}
-            />
-          ) : (
-            <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
-              <div className="artifact-device" style={box.box}>
-                {/* The page before stays in its frame, in front, until the new one is good: its view is closed, and it loads nothing more. */}
-                {kept && kept.token !== view?.token && <iframe key={kept.token} className="artifact-frame" style={box.frame} src={kept.url} title={t("Page of the artifact {title}", { title: name })}
-                  sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
-                {view && <iframe key={view.token} ref={frame} className="artifact-frame" data-pending={kept ? true : undefined} style={box.frame} src={view.url}
-                  title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
+          <div ref={stageWrapRef} className="artifact-stage-wrap">
+            {board && view ? (
+              <ArtboardCanvas
+                board={board}
+                viewPrefix={view.prefix}
+                viewToken={view.token}
+                viewUrl={view.url}
+                title={name}
+                sandbox={sandbox}
+                theme={desktopTheme}
+                activePage={activePageId}
+                viewMode={stageViewMode}
+                tool={pointing ? "comment" : stageTool}
+                selection={selection}
+                focusedBoardId={lastFocusedBoardId}
+                onFocusedBoardHint={boardId => setLastFocusedBoardId(boardId)}
+                onToolChange={next => setStageTool(next)}
+                onViewModeChange={mode => setStageViewMode(mode)}
+                onActivePageChange={pageId => setActiveBoardPage(pageId)}
+                onSelect={ids => setSelection([...ids])}
+                onArtboardResizeStart={() => { resizeBaseRevRef.current = revisionOf.current; }}
+                onArtboardResize={(id, width, height) => {
+                  const baseRev = resizeBaseRevRef.current || revisionOf.current;
+                  resizeBaseRevRef.current = null;
+                  if (editorCalls) void editorCalls.rpc.invoke("artifact.operate", { operation: "resize-artboard", input: { id, width, height }, expectedRevision: baseRev }).catch(() => undefined);
+                }}
+                onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
+                commenting={commenting}
+                pointing={pointing}
+                pickSeq={pickSeq}
+                threads={threads}
+                onCommentPick={(pick, iframe, artboard, headerRect) => handleCommentPickRef.current(pick, iframe, artboard, headerRect)}
+                onThreadPinClick={(hit, iframe, artboard, headerRect) => handleThreadPinClickRef.current(hit, iframe, artboard, headerRect)}
+                editingBoardId={editingBoardId}
+                editingMarkdown={editingMarkdown}
+                editingLoaded={editingLoaded}
+                editingDirty={editingDirty}
+                editingSaving={editingSaving}
+                editingLoading={editingLoading}
+                editingError={editingError}
+                artboardEditorRef={artboardEditorRef}
+                onStartEditBoard={view.typeId === "design-system" && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
+                onChangeEditMarkdown={next => { editingMarkdownRef.current = next; setEditingMarkdown(next); setEditingDirty(next !== editingSavedMarkdownRef.current); }}
+                onSaveEditBoard={() => { void saveEditArtboard(); }}
+                onDiscardEditBoard={discardEditArtboard}
+                onExitEditBoard={() => { void exitEditArtboard(); }}
+              />
+            ) : (
+              <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
+                <div className="artifact-device" style={box.box}>
+                  {/* The page before stays in its frame, in front, until the new one is good: its view is closed, and it loads nothing more. */}
+                  {kept && kept.token !== view?.token && <iframe key={kept.token} className="artifact-frame" style={box.frame} src={kept.url} title={t("Page of the artifact {title}", { title: name })}
+                    sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
+                  {view && <iframe key={view.token} ref={frame} className="artifact-frame" data-pending={kept ? true : undefined} style={box.frame} src={view.url}
+                    title={t("Page of the artifact {title}", { title: name })} sandbox={sandbox} allow="" referrerPolicy="no-referrer" />}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+            {commenting && draft?.anchor && draft.box && (
+              <ArtifactInlineComposer
+                anchor={draft.anchor}
+                anchorBox={draft.box}
+                containerSize={stageWrapSize}
+                picture={draft.picture}
+                busy={reviewBusy}
+                pageTitle={pageTitleOf}
+                onSubmit={submitDraftComment}
+                onCancel={cancelDraftComment}
+              />
+            )}
+            {commenting && activePin && activePinThreads.length > 0 && !draft && (
+              <ArtifactInlineThreadPopover
+                threads={activePinThreads}
+                anchorBox={activePin.box}
+                containerSize={stageWrapSize}
+                busy={reviewBusy}
+                pageTitle={pageTitleOf}
+                onReply={(threadId, body) => reviewed(current => host!.reply(current, threadId, body))}
+                onResolve={threadId => {
+                  const remainingOpen = activePinThreads.filter(th => th.status === "open" && th.id !== threadId).length;
+                  void reviewed(current => host!.resolve(current, threadId), () => {
+                    if (remainingOpen === 0) setActivePin(null);
+                  });
+                }}
+                onAddAnother={() => {
+                  const first = activePinThreads[0];
+                  setActivePin(null);
+                  setDraft({
+                    anchor: {
+                      page: activePin.hit.page,
+                      selector: activePin.hit.selector,
+                      text: first?.text ?? "",
+                      rect: activePin.hit.rect,
+                    },
+                    box: activePin.box,
+                  });
+                }}
+                onClose={() => setActivePin(null)}
+              />
+            )}
+          </div>
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <>
             <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector"
               data-dragging={resizingPane === "inspector" || undefined}
@@ -1405,12 +1633,21 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               data-dragging={resizingPane === "comments" || undefined}
               onPointerDown={startPaneResize("comments", commentsWidth, "left", 260, 520, setCommentsWidth)} title="Drag to resize comments" />
             <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy} width={commentsWidth}
-              sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
-              onCancelDraft={() => { setDraft(null); unmark(); }}
-              onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body, draft?.picture ?? null), () => { setDraft(null); unmark(); })}
+              pageTitle={pageTitleOf} activeThreadId={activeThreadId} activeArtboardTitle={activeCommentArtboard?.title ?? null}
+              sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point}
+              onWhole={() => { unmark(); setActivePin(null); setDraft({ anchor: null }); }}
+              onThisArtboard={activeCommentArtboard ? () => {
+                setActivePin(null);
+                setDraft({
+                  anchor: { page: activeCommentArtboard.file, selector: "", text: activeCommentArtboard.title, rect: null },
+                  box: { x: 24, y: 24, width: 120, height: 32 },
+                });
+              } : undefined}
+              onCancelDraft={cancelDraftComment}
+              onAdd={submitDraftComment}
               onPicture={thread => host!.picture(view, thread)}
               onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
-              onSend={sendReview} note={reviewNote} />
+              onSend={sendReview} onSelectThread={selectThreadInPanel} note={reviewNote} />
           </>}
         </div>}
   </div>;

@@ -17,6 +17,8 @@ export type ArtifactCommentDraft = Readonly<{
   anchor: ArtifactCommentAnchor | null;
   /** The picture that was taken of what the person points at, which the comment keeps: what names it, or null for none. */
   picture?: string | null;
+  /** Stage-relative bounding box for rendering the inline floating composer beside the pointed target. */
+  box?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
 }>;
 
 /** How a thread is told apart at a glance. */
@@ -117,7 +119,7 @@ function ThreadPicture({ read }: { read: () => Promise<string | null> }) {
  * The review of an artifact, beside its page: the person points at an element or comments the artifact as a whole,
  * answers and resolves the threads, and sends what is open to a session. An agent answers with `alta artifact comment`.
  */
-export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, onPoint, onWhole, onCancelDraft, onAdd, onReply, onResolve, onSend, onPicture }: {
+export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, pageTitle, activeThreadId, activeArtboardTitle, onPoint, onWhole, onThisArtboard, onCancelDraft, onAdd, onReply, onResolve, onSend, onPicture, onSelectThread }: {
   /** The threads; null while they are read. */
   threads: readonly ArtifactThread[] | null;
   /** Why the last request failed. */
@@ -132,8 +134,15 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   busy: boolean;
   /** Optional width in pixels when resized by the user (`260`–`520`). */
   width?: number;
+  /** Optional human-readable label for a thread's `page` path (e.g. artboard title). */
+  pageTitle?: (page: string) => string | null;
+  /** Thread id currently highlighted from an inline pin or sidebar selection. */
+  activeThreadId?: string | null;
+  /** Title of the currently focused/selected artboard for 1-click artboard commenting. */
+  activeArtboardTitle?: string | null;
   onPoint: (on: boolean) => void;
   onWhole: () => void;
+  onThisArtboard?: () => void;
   onCancelDraft: () => void;
   onAdd: (body: string) => void;
   /** Adds a comment to a thread; resolves to whether it was kept. */
@@ -142,6 +151,8 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   onSend: (sessionId: string) => void;
   /** Reads the picture of what a thread is about, as the address of an image; null when it has none that can be read. */
   onPicture?: (thread: string) => Promise<string | null>;
+  /** Called when the user clicks a thread card to jump to its page/artboard. */
+  onSelectThread?: (thread: ArtifactThread) => void;
 }) {
   const { t } = useShellLanguage();
   const [body, setBody] = useState("");
@@ -160,20 +171,27 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     void onReply(thread, reply.trim()).then(kept => { if (kept) { setReplying(current => current === thread ? null : current); setReply(""); } });
   };
 
+  const showSidebarDraft = Boolean(draft && (!draft.anchor || !draft.box));
+
   return <aside className="artifact-comments" aria-label={t("Comments")} style={width ? { width, maxWidth: "55%" } : undefined}>
     <header>
       <h3>{t("Comments")}</h3>
       <Button size="small" active={pointing} intent={pointing ? "primary" : "none"} icon={<AppIcon name="locate" size={14} />} disabled={busy} onClick={() => onPoint(!pointing)}
         title={t("Click an element of the page to comment it, or drag over a part of the page to comment that area")}>{t("Point at an element")}</Button>
+      {onThisArtboard && activeArtboardTitle && (
+        <Button size="small" variant="minimal" disabled={busy} onClick={onThisArtboard} title={activeArtboardTitle}>
+          {activeArtboardTitle}
+        </Button>
+      )}
       <Button size="small" variant="minimal" disabled={busy} onClick={onWhole} title={t("Comment the artifact as a whole")}>{t("Whole artifact")}</Button>
     </header>
-    {pointing && <p className="artifact-comments-hint">{t("Click an element of the page, or drag over a part of it to comment that area. Esc leaves this mode.")}</p>}
+    {pointing && !draft && <p className="artifact-comments-hint">{t("Click an element of the page, or drag over a part of it to comment that area. Esc leaves this mode.")}</p>}
     {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
     {note ? <p className="artifact-comments-hint" role="status">{t(note === 1 ? "{count} comment was sent to the session." : "{count} comments were sent to the session.", { count: note })}</p> : null}
-    {draft && <form className="artifact-comment-form" onSubmit={event => { event.preventDefault(); add(); }}>
+    {showSidebarDraft && draft && <form className="artifact-comment-form" onSubmit={event => { event.preventDefault(); add(); }}>
       {/* What the comment will name, all of it: the page said it, and the person sees it before they write. */}
-      <p className="artifact-comment-about">{anchor ? anchor.text || anchor.selector || (anchor.rect ? `${t("An area of the page")}${anchor.page !== "index.html" ? ` · ${anchor.page}` : ""}` : anchor.page) : t("The artifact as a whole")}</p>
-      {anchor?.selector && <code className="artifact-comment-selector">{anchor.page !== "index.html" ? `${anchor.page} · ` : ""}{anchor.selector}</code>}
+      <p className="artifact-comment-about">{anchor ? anchor.text || anchor.selector || (anchor.rect ? `${t("An area of the page")}${anchor.page !== "index.html" ? ` · ${pageTitle?.(anchor.page) ?? anchor.page}` : ""}` : (pageTitle?.(anchor.page) ?? anchor.page)) : t("The artifact as a whole")}</p>
+      {anchor?.selector && <code className="artifact-comment-selector">{anchor.page !== "index.html" ? `${pageTitle?.(anchor.page) ?? anchor.page} · ` : ""}{anchor.selector}</code>}
       {draft.picture && <p className="artifact-comments-hint">{t("A picture of it is kept with the comment.")}</p>}
       <TextArea fill autoFocus autoResize value={body} maxLength={maximumArtifactComment} aria-label={t("Comment")} placeholder={t("What should change here?")}
         onChange={event => setBody(event.currentTarget.value)} onKeyDown={event => editorKey(event, add, onCancelDraft)} />
@@ -186,8 +204,13 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
       {threads === null ? <p className="artifact-comments-empty">{t("Reading the comments…")}</p>
         : threads.length === 0 && !draft ? <p className="artifact-comments-empty">{t("No comment yet. Point at an element of the page, or comment the artifact as a whole.")}</p>
         : threads.map(thread => {
-          const look = threadLook(thread.status), about = threadAbout(thread);
-          return <article key={thread.id} className="artifact-thread" data-status={thread.status}>
+          const look = threadLook(thread.status);
+          const friendlyPage = thread.page ? pageTitle?.(thread.page) : null;
+          const sameAsPage = Boolean(friendlyPage && thread.text?.trim() === friendlyPage);
+          const about = threadAbout(friendlyPage ? { ...thread, page: friendlyPage, ...(sameAsPage ? { text: "" } : {}) } : thread);
+          const isActive = activeThreadId === thread.id;
+          return <article key={thread.id} className="artifact-thread" data-status={thread.status} data-active={isActive || undefined}
+            data-clickable={onSelectThread ? true : undefined} onClick={() => onSelectThread?.(thread)}>
             <header>
               <Tag minimal intent={look.intent}>{t(look.label)}</Tag>
               <span className="artifact-thread-about">{threadAboutLine(about, t)}</span>
@@ -202,7 +225,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
               </div>;
             })}
             {replying === thread.id
-              ? <div className="artifact-comment-form">
+              ? <div className="artifact-comment-form" onClick={e => e.stopPropagation()}>
                 <TextArea fill autoFocus autoResize value={reply} maxLength={maximumArtifactComment} aria-label={t("Reply")} onChange={event => setReply(event.currentTarget.value)}
                   onKeyDown={event => editorKey(event, () => answer(thread.id), () => { setReplying(null); setReply(""); })} />
                 <div className="artifact-comment-actions">
@@ -210,7 +233,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
                   <Button size="small" intent="primary" disabled={!reply.trim() || busy} onClick={() => answer(thread.id)}>{t("Reply")}</Button>
                 </div>
               </div>
-              : <div className="artifact-comment-actions">
+              : <div className="artifact-comment-actions" onClick={e => e.stopPropagation()}>
                 <Button size="small" variant="minimal" disabled={busy} onClick={() => { setReplying(thread.id); setReply(""); }}>{t("Reply")}</Button>
                 {thread.status !== "resolved" && <Button size="small" variant="minimal" icon={<AppIcon name="check" size={14} />} disabled={busy} onClick={() => onResolve(thread.id)}>{t("Resolve")}</Button>}
               </div>}

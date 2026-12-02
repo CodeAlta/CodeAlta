@@ -216,6 +216,24 @@ test("the elements and the areas the open comments are about are marked on the p
     assert.deepEqual(await shown.value(boxOf(`${marks}[0]`)), [20, 130, 120, 50]);
     await shown.evaluate(`${inPage}.scrollTo(0, 100)`);
     await shown.until(`Math.round(${marks}[0].getBoundingClientRect().top) === 30`);
+    // Clicking the pin badge on a marked element reports the thread click to the window without leaking to the page,
+    // both while pick mode is off and while pick mode is active.
+    await shown.evaluate(`${inPage}.scrollTo(0, 0); ${inPage}.document.querySelector("#title").style.marginTop = "20px"; ${inPage}.window.pageClicks = 0; ${inPage}.document.addEventListener("click", () => { ${inPage}.window.pageClicks++; }); ${fixture}.bridge.markThreads([{ selector: "#title", count: 2 }])`);
+    await shown.until(`${marks}.length === 1`);
+    const badgePoint = await shown.value<{ x: number; y: number }>(`(() => { const f = ${fixture}.frame.getBoundingClientRect(), b = ${marks}[0].querySelector("span").getBoundingClientRect(); return { x: f.left + b.left + b.width / 2, y: f.top + b.top + b.height / 2 }; })()`);
+    const clickBadge = async () => {
+      for (const [type, buttons] of [["mouseMoved", 0], ["mousePressed", 1], ["mouseReleased", 0]] as const)
+        await shown.command("Input.dispatchMouseEvent", { type, x: badgePoint.x, y: badgePoint.y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+    };
+    await clickBadge();
+    await shown.until(`${fixture}.threadClicks.length === 1`);
+    assert.equal(await shown.value(`${fixture}.threadClicks[0].selector`), "#title");
+    assert.equal(await shown.value(`${inPage}.window.pageClicks`), 0);
+    await shown.evaluate(`${fixture}.bridge.pickMode(true)`);
+    await clickBadge();
+    await shown.until(`${fixture}.threadClicks.length === 2`);
+    assert.equal(await shown.value(`${fixture}.picks.length`), 0, "Clicking an existing comment pin while pointing must open its thread instead of starting a new pick.");
+    await shown.evaluate(`${fixture}.bridge.pickMode(false)`);
     // The person stops commenting: nothing of the marks stays in the page.
     await shown.evaluate(`${fixture}.bridge.markThreads([])`);
     await shown.until(`!${inPage}.document.querySelector("codealta-overlay")`);

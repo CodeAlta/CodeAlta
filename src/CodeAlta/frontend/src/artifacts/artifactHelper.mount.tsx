@@ -15,6 +15,7 @@ const fixture = {
   heard: [] as Record<string, string>[],
   documents: 0,
   picks: [] as unknown[],
+  threadClicks: [] as unknown[],
   /** What the page asked of the plugin of its artifact, as the bridge passed it on. */
   calls: [] as { handler: string; input: string | null }[],
   /** The files the page asked to save, as the bridge passed them on, and what the person answers the dialog. */
@@ -46,6 +47,7 @@ const bridge = fixture.bridge = new ArtifactBridge({
   onDocument: path => { fixture.documents++; fixture.page = pageDocumentStarted(fixture.page, path); },
   tweaks: () => givenTweaks(declared, fixture.values),
   onPick: pick => { fixture.picks.push(pick); },
+  onThreadClick: hit => { fixture.threadClicks.push(hit); },
   download: async (name, content) => { fixture.saves.push({ name, content }); return fixture.saved; },
   // A plugin that knows one handler, which gives back what it was sent.
   invokePlugin: async (handler, input) => {
