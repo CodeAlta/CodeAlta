@@ -1,5 +1,6 @@
 import type { ProjectFileImageResponse, ProjectFileReadResponse, ProjectFileStat, ProjectFileWriteResponse } from "#neoastra";
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 import type { EditorLanguage } from "../monaco/fileLanguage";
 import { fileReadFailure, maximumFileLength, type FileNotice } from "./fileEditorState";
 
@@ -182,6 +183,6 @@ export function documentStatus(document: EditorDocument): MessageKey {
 
 /** A size in bytes as a short text: "812 B", "14.2 KB", "3.1 MB". */
 export function formatFileSize(bytes: number, locale: string): string {
-  const format = (value: number, unit: string) => `${value.toLocaleString(locale, { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`;
+  const format = (value: number, unit: string) => `${value.toLocaleString(formatLocale(locale), { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`;
   return bytes < 1024 ? format(bytes, "B") : bytes < 1024 * 1024 ? format(bytes / 1024, "KB") : format(bytes / (1024 * 1024), "MB");
 }

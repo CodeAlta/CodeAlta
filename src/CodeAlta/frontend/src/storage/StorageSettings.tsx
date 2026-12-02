@@ -172,8 +172,8 @@ export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, m
         </div>
         {disk ? diskUsage : <>
         {scanState === "loading" && <p className="storage-hint storage-progress" role="status">{t("{files} files and {folders} folders processed.", {
-          files: new Intl.NumberFormat(locale).format(storageBytes(progress.processedFiles)),
-          folders: new Intl.NumberFormat(locale).format(storageBytes(progress.processedDirectories)),
+          files: new Intl.NumberFormat(formatLocale(locale)).format(storageBytes(progress.processedFiles)),
+          folders: new Intl.NumberFormat(formatLocale(locale)).format(storageBytes(progress.processedDirectories)),
         })}</p>}
         {measurement && <p className="storage-hint storage-scan-time">{t("Last scan: {time}", { time: new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(measurement.completedAt)) })}</p>}
         {scanState === "canceled" && <p className="storage-hint" role="status">{t("Scan canceled.")}</p>}
@@ -207,8 +207,8 @@ function MaintenanceStatus({ maintenance }: { maintenance: StorageMaintenanceSum
   return <div className="storage-maintenance" data-state={state}>
     <span className="storage-maintenance-title" role="status">{icon}<span>{t(maintenanceTitles[state])}</span></span>
     {state === "running" && <span className="storage-hint" role="status">{t("{files} files and {folders} folders processed, {size} removed.", {
-      files: new Intl.NumberFormat(locale).format(storageBytes(maintenance.processedFiles ?? "0")),
-      folders: new Intl.NumberFormat(locale).format(storageBytes(maintenance.processedDirectories ?? "0")),
+      files: new Intl.NumberFormat(formatLocale(locale)).format(storageBytes(maintenance.processedFiles ?? "0")),
+      folders: new Intl.NumberFormat(formatLocale(locale)).format(storageBytes(maintenance.processedDirectories ?? "0")),
       size: storageSize(storageBytes(maintenance.removedBytes ?? "0"), locale),
     })}</span>}
     {state !== "running" && storageBytes(maintenance.removedBytes ?? "0") > 0 && <span className="storage-hint">{t("{size} removed.", {
@@ -234,7 +234,7 @@ const retentionReasons: Readonly<Record<string, Readonly<{ title?: "Session clea
 /** One line of host-owned session retention feedback, separate from the scratchpad line so neither claims the other's result. */
 function RetentionStatus({ retention }: { retention: StorageRetentionSummary }) {
   const { t, locale } = useShellLanguage();
-  const count = (value: number) => new Intl.NumberFormat(locale).format(Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+  const count = (value: number) => new Intl.NumberFormat(formatLocale(locale)).format(Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
   const { state } = retention;
   const reason = state === "skipped" && retention.reason ? retentionReasons[retention.reason] : undefined;
   const title = state === "running" ? t("Session cleanup is running…")

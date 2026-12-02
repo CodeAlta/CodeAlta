@@ -82,11 +82,11 @@ export function planLabel(plan: string | null | undefined): string | null {
 }
 
 /** A count of requests or credits, grouped as the reader's language groups numbers. */
-export const unitCount = (value: number, locale?: string) => Math.round(value).toLocaleString(locale);
+export const unitCount = (value: number, locale?: string) => Math.round(value).toLocaleString(formatLocale(locale));
 
 /** An amount of a limit: money as the reader's language writes its currency when the limit has one, else a count. */
 export const limitAmount = (value: number, currency: string | null, locale?: string) =>
-  currency ? value.toLocaleString(locale, { style: "currency", currency }) : unitCount(value, locale);
+  currency ? value.toLocaleString(formatLocale(locale), { style: "currency", currency }) : unitCount(value, locale);
 
 /** The limits of a provider answer, as the views show them. */
 export const providerLimits = (limits: readonly ProviderUsageLimit[]): UsageLimit[] => limits.map(limit => ({ ...limit }));

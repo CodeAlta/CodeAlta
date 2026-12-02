@@ -1,11 +1,12 @@
 import { useShellLanguage } from "../shellLanguage";
 import { changeBar } from "./projectChanges";
+import { formatLocale } from "../localization";
 
 /** The lines a change added and removed, as `+12 −3`; nothing when neither is known. */
 export function Counts({ insertions, deletions }: { insertions: number | null; deletions: number | null }) {
   const { locale } = useShellLanguage();
   if (insertions === null && deletions === null) return null;
-  return <span className="changes-counts"><b>+{(insertions ?? 0).toLocaleString(locale)}</b><em>−{(deletions ?? 0).toLocaleString(locale)}</em></span>;
+  return <span className="changes-counts"><b>+{(insertions ?? 0).toLocaleString(formatLocale(locale))}</b><em>−{(deletions ?? 0).toLocaleString(formatLocale(locale))}</em></span>;
 }
 
 /** Five squares that show how much of a change is additions and how much is removals. */

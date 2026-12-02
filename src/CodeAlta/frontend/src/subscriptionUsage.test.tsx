@@ -8,6 +8,9 @@ import { ShellLanguageContext } from "./shellLanguage";
 import { elapsedPercent, hasSubscriptionUsage, limitAmount, limitIntent, limitLabel, limitsMarkdown, planLabel,
   resetMoment, sessionLimits, timeLeft, withLiveWindows, type UsageLimit } from "./subscriptionUsage";
 import { UsageLimitList, usageNote } from "./UsageLimits";
+import { pinRegionalFormat } from "./testRegion";
+
+pinRegionalFormat();
 
 const now = new Date("2026-10-08T09:00:00Z").getTime();
 const limit = (change: Partial<UsageLimit> = {}): UsageLimit => ({ id: "five_hour", name: null, usedPercent: 40, resetsAt: "2026-10-08T11:00:00Z", windowMinutes: 300,

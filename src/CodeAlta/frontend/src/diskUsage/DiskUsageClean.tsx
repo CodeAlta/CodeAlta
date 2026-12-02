@@ -72,7 +72,7 @@ export function DiskUsageClean({ hub, nodes, current, label, onClose }: {
 
   const working = phase.kind === "cleaning";
   const date = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
-  const count = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const count = (value: number) => new Intl.NumberFormat(formatLocale(locale)).format(value);
   return <AppWindow storageKey="codealta.desktop.window.diskUsageClean.v1" className="disk-usage-dialog" titleId={titleId} title={t("Clean build output")}
     preferredSize={viewport => ({ width: Math.min(820, viewport.width - 40), height: Math.min(640, viewport.height - 40) })} minimumSize={{ width: 360, height: 300 }}
     onClose={() => { if (!working) onClose(); }} closeLabel={t("Close")} keepOnOutsidePress

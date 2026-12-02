@@ -10,6 +10,7 @@ import { SessionFolderChoice } from "../worktrees/SessionFolderChoice";
 import type { FolderSwitchResult, FolderTarget } from "../worktrees/sessionFolder";
 import type { WorkPlace, Worktree } from "../worktrees/worktrees";
 import { worktrees as worktreesApi } from "#neoastra";
+import { formatLocale } from "../localization";
 
 /**
  * Where the session works, above its prompt: the project, the worktree or the branch, the lines changed against HEAD
@@ -69,8 +70,8 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
   const openExternal = (target: ExternalTarget) => { setOpen(null); void external.opener?.openFolder(target, project.id, sessionId); };
   useEffect(() => { if (copied === null) return; const timer = setTimeout(() => setCopied(null), 1600); return () => clearTimeout(timer); }, [copied]);
   const changes = view?.changes && (view.changes.insertions > 0 || view.changes.deletions > 0 || view.changes.files > 0) ? view.changes : null;
-  const counts = changes && <span className="workspace-chip-counts"><span data-change="added">+{changes.insertions.toLocaleString(locale)}</span>
-    <span data-change="removed">−{changes.deletions.toLocaleString(locale)}</span></span>;
+  const counts = changes && <span className="workspace-chip-counts"><span data-change="added">+{changes.insertions.toLocaleString(formatLocale(locale))}</span>
+    <span data-change="removed">−{changes.deletions.toLocaleString(formatLocale(locale))}</span></span>;
   const path = folder ?? project.path;
   const branchTitle = view ? t(view.detached ? "Detached at {branch}" : "Branch {branch}", { branch: view.branch }) : null;
   // A session in a worktree says so in words: the worktree, the project it belongs to, and its branch.

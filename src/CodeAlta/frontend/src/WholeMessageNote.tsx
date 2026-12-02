@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { useShellLanguage } from "./shellLanguage";
 import { MessageReaderContext, type WholeMessage } from "./wholeMessage";
+import { formatLocale } from "./localization";
 
 /** Where the whole text of a shortened message is: not asked for, being read, read, or not readable. */
 export type WholeMessageState = Readonly<{ status: "idle" } | { status: "loading" }> | WholeMessage;
@@ -33,7 +34,7 @@ export function WholeMessageNote({ state, load }: { state: WholeMessageState; lo
   const { t, locale } = useShellLanguage();
   if (state.status === "ok") {
     return state.complete ? null : <p className="message-shortened">{t("Only the first {characters} characters of this message are shown.",
-      { characters: state.text.length.toLocaleString(locale) })}</p>;
+      { characters: state.text.length.toLocaleString(formatLocale(locale)) })}</p>;
   }
   return <p className="message-shortened">
     <span>{t("The rest of this message is too long to show here.")}</span>

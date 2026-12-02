@@ -172,7 +172,7 @@ function OverviewPage({ index, projects, visible, colors, onKind, onProject, onM
 }>) {
   const { t, locale } = useText();
   const { status, overview } = index;
-  const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const number = useMemo(() => new Intl.NumberFormat(formatLocale(locale)), [locale]);
   const query = { loading: !overview && !index.failed, error: !overview && index.failed ? new Error(t("The index could not be read.")) : null, retry: index.reload, refreshing: false, placeholder: false };
   const excluded = status?.settings?.excludedProjects ?? noIds;
   const keptOut = keptOutCount(projects, excluded);
@@ -248,7 +248,7 @@ function OverviewPage({ index, projects, visible, colors, onKind, onProject, onM
           <div className="search-index-line">
             <span className="search-index-badge" data-state={semantic.state === "ready" ? "ready" : semantic.state === "failed" ? "failed" : semantic.state === "paused" ? "starting" : "building"}>{t("By meaning")}</span>
             <span className="search-index-count">{meaningStateText(semantic, t, locale)}</span>
-            {speed !== null && semantic.state === "indexing" && <span className="search-index-pass">{t("{speed} passages a second", { speed: speed.toLocaleString(locale, { maximumFractionDigits: 1 }) })}</span>}
+            {speed !== null && semantic.state === "indexing" && <span className="search-index-pass">{t("{speed} passages a second", { speed: speed.toLocaleString(formatLocale(locale), { maximumFractionDigits: 1 }) })}</span>}
           </div>
           {(semantic.state === "indexing" || semantic.state === "paused") && semantic.total > 0 && <ProgressBar className="search-index-progress" value={semantic.embedded / semantic.total} animate={false} stripes={false}
             intent={semantic.state === "paused" ? "none" : "primary"} />}
@@ -269,7 +269,7 @@ function ExplorePage({ api, state, onState, overview, projects, visible, actions
   meaningOn: boolean;
 }>) {
   const { t, locale } = useText();
-  const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const number = useMemo(() => new Intl.NumberFormat(formatLocale(locale)), [locale]);
   const view = exploreView(state.text, state.kind);
   const mode = queryMode(state.mode, meaningOn);
   const key = JSON.stringify([view, state.text.trim(), state.kind, state.projectId, view === "query" ? mode : null]);
@@ -410,7 +410,7 @@ function ActivityPage({ api, visible, colors, revision, meaningOn }: Readonly<{
   meaningOn: boolean;
 }>) {
   const { t, locale } = useText();
-  const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const number = useMemo(() => new Intl.NumberFormat(formatLocale(locale)), [locale]);
   const [state, setState] = useState<Readonly<{ data: LocalSearchActivityResponse | null; failed: boolean; attempt: number }>>({ data: null, failed: false, attempt: 0 });
   const attempt = state.attempt;
   useEffect(() => {
@@ -437,7 +437,7 @@ function ActivityPage({ api, visible, colors, revision, meaningOn }: Readonly<{
       <StatTile label={t("Found nothing")} value={empty === null ? "–" : `${empty}%`} note={data && data.empty > 0 ? t("{count} searches", { count: number.format(data.empty) }) : undefined} />
       <StatTile label={t("Median time by words")} value={milliseconds(data?.medianWordsMilliseconds)} />
       <StatTile label={t("Median time by meaning")} value={milliseconds(data?.medianMeaningMilliseconds)} note={meaningOn ? undefined : t("Search by meaning is off")} />
-      {data && data.tokens > 0 && <StatTile label={t("Kept out of prompts")} value={t("{count} tokens", { count: new Intl.NumberFormat(locale, { notation: "compact" }).format(data.tokens) })}
+      {data && data.tokens > 0 && <StatTile label={t("Kept out of prompts")} value={t("{count} tokens", { count: new Intl.NumberFormat(formatLocale(locale), { notation: "compact" }).format(data.tokens) })}
         note={t("By tool search, estimated")} />}
     </div>
     <div className="stats-grid">

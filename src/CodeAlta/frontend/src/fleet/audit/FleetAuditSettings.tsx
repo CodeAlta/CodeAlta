@@ -203,7 +203,7 @@ function AuditLog({ server, epoch, api, access, now, names }: {
     return !target ? null : "name" in target ? target.name : t("Version {version}", { version: target.version });
   };
   const columns: DataColumn<FleetAuditItem>[] = [
-    { id: "time", label: "Time", width: "6.5rem", sort: item => item.sequence, cell: item => <span className="fleet-audit-time" title={new Date(item.recordedAt).toLocaleString(locale)}>
+    { id: "time", label: "Time", width: "6.5rem", sort: item => item.sequence, cell: item => <span className="fleet-audit-time" title={new Date(item.recordedAt).toLocaleString(formatLocale(locale))}>
       {timeFormat.format(new Date(item.recordedAt))}</span> },
     { id: "what", label: "Action", sort: item => actionLabels[item.action] ? t(actionLabels[item.action]) : item.action, cell: item => {
       const label = actionLabels[item.action];

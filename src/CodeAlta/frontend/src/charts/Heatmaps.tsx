@@ -95,7 +95,7 @@ export function CalendarHeatmap({ data, from, to, ariaLabel, describe, onSelect,
   const layout = useMemo(() => {
     const day = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeZone: "UTC" });
     const month = new Intl.DateTimeFormat(formatLocale(locale), { month: "short", timeZone: "UTC" });
-    const write = describe ?? ((date: string, value: number | null) => `${day.format(new Date(`${date}T00:00:00Z`))}: ${(value ?? 0).toLocaleString(locale)}`);
+    const write = describe ?? ((date: string, value: number | null) => `${day.format(new Date(`${date}T00:00:00Z`))}: ${(value ?? 0).toLocaleString(formatLocale(locale))}`);
     return calendarLayout(from, to, data, weekStart, write, index => month.format(new Date(Date.UTC(2024, index, 1))));
   }, [data, from, to, weekStart, locale, describe]);
   const dayNames = useMemo(() => {
@@ -132,7 +132,7 @@ export function WeekdayHourHeatmap({ matrix, ariaLabel, describe, onSelect, week
     return [0, 1, 2, 3, 4, 5, 6].map(row => formatter.format(new Date(Date.UTC(2024, 0, 7 + ((weekStart + row) % 7)))));
   }, [locale, weekStart]);
   const cells = useMemo(() => {
-    const write = describe ?? ((row: number, hour: number, value: number) => `${dayNames[row]} ${String(hour).padStart(2, "0")}:00: ${value.toLocaleString(locale)}`);
+    const write = describe ?? ((row: number, hour: number, value: number) => `${dayNames[row]} ${String(hour).padStart(2, "0")}:00: ${value.toLocaleString(formatLocale(locale))}`);
     return weekdayHourLayout(matrix, write);
   }, [matrix, describe, dayNames, locale]);
   return <HeatGrid cells={cells} columns={24} rows={7} className="heat-weekday" ariaLabel={ariaLabel}

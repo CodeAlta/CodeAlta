@@ -7,7 +7,7 @@ import { formatLocale } from "../localization";
 /** The words a formatter needs from the translation. */
 export type FormatterWords = Readonly<{ credits: (amount: string) => string; none: string }>;
 
-/** Writes the numbers of the canvas. */
+/** Writes the regional of the canvas. */
 export type Formatter = Readonly<{
   locale: string;
   /** `1,204`: grouped, no decimals unless the number is small. */
@@ -52,17 +52,17 @@ const parts = (start: string) => {
 /** Creates the formatter of a locale. */
 export function createFormatter(locale: string, words: FormatterWords): Formatter {
   const safe = (() => { try { return Intl.NumberFormat.supportedLocalesOf([locale]).length > 0 ? locale : "en"; } catch { return "en"; } })();
-  const grouped = new Intl.NumberFormat(safe, { maximumFractionDigits: 0 });
-  const small = new Intl.NumberFormat(safe, { maximumFractionDigits: 2 });
-  const compactFormat = new Intl.NumberFormat(safe, { notation: "compact", maximumFractionDigits: 1 });
-  const oneDecimal = new Intl.NumberFormat(safe, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  const dates = formatLocale(safe);
-  const dayFormat = new Intl.DateTimeFormat(dates, { day: "numeric", month: "short", timeZone: "UTC" });
-  const dayLongFormat = new Intl.DateTimeFormat(dates, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-  const dateTimeFormat = new Intl.DateTimeFormat(dates, { dateStyle: "medium", timeStyle: "medium" });
-  const monthFormat = new Intl.DateTimeFormat(dates, { month: "short", timeZone: "UTC" });
-  const monthLongFormat = new Intl.DateTimeFormat(dates, { month: "short", year: "numeric", timeZone: "UTC" });
-  const usd = new Intl.NumberFormat(safe, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  const regional = formatLocale(safe);
+  const grouped = new Intl.NumberFormat(regional, { maximumFractionDigits: 0 });
+  const small = new Intl.NumberFormat(regional, { maximumFractionDigits: 2 });
+  const compactFormat = new Intl.NumberFormat(regional, { notation: "compact", maximumFractionDigits: 1 });
+  const oneDecimal = new Intl.NumberFormat(regional, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const dayFormat = new Intl.DateTimeFormat(regional, { day: "numeric", month: "short", timeZone: "UTC" });
+  const dayLongFormat = new Intl.DateTimeFormat(regional, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const dateTimeFormat = new Intl.DateTimeFormat(regional, { dateStyle: "medium", timeStyle: "medium" });
+  const monthFormat = new Intl.DateTimeFormat(regional, { month: "short", timeZone: "UTC" });
+  const monthLongFormat = new Intl.DateTimeFormat(regional, { month: "short", year: "numeric", timeZone: "UTC" });
+  const usd = new Intl.NumberFormat(regional, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
   const pad = (value: number) => String(value).padStart(2, "0");
   const asDate = (date: string) => new Date(`${date.slice(0, 10)}T00:00:00Z`);
   const dayText = (date: string) => dayFormat.format(asDate(date));
@@ -82,7 +82,7 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
     if (minutes < 60) return `${minutes} min ${pad(seconds % 60)} s`;
     return `${grouped.format(Math.floor(minutes / 60))} h ${pad(minutes % 60)}`;
   };
-  const upToOneDecimal = new Intl.NumberFormat(safe, { maximumFractionDigits: 1 });
+  const upToOneDecimal = new Intl.NumberFormat(regional, { maximumFractionDigits: 1 });
   const durationMark = (milliseconds: number) => {
     if (!Number.isFinite(milliseconds)) return words.none;
     const ms = Math.max(0, milliseconds);
@@ -115,10 +115,10 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
     if (unit.toLowerCase() === "usd") return usd.format(value);
     return words.credits(Math.abs(value) < 100 ? small.format(value) : grouped.format(value));
   };
-  const usdWhole = new Intl.NumberFormat(safe, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+  const usdWhole = new Intl.NumberFormat(regional, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
   const costShort = (unit: string, value: number) => !Number.isFinite(value) ? words.none : unit.toLowerCase() === "usd" ? (Math.abs(value) >= 1000 ? usdWhole : usd).format(value) : (Math.abs(value) >= 10000 ? compact(value) : Math.abs(value) < 100 ? small.format(value) : grouped.format(value));
   const percent = (ratio: number, digits?: number) => !Number.isFinite(ratio) ? words.none
-    : new Intl.NumberFormat(safe, { style: "percent", maximumFractionDigits: digits ?? (Math.abs(ratio) >= 0.1 ? 0 : 1) }).format(ratio);
+    : new Intl.NumberFormat(regional, { style: "percent", maximumFractionDigits: digits ?? (Math.abs(ratio) >= 0.1 ? 0 : 1) }).format(ratio);
   const value = (unit: string, amount: number) => {
     switch (unit) {
       case "ms": return duration(amount);

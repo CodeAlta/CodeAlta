@@ -7,6 +7,7 @@ import { useShellLanguage } from "./shellLanguage";
 import { BranchSwitcher, type BranchApi } from "./worktrees/BranchSwitcher";
 import { WorkPlaceChoice, type WorkPlaceApi, type WorkPlaceOpenRequest, type WorkPlaceSession } from "./worktrees/WorkPlaceChoice";
 import type { WorkPlace, Worktree } from "./worktrees/worktrees";
+import { formatLocale } from "./localization";
 
 const refreshMilliseconds = 2000;
 /** Reads the git facts of a folder of a project. */
@@ -51,7 +52,7 @@ export function ProjectContext({ epoch, project, read, refreshKey, worktree = nu
   const joined = place?.value.existing?.folder ?? null;
   const { folder, view, element, switched: setSwitched } = useProjectGit(epoch, project.id, worktree ?? (joined ? { path: joined, missing: false } : null), read, refreshKey, onWorktreeGone);
   const changes = view?.changes && (view.changes.insertions > 0 || view.changes.deletions > 0 || view.changes.files > 0) ? view.changes : null;
-  const counts = changes && <><span data-change="added">+{changes.insertions.toLocaleString(locale)}</span><span data-change="removed">−{changes.deletions.toLocaleString(locale)}</span></>;
+  const counts = changes && <><span data-change="added">+{changes.insertions.toLocaleString(formatLocale(locale))}</span><span data-change="removed">−{changes.deletions.toLocaleString(formatLocale(locale))}</span></>;
   const title = changes ? t("{files} changed file(s) against HEAD", { files: changes.files }) : t("Show changes");
   const branchTitle = view ? t(view.detached ? "Detached at {branch}" : "Branch {branch}", { branch: view.branch }) : "";
   const branch = view && <><AppIcon name="branch" size={14} /><span>{view.branch}</span></>;

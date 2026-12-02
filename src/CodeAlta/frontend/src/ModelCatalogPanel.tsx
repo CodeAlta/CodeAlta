@@ -184,10 +184,10 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
   }
   const present = (value: number | string | null) => value == null ? t("Unknown") : String(value);
   const flag = (value: boolean | null) => t(value == null ? "Unknown" : value ? "Yes" : "No");
-  const count = (value: number | string | null) => value == null ? "" : typeof value === "number" ? value.toLocaleString(locale) : String(value);
+  const count = (value: number | string | null) => value == null ? "" : typeof value === "number" ? value.toLocaleString(formatLocale(locale)) : String(value);
   const mark = (value: boolean | null) => value == null ? "" : value ? "✓" : "–";
   // A price per million tokens, in US dollars as models.dev gives it.
-  const dollars = (value: number | null | undefined) => value == null ? "" : value.toLocaleString(locale, { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 4 });
+  const dollars = (value: number | null | undefined) => value == null ? "" : value.toLocaleString(formatLocale(locale), { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 4 });
   const price = (model: ModelCatalogModel) => {
     const value = model.price;
     if (!value) return t("Unknown");

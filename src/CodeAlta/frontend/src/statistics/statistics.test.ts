@@ -17,6 +17,9 @@ import { QueryStore, joinRanges } from "./queryStore";
 import { binSteps, boxStatsOfSteps, mergeSteps, percentileOfSteps, stepsCount } from "./steps";
 import type { DistributionStep, SeriesResult, StatisticsStatus } from "./types";
 import { mcpParts, combineSeries, depthLabel, mergeRankedTools, mergeToolRows, modelNames, toolName, toolParts } from "./pages/shared";
+import { pinRegionalFormat } from "../testRegion";
+
+pinRegionalFormat();
 
 const today = "2026-10-09";
 const fmt = createFormatter("en", { credits: amount => `${amount} AI credits`, none: "–" });

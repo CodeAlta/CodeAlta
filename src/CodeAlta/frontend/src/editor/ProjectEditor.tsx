@@ -11,6 +11,7 @@ import { isTabSwitcherKey, TabSwitcher, type TabSwitcherHandle, type TabSwitcher
 import { findKeyLabel, useFindInPage } from "../findInPage/useFindInPage";
 import { fileTabKey, isFolderTab, isReadOnlyTab, type FileTab } from "../fileTabs";
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 import { MarkdownContent, MarkdownLinkScopeContext } from "../MarkdownContent";
 import { MarkdownPreviewBox } from "./MarkdownPreviewBox";
 import { SessionTabMenu, type SessionMenuEntry } from "../SessionTabMenu";
@@ -943,7 +944,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
           {onDisk ? <EditorStatusPath icon={look!.icon} tone={look!.tone} text={activePath} fullPath={absolute(activePath)} />
             : <span className="editor-status-path" title={name!}><span className="file-tab-icon" data-file-tone={look!.tone}><AppIcon name={look!.icon} size={13} /></span><span>{name}</span></span>}
           {showSurface && <button type="button" className="editor-status-item" title={`${t("Go to line")} (Ctrl+G)`} onClick={() => surface.current?.run("editor.action.gotoLine")}>
-            {t("Ln {line}, Col {column}", cursor)}{cursor.selected > 0 && ` (${t("{count} selected", { count: cursor.selected.toLocaleString(locale) })})`}</button>}
+            {t("Ln {line}, Col {column}", cursor)}{cursor.selected > 0 && ` (${t("{count} selected", { count: cursor.selected.toLocaleString(formatLocale(locale)) })})`}</button>}
           {showSurface && info && <span className="editor-status-item">{info.spaces ? t("Spaces: {count}", { count: info.tabSize }) : t("Tab size: {count}", { count: info.tabSize })}</span>}
           {showSurface && info && <span className="editor-status-item">{info.eol}</span>}
           {textReady && shownDocument.encoding && <span className="editor-status-item">{shownDocument.encoding}</span>}
