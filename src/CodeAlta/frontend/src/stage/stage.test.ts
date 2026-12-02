@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { boundsOfArtboards, isArtboardVisible, parseBoardManifest, type BoardArtboard } from "./boardModel";
+import { boundsOfArtboards, isArtboardVisible, parseBoardManifest, resolveFocusedArtboard, type BoardArtboard } from "./boardModel";
 import { clampCameraZoom, fitCameraToBounds, panCameraBy, screenToWorld, worldToScreen, zoomCameraAt } from "./useCanvasCamera";
 
 test("parseBoardManifest parses valid multi-page board manifests and rejects malformed or unsafe paths", () => {
@@ -102,4 +102,32 @@ test("FloatingStageToolbar stays below Blueprint portal overlay z-index and plac
   for (const tag of tooltips) {
     assert.ok(tag.includes('placement="top"'), `Expected placement="top" on floating toolbar tooltip: ${tag}`);
   }
+});
+
+test("resolveFocusedArtboard keeps the active artboard focused when an inner element replaces board selection", () => {
+  const manifest = parseBoardManifest({
+    schemaVersion: 1,
+    defaultView: "board",
+    coverArtboard: "overview",
+    pages: [
+      { id: "foundations", name: "Foundations" },
+      { id: "brand", name: "Brand Book" },
+    ],
+    sections: [],
+    artboards: [
+      { id: "overview", page: "foundations", title: "System Overview", file: "generated/boards/overview.html", x: 0, y: 0, width: 960, height: 720 },
+      { id: "colors", page: "foundations", title: "Colors & Contrast", file: "generated/boards/colors.html", x: 1000, y: 0, width: 960, height: 720 },
+      { id: "voice", page: "brand", title: "Writing & Voice", file: "generated/boards/voice.html", x: 0, y: 0, width: 960, height: 720 },
+    ],
+  })!;
+  // Clicking an inner token clears selectedBoardId (e.g. selection = ["color.accent"]) while lastFocusedBoardId stays "colors".
+  assert.equal(resolveFocusedArtboard(manifest, "foundations", null, null, "colors")?.id, "colors");
+  // Switching to another page falls back to the first artboard on that page instead of null (overview index.html).
+  assert.equal(resolveFocusedArtboard(manifest, "brand", null, null, "colors")?.id, "voice");
+  // Explicit board selection on the active page takes precedence over lastFocusedBoardId.
+  assert.equal(resolveFocusedArtboard(manifest, "foundations", "overview", null, "colors")?.id, "overview");
+  // Active inline Markdown editing always stays focused.
+  assert.equal(resolveFocusedArtboard(manifest, "brand", "voice", "colors", "voice")?.id, "colors");
+  // With no selection or history, defaults to the first artboard on the active page.
+  assert.equal(resolveFocusedArtboard(manifest, "foundations", null, null, null)?.id, "overview");
 });

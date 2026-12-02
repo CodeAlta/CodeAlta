@@ -180,3 +180,39 @@ export function isArtboardVisible(
     && artboard.y + artboard.height >= viewMinY
     && artboard.y <= viewMaxY;
 }
+
+/**
+ * Resolves the artboard shown in Focus mode so clicking an inner element (which replaces `board:<id>` with an
+ * element selection) or switching pages never drops the user back to the standalone overview `index.html`.
+ */
+export function resolveFocusedArtboard(
+  board: BoardManifest,
+  activePage: string,
+  selectedBoardId: string | null,
+  editingBoardId: string | null,
+  lastFocusedBoardId: string | null,
+): BoardArtboard | null {
+  if (editingBoardId) {
+    const editing = board.artboards.find(b => b.id === editingBoardId);
+    if (editing) return editing;
+  }
+  const pageBoards = board.artboards.filter(b => b.page === activePage);
+  if (selectedBoardId) {
+    const onPage = pageBoards.find(b => b.id === selectedBoardId);
+    if (onPage) return onPage;
+  }
+  if (lastFocusedBoardId) {
+    const onPage = pageBoards.find(b => b.id === lastFocusedBoardId);
+    if (onPage) return onPage;
+  }
+  if (pageBoards.length > 0) return pageBoards[0]!;
+  if (selectedBoardId) {
+    const anySelected = board.artboards.find(b => b.id === selectedBoardId);
+    if (anySelected) return anySelected;
+  }
+  if (lastFocusedBoardId) {
+    const anyLast = board.artboards.find(b => b.id === lastFocusedBoardId);
+    if (anyLast) return anyLast;
+  }
+  return board.artboards.find(b => b.id === board.coverArtboard) ?? board.artboards[0] ?? null;
+}

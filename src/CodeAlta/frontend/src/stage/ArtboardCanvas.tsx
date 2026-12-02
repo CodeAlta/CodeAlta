@@ -3,7 +3,7 @@ import { Button, ButtonGroup, Card, Divider, Tag, Tooltip } from "@blueprintjs/c
 import { AppIcon } from "../AppIcon";
 import { ArtifactBridge, originOfView, type ArtifactPreviewPatch } from "../artifacts/artifactBridge";
 import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
-import { boundsOfArtboards, isArtboardVisible, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
+import { boundsOfArtboards, isArtboardVisible, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
 import { useCanvasCamera } from "./useCanvasCamera";
 
 export type ArtboardCanvasProps = Readonly<{
@@ -18,6 +18,8 @@ export type ArtboardCanvasProps = Readonly<{
   viewMode: StageViewMode;
   tool: StageTool;
   selection: readonly string[];
+  focusedBoardId?: string | null;
+  onFocusedBoardHint?: (boardId: string) => void;
   onToolChange: (tool: StageTool) => void;
   onViewModeChange: (mode: StageViewMode) => void;
   onActivePageChange: (pageId: string) => void;
@@ -73,6 +75,8 @@ export function ArtboardCanvas({
   viewMode,
   tool,
   selection,
+  focusedBoardId = null,
+  onFocusedBoardHint,
   onToolChange,
   onViewModeChange,
   onActivePageChange,
@@ -133,6 +137,20 @@ export function ArtboardCanvas({
     const hit = selection.find(s => s.startsWith("board:"));
     return hit ? hit.slice("board:".length) : null;
   }, [selection]);
+
+  const [lastFocusedBoardId, setLastFocusedBoardId] = useState<string | null>(selectedBoardId);
+  useEffect(() => {
+    if (selectedBoardId) setLastFocusedBoardId(selectedBoardId);
+  }, [selectedBoardId]);
+  const focusedBoard = useMemo(
+    () => resolveFocusedArtboard(board, activePage, selectedBoardId, editingBoardId, focusedBoardId ?? lastFocusedBoardId),
+    [board, activePage, selectedBoardId, editingBoardId, focusedBoardId, lastFocusedBoardId],
+  );
+  useEffect(() => {
+    if (viewMode === "focused" && focusedBoard && focusedBoard.id !== lastFocusedBoardId) {
+      setLastFocusedBoardId(focusedBoard.id);
+    }
+  }, [viewMode, focusedBoard, lastFocusedBoardId]);
 
   // Measure viewport box for fit-all & off-screen culling.
   useEffect(() => {
@@ -203,6 +221,8 @@ export function ArtboardCanvas({
   themeRef.current = theme;
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
+  const focusHintRef = useRef(onFocusedBoardHint);
+  focusHintRef.current = onFocusedBoardHint;
   const zoomAtStageRef = useRef<(deltaY: number, sx: number, sy: number) => void>(() => {});
   zoomAtStageRef.current = (deltaY, sx, sy) => {
     const factor = Math.exp(-deltaY * 0.0022);
@@ -224,7 +244,13 @@ export function ArtboardCanvas({
           onFocus: () => undefined,
           scrollOf: () => null,
           onScroll: () => undefined,
-          onSelection: ids => { if (ids.length > 0) selectRef.current(ids); },
+          onSelection: ids => {
+            if (id !== "__focused__") {
+              setLastFocusedBoardId(id);
+              focusHintRef.current?.(id);
+            }
+            if (ids.length > 0) selectRef.current(ids);
+          },
           onStageWheel: wheel => {
             const stageBox = stageRef.current?.getBoundingClientRect();
             const frameBox = iframe.getBoundingClientRect();
@@ -518,9 +544,6 @@ export function ArtboardCanvas({
 
   // Focused View: full-bleed standalone specimen (or active artboard) with zero overlay pill occlusion.
   if (viewMode === "focused") {
-    const focusedBoard = selectedBoardId
-      ? board.artboards.find(b => b.id === selectedBoardId) ?? null
-      : (editingBoardId ? board.artboards.find(b => b.id === editingBoardId) ?? null : null);
     const focusedUrl = focusedBoard ? `${viewPrefix}${focusedBoard.file}` : viewUrl;
     const isEditingFocused = !!focusedBoard && editingBoardId === focusedBoard.id;
     return (

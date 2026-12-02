@@ -17,7 +17,7 @@ import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
-import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
+import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -502,6 +502,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [board, setBoard] = useState<BoardManifest | null>(null);
   const [stageViewMode, setStageViewMode] = useState<StageViewMode>("board");
   const [activeBoardPage, setActiveBoardPage] = useState<string>("");
+  const [lastFocusedBoardId, setLastFocusedBoardId] = useState<string | null>(null);
   const [stageTool, setStageTool] = useState<StageTool>("select");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const railUserToggledRef = useRef(false);
@@ -538,6 +539,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingLoading(false);
     setEditingError(null);
     setSelection([]);
+    setLastFocusedBoardId(null);
     boardInitializedRef.current = null;
   }, [folder]);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -1081,6 +1083,24 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }, 1200);
     return () => clearTimeout(timer);
   }, [host, view, visible, plain, kept, errors.length, ran]);
+  const selectedBoardId = useMemo(
+    () => selection.find(s => s.startsWith("board:"))?.slice("board:".length) ?? null,
+    [selection],
+  );
+  useEffect(() => {
+    if (selectedBoardId) setLastFocusedBoardId(selectedBoardId);
+  }, [selectedBoardId]);
+  const activePageId = board ? (activeBoardPage || board.pages[0]!.id) : "";
+  const focusedBoard = useMemo(
+    () => (board ? resolveFocusedArtboard(board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId) : null),
+    [board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId],
+  );
+  useEffect(() => {
+    if (stageViewMode === "focused" && focusedBoard && focusedBoard.id !== lastFocusedBoardId) {
+      setLastFocusedBoardId(focusedBoard.id);
+    }
+  }, [stageViewMode, focusedBoard, lastFocusedBoardId]);
+
   const shownPath = view ? targetOfView(view) : folder;
   const openChatBeside = () => {
     if (!shell || openingChat || plain) return;
@@ -1251,11 +1271,20 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           {board && view && (
             <StageNavigatorRail
               board={board}
-              activePage={activeBoardPage || board.pages[0]!.id}
-              selectedBoardId={selection.find(s => s.startsWith("board:"))?.slice("board:".length) ?? null}
+              activePage={activePageId}
+              selectedBoardId={selectedBoardId ?? (stageViewMode === "focused" ? focusedBoard?.id ?? null : null)}
               collapsed={railCollapsed}
               onToggleCollapse={() => { railUserToggledRef.current = true; setRailCollapsed(c => !c); }}
-              onSelectPage={pageId => setActiveBoardPage(pageId)}
+              onSelectPage={pageId => {
+                setActiveBoardPage(pageId);
+                if (stageViewMode === "focused") {
+                  const currentOnPage = selectedBoardId && board.artboards.some(b => b.id === selectedBoardId && b.page === pageId);
+                  if (!currentOnPage) {
+                    const first = board.artboards.find(b => b.page === pageId);
+                    if (first) setSelection([`board:${first.id}`]);
+                  }
+                }
+              }}
               onSelectArtboard={(boardId, pageId) => {
                 setActiveBoardPage(pageId);
                 setSelection([`board:${boardId}`]);
@@ -1293,10 +1322,12 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               title={name}
               sandbox={sandbox}
               theme={desktopTheme}
-              activePage={activeBoardPage || board.pages[0]!.id}
+              activePage={activePageId}
               viewMode={stageViewMode}
               tool={commenting ? "comment" : stageTool}
               selection={selection}
+              focusedBoardId={lastFocusedBoardId}
+              onFocusedBoardHint={boardId => setLastFocusedBoardId(boardId)}
               onToolChange={next => setStageTool(next)}
               onViewModeChange={mode => setStageViewMode(mode)}
               onActivePageChange={pageId => setActiveBoardPage(pageId)}

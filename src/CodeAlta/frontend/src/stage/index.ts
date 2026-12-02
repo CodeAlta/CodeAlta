@@ -2,6 +2,7 @@ export {
   parseBoardManifest,
   boundsOfArtboards,
   isArtboardVisible,
+  resolveFocusedArtboard,
   type BoardArtboard,
   type BoardManifest,
   type BoardPage,
