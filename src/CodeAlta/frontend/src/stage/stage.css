@@ -52,19 +52,29 @@
 }
 
 .stage-rail-row-actions {
-  display: flex;
+  display: none;
   align-items: center;
   gap: 1px;
-  opacity: 0;
-  transition: opacity 100ms ease;
   flex: none;
 }
 
 .stage-rail-page-row:hover .stage-rail-row-actions,
 .stage-rail-page-row:focus-within .stage-rail-row-actions,
 .stage-rail-board-row:hover .stage-rail-row-actions,
-.stage-rail-board-row:focus-within .stage-rail-row-actions {
-  opacity: 1;
+.stage-rail-board-row:focus-within .stage-rail-row-actions,
+.stage-rail-board-row[data-doc][data-selected] .stage-rail-row-actions,
+.stage-rail-board-row[data-editing] .stage-rail-row-actions {
+  display: flex;
+}
+
+.stage-rail-board-row:hover .stage-rail-board-doc-badge,
+.stage-rail-board-row:focus-within .stage-rail-board-doc-badge,
+.stage-rail-board-row[data-doc][data-selected] .stage-rail-board-doc-badge {
+  display: none;
+}
+
+.stage-rail-board-row[data-editing] .stage-rail-board-doc-badge {
+  display: inline-block;
 }
 
 .stage-rail-title {
@@ -93,7 +103,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 5px 8px;
   border: 0;
   border-radius: 6px;
@@ -132,9 +143,10 @@
 .stage-rail-board-btn {
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: 100%;
-  padding: 4px 8px;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -154,6 +166,41 @@
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--text);
   font-weight: 500;
+}
+
+.stage-rail-board-btn[data-doc] {
+  color: color-mix(in srgb, var(--text) 86%, var(--muted));
+}
+
+.stage-rail-board-btn[data-editing] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.stage-rail-board-doc-icon {
+  color: color-mix(in srgb, var(--accent) 82%, var(--text));
+  flex: none;
+}
+
+.stage-rail-board-doc-badge {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.stage-rail-board-btn[data-editing] .stage-rail-board-doc-badge {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
 }
 
 .stage-rail-board-dot {

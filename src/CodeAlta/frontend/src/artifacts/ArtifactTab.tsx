@@ -1467,6 +1467,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               board={board}
               activePage={activePageId}
               selectedBoardId={selectedBoardId ?? (stageViewMode === "focused" ? focusedBoard?.id ?? null : null)}
+              editingBoardId={editingBoardId}
               collapsed={railCollapsed}
               width={railWidth}
               onToggleCollapse={() => { railUserToggledRef.current = true; setRailCollapsed(c => !c); }}
@@ -1484,6 +1485,9 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 setActiveBoardPage(pageId);
                 setSelection([`board:${boardId}`]);
               }}
+              onEditArtboard={editorCalls && view.typeId === "design-system" ? artboard => {
+                void startEditArtboard(artboard);
+              } : undefined}
               onAddPage={editorCalls && view.typeId === "design-system" ? async name => {
                 const res = await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-page", input: { name }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { id?: string } } | null;
                 if (res?.output?.id) setActiveBoardPage(res.output.id);
@@ -1498,13 +1502,22 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onAddArtboard={editorCalls && view.typeId === "design-system" ? async (pageId, boardTitle) => {
                 const res = await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-artboard", input: { page: pageId, title: boardTitle, kind: "doc" }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { id?: string } } | null;
                 setActiveBoardPage(pageId);
-                if (res?.output?.id) setSelection([`board:${res.output.id}`]);
+                if (res?.output?.id) {
+                  setSelection([`board:${res.output.id}`]);
+                  pendingEditBoardIdRef.current = res.output.id;
+                }
               } : undefined}
               onRenameArtboard={editorCalls && view.typeId === "design-system" ? async (boardId, nextTitle) => {
                 await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-artboard", input: { id: boardId, title: nextTitle }, expectedRevision: revisionOf.current }).catch(() => undefined);
               } : undefined}
               onDeleteArtboard={editorCalls && view.typeId === "design-system" ? async boardId => {
-                await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-artboard", input: { id: boardId }, expectedRevision: revisionOf.current }).catch(() => undefined);
+                const target = board.artboards.find(b => b.id === boardId);
+                if (editingBoardId === boardId) discardEditArtboard();
+                if (target?.docKind === "doc" && target.docId && target.docId !== "overview") {
+                  await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-doc", input: { id: target.docId }, expectedRevision: revisionOf.current }).catch(() => undefined);
+                } else {
+                  await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-artboard", input: { id: boardId }, expectedRevision: revisionOf.current }).catch(() => undefined);
+                }
               } : undefined}
             />
             {!railCollapsed && (

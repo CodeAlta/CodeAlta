@@ -1024,30 +1024,6 @@
   gap: 4px;
 }
 
-.ca-ds-docs-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.ca-ds-docs-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-}
-
-.ca-ds-docs-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
 .ca-ds-color-native {
   width: 26px;
   height: 24px;

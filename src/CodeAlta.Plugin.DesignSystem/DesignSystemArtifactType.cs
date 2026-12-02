@@ -1291,10 +1291,28 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
         var previous = File.ReadAllText(full, Utf8);
         File.Delete(full);
+
+        var changed = new List<string> { rel };
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var nextBoards = cfg.CustomArtboards.Where(a => !(string.Equals(a.Kind, "doc", StringComparison.OrdinalIgnoreCase) && string.Equals(a.DocId, id, StringComparison.Ordinal))).ToList();
+        var docBoardId = $"doc-{id}";
+        var nextHidden = cfg.HiddenBuiltInArtboards.Where(h => !string.Equals(h, docBoardId, StringComparison.Ordinal)).ToList();
+        var nextRenames = new Dictionary<string, string>(cfg.ArtboardRenames, StringComparer.Ordinal);
+        var removedRename = nextRenames.Remove(docBoardId);
+        if (nextBoards.Count != cfg.CustomArtboards.Count || nextHidden.Count != cfg.HiddenBuiltInArtboards.Count || removedRename)
+        {
+            changed.Add(DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with
+            {
+                CustomArtboards = nextBoards,
+                HiddenBuiltInArtboards = nextHidden,
+                ArtboardRenames = nextRenames,
+            }));
+        }
+
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
         return new(new ArtifactOperationResult
         {
-            Changed = [rel, .. compiled.WrittenFiles],
+            Changed = [.. changed, .. compiled.WrittenFiles],
             Undo = new("upsert-doc", ToElement(new JsonObject { ["id"] = id, ["markdown"] = previous, ["force"] = true }), $"Delete {rel}"),
             Output = ToElement(new JsonObject { ["id"] = id, ["deleted"] = true }),
         });

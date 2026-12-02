@@ -131,3 +131,12 @@ test("resolveFocusedArtboard keeps the active artboard focused when an inner ele
   // With no selection or history, defaults to the first artboard on the active page.
   assert.equal(resolveFocusedArtboard(manifest, "foundations", null, null, null)?.id, "overview");
 });
+
+test("StageNavigatorRail distinguishes editable Markdown docs on the left rail and DesignSystemEditor drops the redundant right Docs tab", () => {
+  const railSource = readFileSync(new URL("./StageNavigatorRail.tsx", import.meta.url), "utf8");
+  const editorSource = readFileSync(new URL("../artifacts/designSystem/editor.tsx", import.meta.url), "utf8");
+  assert.ok(railSource.includes("stage-rail-board-doc-badge"), "Expected distinct MD badge for editable Markdown docs in left rail.");
+  assert.ok(railSource.includes('name={isDoc ? "notes" : "file"}'), "Expected distinct notes icon for editable Markdown docs in left rail.");
+  assert.ok(railSource.includes("onEditArtboard"), "Expected inline edit action for Markdown docs in left rail.");
+  assert.equal(/id="docs"/.test(editorSource), false, "Right-hand DesignSystemEditor must not render the redundant Docs tab.");
+});

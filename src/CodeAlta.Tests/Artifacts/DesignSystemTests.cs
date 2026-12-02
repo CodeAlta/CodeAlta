@@ -410,6 +410,18 @@ public sealed class DesignSystemTests
         await service.RunOperationAsync(dsFolder, "delete-doc", Json("""{ "id": "writing" }"""), null, null, CancellationToken.None);
         Assert.IsFalse(File.Exists(Path.Combine(dsFolder, "docs", "writing.md")));
 
+        // 4b. Creating a custom doc artboard and deleting its doc prunes both docs/<id>.md and the mounted artboard cleanly.
+        var customDocRes = await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "foundations", "title": "Voice Guide", "kind": "doc" }
+            """), null, null, CancellationToken.None);
+        var customDocId = customDocRes.Output!.Value.GetProperty("id").GetString()!;
+        Assert.IsTrue(File.Exists(Path.Combine(dsFolder, "docs", $"{customDocId}.md")));
+        await service.RunOperationAsync(dsFolder, "delete-doc", Json($$"""{ "id": "{{customDocId}}" }"""), null, null, CancellationToken.None);
+        Assert.IsFalse(File.Exists(Path.Combine(dsFolder, "docs", $"{customDocId}.md")));
+        var boardAfterDeleteDoc = DesignSystemCompiler.TryLoadExistingBoard(dsFolder);
+        Assert.IsNotNull(boardAfterDeleteDoc);
+        Assert.IsFalse(boardAfterDeleteDoc.Artboards.Any(a => a.Id == customDocId || a.DocId == customDocId));
+
         // 5. apply-preset seeds an empty/partial system cleanly with zero WCAG failures.
         var presetRes = await service.RunOperationAsync(dsFolder, "apply-preset", Json("""{ "preset": "warm-paper" }"""), null, null, CancellationToken.None);
         Assert.AreEqual(0, presetRes.Output!.Value.GetProperty("wcagFailures").GetInt32());

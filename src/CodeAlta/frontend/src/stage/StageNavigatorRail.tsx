@@ -1,18 +1,20 @@
 import { useState } from "react";
 import { Button, InputGroup, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
-import type { BoardManifest } from "./boardModel";
+import type { BoardArtboard, BoardManifest } from "./boardModel";
 
 export type StageNavigatorRailProps = Readonly<{
   board: BoardManifest;
   activePage: string;
   selectedBoardId: string | null;
+  editingBoardId?: string | null;
   collapsed: boolean;
   /** Optional width in pixels when resized by the user (`150`–`360`). */
   width?: number;
   onToggleCollapse: () => void;
   onSelectPage: (pageId: string) => void;
   onSelectArtboard: (boardId: string, pageId: string) => void;
+  onEditArtboard?: (board: BoardArtboard) => void;
   onAddPage?: (name: string) => void | Promise<void>;
   onRenamePage?: (pageId: string, nextName: string) => void | Promise<void>;
   onDeletePage?: (pageId: string) => void | Promise<void>;
@@ -24,17 +26,19 @@ export type StageNavigatorRailProps = Readonly<{
 
 /**
  * Collapsible Blueprint v6 left navigation rail listing the logical Pages & Artboards of a multi-page board manifest.
- * Supports adding, renaming, and removing pages/artboards inline when the active artifact exposes board operations.
+ * Supports adding, renaming, editing Markdown docs inline, and removing pages/artboards when the active artifact exposes board operations.
  */
 export function StageNavigatorRail({
   board,
   activePage,
   selectedBoardId,
+  editingBoardId = null,
   collapsed,
   width,
   onToggleCollapse,
   onSelectPage,
   onSelectArtboard,
+  onEditArtboard,
   onAddPage,
   onRenamePage,
   onDeletePage,
@@ -168,7 +172,7 @@ export function StageNavigatorRail({
                     {(onAddArtboard || deletablePage) && (
                       <div className="stage-rail-row-actions">
                         {onAddArtboard && (
-                          <Tooltip content={`Add artboard to ${page.name}`}>
+                          <Tooltip content={`Add Markdown doc to ${page.name}`}>
                             <Button
                               size="small"
                               minimal
@@ -207,7 +211,7 @@ export function StageNavigatorRail({
                   <InputGroup
                     size="small"
                     autoFocus
-                    placeholder="Board title (creates doc)…"
+                    placeholder="New Markdown doc title…"
                     value={newBoardTitle}
                     onValueChange={setNewBoardTitle}
                     onKeyDown={e => {
@@ -222,9 +226,21 @@ export function StageNavigatorRail({
               <div className="stage-rail-boards" role="group">
                 {boards.map(b => {
                   const selected = selectedBoardId === b.id;
+                  const isDoc = Boolean(b.docId && b.docKind);
+                  const isEditing = editingBoardId === b.id;
                   const isRenamingThisBoard = renamingBoard?.id === b.id;
+                  const canDelete = Boolean(onDeleteArtboard && board.artboards.length > 1);
+                  const tooltipParts = [b.title];
+                  if (isDoc && b.docPath) tooltipParts.push(b.docPath);
+                  if (onRenameArtboard) tooltipParts.push("double-click to rename");
                   return (
-                    <div key={b.id} className="stage-rail-board-row">
+                    <div
+                      key={b.id}
+                      className="stage-rail-board-row"
+                      data-doc={isDoc || undefined}
+                      data-editing={isEditing || undefined}
+                      data-selected={selected || undefined}
+                    >
                       {isRenamingThisBoard ? (
                         <InputGroup
                           size="small"
@@ -244,28 +260,56 @@ export function StageNavigatorRail({
                             type="button"
                             className="stage-rail-board-btn"
                             data-selected={selected || undefined}
+                            data-doc={isDoc || undefined}
+                            data-editing={isEditing || undefined}
                             onClick={() => onSelectArtboard(b.id, page.id)}
                             onDoubleClick={() => { if (onRenameArtboard) setRenamingBoard({ id: b.id, draft: b.title }); }}
-                            title={onRenameArtboard ? `${b.title} (double-click to rename)` : b.title}
+                            title={tooltipParts.join(" · ")}
                           >
-                            <AppIcon name="file" size={11} />
+                            <AppIcon
+                              name={isDoc ? "notes" : "file"}
+                              size={isDoc ? 12 : 11}
+                              className={isDoc ? "stage-rail-board-doc-icon" : undefined}
+                            />
                             <span className="stage-rail-board-title">{b.title}</span>
-                            {b.mode && <span className="stage-rail-board-mode">{b.mode}</span>}
+                            {b.mode ? (
+                              <span className="stage-rail-board-mode">{b.mode}</span>
+                            ) : isDoc ? (
+                              <span className="stage-rail-board-doc-badge" aria-label="Editable Markdown document">
+                                {isEditing ? "Editing" : "MD"}
+                              </span>
+                            ) : null}
                           </button>
-                          {onDeleteArtboard && board.artboards.length > 1 && (
+                          {((isDoc && onEditArtboard) || canDelete) && (
                             <div className="stage-rail-row-actions">
-                              <Tooltip content={`Remove ${b.title}`}>
-                                <Button
-                                  size="small"
-                                  minimal
-                                  icon={<AppIcon name="close" size={10} />}
-                                  aria-label={`Remove ${b.title}`}
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    void onDeleteArtboard(b.id);
-                                  }}
-                                />
-                              </Tooltip>
+                              {isDoc && onEditArtboard && (
+                                <Tooltip content={b.docPath ? `Edit ${b.docPath}` : `Edit ${b.title}`}>
+                                  <Button
+                                    size="small"
+                                    minimal
+                                    icon={<AppIcon name="edit" size={10} />}
+                                    aria-label={`Edit ${b.title}`}
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      onEditArtboard(b);
+                                    }}
+                                  />
+                                </Tooltip>
+                              )}
+                              {canDelete && (
+                                <Tooltip content={isDoc && b.docId !== "overview" && b.docPath ? `Delete ${b.docPath}` : `Remove ${b.title}`}>
+                                  <Button
+                                    size="small"
+                                    minimal
+                                    icon={<AppIcon name="close" size={10} />}
+                                    aria-label={`Remove ${b.title}`}
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      void onDeleteArtboard!(b.id);
+                                    }}
+                                  />
+                                </Tooltip>
+                              )}
                             </div>
                           )}
                         </>

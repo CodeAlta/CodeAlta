@@ -57,8 +57,7 @@ type DsContrastEntry = Readonly<{
 
 type DsDiagnostic = Readonly<{ code: string; severity: string; message: string; path?: string | null }>;
 type DsDecision = Readonly<{ id: string; group: string; title: string; status: string; notes?: string | null }>;
-type DsBoardArtboard = Readonly<{ id: string; page: string; title: string; file: string; x: number; y: number; width: number; height: number; sizing: "fixed" | "flow"; radius: number; mode?: string | null }>;
-type DsDoc = Readonly<{ id: string; title: string; path: string; markdown: string; isOverview?: boolean }>;
+type DsBoardArtboard = Readonly<{ id: string; page: string; title: string; file: string; x: number; y: number; width: number; height: number; sizing: "fixed" | "flow"; radius: number; mode?: string | null; docId?: string | null; docPath?: string | null; docKind?: "doc" | "notes" | null }>;
 type DsPreset = Readonly<{ id: string; displayName: string; summary: string; mood: string; accentHex: string }>;
 
 type DsModel = Readonly<{
@@ -72,7 +71,6 @@ type DsModel = Readonly<{
   assets: Readonly<{ assets: readonly Readonly<{ path: string; kind: string; family?: string | null; rights: string }>[] }>;
   decisions: Readonly<{ decisions: readonly DsDecision[] }>;
   board?: Readonly<{ artboards: readonly DsBoardArtboard[] }> | null;
-  docs?: readonly DsDoc[];
   presets?: readonly DsPreset[];
   guidelines?: string;
 }>;
@@ -198,7 +196,7 @@ export default function DesignSystemEditor() {
   const [model, setModel] = useState<DsModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"properties" | "tokens" | "docs" | "audit" | "export">("properties");
+  const [tab, setTab] = useState<"properties" | "tokens" | "audit" | "export">("properties");
   const [mode, setMode] = useState("light");
   const [conflict, setConflict] = useState<GestureConflictState | null>(null);
   const [exportFormat, setExportFormat] = useState("css");
@@ -247,13 +245,6 @@ export default function DesignSystemEditor() {
   // Selected token notes & delete confirm
   const [selectedNoteDraft, setSelectedNoteDraft] = useState("");
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
-
-  // Docs tab state (documents are edited inline on the artboard via WYSIWYG Markdown editor)
-  const [activeDocId, setActiveDocId] = useState("overview");
-  const [savingDoc, setSavingDoc] = useState(false);
-  const [addingDoc, setAddingDoc] = useState(false);
-  const [newDocTitle, setNewDocTitle] = useState("");
-  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
 
   // Audit tab state
   const [auditModeFilter, setAuditModeFilter] = useState<string>("all");
@@ -349,14 +340,6 @@ export default function DesignSystemEditor() {
     }).catch(() => { if (active) setExportLoading(false); });
     return () => { active = false; };
   }, [tab, exportFormat, mode, model, alta]);
-
-  const docs = useMemo<readonly DsDoc[]>(() => {
-    if (model?.docs && model.docs.length > 0) return model.docs;
-    if (model) return [{ id: "overview", title: "Overview (DESIGN.md)", path: "DESIGN.md", markdown: model.guidelines ?? "", isOverview: true }];
-    return [];
-  }, [model]);
-
-  const activeDoc = useMemo(() => docs.find(d => d.id === activeDocId) ?? docs[0] ?? null, [docs, activeDocId]);
 
   const currentTokens = useMemo(() => model?.tokensByMode[mode] ?? [], [model, mode]);
   const tokenMap = useMemo(() => {
@@ -608,51 +591,12 @@ export default function DesignSystemEditor() {
     }
   }, [alta, loadModel, newModeName, sendPreview]);
 
-  const handleEditDocOnArtboard = useCallback((doc: DsDoc) => {
-    const boardId = doc.isOverview ? "guidelines" : `doc-${doc.id}`;
-    const matchingBoard = model?.board?.artboards.find(a => a.id === boardId);
+  const handleEditSelectedDocArtboard = useCallback((artboard: DsBoardArtboard) => {
     void alta.rpc.invoke("artifact.stage.set", {
-      activePage: matchingBoard?.page ?? "guidelines",
-      editBoardId: matchingBoard?.id ?? doc.id,
+      activePage: artboard.page,
+      editBoardId: artboard.id,
     }).catch(() => undefined);
-  }, [alta, model?.board?.artboards]);
-
-  const handleCreateDoc = useCallback(async () => {
-    const cleanTitle = newDocTitle.trim();
-    if (!cleanTitle) return;
-    setSavingDoc(true);
-    try {
-      const res = await alta.rpc.invoke("upsert-doc", {
-        title: cleanTitle,
-        markdown: `# ${cleanTitle}\n\nDocument guidance, usage rules, and examples here.\n`,
-      }) as { output?: { id?: string } } | null;
-      setAddingDoc(false);
-      setNewDocTitle("");
-      await loadModel();
-      if (res?.output?.id) {
-        setActiveDocId(res.output.id);
-        void alta.rpc.invoke("artifact.stage.set", {
-          activePage: "guidelines",
-          editBoardId: `doc-${res.output.id}`,
-        }).catch(() => undefined);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create document.");
-    } finally {
-      setSavingDoc(false);
-    }
-  }, [alta, loadModel, newDocTitle]);
-
-  const handleDeleteDoc = useCallback(async (id: string) => {
-    setConfirmDeleteDocId(null);
-    try {
-      await alta.rpc.invoke("delete-doc", { id });
-      setActiveDocId("overview");
-      await loadModel();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete document.");
-    }
-  }, [alta, loadModel]);
+  }, [alta]);
 
   const primarySelection = editorState?.selection?.[0] ?? null;
   const selectedToken = useMemo(() => {
@@ -677,18 +621,6 @@ export default function DesignSystemEditor() {
     const id = primarySelection.slice(6);
     return model.board.artboards.find(a => a.id === id) ?? null;
   }, [primarySelection, model]);
-
-  // Keep the Inspector Docs tab synced with whichever Markdown artboard is selected on the stage.
-  useEffect(() => {
-    if (!primarySelection || !primarySelection.startsWith("board:")) return;
-    const id = primarySelection.slice(6);
-    if (id === "guidelines") {
-      setActiveDocId("overview");
-    } else if (id.startsWith("doc-")) {
-      const docId = id.slice(4);
-      if (docs.some(d => d.id === docId)) setActiveDocId(docId);
-    }
-  }, [primarySelection, docs]);
 
   const allColorTokens = useMemo(() => {
     const priority = ["color.surface", "color.surface-elevated", "color.surface-subtle", "color.ink", "color.ink-muted", "color.accent", "color.on-accent", "color.secondary", "color.border", "color.border-strong", "color.success", "color.warning", "color.danger", "color.on-danger"];
@@ -845,15 +777,18 @@ export default function DesignSystemEditor() {
     return <NonIdealState icon="warning-sign" title="Design system unavailable" description={error ?? "Could not read tokens."} />;
   }
 
-  const headerKind = selectedToken ? selectedToken.type : selectedArtboard ? "Artboard" : "System";
+  const selectedIsDoc = Boolean(selectedArtboard?.docId && selectedArtboard?.docKind);
+  const headerKind = selectedToken ? selectedToken.type : selectedIsDoc ? "Document" : selectedArtboard ? "Artboard" : "System";
   const headerTitle = selectedToken ? selectedToken.path : selectedArtboard ? selectedArtboard.title : model.title;
   const headerSubtitle = selectedToken
     ? selectedToken.cssVariable
-    : selectedArtboard
-      ? `${selectedArtboard.width} × ${selectedArtboard.height}`
-      : currentTokens.length === 0
-        ? "Empty design system"
-        : `${currentTokens.length} tokens · ${model.modes.length} mode${model.modes.length === 1 ? "" : "s"}`;
+    : selectedIsDoc && selectedArtboard?.docPath
+      ? selectedArtboard.docPath
+      : selectedArtboard
+        ? `${selectedArtboard.width} × ${selectedArtboard.height}`
+        : currentTokens.length === 0
+          ? "Empty design system"
+          : `${currentTokens.length} tokens · ${model.modes.length} mode${model.modes.length === 1 ? "" : "s"}`;
 
   return (
     <div className="ca-ds-editor">
@@ -870,9 +805,22 @@ export default function DesignSystemEditor() {
             onRedo={() => void alta.rpc.invoke("artifact.redo").then(() => loadModel())}
             actions={
               selectedToken || selectedArtboard ? (
-                <Tooltip content="Clear selection">
-                  <Button size="small" minimal icon={<AppIcon name="close" size={12} />} aria-label="Clear selection" onClick={() => void alta.rpc.invoke("artifact.select", { ids: [] })} />
-                </Tooltip>
+                <>
+                  {selectedIsDoc && selectedArtboard && (
+                    <Tooltip content={`Edit ${selectedArtboard.docPath ?? selectedArtboard.title}`}>
+                      <Button
+                        size="small"
+                        minimal
+                        icon={<AppIcon name="edit" size={12} />}
+                        aria-label="Edit document on artboard"
+                        onClick={() => handleEditSelectedDocArtboard(selectedArtboard)}
+                      />
+                    </Tooltip>
+                  )}
+                  <Tooltip content="Clear selection">
+                    <Button size="small" minimal icon={<AppIcon name="close" size={12} />} aria-label="Clear selection" onClick={() => void alta.rpc.invoke("artifact.select", { ids: [] })} />
+                  </Tooltip>
+                </>
               ) : undefined
             }
           />
@@ -1391,88 +1339,6 @@ export default function DesignSystemEditor() {
                   onDelete={path => void handleDeleteToken(path)}
                   onAddToken={() => setAddingToken(v => !v)}
                 />
-              </div>
-            }
-          />
-
-          <Tab
-            id="docs"
-            title={docs.length > 1 ? `Docs (${docs.length})` : "Docs"}
-            panel={
-              <div className="ca-ds-docs-pane">
-                <div className="ca-ds-docs-list">
-                  {docs.map(doc => (
-                    <Button
-                      key={doc.id}
-                      size="small"
-                      minimal
-                      active={activeDoc?.id === doc.id}
-                      icon={<AppIcon name="file" size={11} />}
-                      onClick={() => {
-                        setActiveDocId(doc.id);
-                        setConfirmDeleteDocId(null);
-                      }}
-                    >
-                      {doc.isOverview ? "Overview" : doc.title}
-                    </Button>
-                  ))}
-                  <Tooltip content="Add Markdown guide under docs/">
-                    <Button size="small" minimal icon={<AppIcon name="plus" size={12} />} onClick={() => setAddingDoc(v => !v)}>
-                      New doc
-                    </Button>
-                  </Tooltip>
-                </div>
-
-                {addingDoc && (
-                  <div className="ca-ds-inline-add">
-                    <InputGroup
-                      size="small"
-                      autoFocus
-                      placeholder="Document title (e.g. Writing, Patterns, Accessibility)"
-                      value={newDocTitle}
-                      onValueChange={setNewDocTitle}
-                      onKeyDown={e => {
-                        if (e.key === "Enter") { e.preventDefault(); void handleCreateDoc(); }
-                        else if (e.key === "Escape") setAddingDoc(false);
-                      }}
-                    />
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                      <Button size="small" minimal onClick={() => setAddingDoc(false)}>Cancel</Button>
-                      <Button size="small" intent="primary" disabled={!newDocTitle.trim()} loading={savingDoc} onClick={() => void handleCreateDoc()}>Create</Button>
-                    </div>
-                  </div>
-                )}
-
-                {activeDoc && (
-                  <div className="ca-ds-doc-summary-card">
-                    <div style={{ fontSize: 12, fontWeight: 600 }}>{activeDoc.isOverview ? "Overview (DESIGN.md)" : activeDoc.title}</div>
-                    <div style={{ fontSize: 11, opacity: 0.72 }}>
-                      <code>{activeDoc.path}</code>
-                      {activeDoc.isOverview ? " · YAML token front matter syncs automatically" : ""}
-                    </div>
-                    <p style={{ fontSize: 12, opacity: 0.82, margin: "4px 0 8px", lineHeight: 1.45 }}>
-                      Edit Markdown pages directly on their artboard using the inline WYSIWYG editor.
-                    </p>
-                    <div className="ca-ds-docs-footer">
-                      {!activeDoc.isOverview ? (
-                        confirmDeleteDocId === activeDoc.id ? (
-                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                            <span style={{ fontSize: 11 }}>Delete {activeDoc.path}?</span>
-                            <Button size="small" minimal onClick={() => setConfirmDeleteDocId(null)}>Cancel</Button>
-                            <Button size="small" intent="danger" onClick={() => void handleDeleteDoc(activeDoc.id)}>Delete</Button>
-                          </div>
-                        ) : (
-                          <Button size="small" minimal intent="danger" icon={<AppIcon name="trash" size={12} />} onClick={() => setConfirmDeleteDocId(activeDoc.id)}>
-                            Delete doc…
-                          </Button>
-                        )
-                      ) : <span />}
-                      <Button size="small" intent="primary" icon={<AppIcon name="edit" size={12} />} onClick={() => handleEditDocOnArtboard(activeDoc)}>
-                        Edit on artboard
-                      </Button>
-                    </div>
-                  </div>
-                )}
               </div>
             }
           />
