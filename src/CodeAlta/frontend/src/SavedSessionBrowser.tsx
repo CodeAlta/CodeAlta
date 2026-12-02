@@ -23,7 +23,8 @@ import { deletedSessionsWorktrees, type DeletedWorktree } from "./worktrees/work
 
 const noSubscribe = () => () => {};
 const rowHeight = 30;
-const headerHeight = 31;
+// The header of the table: Blueprint draws it 30 px high, as the rows.
+const headerHeight = 30;
 const noSnapshot = () => null;
 
 type SortColumn = "title" | "project" | "provider" | "updated" | "messages";
@@ -100,6 +101,11 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const [limit, setLimit] = useState(browserLimit);
   useEffect(() => { onWant?.(scope, query.trim(), limit); }, [scope, query, limit]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  // Counts the moves of the arrows: each one shows the selected row.
+  const [reveals, setReveals] = useState(0);
+  // Suppresses auto-reveal only for pointer-origin row selections so a row clicked or double-clicked stays under the pointer,
+  // while keyboard moves and data-driven refreshes (e.g., archiving the selected row) still bring the new selection into view.
+  const pointerSelected = useRef(false);
   const [sort, setSort] = useState<{ column: SortColumn; descending: boolean }>({ column: "updated", descending: true });
   const observed = useSyncExternalStore(observations?.store.subscribe ?? noSubscribe, observations?.store.getSnapshot ?? noSnapshot);
   const [refused, setRefused] = useState(false);
@@ -110,7 +116,6 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const anchor = useRef<string | null>(null);
   // The table of the sessions: its columns fill the width of the window, the title taking what the others leave.
-  const table = useRef<Table2>(null);
   const results = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
@@ -230,8 +235,15 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   }
   const project = snapshot.projects.filter(row => row.id === projectId);
   const scopeName = everyProject ? t("All projects") : scope === null ? t("Chats") : project.length === 1 ? project[0].name : t("ambiguous or missing");
+  const selectedRowKey = rows[selected] ? tabKey(rows[selected].tab) : null;
   useEffect(() => { const element = dialog.current!; element.showModal(); search.current?.focus(); return () => element.close(); }, []);
-  useEffect(() => { if (rows[selected]) table.current?.scrollToRegion(Regions.row(selected)); }, [selected, query, scope]);
+  // The arrows, a search, a sort, the scope, the view or a data refresh show the selected row. A row selected with the mouse stays
+  // where it is, under the pointer, for the click that ends the press or the second one of a double-click.
+  useEffect(() => {
+    if (!rows[selected]) return;
+    if (pointerSelected.current) { pointerSelected.current = false; return; }
+    reveal(selected);
+  }, [selected, selectedRowKey, reveals, query, sort, scope, showArchived]);
   useEffect(() => {
     const element = results.current;
     if (!element) return;
@@ -241,6 +253,15 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     setHeight(element.clientHeight);
     return () => observer.disconnect();
   }, []);
+  // Scrolls the table as little as it takes to show a row whole, below the header: as the wheel does, the table follows.
+  function reveal(index: number) {
+    const view = results.current?.querySelector<HTMLElement>(".bp6-table-quadrant-main .bp6-table-quadrant-scroll-container");
+    if (!view) return;
+    const topHeight = view.querySelector<HTMLElement>(".bp6-table-top-container")?.offsetHeight || headerHeight;
+    const top = index * rowHeight, shown = view.clientHeight - topHeight;
+    if (top < view.scrollTop) view.scrollTop = top;
+    else if (top + rowHeight > view.scrollTop + shown) view.scrollTop = top + rowHeight - shown;
+  }
   function activate(index: number) {
     const item = rows[index];
     if (archive) { if (item && mutable(item) && !archive.busy) archive.restore(item.row); return; }
@@ -266,10 +287,13 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
         return;
       }
       if (event.key === "Escape") { event.preventDefault(); close(); return; }
-      if (event.target instanceof HTMLElement && event.target.closest("select, button")) return;
-      if (event.target instanceof HTMLInputElement && event.target !== search.current) return;
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault(); setSelected(Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1))));
+      // A sort button or a box of the table has the keyboard after a click: the arrows still move through the rows, and Enter stays
+      // with the control, so that it neither opens a session nor drops the checks.
+      const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+      if (event.target instanceof HTMLElement && event.target !== search.current && event.target.closest("select, button, input")
+        && !(arrow && event.target.closest(".session-browser-results"))) return;
+      if (arrow) {
+        event.preventDefault(); pointerSelected.current = false; setSelected(Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)))); setReveals(count => count + 1);
       } else if (event.key === "Enter") { event.preventDefault(); activate(selected); }
     }}>
     <AppWindowSurface storageKey="codealta.desktop.window.session-browser.v2" title={t("Sessions · {name}", { name: scopeName })} titleId="session-browser-title"
@@ -304,12 +328,14 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     {(stale || refused) && <p role="alert">{t("Catalog, host or selection changed, or identity is ambiguous. Close and reopen the browser; nothing was opened.")}</p>}
     <div ref={results} id="session-browser-results" className="session-browser-results" role="region" aria-label={t(archive ? "Archived sessions" : "Saved sessions")}>
       {/* Drawn once the window is open and measured: the table sees its own resizes only when it starts visible. */}
-      {rows.length > 0 && width > 0 && <Table2 ref={table} numRows={rows.length} enableRowHeader={false} enableMultipleSelection={false} enableColumnInteractionBar={false}
+      {rows.length > 0 && width > 0 && <Table2 numRows={rows.length} enableRowHeader={false} enableMultipleSelection={false} enableColumnInteractionBar={false}
         enableGhostCells={false} defaultRowHeight={rowHeight} columnWidths={columnWidths} selectionModes={SelectionModes.ROWS_AND_CELLS}
         // At most 200 rows: drawn at once. Drawn in batches, the table starts again with each change of what it shows.
         renderMode={RenderMode.NONE}
-        selectedRegionTransform={region => region.rows ? Regions.row(region.rows[0]) : region} selectedRegions={[Regions.row(selected)]}
-        onSelection={regions => { const index = regions[0]?.rows?.[0]; if (index !== undefined && rows[index]) setSelected(index); }}
+        // A press in the check column checks a session: the selected row stays.
+        selectedRegionTransform={region => checking && region.cols?.[0] === 0 ? Regions.row(selected) : region.rows ? Regions.row(region.rows[0]) : region}
+        selectedRegions={[Regions.row(selected)]}
+        onSelection={regions => { const index = regions[0]?.rows?.[0]; if (index !== undefined && rows[index]) { if (index !== selected) pointerSelected.current = true; setSelected(index); } }}
         // What the cells show, as values that stay the same while it does: a new list of the same rows draws nothing again.
         cellRendererDependencies={[rows.map(item => [tabKey(item.tab), item.depth, item.match, item.valid, item.readOnly, checkable(item), item.row.title, item.row.fullTitle,
           everyProject ? placeOf(item.row) : "", item.row.providerKey, time(item.row), item.row.messageCount].join("\u0000")).join("\n"), [...shownChecked].join("\n"),
@@ -318,15 +344,16 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
           <input type="checkbox" aria-label={t("Select every session shown")} disabled={shownCheckable.length === 0}
             checked={shownMatches.length > 0 && shownMatches.every(id => shownChecked.has(id))}
             ref={element => { if (element) element.indeterminate = shownCheckable.some(id => shownChecked.has(id)) && !shownMatches.every(id => shownChecked.has(id)); }}
-            onChange={() => { const all = shownMatches.every(id => shownChecked.has(id)); anchor.current = null; setChecked(current => checkTree(current, shownMatches, !all)); }} />} />}
-          cellRenderer={index => <Cell interactive className={cellClass(index, "session-browser-check")}>
+            onChange={event => { event.currentTarget.focus({ preventScroll: true }); const all = shownMatches.every(id => shownChecked.has(id)); anchor.current = null; setChecked(current => checkTree(current, shownMatches, !all)); }} />} />}
+          // The label fills the cell: a click anywhere in it is a click of the box, with Shift too. Focus explicitly so macOS WebKit keeps Enter on the box.
+          cellRenderer={index => <Cell interactive className={cellClass(index, "session-browser-check")}><label className="session-browser-check-target">
             <input type="checkbox" aria-label={t("Select {title}", { title: titleOf(rows[index].row) })}
               checked={shownChecked.has(rows[index].row.id)} disabled={!checkable(rows[index])}
               ref={element => { if (element) element.indeterminate = !shownChecked.has(rows[index].row.id) && treeCheckState(shownChecked, scopeSessions, rows[index].row.id) === "partial"; }}
-              onClick={event => check(rows[index].row.id, event)} onChange={() => { }} /></Cell>} />] : []),
+              onClick={event => { event.currentTarget.focus({ preventScroll: true }); check(rows[index].row.id, event); }} onChange={() => { }} /></label></Cell>} />] : []),
           ...shownColumns.map(([column, label]) => <Column key={column} columnHeaderCellRenderer={() => <ColumnHeaderCell
             nameRenderer={() => <button type="button" className="session-browser-sort" data-column={column}
-              onClick={() => setSort(current => ({ column, descending: current.column === column ? !current.descending : column === "updated" || column === "messages" }))}>
+              onClick={event => { event.currentTarget.focus({ preventScroll: true }); pointerSelected.current = false; setSort(current => ({ column, descending: current.column === column ? !current.descending : column === "updated" || column === "messages" })); }}>
               {t(label)}{sort.column === column && <><AppIcon name="chevronDown" size={12} className={sort.descending ? undefined : "sort-ascending"} />
                 <span className="sr-only">{t(sort.descending ? "sorted descending" : "sorted ascending")}</span></>}</button>} />}
             cellRenderer={index => <Cell className={cellClass(index, `session-browser-${column}`)} tooltip={column === "title" ? `${rows[index].row.fullTitle || rows[index].row.title}\n${rows[index].row.id}` : undefined}>

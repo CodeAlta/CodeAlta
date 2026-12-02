@@ -49,7 +49,7 @@ public sealed partial class PseudonymizerPlugin : PluginBase
     /// changes the list in Settings, and a name a project always hides stays hidden whatever this list holds.
     /// </summary>
     internal static IReadOnlyList<string> DefaultSafeWords { get; } =
-        ["CodeAlta", "CodeAlta Desktop", "noreply@codealta.io", "CUDA", "ROCm", "Vulkan", "Metal", "EPUB", "MarkItDotNet", "Unicode", "CI", "PowerPoint", "io"];
+        ["CodeAlta", "CodeAlta Desktop", "noreply@codealta.io", "CUDA", "ROCm", "Vulkan", "Metal", "EPUB", "MarkItDotNet", "ElBruno.MarkItDotNet", "ElBruno.MarkItDotNet.Cli", "Unicode", "CI", "PowerPoint", "io"];
 
     private readonly ConcurrentDictionary<string, SessionPseudonyms> _sessions = new(StringComparer.OrdinalIgnoreCase);
     // The recognizers of the identifiers of each language, made once: they hold no state, and some forty patterns are

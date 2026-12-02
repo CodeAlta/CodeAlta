@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -309,45 +310,44 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
     private sealed class HidingPass(PseudonymizingBoundary owner)
     {
         private readonly List<string> _pending = [];
-        private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, IReadOnlyList<PiiSpan>> _analyzed = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (PiiAnalysisText View, int Index)> _inputs = new(StringComparer.Ordinal);
+        private IReadOnlyList<IReadOnlyList<PiiSpan>> _results = [];
         private readonly Dictionary<string, int> _hidden = new(StringComparer.Ordinal);
 
         public IReadOnlyDictionary<string, int> Hidden => _hidden;
 
         public void Collect(string? text)
         {
-            if (string.IsNullOrEmpty(text) || owner._cache.TryGet(text, out _) || !_seen.Add(text)) return;
-            _pending.Add(text);
+            if (string.IsNullOrEmpty(text) || owner._cache.TryGet(text, out _) || _inputs.ContainsKey(text)) return;
+            var view = PiiAnalysisText.From(text);
+            _inputs.Add(text, (view, _pending.Count));
+            _pending.Add(view.Text);
         }
 
         public async ValueTask AnalyzeAsync(CancellationToken cancellationToken)
         {
             if (_pending.Count == 0) return;
-            IReadOnlyList<IReadOnlyList<PiiSpan>> results;
             try
             {
-                results = await owner._analyzer.AnalyzeAsync(_pending, cancellationToken).ConfigureAwait(false);
+                _results = await owner._analyzer.AnalyzeAsync(_pending, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException and not AgentProviderBoundaryException and not OutOfMemoryException)
             {
                 throw new AgentProviderBoundaryException("The personal data of this request could not be analyzed: nothing was sent.", exception);
             }
-
-            for (var index = 0; index < _pending.Count; index++) _analyzed[_pending[index]] = results[index];
         }
 
         public string? Hide(string? text)
         {
             if (string.IsNullOrEmpty(text)) return text;
             if (owner._cache.TryGet(text, out var sent)) return sent;
-            if (!_analyzed.TryGetValue(text, out var spans))
+            if (!_inputs.TryGetValue(text, out var input))
             {
                 // Every text was collected before: one that was not would go out unanalyzed.
                 throw new AgentProviderBoundaryException("A text of this request was not analyzed: nothing was sent.");
             }
 
-            var hidden = Apply(text, spans);
+            var hidden = Apply(text, input.View, _results[input.Index]);
             owner._cache.Set(text, hidden);
             return hidden;
         }
@@ -388,14 +388,21 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
 
         // The analysis, the values the session already hid and the values the user always hides, resolved together, then
         // replaced by what their policy says.
-        private string Apply(string text, IReadOnlyList<PiiSpan> analyzed)
+        private string Apply(string text, PiiAnalysisText view, IReadOnlyList<PiiSpan> analyzed)
         {
-            var candidates = new List<PiiSpan>(analyzed);
-            foreach (var (entity, value) in owner._table.KnownValues()) AddOccurrences(text, entity, value, 3, StringComparison.Ordinal, candidates);
+            var candidates = new List<PiiSpan>(analyzed.Count);
+            foreach (var span in analyzed) candidates.Add(view.ToOriginal(span));
+            foreach (var (entity, value) in owner._table.KnownValues())
+                AddOccurrences(text, view, entity, value, 3, CompareOptions.Ordinal, candidates);
             // What the user listed is hidden from two characters on: a name such as "Li" is one.
             List<PiiSpan>? explicitlyHidden = null;
             foreach (var (entity, value) in owner._options.AlwaysHide)
-                AddOccurrences(text, entity, value, 2, StringComparison.OrdinalIgnoreCase, explicitlyHidden ??= []);
+            {
+                var lookup = PiiAnalysisText.LookupValue(entity, value);
+                AddOccurrences(text, view, entity, lookup, 2, CompareOptions.OrdinalIgnoreCase, explicitlyHidden ??= []);
+                if (!string.Equals(value, lookup, StringComparison.Ordinal))
+                    AddOccurrences(text, PiiAnalysisText.Original(text), entity, value, 2, CompareOptions.OrdinalIgnoreCase, explicitlyHidden);
+            }
             if (explicitlyHidden is not null) candidates.AddRange(explicitlyHidden);
             var spans = PiiAnalyzer.Resolve(text, candidates);
             if (spans.Count == 0) return text;
@@ -419,16 +426,59 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
         }
 
         // A value is found whole: not inside a longer word or number. A value shorter than the minimum is not looked for.
-        private static void AddOccurrences(string text, string entity, string value, int minimumLength, StringComparison comparison, List<PiiSpan> candidates)
+        private static void AddOccurrences(string original, PiiAnalysisText view, string entity, string value, int minimumLength, CompareOptions comparison, List<PiiSpan> candidates)
         {
             if (value.Length < minimumLength) return;
-            for (var index = text.IndexOf(value, comparison); index >= 0; index = text.IndexOf(value, index + value.Length, comparison))
+            var named = PiiEntities.IsNamed(entity);
+            if (named) comparison = PiiAnalysisText.NameComparison;
+            // Always match against the untouched text so a false-positive mojibake repair (such as `Ã”`) never hides a literal match.
+            ScanOccurrences(PiiAnalysisText.Original(original), entity, value, comparison, candidates);
+            if (named && view.HasRepairs) ScanOccurrences(view, entity, value, comparison, candidates);
+        }
+
+        private static void ScanOccurrences(PiiAnalysisText view, string entity, string value, CompareOptions comparison, List<PiiSpan> candidates)
+        {
+            var text = view.Text;
+            for (var start = 0; start < text.Length;)
             {
-                var before = index == 0 || !char.IsLetterOrDigit(text[index - 1]);
-                var after = index + value.Length == text.Length || !char.IsLetterOrDigit(text[index + value.Length]);
-                if (before && after) candidates.Add(new PiiSpan(entity, index, value.Length, 1, "known"));
-                if (index + value.Length >= text.Length) break;
+                var offset = CultureInfo.InvariantCulture.CompareInfo.IndexOf(text.AsSpan(start), value, comparison, out var length);
+                if (offset < 0 || length == 0) break;
+                var index = start + offset;
+                var end = index + length;
+                // Consume any trailing combining marks on the final character so decomposed text (e.g. "Rene\u0301") is replaced whole.
+                while (end < text.Length && IsCombiningMark(text[end])) end++;
+                var before = index == 0 || !IsWordCharBefore(text, index);
+                var after = end == text.Length || !IsWordCharAt(text, end);
+                if (before && after)
+                {
+                    candidates.Add(view.ToOriginal(new PiiSpan(entity, index, end - index, 1, "known")));
+                    start = end;
+                }
+                else
+                {
+                    // Advance by one Unicode scalar on boundary rejection so a later valid match starting inside this span is not skipped.
+                    start = index + (char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]) ? 2 : 1);
+                }
             }
+        }
+
+        private static bool IsCombiningMark(char ch) => char.GetUnicodeCategory(ch) is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+
+        private static bool IsWordCharAt(string text, int index)
+        {
+            if (Rune.DecodeFromUtf16(text.AsSpan(index), out var rune, out _) == OperationStatus.Done)
+                return Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark
+                    or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+            return char.IsLetterOrDigit(text[index]) || IsCombiningMark(text[index]);
+        }
+
+        private static bool IsWordCharBefore(string text, int index)
+        {
+            if (Rune.DecodeLastFromUtf16(text.AsSpan(0, index), out var rune, out _) == OperationStatus.Done)
+                return Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark
+                    or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+            return char.IsLetterOrDigit(text[index - 1]) || IsCombiningMark(text[index - 1]);
         }
     }
 
