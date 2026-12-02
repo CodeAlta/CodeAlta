@@ -66,6 +66,22 @@ test("coming to the folded buttons shows them, and they fold again a moment afte
   assert.equal(fold.get(), "folded");
 });
 
+test("keep cancels a pending fold while peeking without opening from folded", () => {
+  const { fold, advance } = fixture();
+  fold.setMode("auto");
+  advance(launchMilliseconds);
+  assert.equal(fold.get(), "folded");
+  fold.keep();
+  assert.equal(fold.get(), "folded", "hovering a pinned button while folded does not expand");
+  fold.enter();
+  assert.equal(fold.get(), "peek");
+  fold.leave();
+  advance(leaveMilliseconds / 2);
+  fold.keep();
+  advance(leaveMilliseconds);
+  assert.equal(fold.get(), "peek", "staying inside the peeking box cancels the leave timer");
+});
+
 test("the handle and Escape fold at once, even while the buttons are held", () => {
   const { fold, state, advance } = fixture();
   fold.setMode("auto");

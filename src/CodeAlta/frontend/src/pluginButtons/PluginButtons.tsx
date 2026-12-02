@@ -110,8 +110,15 @@ export function PluginButtons({ place, context }: { place: "TitleBar" | "Rail"; 
   const withCount = (label: string, count: string) => t("{label}: {count}", { label, count });
   if (buttons.length === 0) return null;
   const size = place === "TitleBar" ? 16 : 16;
-  return <div ref={group} className="plugin-buttons" data-place={place} role="group" aria-label={t("Plugin buttons")}>
-    {inline.map(button => <Button key={button.id} variant="minimal" size="small" className="plugin-button" data-tone={button.tone} data-badge={button.badge} data-attention={badgeText(button) || button.badge === "dot" || button.badge === "busy" ? "true" : undefined}
+  const hasAttention = (button: PluginButtonView) => Boolean(badgeText(button) || button.badge === "dot" || button.badge === "busy");
+  const anyAttention = buttons.some(hasAttention);
+  const foldedAttention = folded.some(hasAttention);
+  const foldedBusy = folded.some(button => button.badge === "busy");
+  const foldedCount = folded.reduce((sum, button) => sum + (button.badge === "count" && button.count > 0 ? button.count : 0), 0);
+  const moreCount = foldedCount > 0 ? (foldedCount > 99 ? "99+" : String(foldedCount)) : null;
+  const moreLabel = moreCount ? withCount(t("More plugin buttons"), moreCount) : t("More plugin buttons");
+  return <div ref={group} className="plugin-buttons" data-place={place} data-attention={anyAttention ? "true" : undefined} data-menu-open={menu ? "true" : undefined} role="group" aria-label={t("Plugin buttons")}>
+    {inline.map(button => <Button key={button.id} variant="minimal" size="small" className="plugin-button" data-tone={button.tone} data-badge={button.badge} data-attention={hasAttention(button) ? "true" : undefined}
       data-plugin={button.pluginId} data-button={button.buttonId} active={host.isActive(button, context)} disabled={button.disabled} aria-busy={button.badge === "busy" ? true : undefined}
       aria-label={buttonName(button, withCount)} title={buttonTooltip(button, withCount)} icon={<Glyph button={button} size={size} />}
       onClick={() => host.activate(button, context)}
@@ -121,8 +128,14 @@ export function PluginButtons({ place, context }: { place: "TitleBar" | "Rail"; 
         title={button.tooltip ?? undefined} labelElement={badgeText(button) ?? (button.badge === "dot" ? "•" : undefined)}
         onClick={() => host.activate(button, context)} />)}
     </Menu>}>
-      <Button variant="minimal" size="small" className="plugin-button plugin-buttons-more" icon={<AppIcon name="plugin" size={16} />}
-        aria-haspopup="menu" aria-label={t("More plugin buttons")} title={t("More plugin buttons")} />
+      <Button variant="minimal" size="small" className="plugin-button plugin-buttons-more" data-attention={foldedAttention ? "true" : undefined} aria-busy={foldedBusy ? true : undefined}
+        icon={<span className="plugin-button-glyph">
+          <AppIcon name="plugin" size={16} />
+          {moreCount && <span className="plugin-button-badge" data-kind="count" aria-hidden="true">{moreCount}</span>}
+          {!moreCount && foldedAttention && !foldedBusy && <span className="plugin-button-badge" data-kind="dot" aria-hidden="true" />}
+          {foldedBusy && <span className="plugin-button-badge" data-kind="busy" aria-hidden="true" />}
+        </span>}
+        aria-haspopup="menu" aria-label={moreLabel} title={moreLabel} />
     </PopoverNext>}
     {menu && <SessionTabMenu anchor={menu.anchor} at={menu.at} container={document.body} title={menu.button.label} current={() => true} onClose={() => setMenu(null)}
       items={[{ key: "hide", label: t("Hide this button"), icon: "hide", onSelect: () => host.hidden.set(menu.button, true) }]} />}

@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { useShellLanguage } from "../shellLanguage";
-import { useTitleBarFold, type TitleBarButtons } from "./titleBarFold";
+import { titleBarRoomChangedEvent, useTitleBarFold, type TitleBarButtons } from "./titleBarFold";
 
 /** The room kept before the buttons, so that the last tab strip's buttons do not touch them. */
 const gapPixels = 12;
@@ -30,11 +30,22 @@ export function TitleBarActions({ mode, children }: { mode: TitleBarButtons; chi
     const element = box.current;
     const shell = element?.closest<HTMLElement>(".ide-shell");
     if (!element || !shell) return;
-    if (fold === "shown") { shell.style.removeProperty("--window-actions-room"); return; }
+    const notify = () => window.dispatchEvent(new Event(titleBarRoomChangedEvent));
+    if (fold === "shown") {
+      if (shell.style.getPropertyValue("--window-actions-room")) {
+        shell.style.removeProperty("--window-actions-room");
+        notify();
+      }
+      return;
+    }
     if (fold !== "folded") return;
     const measure = () => {
-      if (element.querySelector(".bp6-popover-open")) return;
-      shell.style.setProperty("--window-actions-room", `${Math.ceil(element.getBoundingClientRect().width) + gapPixels}px`);
+      if (element.querySelector(".bp6-popover-open, .plugin-buttons[data-menu-open]")) return;
+      const next = `${Math.ceil(element.getBoundingClientRect().width) + gapPixels}px`;
+      if (shell.style.getPropertyValue("--window-actions-room") !== next) {
+        shell.style.setProperty("--window-actions-room", next);
+        notify();
+      }
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -43,24 +54,50 @@ export function TitleBarActions({ mode, children }: { mode: TitleBarButtons; chi
   }, [fold]);
   useLayoutEffect(() => {
     const shell = box.current?.closest<HTMLElement>(".ide-shell");
-    return () => { shell?.style.removeProperty("--window-actions-room"); };
+    return () => {
+      if (shell?.style.getPropertyValue("--window-actions-room")) {
+        shell.style.removeProperty("--window-actions-room");
+        window.dispatchEvent(new Event(titleBarRoomChangedEvent));
+      }
+    };
   }, []);
+  // A tap or click outside the peeking bar (and outside its portalled menus) folds it right away, especially on touch.
+  useEffect(() => {
+    if (fold !== "peek") return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || box.current?.contains(target) || target.closest(".bp6-overlay-content, .session-tab-popup")) return;
+      controller.escape();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [fold, controller]);
   const label = t("Title bar buttons");
   return <div ref={box} className="window-actions" data-fold={mode === "auto" ? fold : undefined}
-    onPointerEnter={controller.enter} onPointerLeave={controller.leave}
+    onPointerEnter={event => { if (event.pointerType !== "touch") controller.keep(); }}
+    onPointerLeave={event => { if (event.pointerType !== "touch") controller.leave(); }}
     // The menus of the buttons are in this tree but not in this box: what happens in them is not on the buttons.
     onFocus={event => {
-      if (refocus.current !== "moving" && event.currentTarget.contains(event.target) && event.target.matches(":focus-visible")) controller.enter();
+      if (refocus.current !== "moving" && event.currentTarget.contains(event.target) && event.target.matches(":focus-visible")) {
+        if ((event.target as Node) === handle.current || fold === "peek") controller.enter();
+      }
     }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) controller.leave(); }}
     onKeyDown={event => {
       if (event.key !== "Escape" || fold === "folded" || !event.currentTarget.contains(event.target as Node)) return;
+      // Leave Escape to an open popover or plugin context menu first.
+      if (event.currentTarget.querySelector(".bp6-popover-open, .plugin-buttons[data-menu-open]")) return;
+      event.preventDefault();
+      event.stopPropagation();
       if (event.currentTarget.contains(document.activeElement)) refocus.current = "due";
       controller.escape();
     }}>
-    {children}
+    {/* Placed before the actions in DOM order so keyboard users Tab forward from the handle into the revealed buttons. */}
     {mode === "auto" && fold !== "shown" && <Button ref={handle} variant="minimal" size="small" className="window-actions-handle"
       icon={<AppIcon name={fold === "peek" ? "chevronRight" : "chevronLeft"} size={14} />} aria-label={label} title={label}
-      aria-expanded={fold === "peek"} onClick={controller.toggle} />}
+      aria-expanded={fold === "peek"}
+      onPointerEnter={event => { if (event.pointerType !== "touch") controller.enter(); }}
+      onClick={controller.toggle} />}
+    {children}
   </div>;
 }

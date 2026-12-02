@@ -5,6 +5,9 @@ export type TitleBarButtons = "auto" | "always";
 export const titleBarButtonsChoices: readonly TitleBarButtons[] = ["auto", "always"];
 export const titleBarButtonsStorageKey = "codealta.desktop.title-bar-buttons.v1";
 
+/** Dispatched on `window` when the reserved folded width of the title bar actions changes, so the dock recalculates crowding. */
+export const titleBarRoomChangedEvent = "codealta:titlebar-room-changed";
+
 /**
  * What the buttons show: all of them in the room the tab strip leaves them (`shown`), the handle and what needs
  * attention (`folded`), or all of them over the end of the tab strip, which keeps the room of the folded ones (`peek`).
@@ -51,8 +54,10 @@ export function createTitleBarFold({ held, changed, timers }: {
       // Chosen in Settings, the buttons fold as soon as they are left; at the start of the window, once they were seen.
       later(launched ? leaveMilliseconds : launchMilliseconds);
     },
-    /** The pointer or the keyboard came to the buttons. */
+    /** The pointer or the keyboard came to the handle. */
     enter() { if (mode === "auto" && fold === "folded") { cancel(); set("peek"); } else if (fold === "peek") cancel(); },
+    /** The pointer stayed in the peeking box: cancel any pending fold without opening from folded. */
+    keep() { if (fold === "peek") cancel(); },
     /** The pointer or the keyboard left them. */
     leave() { if (mode === "auto" && fold === "peek") later(leaveMilliseconds); },
     /** The handle was pressed. */
@@ -72,8 +77,8 @@ export type TitleBarFoldController = ReturnType<typeof createTitleBarFold>;
  */
 export function titleBarButtonsHeld(box: HTMLElement | null, fold: TitleBarFold): boolean {
   if (!box) return false;
-  if (box.matches(":hover") || box.querySelector(":focus-visible, .bp6-popover-open")) return true;
-  return fold === "shown" && !!box.closest(".ide-shell")?.querySelector("[data-titlebar-end]:hover");
+  if (box.matches(":hover") || box.querySelector(":focus-visible, .bp6-popover-open, .plugin-buttons[data-menu-open]")) return true;
+  return fold === "shown" && !!box.closest(".ide-shell")?.querySelector("[data-titlebar-end]:hover, [data-titlebar-crowded]:hover");
 }
 
 /** The fold of the buttons in `box`, for a mode, with what the box does when the pointer or the keyboard comes and goes. */
