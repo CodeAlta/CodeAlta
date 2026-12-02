@@ -305,6 +305,15 @@ internal sealed class DesktopShell
     }
 
     /// <summary>
+    /// Tells the main page to close the built-in browser tab of a session (<c>hide-browser</c>) after its tabs were closed.
+    /// </summary>
+    internal void HideBrowser(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        PublishTo(Windows.DesktopWindows.MainLabel, new DesktopShellEvent("hide-browser", 0, SessionId: sessionId));
+    }
+
+    /// <summary>
     /// Tells the pages of a window that its built-in browser took a key chord of their shortcuts from its page
     /// (<c>browser-shortcut</c>): they press it again as a key of their own. The window has the keyboard back.
     /// </summary>

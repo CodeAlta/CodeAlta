@@ -6,6 +6,8 @@ export const browserSettingsMessages = {
   "A session gets {name}: {reason}.": ["Una sesión obtiene {name}: {reason}.", "Une session obtient {name} : {reason}.", "Eine Sitzung erhält {name}: {reason}.",
     "セッションは {name} を使います: {reason}。", "会话将使用 {name}：{reason}。"],
   "Automatic ({name})": ["Automático ({name})", "Automatique ({name})", "Automatisch ({name})", "自動 ({name})", "自动（{name}）"],
+  "Automatic external ({name})": ["Externo automático ({name})", "Externe automatique ({name})", "Automatisch extern ({name})", "自動 (外部: {name})", "自动外部（{name}）"],
+  "Automatic external": ["Externo automático", "Externe automatique", "Automatisch extern", "自動 (外部)", "自动外部"],
   "A program…": ["Un programa…", "Un programme…", "Ein Programm…", "プログラム…", "一个程序…"],
   "The path of the program": ["La ruta del programa", "Le chemin du programme", "Der Pfad des Programms", "プログラムのパス", "程序的路径"],
   "Engine": ["Motor", "Moteur", "Engine", "エンジン", "引擎"],

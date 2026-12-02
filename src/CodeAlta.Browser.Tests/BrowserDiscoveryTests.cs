@@ -54,6 +54,12 @@ public sealed class BrowserDiscoveryTests
         StringAssert.Contains(refusal, "no profile of the user");
         BrowserUsage[] alone = [new(Browser("codealta", BrowserEngine.Embedded), Now, true, Measurable: false)];
         Assert.IsNull(BrowserChoice.Choose(alone, null, null, BrowserProfileKind.Isolated, Now, out _), "Alone, it is still not picked for the user.");
+        // When built-in is preferred (the default) but unavailable (CLI/TUI/sandbox), it falls back cleanly to automatic external without a misleading "not installed" note.
+        BrowserUsage[] externalOnly = [new(Browser("chrome"), Now.AddHours(-1), true)];
+        var fallback = BrowserChoice.Choose(externalOnly, null, "codealta", BrowserProfileKind.Isolated, Now, out _)!;
+        Assert.AreEqual("chrome", fallback.Browser.Id);
+        Assert.AreEqual(BrowserChoiceSource.Auto, fallback.Source);
+        Assert.IsFalse(fallback.Reason.Contains("not installed", StringComparison.Ordinal), fallback.Reason);
     }
 
     [TestMethod]

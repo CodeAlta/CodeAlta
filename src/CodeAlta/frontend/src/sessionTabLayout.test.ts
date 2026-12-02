@@ -929,3 +929,40 @@ test("an artifact opened beside a session can be dragged onto the session pane o
   reconcileSessionTabModel(model, state, label, activateFileTab(files, null));
   assert.equal(model.getNodeById(artId)!.getParent()!.getId(), sessionPane.getId(), "dragged artifact tab stays in session pane");
 });
+
+test("in Artifact Mode, opening the built-in browser docks into the artifact pane on the right by default", () => {
+  const model = createSessionTabModel();
+  let state: SessionTabs = openSessionTab(emptySessionTabs(), tab("one"), "permanent");
+  const art = artifactTab({ folder: "/p/artifacts/demo", title: "Demo", project: { id: "p", path: "/p" }, beside: true });
+  let files = activateFileTab(openFileTab(emptyFileTabs(), art), null);
+  reconcileSessionTabModel(model, state, label, files);
+
+  const sessionId = sessionNodeId(tab("one"));
+  const artId = fileNodeId(art);
+  const sessionPane = model.getNodeById(sessionId)!.getParent() as TabSetNode;
+  const artPane = model.getNodeById(artId)!.getParent() as TabSetNode;
+  assert.notEqual(artPane.getId(), sessionPane.getId(), "artifact starts in right-hand pane");
+
+  // Opening the session's browser docks into the artifact pane (not a third split) and shows what is running beside the session.
+  const browser = browserTab({ id: "one", title: "one" });
+  const browserId = fileNodeId(browser);
+  files = openFileTab(files, browser);
+  reconcileSessionTabModel(model, state, label, files);
+
+  const browserNode = model.getNodeById(browserId) as TabNode;
+  assert.ok(browserNode, "browser tab is mounted");
+  assert.equal(browserNode.getParent()!.getId(), artPane.getId(), "browser shares the right-hand artifact pane");
+  assert.equal(browserNode.isSelected(), true, "browser is visible on the right");
+  assert.equal((model.getNodeById(sessionId) as TabNode).isSelected(), true, "running session stays visible on the left");
+
+  // Switching to another session in the session pane hides the browser; returning re-docks it in the same artifact pane.
+  model.doAction(Actions.setActiveTabset(sessionPane.getId()));
+  state = openSessionTab(state, tab("two"), "permanent");
+  files = activateFileTab(files, null);
+  reconcileSessionTabModel(model, state, label, files);
+  assert.equal(model.getNodeById(browserId), undefined);
+
+  state = openSessionTab(state, tab("one"), "permanent");
+  reconcileSessionTabModel(model, state, label, files);
+  assert.equal(model.getNodeById(browserId)?.getParent()?.getId(), artPane.getId(), "returns to the same right-hand artifact pane");
+});

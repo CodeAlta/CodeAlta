@@ -39,7 +39,7 @@ public sealed class BrowserPluginTests
         Assert.IsFalse(BrowserProfileSpec.TryParse("persistent:../x", out _));
         Assert.IsFalse(BrowserProfileSpec.TryParse("mine", out _));
         var settings = new BrowserSettings { Browser = " ", Profile = "nonsense", Engine = "webkit", UserProfile = new() { AllowedSites = ["WWW.Example.com", "example.com"] } }.Normalized();
-        Assert.AreEqual("auto", settings.Browser);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, settings.Browser);
         Assert.AreEqual("isolated", settings.Profile);
         Assert.IsNull(settings.Engine);
         CollectionAssert.AreEqual(new[] { "example.com" }, settings.UserProfile.AllowedSites.ToArray());
@@ -222,6 +222,26 @@ public sealed class BrowserPluginTests
         Assert.AreEqual(1, page.BroughtToFront, "the tab comes to the front, with its page: no start page replaces it");
         Assert.IsTrue(plugin.SessionOf("s1")!.OpenedByUser);
         await page.ReadyAsync();
+    }
+
+    [TestMethod]
+    public async Task TheBuiltInBrowser_IsTheDefault_AndCloseNotifiesTheWindow()
+    {
+        using var folder = new TempFolder();
+        var page = new FakeAnnotatablePage("https://example.com/");
+        var closedTabsFor = new List<string>();
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
+        host.Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedConnection(new EmbeddedContext([page])));
+        host.CloseEmbedded = closedTabsFor.Add;
+        await using var plugin = await StartAsync(host, new BrowserSettings());
+
+        var (exit, _) = await RunAsync(plugin, folder, "s1", ["browser", "activate"]);
+        Assert.AreEqual(0, exit);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, plugin.SessionOf("s1")?.Target.Browser.Id, "new default settings prefer the built-in browser");
+
+        (exit, _) = await RunAsync(plugin, folder, "s1", ["browser", "close"]);
+        Assert.AreEqual(0, exit);
+        CollectionAssert.AreEqual(new[] { "s1" }, closedTabsFor);
     }
 
     [TestMethod]

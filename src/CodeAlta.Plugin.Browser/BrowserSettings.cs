@@ -10,9 +10,9 @@ namespace CodeAlta.Plugin.Browser;
 /// </summary>
 internal sealed record BrowserSettings
 {
-    /// <summary>Gets the preferred browser: <c>auto</c>, the id of an installed browser, or the path of a program.</summary>
+    /// <summary>Gets the preferred browser: <c>codealta</c> (built-in, default), <c>auto</c> (automatic external), the id of an installed browser, or the path of a program.</summary>
     [JsonPropertyName("browser")]
-    public string Browser { get; init; } = "auto";
+    public string Browser { get; init; } = BrowserPluginHost.EmbeddedId;
 
     /// <summary>Gets the engine of the program of <see cref="Browser"/> when it is a path: <c>chromium</c> or <c>firefox</c>.</summary>
     [JsonPropertyName("engine")]
@@ -60,7 +60,7 @@ internal sealed record BrowserSettings
     /// <summary>The settings with every value valid: what is not falls back to its default.</summary>
     public BrowserSettings Normalized() => this with
     {
-        Browser = string.IsNullOrWhiteSpace(Browser) ? "auto" : Browser.Trim(),
+        Browser = string.IsNullOrWhiteSpace(Browser) ? BrowserPluginHost.EmbeddedId : Browser.Trim(),
         Engine = Engine is "chromium" or "firefox" ? Engine : null,
         Profile = BrowserProfileSpec.TryParse(Profile, out var profile) ? profile.ToString() : "isolated",
         ToolbarTheme = ToolbarTheme is "light" ? "light" : "dark",

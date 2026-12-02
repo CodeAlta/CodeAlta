@@ -2625,6 +2625,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           else if (notice.kind === "show-session" && notice.sessionId) showHostSession.current(notice.sessionId);
           // The built-in browser of a session opened: its tab beside the session, or the window that holds it.
           else if (notice.kind === "show-browser" && notice.sessionId) showBrowser.current(notice.sessionId);
+          // The built-in browser of a session closed its tabs via `alta browser close`: close its dock tab too.
+          else if (notice.kind === "hide-browser" && notice.sessionId) setFileTabs(state => dropBrowserTabs(state, new Set([notice.sessionId!])));
           // The built-in browser took a shortcut of this window from its page: it is pressed here again.
           else if (notice.kind === "browser-shortcut" && notice.chord) {
             const key = keyOfChord(notice.chord);

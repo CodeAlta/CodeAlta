@@ -508,6 +508,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             if (browsers is not null)
             {
                 browserHost.ShowEmbedded = shell.ShowBrowser;
+                browserHost.CloseEmbedded = shell.HideBrowser;
                 browsers.ShortcutTaken = shell.PressShortcut;
                 browserHost.EmbeddedShown = sessionId => browsers.Peek(sessionId) is { Window: not null, Pages.Count: > 0 };
             }

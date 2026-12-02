@@ -102,6 +102,12 @@ public sealed class BrowserPluginHost
     internal Action<string>? ShowEmbedded { get; set; }
 
     /// <summary>
+    /// Gets or sets what closes the tab of the browser built into the application for a session when its tabs are closed
+    /// with <c>alta browser close</c>. Null where there is none.
+    /// </summary>
+    internal Action<string>? CloseEmbedded { get; set; }
+
+    /// <summary>
     /// Gets or sets whether a window shows the browser built into the application for a session, which the user opened
     /// there: an agent of the session that names no browser takes it. Null where there is none.
     /// </summary>

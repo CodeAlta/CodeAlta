@@ -63,8 +63,10 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
     finally { setBusy(false); }
   }
   const change = (value: BrowserSettingsChange) => run(() => api.set(value));
+  const embedded = settings.browsers.filter(browser => browser.engine === "embedded");
+  const external = settings.browsers.filter(browser => browser.engine !== "embedded");
   const found = settings.browsers.some(browser => browser.id === settings.browser);
-  const choice = settings.browser === "auto" ? "auto" : found ? settings.browser : program;
+  const choice = settings.browser === "auto" || (settings.browser === "codealta" && !found) ? "auto" : found ? settings.browser : program;
   const kind = profileKind(settings.profile);
   const typedPath = path ?? (choice === program ? settings.browser : "");
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
@@ -100,8 +102,9 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
           setPath(null);
           void change({ browser: value });
         }}>
-          <option value="auto">{settings.automatic ? t("Automatic ({name})", { name: settings.automatic.name }) : t("Automatic")}</option>
-          {settings.browsers.map(browser => <option key={browser.id} value={browser.id}>{browser.name}</option>)}
+          {embedded.map(browser => <option key={browser.id} value={browser.id}>{browser.name}</option>)}
+          <option value="auto">{settings.automatic ? t("Automatic external ({name})", { name: settings.automatic.name }) : t("Automatic external")}</option>
+          {external.map(browser => <option key={browser.id} value={browser.id}>{browser.name}</option>)}
           <option value={program}>{t("A program…")}</option>
         </HTMLSelect>
       </Field>
