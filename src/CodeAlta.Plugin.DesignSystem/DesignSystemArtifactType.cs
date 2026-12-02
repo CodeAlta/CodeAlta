@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1299,7 +1300,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
         });
     }
 
-    private static readonly HashSet<string> BuiltInPageIds = new(["overview", "foundations", "specimens", "guidelines"], StringComparer.Ordinal);
+    private static readonly FrozenSet<string> BuiltInPageIds = FrozenSet.ToFrozenSet(["overview", "foundations", "specimens", "guidelines"], StringComparer.Ordinal);
 
     private static ValueTask<ArtifactOperationResult> UpsertPageAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
     {
@@ -1360,7 +1361,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
         });
     }
 
-    private static readonly HashSet<string> BuiltInArtboardIds = new(
+    private static readonly FrozenSet<string> BuiltInArtboardIds = FrozenSet.ToFrozenSet(
         ["welcome", "overview", "colors", "typography", "spacing-elevation", "components-light", "components-dark", "deck-masters", "assets", "guidelines"],
         StringComparer.Ordinal);
 
