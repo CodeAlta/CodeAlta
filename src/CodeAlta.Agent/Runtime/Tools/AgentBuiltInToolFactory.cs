@@ -1958,7 +1958,7 @@ public static partial class AgentBuiltInToolFactory
     /// <param name="command">The command line.</param>
     /// <param name="workdir">The folder the command runs in.</param>
     /// <param name="environment">The variables of the session the command is run for; null for none.</param>
-    /// <returns>The start information; the caller sets what it needs more (encodings, a closed input).</returns>
+    /// <returns>The start information; the caller may also redirect and close standard input.</returns>
     internal static ProcessStartInfo CreateShellStartInfo(string command, string workdir, AgentProcessEnvironment? environment = null)
         => CreateShellProcessSpec(command, workdir, login: false, environment).StartInfo;
 
@@ -1974,7 +1974,11 @@ public static partial class AgentBuiltInToolFactory
             // Wrap the command so a failing final external command can propagate its native exit code
             // instead of PowerShell collapsing it to 1.
             string[] shellArguments = ["-NoProfile", "-Command", WrapWindowsShellCommand(command)];
-            return new ShellProcessSpec(CreateProcessStartInfo(fileName, shellArguments, workdir, environment));
+            var startInfo = CreateProcessStartInfo(fileName, shellArguments, workdir, environment);
+            // Read the encoding the child PowerShell writes, not the code page of the host process.
+            startInfo.StandardOutputEncoding = Encoding.UTF8;
+            startInfo.StandardErrorEncoding = Encoding.UTF8;
+            return new ShellProcessSpec(startInfo);
         }
 
         var shellPath = Environment.GetEnvironmentVariable("SHELL");
@@ -2239,6 +2243,7 @@ public static partial class AgentBuiltInToolFactory
             """;
 
         return string.Concat(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)", Environment.NewLine,
             command,
             command.EndsWith('\n') ? string.Empty : Environment.NewLine,
             postlude);

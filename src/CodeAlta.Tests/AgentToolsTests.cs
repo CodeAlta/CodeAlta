@@ -699,6 +699,24 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    public async Task ShellCommandTool_CapturesUnicodeOnBothWindowsPowerShellStreams()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows PowerShell output encoding.");
+
+        using var temp = TestTempDirectory.Create();
+        var tool = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path)).Single(static tool => tool.Spec.Name == "shell_command");
+        const string command = "$s = 'caf' + [char]0xE9 + [char]0x6C34; Write-Output $s; [Console]::Error.WriteLine($s)";
+        var args = JsonSerializer.SerializeToElement(new { command });
+        var result = await tool.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool.Spec.Name, args),
+            CancellationToken.None).ConfigureAwait(false);
+
+        Assert.IsTrue(result.Success, result.Error);
+        var captured = result.Structured!.Value;
+        Assert.AreEqual("café水", captured.GetProperty("stdout").GetString()!.TrimEnd());
+        Assert.AreEqual("café水", captured.GetProperty("stderr").GetString()!.TrimEnd());
+    }
+
+    [TestMethod]
     public async Task ShellCommandTool_PreservesFinalExternalExitCodeOnWindows()
     {
         if (!OperatingSystem.IsWindows())
