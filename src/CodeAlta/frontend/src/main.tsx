@@ -306,6 +306,7 @@ import { installContextClickGuard } from "./contextClickGuard";
 import { installParagraphSelection } from "./paragraphSelection";
 import { installFontPreferences } from "./fonts/fontPreferences";
 import { closeApplicationWindow, logoUrl, useWindowTitleBar, WindowBrand, WindowControls } from "./windowChrome";
+import { TitleBarActions } from "./titleBar/TitleBarActions";
 import { WindowZoom, zoomWindow } from "./WindowZoom";
 import { createPluginEventsRead } from "./pluginEvents";
 import { ProjectContext } from "./ProjectContext";
@@ -448,6 +449,7 @@ import { findKeyKept } from "./findInPage/findInPage";
 import { useTimelineFind } from "./findInPage/useTimelineFind";
 import { createDocumentationHub } from "./documentation/documentationHub";
 import "./pluginButtons/pluginButtons.css";
+import "./titleBar/titleBar.css";
 import "./sessionBranch/sessionBranch.css";
 import "./sessionChildren/sessionChildren.css";
 import "./conversationHeld/conversationHeld.css";
@@ -914,7 +916,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     else if (scope.kind === "project") { closeSettings(); selectProject(scope.id); }
   }
   const { projectSort, setProjectSort, theme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices: preferenceNotices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
-    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping } = useWindowPreferences();
+    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
   // With a single tab for the sessions, whatever opens a session shows it in that tab, in the place of the one that
   // was there, and the tabs the window keeps are the one of the session shown.
   const tabMode = (mode: SessionTabMode): SessionTabMode => singleTab ? "single" : mode;
@@ -3715,7 +3717,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const settingEntries = useMemo(() => mergeSettings(settingsCatalog.descriptors), [settingsCatalog]);
   const windowSettings = useWindowSettingBindings({ theme, setTheme, darker, setDarker, colorScheme, setColorScheme, customSchemes, projectSort, setProjectSort,
     recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
-    railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, confirms, setConfirm, singleTab, setSingleTab,
+    railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, titleBarButtons, setTitleBarButtons, confirms, setConfirm, singleTab, setSingleTab,
     language: language.choice, setLanguage: language.setLanguage });
   useWindowSettingsBridge(secondary ? null : settingsHub, !!pluginEpoch, windowSettings);
   const settingValues = useMemo(() => settingValueSource(settingsHub, windowSettings, projectId), [settingsHub, windowSettings, projectId]);
@@ -6216,7 +6218,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             last={<><PluginButtons place="Rail" context={pluginButtonContext} />
               <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={16} />} className="activity-settings" aria-label={t("Settings & extensions")} title={`${t("Settings & extensions")} (Ctrl+,)`} onClick={() => navigate("appearance")} /></>} />}
         </WindowBrand>
-        {!secondary && <div className="window-actions">
+        {!secondary && <TitleBarActions mode={titleBarButtons}>
           {/* The Fleet button opens the Fleet canvas, whose Settings button is one click away; Settings while its plugin does not run. */}
           {/* While a signed stop of the kill switch holds, the window says so wherever one looks. */}
           <FleetStopIndicator epoch={owned ? status!.hostEpoch : null} onOpen={() => navigate("fleetPolicies")} />
@@ -6233,7 +6235,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           {shellPreferences && <WindowZoom zoom={shellPreferences.zoom} run={runCommand} />}
           <Button variant="minimal" size="small" className="theme-switch" icon={<AppIcon name={themeIcons[theme]} size={16} />}
             aria-label={t("Theme: {theme}", { theme: t(themeLabel(theme)) })} title={t("Theme: {theme}", { theme: t(themeLabel(theme)) })} onClick={() => setTheme(nextTheme(theme))} />
-        </div>}
+        </TitleBarActions>}
         <WindowControls snapshot={windowSnapshot} />
         <SessionContentLayout sessionsHidden={!railVisible}
           projects={sessions => { const railHead = <>
@@ -6782,7 +6784,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       {settingsSection === "appearance" ? <ConfigurationPanel preferences={{ theme, setTheme, darker, setDarker,
         schemes: { colorScheme, setColorScheme, shownScheme, variant, customSchemes, library: schemeLibrary, preview: appearancePreview, platform: demoMode ? null : shellPreferences?.platform ?? null,
           onOpenFolder: owned ? openColorSchemeFolder : undefined }, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
-        sessionWidth, setSessionWidth }} />
+        titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }} />
       : settingsSection === "windows" ? <WindowSettings hub={windowsHub} state={windowsState} />
       : settingsSection === "general" ? <GeneralSettings
         remoteControl={owned && shellPreferences ? { reconnect: shellPreferences.reconnectRemoteControl === true, set: setReconnectRemoteControl } : null}

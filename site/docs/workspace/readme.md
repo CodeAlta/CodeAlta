@@ -24,6 +24,8 @@ The window has four areas:
 
 In CodeAlta Desktop, the title bar has the buttons of the Explorer, the search, **Automations**, **Work items**, **Issues**, **Canvases**, **Bookmarks** and **Settings**; those that do not fit go in the **…** menu. It also has the space switch, the zoom and the theme switch. A [space](../spaces.md) is a group of projects with its own setup: the window shows one space at a time.
 
+The buttons at the right of the title bar show when CodeAlta starts, then fold into a **‹** handle once unused, so that the tabs take their room. Point at the handle, or reach it with the keyboard, to show them over the tabs; `Esc` folds them again. What needs your attention stays in sight: a zoom other than 100%, Fleet, a space or a plugin button with a mark. To keep them all shown, set **Settings > Appearance > Title bar buttons** to **Always show**.
+
 In CodeAlta Desktop, right-click a text field, the prompt or a code editor, or press the menu key or `Shift+F10` in it, for **Cut**, **Copy**, **Paste** and **Select all**; a read-only field or editor only copies, and the text of a password is never copied. Right-click text you selected in the timeline or a dialog to **Copy** it.
 
 | Shortcut | Action |

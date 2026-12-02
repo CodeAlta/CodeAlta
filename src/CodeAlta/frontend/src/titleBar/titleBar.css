@@ -1,0 +1,18 @@
+/* The buttons at the right of the title bar, folded into a handle once unused (TitleBarActions.tsx). Folded or peeking, the
+   box takes the width of what it shows, and the tab strip leaves it the room it took folded (--window-actions-room). */
+.window-actions[data-fold="folded"], .window-actions[data-fold="peek"] { width: auto; }
+/* Folded, only the handle and what needs attention show: a stop or what waits in Fleet, a space where a session waits, a zoom
+   other than 100%, a plugin button with a badge. A menu of one of them, opened by a key, shows them all while it is open. */
+.window-actions[data-fold="folded"]:not(:has(.bp6-popover-open)) > :not(.window-actions-handle, .fleet-stop-indicator, .fleet-approvals-button[data-waiting], .plugin-buttons,
+  .space-switch[data-attention], :has(> .space-switch[data-attention]), .window-zoom[data-zoomed], :has(> .window-zoom[data-zoomed])),
+.window-actions[data-fold="folded"]:not(:has(.bp6-popover-open)) > .plugin-buttons > :not(.plugin-button[data-attention]) { display: none; }
+/* Shown again, they lie over the end of the tab strip. */
+.window-actions[data-fold="peek"], .window-actions[data-fold="folded"]:has(.bp6-popover-open) {
+  top: 4px; height: calc(var(--titlebar-height) - 8px); padding: 0 2px 0 4px; border-radius: 6px; background: var(--panel);
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 30%, transparent), 0 0 0 1px var(--line);
+}
+.window-actions > .window-actions-handle.bp6-button { min-width: 22px; }
+@media (prefers-reduced-motion: no-preference) {
+  .window-actions[data-fold="peek"] { animation: window-actions-peek 120ms ease-out; }
+}
+@keyframes window-actions-peek { from { opacity: 0; transform: translateX(6px); } }

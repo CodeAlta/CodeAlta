@@ -111,7 +111,7 @@ export function PluginButtons({ place, context }: { place: "TitleBar" | "Rail"; 
   if (buttons.length === 0) return null;
   const size = place === "TitleBar" ? 16 : 16;
   return <div ref={group} className="plugin-buttons" data-place={place} role="group" aria-label={t("Plugin buttons")}>
-    {inline.map(button => <Button key={button.id} variant="minimal" size="small" className="plugin-button" data-tone={button.tone} data-badge={button.badge}
+    {inline.map(button => <Button key={button.id} variant="minimal" size="small" className="plugin-button" data-tone={button.tone} data-badge={button.badge} data-attention={badgeText(button) || button.badge === "dot" || button.badge === "busy" ? "true" : undefined}
       data-plugin={button.pluginId} data-button={button.buttonId} active={host.isActive(button, context)} disabled={button.disabled} aria-busy={button.badge === "busy" ? true : undefined}
       aria-label={buttonName(button, withCount)} title={buttonTooltip(button, withCount)} icon={<Glyph button={button} size={size} />}
       onClick={() => host.activate(button, context)}

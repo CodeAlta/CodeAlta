@@ -7,8 +7,10 @@ const ids = (query: string, locale = "en") => searchSettings(builtInSettings, qu
 
 test("a word of the label finds a setting before a word of its help or of its page", () => {
   const found = ids("title");
-  assert.equal(found[0], "sessions.title", "the label first");
-  assert.ok(found.includes("sessions.title"));
+  const inLabel = (id: string) => /title/i.test(builtInSettings.find(entry => entry.id === id)!.label);
+  const labelled = found.filter(inLabel);
+  assert.deepEqual(found.slice(0, labelled.length), labelled, "the labels first");
+  assert.ok(labelled.includes("sessions.title"));
   assert.ok(ids("keep awake").includes("general.keep_awake"));
   assert.deepEqual(ids("zzzz"), []);
 });
