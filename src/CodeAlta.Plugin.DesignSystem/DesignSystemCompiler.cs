@@ -551,12 +551,24 @@ public static partial class DesignSystemCompiler
         string PageName(string id, string defaultName)
             => pagesConfig.PageRenames.TryGetValue(id, out var renamed) && !string.IsNullOrWhiteSpace(renamed) ? renamed : defaultName;
 
-        DesignSystemArtboard Board(string id, string page, string defaultTitle, string file, double x, double y, double w, double h, string? mode = null)
+        DesignSystemArtboard Board(
+            string id,
+            string page,
+            string defaultTitle,
+            string file,
+            double x,
+            double y,
+            double w,
+            double h,
+            string? mode = null,
+            string? docId = null,
+            string? docPath = null,
+            string? docKind = null)
         {
             var title = pagesConfig.ArtboardRenames.TryGetValue(id, out var renamed) && !string.IsNullOrWhiteSpace(renamed) ? renamed : defaultTitle;
             if (byId.TryGetValue(id, out var prev))
             {
-                return prev with { Page = page, Title = title, File = file, Mode = mode ?? prev.Mode };
+                return prev with { Page = page, Title = title, File = file, Mode = mode ?? prev.Mode, DocId = docId, DocPath = docPath, DocKind = docKind };
             }
 
             return new DesignSystemArtboard
@@ -573,6 +585,9 @@ public static partial class DesignSystemCompiler
                 Background = "var(--ds-color-surface)",
                 Radius = 12,
                 Mode = mode,
+                DocId = docId,
+                DocPath = docPath,
+                DocKind = docKind,
             };
         }
 
@@ -657,7 +672,7 @@ public static partial class DesignSystemCompiler
             StringComparer.Ordinal);
         var guidelineBoards = new List<DesignSystemArtboard>();
         if (!hidden.Contains("guidelines"))
-            guidelineBoards.Add(Board("guidelines", "guidelines", "Guidelines, Decisions & WCAG Audit", "generated/boards/guidelines.html", 0, 0, 1120, 760));
+            guidelineBoards.Add(Board("guidelines", "guidelines", "Guidelines, Decisions & WCAG Audit", "generated/boards/guidelines.html", 0, 0, 1120, 760, docId: "overview", docPath: DesignSystemMarkdown.FileName, docKind: "doc"));
         for (var i = 0; i < customDocs.Count; i++)
         {
             var doc = customDocs[i];
@@ -666,7 +681,7 @@ public static partial class DesignSystemCompiler
             if (hidden.Contains(id)) continue;
             var col = guidelineBoards.Count % 2;
             var row = guidelineBoards.Count / 2;
-            guidelineBoards.Add(Board(id, "guidelines", doc.Title, $"generated/boards/{id}.html", col * 1184, row * 820, 1120, 760));
+            guidelineBoards.Add(Board(id, "guidelines", doc.Title, $"generated/boards/{id}.html", col * 1184, row * 820, 1120, 760, docId: doc.Id, docPath: doc.Path, docKind: "doc"));
         }
         if (guidelineBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "guidelines"))
         {
@@ -695,7 +710,26 @@ public static partial class DesignSystemCompiler
             countByPage[ca.Page] = idx + 1;
             var col = idx % 2;
             var row = idx / 2;
-            artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", col * (ca.Width + 64), row * (ca.Height + 80), ca.Width, ca.Height, ca.Mode));
+            var customDocById = customDocs.ToDictionary(static d => d.Id, StringComparer.Ordinal);
+            string? caDocId = null;
+            string? caDocPath = null;
+            string? caDocKind = null;
+            if (string.Equals(ca.Kind, "doc", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(ca.DocId))
+            {
+                caDocId = ca.DocId;
+                caDocPath = string.Equals(ca.DocId, "overview", StringComparison.Ordinal)
+                    ? DesignSystemMarkdown.FileName
+                    : (customDocById.TryGetValue(ca.DocId, out var linked) ? linked.Path : $"docs/{ca.DocId}.md");
+                caDocKind = "doc";
+            }
+            else if (!string.Equals(ca.Kind, "tokens", StringComparison.OrdinalIgnoreCase))
+            {
+                caDocId = ca.Id;
+                caDocPath = $"meta/pages.json#{ca.Id}";
+                caDocKind = "notes";
+            }
+
+            artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", col * (ca.Width + 64), row * (ca.Height + 80), ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind));
         }
 
         // Guarantee at least one page and artboard so board.json is always valid.

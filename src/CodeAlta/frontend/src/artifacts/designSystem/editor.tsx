@@ -247,10 +247,8 @@ export default function DesignSystemEditor() {
   const [selectedNoteDraft, setSelectedNoteDraft] = useState("");
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
 
-  // Docs tab state
+  // Docs tab state (documents are edited inline on the artboard via WYSIWYG Markdown editor)
   const [activeDocId, setActiveDocId] = useState("overview");
-  const [docDraft, setDocDraft] = useState("");
-  const [docDirty, setDocDirty] = useState(false);
   const [savingDoc, setSavingDoc] = useState(false);
   const [addingDoc, setAddingDoc] = useState(false);
   const [newDocTitle, setNewDocTitle] = useState("");
@@ -268,7 +266,7 @@ export default function DesignSystemEditor() {
   const revisionRef = useRef("");
   const loadGenRef = useRef(0);
 
-  const loadModel = useCallback(async () => {
+  const loadModel = useCallback(async (attempt = 0) => {
     const gen = ++loadGenRef.current;
     try {
       const res = await alta.rpc.invoke("get-model", {}) as { output?: DsModel | null };
@@ -280,7 +278,12 @@ export default function DesignSystemEditor() {
       }
     } catch (err) {
       if (gen !== loadGenRef.current) return;
-      setError(err instanceof Error ? err.message : "Could not load design system model.");
+      const msg = err instanceof Error ? err.message : "Could not load design system model.";
+      if (attempt < 2 && /closed/i.test(msg)) {
+        setTimeout(() => { if (gen === loadGenRef.current) void loadModel(attempt + 1); }, 300);
+        return;
+      }
+      setError(msg);
     } finally {
       if (gen === loadGenRef.current) setLoading(false);
     }
@@ -335,12 +338,6 @@ export default function DesignSystemEditor() {
   }, [model]);
 
   const activeDoc = useMemo(() => docs.find(d => d.id === activeDocId) ?? docs[0] ?? null, [docs, activeDocId]);
-
-  useEffect(() => {
-    if (activeDoc && !docDirty) {
-      setDocDraft(activeDoc.markdown);
-    }
-  }, [activeDoc, docDirty]);
 
   const currentTokens = useMemo(() => model?.tokensByMode[mode] ?? [], [model, mode]);
   const tokenMap = useMemo(() => {
@@ -592,19 +589,14 @@ export default function DesignSystemEditor() {
     }
   }, [alta, loadModel, newModeName, sendPreview]);
 
-  const handleSaveDoc = useCallback(async () => {
-    if (!activeDoc) return;
-    setSavingDoc(true);
-    try {
-      await alta.rpc.invoke("upsert-doc", { id: activeDoc.id, markdown: docDraft });
-      setDocDirty(false);
-      await loadModel();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save document.");
-    } finally {
-      setSavingDoc(false);
-    }
-  }, [activeDoc, alta, docDraft, loadModel]);
+  const handleEditDocOnArtboard = useCallback((doc: DsDoc) => {
+    const boardId = doc.isOverview ? "guidelines" : `doc-${doc.id}`;
+    const matchingBoard = model?.board?.artboards.find(a => a.id === boardId);
+    void alta.rpc.invoke("artifact.stage.set", {
+      activePage: matchingBoard?.page ?? "guidelines",
+      editBoardId: matchingBoard?.id ?? doc.id,
+    }).catch(() => undefined);
+  }, [alta, model?.board?.artboards]);
 
   const handleCreateDoc = useCallback(async () => {
     const cleanTitle = newDocTitle.trim();
@@ -617,9 +609,14 @@ export default function DesignSystemEditor() {
       }) as { output?: { id?: string } } | null;
       setAddingDoc(false);
       setNewDocTitle("");
-      setDocDirty(false);
       await loadModel();
-      if (res?.output?.id) setActiveDocId(res.output.id);
+      if (res?.output?.id) {
+        setActiveDocId(res.output.id);
+        void alta.rpc.invoke("artifact.stage.set", {
+          activePage: "guidelines",
+          editBoardId: `doc-${res.output.id}`,
+        }).catch(() => undefined);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create document.");
     } finally {
@@ -632,7 +629,6 @@ export default function DesignSystemEditor() {
     try {
       await alta.rpc.invoke("delete-doc", { id });
       setActiveDocId("overview");
-      setDocDirty(false);
       await loadModel();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete document.");
@@ -662,6 +658,18 @@ export default function DesignSystemEditor() {
     const id = primarySelection.slice(6);
     return model.board.artboards.find(a => a.id === id) ?? null;
   }, [primarySelection, model]);
+
+  // Keep the Inspector Docs tab synced with whichever Markdown artboard is selected on the stage.
+  useEffect(() => {
+    if (!primarySelection || !primarySelection.startsWith("board:")) return;
+    const id = primarySelection.slice(6);
+    if (id === "guidelines") {
+      setActiveDocId("overview");
+    } else if (id.startsWith("doc-")) {
+      const docId = id.slice(4);
+      if (docs.some(d => d.id === docId)) setActiveDocId(docId);
+    }
+  }, [primarySelection, docs]);
 
   const allColorTokens = useMemo(() => {
     const priority = ["color.surface", "color.surface-elevated", "color.surface-subtle", "color.ink", "color.ink-muted", "color.accent", "color.on-accent", "color.secondary", "color.border", "color.border-strong", "color.success", "color.warning", "color.danger", "color.on-danger"];
@@ -1378,8 +1386,6 @@ export default function DesignSystemEditor() {
                       icon={<AppIcon name="file" size={11} />}
                       onClick={() => {
                         setActiveDocId(doc.id);
-                        setDocDraft(doc.markdown);
-                        setDocDirty(false);
                         setConfirmDeleteDocId(null);
                       }}
                     >
@@ -1414,23 +1420,15 @@ export default function DesignSystemEditor() {
                 )}
 
                 {activeDoc && (
-                  <>
-                    <div style={{ fontSize: 11, opacity: 0.7, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span><code>{activeDoc.path}</code>{activeDoc.isOverview ? " · YAML token front matter syncs automatically" : ""}</span>
-                      {docDirty && <Tag minimal intent="warning">Unsaved</Tag>}
+                  <div className="ca-ds-doc-summary-card">
+                    <div style={{ fontSize: 12, fontWeight: 600 }}>{activeDoc.isOverview ? "Overview (DESIGN.md)" : activeDoc.title}</div>
+                    <div style={{ fontSize: 11, opacity: 0.72 }}>
+                      <code>{activeDoc.path}</code>
+                      {activeDoc.isOverview ? " · YAML token front matter syncs automatically" : ""}
                     </div>
-                    <textarea
-                      className="ca-ds-docs-editor"
-                      value={docDraft}
-                      aria-label={`Markdown editor for ${activeDoc.path}`}
-                      onChange={e => { setDocDraft(e.currentTarget.value); setDocDirty(true); }}
-                      onKeyDown={e => {
-                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-                          e.preventDefault();
-                          void handleSaveDoc();
-                        }
-                      }}
-                    />
+                    <p style={{ fontSize: 12, opacity: 0.82, margin: "4px 0 8px", lineHeight: 1.45 }}>
+                      Edit Markdown pages directly on their artboard using the inline WYSIWYG editor.
+                    </p>
                     <div className="ca-ds-docs-footer">
                       {!activeDoc.isOverview ? (
                         confirmDeleteDocId === activeDoc.id ? (
@@ -1445,11 +1443,11 @@ export default function DesignSystemEditor() {
                           </Button>
                         )
                       ) : <span />}
-                      <Button size="small" intent="primary" disabled={!docDirty} loading={savingDoc} onClick={() => void handleSaveDoc()}>
-                        Save Markdown
+                      <Button size="small" intent="primary" icon={<AppIcon name="edit" size={12} />} onClick={() => handleEditDocOnArtboard(activeDoc)}>
+                        Edit on artboard
                       </Button>
                     </div>
-                  </>
+                  </div>
                 )}
               </div>
             }

@@ -26,6 +26,31 @@ test("parseBoardManifest parses valid multi-page board manifests and rejects mal
   assert.equal(parseBoardManifest(null), null);
 });
 
+test("parseBoardManifest validates doc metadata, allows long doc- IDs, and infers legacy guidelines/doc boards", () => {
+  const longDocId = "a".repeat(62);
+  const manifest = parseBoardManifest({
+    schemaVersion: 1,
+    pages: [{ id: "guidelines", name: "Guidelines" }],
+    artboards: [
+      { id: "guidelines", page: "guidelines", title: "Guidelines", file: "generated/boards/guidelines.html", x: 0, y: 0, width: 960, height: 720 },
+      { id: `doc-${longDocId}`, page: "guidelines", title: "Long Doc", file: `generated/boards/doc-${longDocId}.html`, x: 0, y: 0, width: 960, height: 720 },
+      { id: "corrupt", page: "guidelines", title: "Corrupt", file: "generated/boards/corrupt.html", x: 0, y: 0, width: 960, height: 720, docId: "bad", docKind: "bogus" },
+      { id: "notes-1", page: "guidelines", title: "Notes", file: "generated/boards/custom-notes-1.html", x: 0, y: 0, width: 960, height: 720, docId: "notes-1", docPath: "meta/pages.json#notes-1", docKind: "notes" },
+    ],
+  });
+  assert.ok(manifest);
+  assert.equal(manifest.artboards.length, 4);
+  assert.equal(manifest.artboards[0]!.docId, "overview");
+  assert.equal(manifest.artboards[0]!.docPath, "DESIGN.md");
+  assert.equal(manifest.artboards[0]!.docKind, "doc");
+  assert.equal(manifest.artboards[1]!.docId, longDocId);
+  assert.equal(manifest.artboards[1]!.docKind, "doc");
+  assert.equal(manifest.artboards[2]!.docId, null);
+  assert.equal(manifest.artboards[2]!.docKind, null);
+  assert.equal(manifest.artboards[3]!.docId, "notes-1");
+  assert.equal(manifest.artboards[3]!.docKind, "notes");
+});
+
 test("camera math preserves cursor anchor on zoom and fits artboard bounds cleanly", () => {
   const initial = { x: 40, y: 20, zoom: 1 };
   const worldBefore = screenToWorld(initial, 320, 240);

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, ButtonGroup, Card, Divider, Tooltip } from "@blueprintjs/core";
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Button, ButtonGroup, Card, Divider, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { ArtifactBridge, originOfView, type ArtifactPreviewPatch } from "../artifacts/artifactBridge";
+import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import { boundsOfArtboards, isArtboardVisible, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
 import { useCanvasCamera } from "./useCanvasCamera";
 
@@ -24,6 +25,20 @@ export type ArtboardCanvasProps = Readonly<{
   onArtboardResizeStart?: () => void;
   onArtboardResize?: (id: string, width: number, height: number) => void;
   onRegisterPreviewForwarder?: (fn: ((patch: ArtifactPreviewPatch) => void) | null) => void;
+  /** Inline WYSIWYG Markdown editing state for Markdown-backed artboards. */
+  editingBoardId?: string | null;
+  editingMarkdown?: string;
+  editingLoaded?: boolean;
+  editingDirty?: boolean;
+  editingSaving?: boolean;
+  editingLoading?: boolean;
+  editingError?: string | null;
+  artboardEditorRef?: Ref<MarkdownEditorHandle>;
+  onStartEditBoard?: (artboard: BoardArtboard) => void;
+  onChangeEditMarkdown?: (next: string) => void;
+  onSaveEditBoard?: () => void;
+  onDiscardEditBoard?: () => void;
+  onExitEditBoard?: () => void;
 }>;
 
 /** Returns true when a keyboard event originated inside an editable or text-entry control (including prompt editors and buttons for Space). */
@@ -65,6 +80,19 @@ export function ArtboardCanvas({
   onArtboardResizeStart,
   onArtboardResize,
   onRegisterPreviewForwarder,
+  editingBoardId = null,
+  editingMarkdown = "",
+  editingLoaded = false,
+  editingDirty = false,
+  editingSaving = false,
+  editingLoading = false,
+  editingError = null,
+  artboardEditorRef,
+  onStartEditBoard,
+  onChangeEditMarkdown,
+  onSaveEditBoard,
+  onDiscardEditBoard,
+  onExitEditBoard,
 }: ArtboardCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -131,6 +159,27 @@ export function ArtboardCanvas({
     const bounds = boundsOfArtboards(target.length > 0 ? target : pageBoards);
     if (bounds && viewport.width > 0 && viewport.height > 0) fitBounds(bounds, viewport.width, viewport.height, 36, 2.0);
   }, [selectedBoardId, pageBoards, viewport.width, viewport.height, fitBounds]);
+
+  // When entering inline Edit mode on a zoomed-out Board canvas, auto-zoom to frame that artboard legibly.
+  const lastFittedEditIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!editingBoardId) {
+      lastFittedEditIdRef.current = null;
+      return;
+    }
+    if (viewMode !== "board" || lastFittedEditIdRef.current === editingBoardId) return;
+    if (viewport.width <= 120 || viewport.height <= 120) return;
+    const target = board.artboards.find(b => b.id === editingBoardId);
+    if (!target) return;
+    lastFittedEditIdRef.current = editingBoardId;
+    if (cameraRef.current.zoom < 0.85) {
+      const bounds = boundsOfArtboards([target]);
+      if (bounds) {
+        userInteractedRef.current = true;
+        fitBounds(bounds, viewport.width, viewport.height, 24, 1.0);
+      }
+    }
+  }, [editingBoardId, viewMode, board.artboards, viewport.width, viewport.height, fitBounds, cameraRef]);
 
   // Save/restore per-page camera when switching pages, or auto-fit once viewport measures (and keep refitting until user pans/zooms).
   const fittedPagesRef = useRef(new Set<string>());
@@ -250,6 +299,10 @@ export function ArtboardCanvas({
     const el = stageRef.current;
     if (!el || viewMode !== "board") return;
     const onWheel = (event: WheelEvent) => {
+      // Allow native scrolling inside an inline WYSIWYG Markdown editor without hijacking canvas pan/zoom.
+      if (event.target instanceof Element && event.target.closest(".stage-artboard-editor")) {
+        return;
+      }
       const rect = el.getBoundingClientRect();
       userInteractedRef.current = true;
       if (event.ctrlKey || event.metaKey) {
@@ -275,6 +328,9 @@ export function ArtboardCanvas({
     // Focus the spatial stage when clicking/dragging on the canvas so Space/V/H/Shift+1 shortcuts activate locally.
     if (!(event.target instanceof Element && event.target.closest("button, input, textarea, select, a"))) {
       stageRef.current?.focus({ preventScroll: true });
+    }
+    if (event.target instanceof Element && event.target.closest(".stage-artboard-editor")) {
+      return;
     }
     if (event.button === 1 || (event.button === 0 && effectiveHand)) {
       event.preventDefault();
@@ -390,22 +446,114 @@ export function ArtboardCanvas({
     );
   }
 
+  const renderInlineEditor = (artboard: BoardArtboard, fullBleed: boolean) => (
+    <div
+      className={fullBleed ? "stage-artboard-editor stage-artboard-editor-focused" : "stage-artboard-editor"}
+      onPointerDown={e => e.stopPropagation()}
+      onKeyDown={e => e.stopPropagation()}
+    >
+      {editingError && (
+        <div className="stage-artboard-editor-error" role="alert">{editingError}</div>
+      )}
+      {editingLoading ? (
+        <div className="stage-artboard-editor-loading">Loading Markdown…</div>
+      ) : !editingLoaded ? (
+        <div className="stage-artboard-editor-loading stage-artboard-editor-failed">
+          <span>Could not load Markdown for this page.</span>
+          <span className="stage-artboard-editor-actions">
+            {onStartEditBoard && (
+              <Button size="small" intent="primary" icon={<AppIcon name="refresh" size={12} />} text="Retry" onClick={() => onStartEditBoard(artboard)} />
+            )}
+            <Button size="small" minimal text="Close" onClick={() => onExitEditBoard?.()} />
+          </span>
+        </div>
+      ) : (
+        <MarkdownEditor
+          key={`artboard-md:${artboard.id}`}
+          handleRef={artboardEditorRef}
+          value={editingMarkdown}
+          scale={fullBleed ? 1 : camera.zoom}
+          autoFocus
+          ariaLabel={`Markdown editor for ${artboard.title}`}
+          onChange={next => onChangeEditMarkdown?.(next)}
+          onSave={() => onSaveEditBoard?.()}
+          trailingToolbar={
+            <span className="stage-artboard-editor-actions">
+              {artboard.docPath && <code className="stage-artboard-editor-path">{artboard.docPath}</code>}
+              {editingDirty && <Tag minimal intent="warning">Unsaved</Tag>}
+              {editingDirty && onDiscardEditBoard && (
+                <Button
+                  size="small"
+                  minimal
+                  disabled={editingSaving}
+                  text="Discard"
+                  title="Discard unsaved changes and exit editor"
+                  onClick={() => onDiscardEditBoard()}
+                />
+              )}
+              <Button
+                size="small"
+                intent="primary"
+                disabled={!editingDirty || editingSaving}
+                loading={editingSaving}
+                icon={<AppIcon name="save" size={12} />}
+                text="Save"
+                onClick={() => onSaveEditBoard?.()}
+              />
+              <Button
+                size="small"
+                minimal
+                disabled={editingSaving}
+                icon={<AppIcon name="check" size={12} />}
+                text={editingDirty ? "Save & Done" : "Done"}
+                title={editingDirty ? "Save changes and exit editor" : "Exit editor"}
+                onClick={() => onExitEditBoard?.()}
+              />
+            </span>
+          }
+        />
+      )}
+    </div>
+  );
+
   // Focused View: full-bleed standalone specimen (or active artboard) with zero overlay pill occlusion.
   if (viewMode === "focused") {
-    const focusedBoard = selectedBoardId ? board.artboards.find(b => b.id === selectedBoardId) : null;
+    const focusedBoard = selectedBoardId
+      ? board.artboards.find(b => b.id === selectedBoardId) ?? null
+      : (editingBoardId ? board.artboards.find(b => b.id === editingBoardId) ?? null : null);
     const focusedUrl = focusedBoard ? `${viewPrefix}${focusedBoard.file}` : viewUrl;
+    const isEditingFocused = !!focusedBoard && editingBoardId === focusedBoard.id;
     return (
       <div className="stage-focused-view" ref={stageRef}>
-        <iframe
-          key={`${viewToken}:${focusedUrl}`}
-          ref={getFrameRef("__focused__")}
-          className="stage-focused-frame"
-          src={focusedUrl}
-          title={focusedBoard ? `${title} — ${focusedBoard.title}` : title}
-          sandbox={sandbox}
-          allow=""
-          referrerPolicy="no-referrer"
-        />
+        {focusedBoard?.docId && !isEditingFocused && onStartEditBoard && (
+          <div className="stage-focused-doc-bar">
+            <span className="stage-focused-doc-meta">
+              <strong>{focusedBoard.title}</strong>
+              {focusedBoard.docPath && <code>{focusedBoard.docPath}</code>}
+            </span>
+            <Button
+              size="small"
+              intent="primary"
+              icon={<AppIcon name="edit" size={13} />}
+              text="Edit page"
+              onClick={() => onStartEditBoard(focusedBoard)}
+            />
+          </div>
+        )}
+        {isEditingFocused && focusedBoard ? (
+          renderInlineEditor(focusedBoard, true)
+        ) : (
+          <iframe
+            key={`${viewToken}:${focusedUrl}`}
+            ref={getFrameRef("__focused__")}
+            className="stage-focused-frame"
+            src={focusedUrl}
+            title={focusedBoard ? `${title} — ${focusedBoard.title}` : title}
+            sandbox={sandbox}
+            allow=""
+            referrerPolicy="no-referrer"
+          />
+        )}
       </div>
     );
   }
@@ -448,13 +596,15 @@ export function ArtboardCanvas({
           const w = resizing?.id === b.id ? resizing.width : b.width;
           const h = resizing?.id === b.id ? resizing.height : b.height;
           const isSelected = selectedBoardId === b.id;
-          const mounted = isArtboardVisible(b, camera, viewport);
+          const isEditingBoard = editingBoardId === b.id;
+          const mounted = isEditingBoard || isArtboardVisible(b, camera, viewport);
           return (
             <div
               key={b.id}
               className="stage-artboard"
               data-artboard-id={b.id}
               data-selected={isSelected || undefined}
+              data-editing={isEditingBoard || undefined}
               style={{ left: b.x, top: b.y, width: w }}
             >
               <div
@@ -463,10 +613,32 @@ export function ArtboardCanvas({
                 onDoubleClick={e => { e.stopPropagation(); onSelect([`board:${b.id}`]); onViewModeChange("focused"); }}
               >
                 <span className="stage-artboard-title">{b.title}</span>
-                <span className="stage-artboard-dims">{Math.round(w)} × {Math.round(h)}</span>
+                <span className="stage-artboard-head-right">
+                  {b.docId && onStartEditBoard && (
+                    <button
+                      type="button"
+                      className="stage-artboard-edit-btn"
+                      data-active={isEditingBoard || undefined}
+                      aria-label={isEditingBoard ? `Finish editing ${b.title}` : `Edit ${b.title}`}
+                      onPointerDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.stopPropagation();
+                        onSelect([`board:${b.id}`]);
+                        if (isEditingBoard) onExitEditBoard?.();
+                        else onStartEditBoard(b);
+                      }}
+                    >
+                      <AppIcon name={isEditingBoard ? "check" : "edit"} size={11} />
+                      <span>{isEditingBoard ? "Done" : "Edit"}</span>
+                    </button>
+                  )}
+                  <span className="stage-artboard-dims">{Math.round(w)} × {Math.round(h)}</span>
+                </span>
               </div>
               <div className="stage-artboard-body" style={{ width: w, height: h, borderRadius: b.radius }}>
-                {mounted ? (
+                {isEditingBoard ? (
+                  renderInlineEditor(b, false)
+                ) : mounted ? (
                   <iframe
                     key={`${viewToken}:${b.id}`}
                     ref={getFrameRef(b.id)}
@@ -483,7 +655,7 @@ export function ArtboardCanvas({
                     <span>{b.title}</span>
                   </div>
                 )}
-                {shieldActive && (
+                {shieldActive && !isEditingBoard && (
                   <div
                     className="stage-iframe-shield"
                     onClick={e => {

@@ -363,6 +363,15 @@ public sealed record DesignSystemArtboard
 
     /// <summary>Gets the forced theme mode (<c>light</c> or <c>dark</c>) for this artboard; null for active mode.</summary>
     public string? Mode { get; init; }
+
+    /// <summary>Gets the editable Markdown document id backing this artboard (for example <c>overview</c> or <c>accessibility</c>); null when the artboard is not a Markdown document.</summary>
+    public string? DocId { get; init; }
+
+    /// <summary>Gets the relative source path of the backing Markdown document (for example <c>DESIGN.md</c> or <c>docs/accessibility.md</c>).</summary>
+    public string? DocPath { get; init; }
+
+    /// <summary>Gets how edits to this Markdown artboard are saved (<c>doc</c> via <c>upsert-doc</c>, or <c>notes</c> via <c>upsert-artboard</c>).</summary>
+    public string? DocKind { get; init; }
 }
 
 /// <summary>A Markdown documentation entry in the design system (<c>DESIGN.md</c> overview or <c>docs/&lt;id&gt;.md</c>).</summary>

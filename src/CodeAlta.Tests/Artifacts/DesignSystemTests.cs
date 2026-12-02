@@ -465,6 +465,53 @@ public sealed class DesignSystemTests
         }
     }
 
+    [TestMethod]
+    public async Task CompiledBoardManifest_IncludesDocMetadata_ForGuidelinesDocsAndCustomArtboards()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+        var dsFolder = Path.Combine(_root, "doc-metadata-test");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Doc Metadata" }, CancellationToken.None);
+
+        var addDocRes = await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""{ "title": "Accessibility", "markdown": "# Accessibility\n\nContrast rules." }"""), null, null, CancellationToken.None);
+        var docId = addDocRes.Output!.Value.GetProperty("id").GetString()!;
+
+        var addOverviewBoard = await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""{ "page": "guidelines", "title": "Overview Copy", "kind": "doc", "docId": "overview" }"""), addDocRes.Revision, null, CancellationToken.None);
+        var addNotesBoard = await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""{ "page": "guidelines", "title": "Scratch Notes", "kind": "notes", "width": 720, "height": 540, "markdown": "# Notes\n\nHello." }"""), addOverviewBoard.Revision, null, CancellationToken.None);
+        var notesId = addNotesBoard.Output!.Value.GetProperty("id").GetString()!;
+
+        var boardJson = File.ReadAllText(Path.Combine(dsFolder, "generated", "board.json"));
+        var board = JsonSerializer.Deserialize(boardJson, DesignSystemJsonContext.Default.DesignSystemBoardManifest)!;
+
+        var guidelines = board.Artboards.Single(static a => a.Id == "guidelines");
+        Assert.AreEqual("overview", guidelines.DocId);
+        Assert.AreEqual("DESIGN.md", guidelines.DocPath);
+        Assert.AreEqual("doc", guidelines.DocKind);
+
+        var docBoard = board.Artboards.Single(a => a.Id == $"doc-{docId}");
+        Assert.AreEqual(docId, docBoard.DocId);
+        Assert.AreEqual($"docs/{docId}.md", docBoard.DocPath);
+        Assert.AreEqual("doc", docBoard.DocKind);
+
+        var overviewCustom = board.Artboards.Single(static a => a.Title == "Overview Copy");
+        Assert.AreEqual("overview", overviewCustom.DocId);
+        Assert.AreEqual("DESIGN.md", overviewCustom.DocPath);
+        Assert.AreEqual("doc", overviewCustom.DocKind);
+
+        var notesBoard = board.Artboards.Single(a => a.Id == notesId);
+        Assert.AreEqual(notesId, notesBoard.DocId);
+        Assert.AreEqual($"meta/pages.json#{notesId}", notesBoard.DocPath);
+        Assert.AreEqual("notes", notesBoard.DocKind);
+        Assert.AreEqual(720, notesBoard.Width);
+        Assert.AreEqual(540, notesBoard.Height);
+    }
+
     private static JsonElement Json(string text)
     {
         using var doc = JsonDocument.Parse(text);

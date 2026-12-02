@@ -17,7 +17,8 @@ import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
-import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
+import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
+import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -411,7 +412,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       window.removeEventListener("message", received); themed.disconnect(); bridge.stop(); bridgeOf.current = null;
-      setErrors([]); setProposed(null); setMessage(null); setPointing(false); setPage(null); setSelection([]);
+      setErrors([]); setProposed(null); setMessage(null); setPointing(false); setPage(null);
     };
   }, [view]);
 
@@ -502,6 +503,41 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [stageTool, setStageTool] = useState<StageTool>("select");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const railUserToggledRef = useRef(false);
+  const boardInitializedRef = useRef<string | null>(null);
+  // Inline WYSIWYG Markdown editing state for design-system Markdown artboards (direct in-artboard editing).
+  const [editingBoardId, setEditingBoardId] = useState<string | null>(null);
+  const [editingMarkdown, setEditingMarkdown] = useState("");
+  const [editingLoaded, setEditingLoaded] = useState(false);
+  const [editingDirty, setEditingDirty] = useState(false);
+  const [editingSaving, setEditingSaving] = useState(false);
+  const [editingLoading, setEditingLoading] = useState(false);
+  const [editingError, setEditingError] = useState<string | null>(null);
+  const editingLoadGenRef = useRef(0);
+  const editingMarkdownRef = useRef("");
+  const editingSavedMarkdownRef = useRef("");
+  const editingBaseRevisionRef = useRef("");
+  const pendingEditBoardIdRef = useRef<string | null>(null);
+  const artboardEditorRef = useRef<MarkdownEditorHandle | null>(null);
+  const stageViewModeRef = useRef(stageViewMode);
+  stageViewModeRef.current = stageViewMode;
+  const editingStateRef = useRef({ editingBoardId, editingMarkdown, editingLoaded, editingDirty, editingSaving, board });
+  editingStateRef.current = { editingBoardId, editingMarkdown, editingLoaded, editingDirty, editingSaving, board };
+  useEffect(() => {
+    editingLoadGenRef.current++;
+    editingMarkdownRef.current = "";
+    editingSavedMarkdownRef.current = "";
+    editingBaseRevisionRef.current = "";
+    pendingEditBoardIdRef.current = null;
+    setEditingBoardId(null);
+    setEditingMarkdown("");
+    setEditingLoaded(false);
+    setEditingDirty(false);
+    setEditingSaving(false);
+    setEditingLoading(false);
+    setEditingError(null);
+    setSelection([]);
+    boardInitializedRef.current = null;
+  }, [folder]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const boardPreviewRef = useRef<((patch: ArtifactPreviewPatch) => void) | null>(null);
   const [desktopTheme, setDesktopTheme] = useState<"light" | "dark">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
@@ -536,7 +572,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         const parsed = parseBoardManifest(data);
         setBoard(parsed);
         if (parsed) {
-          setStageViewMode(prev => prev === "board" || prev === "focused" || prev === "grid" ? parsed.defaultView : prev);
+          if (boardInitializedRef.current !== view.folder) {
+            boardInitializedRef.current = view.folder;
+            setStageViewMode(parsed.defaultView);
+          }
           setActiveBoardPage(prev => prev && parsed.pages.some(p => p.id === prev) ? prev : parsed.pages[0]!.id);
         }
       })
@@ -611,9 +650,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     let sent = viewShown.current;
     if (!sent || !host) return { status: "closed" };
     let reply = await host.operate(sent, operation, input, revision);
-    if (reply.status === "closed" && viewShown.current && viewShown.current.token !== sent.token) {
-      sent = viewShown.current;
-      reply = await host.operate(sent, operation, input, revision);
+    if (reply.status === "closed") {
+      // If a reload is in flight (e.g. immediately after saving an inline doc), wait briefly for the fresh view token and retry once.
+      const deadline = Date.now() + 1200;
+      while (reloading.current > 0 && Date.now() < deadline && viewShown.current?.token === sent.token) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      if (viewShown.current && viewShown.current.token !== sent.token) {
+        sent = viewShown.current;
+        reply = await host.operate(sent, operation, input, revisionOf.current || revision);
+      }
     }
     if (reply.status === "ok" && reply.revision && reply.revision !== revision && viewShown.current?.token === sent.token && revisionOf.current === revision) {
       revisionOf.current = reply.revision;
@@ -708,6 +754,160 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
   };
 
+  const saveEditArtboard = async (): Promise<boolean> => {
+    artboardEditorRef.current?.flush();
+    const cur = editingStateRef.current;
+    if (!cur.editingBoardId || !cur.editingLoaded || cur.editingSaving || !cur.board) return false;
+    const artboard = cur.board.artboards.find(b => b.id === cur.editingBoardId);
+    if (!artboard?.docId || !artboard.docKind) return false;
+    const targetBoardId = cur.editingBoardId;
+    const savingText = artboardEditorRef.current?.getValue() ?? editingMarkdownRef.current;
+    const baseRev = editingBaseRevisionRef.current || revisionOf.current;
+    setEditingSaving(true);
+    setEditingError(null);
+    try {
+      const op = artboard.docKind === "notes" ? "upsert-artboard" : "upsert-doc";
+      const input = artboard.docKind === "notes"
+        ? {
+            id: artboard.id,
+            page: artboard.page,
+            title: artboard.title,
+            kind: "notes",
+            width: artboard.width,
+            height: artboard.height,
+            ...(artboard.mode ? { mode: artboard.mode } : {}),
+            markdown: savingText,
+          }
+        : { id: artboard.docId, markdown: savingText };
+      const reply = await runHostOperation(op, input, baseRev, true);
+      if (reply.status === "ok") {
+        if (editingStateRef.current.editingBoardId === targetBoardId) {
+          editingBaseRevisionRef.current = reply.revision || revisionOf.current;
+          editingSavedMarkdownRef.current = savingText;
+          // Only mark clean if the user has not typed further edits while the save was in flight.
+          setEditingDirty(editingMarkdownRef.current !== savingText);
+        }
+        reloadLatest.current(true);
+        return true;
+      }
+      setEditingError(
+        reply.message
+        || (reply.status === "changed"
+          ? "The artifact changed since editing began. Reload before saving to avoid overwriting external edits."
+          : `Could not save (${reply.status}).`),
+      );
+      return false;
+    } catch (err) {
+      setEditingError(err instanceof Error ? err.message : "Could not save Markdown.");
+      return false;
+    } finally {
+      setEditingSaving(false);
+    }
+  };
+  const saveEditArtboardRef = useRef(saveEditArtboard);
+  saveEditArtboardRef.current = saveEditArtboard;
+
+  const startEditArtboard = async (artboard: BoardArtboard) => {
+    if (!artboard.docId || !artboard.docKind || !host || !viewShown.current) return;
+    const cur = editingStateRef.current;
+    if (cur.editingSaving) return;
+    if (cur.editingBoardId && cur.editingBoardId !== artboard.id && cur.editingLoaded) {
+      artboardEditorRef.current?.flush();
+      const hasUnsaved = cur.editingDirty || editingMarkdownRef.current !== editingSavedMarkdownRef.current;
+      if (hasUnsaved) {
+        const ok = await saveEditArtboardRef.current();
+        if (!ok) return;
+      }
+    }
+    const gen = ++editingLoadGenRef.current;
+    editingMarkdownRef.current = "";
+    editingSavedMarkdownRef.current = "";
+    editingBaseRevisionRef.current = "";
+    setEditingBoardId(artboard.id);
+    setEditingMarkdown("");
+    setEditingLoaded(false);
+    setEditingLoading(true);
+    setEditingDirty(false);
+    setEditingError(null);
+    if (stageViewModeRef.current === "grid") setStageViewMode("board");
+    setActiveBoardPage(artboard.page);
+    setSelection([`board:${artboard.id}`]);
+    try {
+      const loadRev = revisionOf.current;
+      const reply = await runHostOperation("get-model", {}, loadRev, false);
+      if (gen !== editingLoadGenRef.current) return;
+      if (reply.status !== "ok" || typeof reply.output !== "string") {
+        setEditingError(reply.message || "Could not load Markdown content.");
+        setEditingLoading(false);
+        return;
+      }
+      const parsed = JSON.parse(reply.output) as {
+        docs?: readonly { id: string; markdown: string }[];
+        guidelines?: string;
+        pagesConfig?: { customArtboards?: readonly { id: string; markdown?: string | null }[] };
+      };
+      let md = "";
+      if (artboard.docKind === "notes") {
+        const custom = parsed.pagesConfig?.customArtboards?.find(a => a.id === artboard.id);
+        md = custom?.markdown ?? `# ${artboard.title}\n\n`;
+      } else {
+        const doc = parsed.docs?.find(d => d.id === artboard.docId);
+        md = doc ? doc.markdown : (artboard.docId === "overview" ? (parsed.guidelines ?? "") : `# ${artboard.title}\n\n`);
+      }
+      editingMarkdownRef.current = md;
+      editingSavedMarkdownRef.current = md;
+      editingBaseRevisionRef.current = reply.revision || loadRev;
+      setEditingMarkdown(md);
+      setEditingLoaded(true);
+      setEditingDirty(false);
+    } catch (err) {
+      if (gen === editingLoadGenRef.current) {
+        setEditingError(err instanceof Error ? err.message : "Could not load Markdown content.");
+      }
+    } finally {
+      if (gen === editingLoadGenRef.current) setEditingLoading(false);
+    }
+  };
+  const startEditArtboardRef = useRef(startEditArtboard);
+  startEditArtboardRef.current = startEditArtboard;
+
+  const discardEditArtboard = () => {
+    if (editingStateRef.current.editingSaving) return;
+    editingLoadGenRef.current++;
+    editingMarkdownRef.current = "";
+    editingSavedMarkdownRef.current = "";
+    editingBaseRevisionRef.current = "";
+    setEditingBoardId(null);
+    setEditingMarkdown("");
+    setEditingLoaded(false);
+    setEditingDirty(false);
+    setEditingLoading(false);
+    setEditingError(null);
+  };
+
+  const exitEditArtboard = async () => {
+    const cur = editingStateRef.current;
+    if (cur.editingSaving) return;
+    artboardEditorRef.current?.flush();
+    if (cur.editingLoaded && (cur.editingDirty || editingMarkdownRef.current !== editingSavedMarkdownRef.current)) {
+      const ok = await saveEditArtboardRef.current();
+      if (!ok) return;
+    }
+    discardEditArtboard();
+  };
+  const exitEditArtboardRef = useRef(exitEditArtboard);
+  exitEditArtboardRef.current = exitEditArtboard;
+
+  // Fulfill a deferred `editBoardId` once the refreshed board manifest contains the newly created doc/artboard.
+  useEffect(() => {
+    const pending = pendingEditBoardIdRef.current;
+    if (!pending || !board) return;
+    const targetBoard = board.artboards.find(b => b.id === pending || b.docId === pending);
+    if (!targetBoard) return;
+    pendingEditBoardIdRef.current = null;
+    void startEditArtboardRef.current(targetBoard);
+  }, [board]);
+
   const editorCalls = useMemo(() => !host || !editorPath ? null : createArtifactEditorCalls({
     state: () => ({ ...editorShown.current, revision: revisionOf.current }),
     operate: (operation, input, revision) => runHostOperation(operation, input, revision, true),
@@ -718,6 +918,20 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setStage: next => {
       if (next.viewMode) setStageViewMode(next.viewMode);
       if (next.activePage) setActiveBoardPage(next.activePage);
+      if (next.editBoardId) {
+        if (!next.viewMode && stageViewModeRef.current === "grid") setStageViewMode("board");
+        const targetBoard = editingStateRef.current.board?.artboards.find(b => b.id === next.editBoardId || b.docId === next.editBoardId);
+        if (targetBoard) {
+          pendingEditBoardIdRef.current = null;
+          void startEditArtboardRef.current(targetBoard);
+        } else {
+          pendingEditBoardIdRef.current = next.editBoardId;
+          reloadLatest.current(true);
+        }
+      } else if (next.editBoardId === null) {
+        pendingEditBoardIdRef.current = null;
+        void exitEditArtboardRef.current();
+      }
     },
   }), [host, editorPath]);
   useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view, stageViewMode, activeBoardPage, undoCounts]);
@@ -1079,6 +1293,19 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 if (editorCalls) void editorCalls.rpc.invoke("artifact.operate", { operation: "resize-artboard", input: { id, width, height }, expectedRevision: baseRev }).catch(() => undefined);
               }}
               onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
+              editingBoardId={editingBoardId}
+              editingMarkdown={editingMarkdown}
+              editingLoaded={editingLoaded}
+              editingDirty={editingDirty}
+              editingSaving={editingSaving}
+              editingLoading={editingLoading}
+              editingError={editingError}
+              artboardEditorRef={artboardEditorRef}
+              onStartEditBoard={view.typeId === "design-system" && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
+              onChangeEditMarkdown={next => { editingMarkdownRef.current = next; setEditingMarkdown(next); setEditingDirty(next !== editingSavedMarkdownRef.current); }}
+              onSaveEditBoard={() => { void saveEditArtboard(); }}
+              onDiscardEditBoard={discardEditArtboard}
+              onExitEditBoard={() => { void exitEditArtboard(); }}
             />
           ) : (
             <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>

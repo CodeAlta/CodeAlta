@@ -51,8 +51,8 @@ export type ArtifactEditorTarget = Readonly<{
   undo?(): Promise<ArtifactOperated | null>;
   /** Triggers host per-tab Redo. */
   redo?(): Promise<ArtifactOperated | null>;
-  /** Updates host stage view mode or active page. */
-  setStage?(next: Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null }>): void;
+  /** Updates host stage view mode, active page, or opens inline Markdown editing on an artboard. */
+  setStage?(next: Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null; editBoardId?: string | null }>): void;
 }>;
 
 /** The calls of the editor of a type, and how the tab tells it that the artifact or its selection changed. */
@@ -137,7 +137,7 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
       return { redone: reply?.status === "ok", revision: reply?.revision ?? null };
     }
     if (name === "artifact.stage.set") {
-      if (input && typeof input === "object") target.setStage?.(input as Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null }>);
+      if (input && typeof input === "object") target.setStage?.(input as Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null; editBoardId?: string | null }>);
       changed();
       return target.state();
     }

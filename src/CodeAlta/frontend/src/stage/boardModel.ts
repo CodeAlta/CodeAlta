@@ -24,6 +24,9 @@ export type BoardArtboard = Readonly<{
   background?: string | null;
   radius: number;
   mode?: string | null;
+  docId?: string | null;
+  docPath?: string | null;
+  docKind?: "doc" | "notes" | null;
 }>;
 
 /** Declarative multi-page artboard layout manifest (`generated/board.json`). */
@@ -39,7 +42,7 @@ export type BoardManifest = Readonly<{
 /** World-space axis-aligned bounding rectangle. */
 export type WorldBounds = Readonly<{ minX: number; minY: number; maxX: number; maxY: number; width: number; height: number }>;
 
-const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/u.test(value);
+const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/u.test(value);
 const safeRelFile = (value: unknown): value is string =>
   typeof value === "string"
   && value.length > 0
@@ -84,6 +87,27 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
       if (!a || typeof a !== "object") continue;
       const rec = a as Record<string, unknown>;
       if (!safeId(rec.id) || !safeId(rec.page) || !safeRelFile(rec.file)) continue;
+      let docId: string | null = null;
+      let docPath: string | null = null;
+      let docKind: "doc" | "notes" | null = null;
+      if (rec.docId !== undefined || rec.docKind !== undefined) {
+        // Explicit metadata: require both valid docId and valid docKind so corrupted metadata never misroutes saves.
+        if (safeId(rec.docId) && (rec.docKind === "doc" || rec.docKind === "notes")) {
+          docId = rec.docId;
+          docKind = rec.docKind;
+          docPath = typeof rec.docPath === "string" && rec.docPath.length > 0 && rec.docPath.length <= 260 ? rec.docPath : null;
+        }
+      } else if (rec.id === "guidelines") {
+        // Backwards-compatible fallback for pre-existing board.json manifests before explicit doc metadata.
+        docId = "overview";
+        docPath = "DESIGN.md";
+        docKind = "doc";
+      } else if (rec.id.startsWith("doc-") && safeId(rec.id.slice(4))) {
+        const inferred = rec.id.slice(4);
+        docId = inferred;
+        docPath = `docs/${inferred}.md`;
+        docKind = "doc";
+      }
       artboards.push({
         id: rec.id,
         page: rec.page,
@@ -97,6 +121,9 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
         background: typeof rec.background === "string" && rec.background.length <= 80 ? rec.background : null,
         radius: Math.max(0, Math.min(64, finite(rec.radius, 12))),
         mode: typeof rec.mode === "string" && /^[a-z0-9-]{1,32}$/u.test(rec.mode) ? rec.mode : null,
+        docId,
+        docPath,
+        docKind,
       });
     }
   }
