@@ -110,7 +110,8 @@ test("MarkdownEditor renders live preview, Mermaid, interactive table, checkboxe
     assert.equal(await wait("window.markdownEditorFixture"), true);
     await evaluate(`window.markdownEditorFixture.render(${JSON.stringify(sampleDoc)})`);
 
-    // 1. Verify rich blocks render (front matter pill, interactive table, mermaid SVG, alert, math)
+    // 1. Verify rich blocks render (front matter table matching Preview, interactive table, mermaid SVG, alert, math)
+    assert.equal(await wait("document.querySelector('table.markdown-front-matter th')?.textContent === 'title'"), true, "YAML front matter should render as .markdown-front-matter table on mount");
     assert.equal(await wait("document.querySelector('.ca-md-table-widget table')"), true, "GFM table should render as React table widget");
     assert.equal(await wait("document.querySelector('.ca-md-diagram-widget svg')"), true, "Mermaid block should render live SVG");
     assert.equal(await wait("document.querySelector('.ca-md-alert-widget[data-kind=\"note\"]')"), true, "GFM alert should render");

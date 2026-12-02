@@ -357,7 +357,12 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   const previewKind = activePath === null ? null : documentPreview(activePath) ?? (shownDocument?.language === "markdown" ? "markdown" : null);
   // A file opens in the view last chosen for its kind: at first a drawing for SVG, the text for a page.
   const mode = activePath !== null && previewKind ? modes.get(activePath) ?? (preferences.previews.includes(previewKind) ? "preview" : "source") : "source";
+  const markdownScrollRef = useRef<number | null>(null);
   function view(path: string, next: "source" | "preview" | "rich") {
+    if (path === activePath) {
+      if (mode === "rich") markdownScrollRef.current = markdownEditor.current?.getScrollTop() ?? null;
+      else if (mode === "preview") markdownScrollRef.current = markdownBox?.scrollTop ?? null;
+    }
     const kind = documentPreview(path);
     setModes(current => new Map(current).set(path, next));
     if (kind && next !== "rich" && preferences.previews.includes(kind) !== (next === "preview"))
@@ -407,6 +412,19 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     if (mode === "preview" && previewKind === "markdown" ? blockLayer.reveal(thread.id) : lineLayer.reveal(thread.id)) return;
     showToast({ message: t("This comment is not on a line of the file."), timeout: 4000 });
   }
+
+  // Preserve scroll position smoothly across WYSIWYG Editor <-> Preview switches.
+  useLayoutEffect(() => {
+    const saved = markdownScrollRef.current;
+    if (saved === null) return;
+    if (showRichMarkdown && markdownEditor.current) {
+      markdownScrollRef.current = null;
+      markdownEditor.current.setScrollTop(saved);
+    } else if (mode === "preview" && markdownBox) {
+      markdownScrollRef.current = null;
+      markdownBox.scrollTop = saved;
+    }
+  }, [showRichMarkdown, mode, markdownBox]);
 
   // A drawing, a preview page, or the rich Markdown editor is seeded from the text as the editor holds it, unsaved edits included.
   useEffect(() => {

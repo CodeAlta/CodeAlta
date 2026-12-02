@@ -159,11 +159,10 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
     if (!active) {
       const widget = new ReactPortalBlockWidget(
         `fm:${fm.from}`,
-        `fm:${fm.from}:${fm.to}:${fm.summary}:${readOnly}`,
+        `fm:${fm.from}:${fm.to}:${fm.body}:${readOnly}`,
         view => (
           <FrontMatterWidget
-            summary={fm.summary}
-            fieldCount={fm.fieldCount}
+            body={fm.body}
             readOnly={readOnly}
             onEditSource={() => focusRange(view, Math.min(fm.to, fm.from + 4))}
           />

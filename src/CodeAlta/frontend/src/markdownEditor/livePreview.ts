@@ -333,6 +333,7 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
   // Track which lines are decorated so we don't duplicate line classes
   const headingLines = new Set<number>();
   const quoteLines = new Set<number>();
+  const listLines = new Set<number>();
 
   for (const { from, to } of view.visibleRanges) {
     tree.iterate({
@@ -556,6 +557,10 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
         // List markers (`-`, `*`, `+`, `1.`)
         if (name === "ListMark") {
           const line = doc.lineAt(nFrom);
+          if (!listLines.has(line.number)) {
+            listLines.add(line.number);
+            addLine(entries, line.from, "cm-md-list-line");
+          }
           const raw = doc.sliceString(nFrom, nTo);
           const isBullet = raw === "-" || raw === "*" || raw === "+";
           const parentItem = node.node.parent;

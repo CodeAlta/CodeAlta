@@ -2,7 +2,7 @@ import { useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, 
 import { createPortal } from "react-dom";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, Text, Transaction } from "@codemirror/state";
 import { drawSelection, dropCursor, EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
 import { MarkdownLinksContext, MarkdownLinkScopeContext } from "../MarkdownContent";
 import type { MarkdownLinkScope } from "../markdownLinks";
@@ -18,7 +18,7 @@ import {
   tryPasteUrlAsLink,
   type ActiveFormattingState,
 } from "./markdownCommands";
-import { createMarkdownLanguage } from "./markdownParser";
+import { createMarkdownLanguage, findFrontMatter } from "./markdownParser";
 import { WidgetPortalRegistry } from "./portalRegistry";
 import { richBlocksExtension } from "./richBlocks";
 import { MarkdownToolbar } from "./MarkdownToolbar";
@@ -30,6 +30,8 @@ export type MarkdownEditorHandle = Readonly<{
   openSearch: () => void;
   /** Flushes any in-progress nested widget draft (such as an active table cell input) into the document. */
   flush: () => void;
+  getScrollTop: () => number;
+  setScrollTop: (top: number) => void;
 }>;
 
 export type MarkdownEditorProps = Readonly<{
@@ -212,8 +214,17 @@ export function MarkdownEditor({
       ]),
     );
 
+    const initialText = normalizeLf(value);
+    const initialDoc = Text.of(initialText.split("\n"));
+    const leadingFrontMatter = findFrontMatter(initialDoc);
+    // Start caret right after leading YAML front matter so switching Preview -> Edit keeps front matter rendered cleanly until clicked.
+    const initialCursor = leadingFrontMatter
+      ? Math.min(initialDoc.length, leadingFrontMatter.to + 1)
+      : 0;
+
     const state = EditorState.create({
-      doc: normalizeLf(value),
+      doc: initialDoc,
+      selection: EditorSelection.cursor(initialCursor),
       extensions: [
         createMarkdownLanguage(),
         history(),
@@ -343,6 +354,12 @@ export function MarkdownEditor({
     },
     flush() {
       registry.flushAll();
+    },
+    getScrollTop() {
+      return viewRef.current?.scrollDOM.scrollTop ?? 0;
+    },
+    setScrollTop(top: number) {
+      if (viewRef.current) viewRef.current.scrollDOM.scrollTop = Math.max(0, top);
     },
   }), [value, registry]);
 

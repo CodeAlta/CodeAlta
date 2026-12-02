@@ -3,6 +3,7 @@ import { Button, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { highlightCode } from "../codeHighlight";
 import { diagramAppearance, diagrams } from "../diagrams";
+import { frontMatterEntries } from "../markdown";
 import { MarkdownChartDataContext, MarkdownContent, MarkdownImagesContext, MarkdownLinkScopeContext } from "../MarkdownContent";
 import { markdownHrefKind } from "../markdownLinks";
 import { loadedMath, loadMath } from "../math";
@@ -277,25 +278,31 @@ export function GfmAlertWidget({
   );
 }
 
-/** Compact pill representing leading YAML front matter (click to edit raw YAML). */
+/**
+ * Leading YAML front matter rendered identically to CodeAlta's Preview (`.markdown-front-matter`
+ * key-value table via `frontMatterEntries`). Click anywhere to reveal and edit the raw YAML source.
+ */
 export function FrontMatterWidget({
-  summary,
-  fieldCount,
+  body,
   readOnly,
   onEditSource,
 }: Readonly<{
-  summary: string;
-  fieldCount: number;
+  body: string;
   readOnly: boolean;
   onEditSource: () => void;
 }>) {
+  const entries = useMemo(() => frontMatterEntries(body), [body]);
+  const openEdit = () => {
+    if (!readOnly) onEditSource();
+  };
+
   return (
     <div
-      className="ca-md-block-widget ca-md-frontmatter-widget"
+      className="ca-md-block-widget ca-md-frontmatter-host"
       role="button"
       tabIndex={readOnly ? -1 : 0}
       aria-label="YAML front matter"
-      onClick={() => { if (!readOnly) onEditSource(); }}
+      onClick={openEdit}
       onKeyDown={e => {
         if (!readOnly && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
@@ -303,12 +310,41 @@ export function FrontMatterWidget({
         }
       }}
     >
-      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-        <AppIcon name="config" size={13} />
-        <strong>Front matter</strong>
-        {fieldCount > 0 && <span>({fieldCount})</span>}
-      </span>
-      <span className="ca-md-frontmatter-keys">{summary}</span>
+      {!readOnly && (
+        <div className="ca-md-block-widget-bar" onClick={e => e.stopPropagation()}>
+          <Tooltip content="Edit front matter YAML">
+            <Button size="small" minimal icon={<AppIcon name="edit" size={12} />} text="Edit" onClick={onEditSource} />
+          </Tooltip>
+        </div>
+      )}
+      {entries && entries.length > 0 ? (
+        <table className="markdown-front-matter">
+          <tbody>
+            {entries.map((entry, idx) => (
+              <tr key={`${entry.key}:${idx}`}>
+                <th scope="row">{entry.key}</th>
+                <td>
+                  {"text" in entry ? (
+                    entry.text
+                  ) : "yaml" in entry ? (
+                    <pre><code className="language-yaml">{`${entry.yaml}\n`}</code></pre>
+                  ) : (
+                    <ul>
+                      {entry.items.map((item, itemIdx) => (
+                        <li key={itemIdx}>{item}</li>
+                      ))}
+                    </ul>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div className="markdown-front-matter">
+          <pre><code className="language-yaml">{`${body}\n`}</code></pre>
+        </div>
+      )}
     </div>
   );
 }

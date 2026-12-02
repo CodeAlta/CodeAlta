@@ -10,7 +10,7 @@
   min-height: 0;
   height: 100%;
   background: var(--md-ed-bg, var(--bg));
-  color: var(--md-ed-text, color-mix(in srgb, var(--text) 92%, var(--muted)));
+  color: var(--md-ed-text, color-mix(in srgb, var(--text) 91%, var(--muted)));
   font-family: var(--md-ed-font, inherit);
 }
 
@@ -152,7 +152,7 @@
   background: transparent;
   color: inherit;
   font-family: inherit;
-  font-size: 14px;
+  font-size: inherit;
   outline: none;
 }
 
@@ -164,27 +164,31 @@
   overflow: auto;
   font-family: inherit;
   line-height: 1.65;
-  padding: 20px clamp(20px, 6%, 68px) 64px;
+  /* Exact horizontal/top padding parity with `.editor-markdown` so Edit <-> Preview never shifts width or flickers */
+  padding: 18px clamp(16px, 6%, 64px) 48px;
 }
 
 .ca-md-surface .cm-content {
-  max-width: var(--md-ed-max-width, 840px);
+  max-width: var(--md-ed-max-width, 880px);
   margin-inline: auto;
-  padding: 0 0 24px 44px; /* Left rail for hanging `#`..`######` markers */
+  padding: 0 0 24px 0;
+  overflow: visible;
   caret-color: var(--accent);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .ca-md-surface .cm-line {
-  padding: 2px 10px;
-  border-radius: 6px;
+  padding: 1px 0;
+  border-radius: 3px;
   position: relative;
 }
 
-/* VS Code-inspired subtle rounded highlight on active line/block */
+/* VS Code-inspired subtle rounded highlight on active line/block (pure paint bleed, zero horizontal text shift) */
 .ca-md-surface .cm-line.cm-md-active-line {
   background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  box-shadow: -8px 0 0 0 color-mix(in srgb, var(--text) 4.5%, transparent),
+              8px 0 0 0 color-mix(in srgb, var(--text) 4.5%, transparent);
 }
 
 .ca-md-surface .cm-cursor,
@@ -233,34 +237,27 @@
   border-color: var(--accent);
 }
 
-/* Headings — use padding (NEVER margin!) so CodeMirror's posAtCoords stays pixel-exact */
+/* Headings — exact parity with CodeAlta `.markdown-content` (20px / 17px / 14px, 1.25 line-height),
+ * using padding (NEVER margin!) so CodeMirror's posAtCoords stays pixel-exact */
 .ca-md-surface .cm-line.cm-md-heading {
   color: var(--md-ed-heading, var(--text));
   font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: -0.015em;
+  line-height: 1.25;
 }
 
 .ca-md-surface .cm-line.cm-md-h1 {
-  font-size: 24px;
+  font-size: 20px;
   padding-top: 12px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--md-ed-line, var(--line)) 70%, transparent);
+  padding-bottom: 4px;
 }
 
 .ca-md-surface .cm-line.cm-md-h2 {
-  font-size: 19px;
-  padding-top: 14px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--md-ed-line, var(--line)) 45%, transparent);
-}
-
-.ca-md-surface .cm-line.cm-md-h3 {
-  font-size: 16px;
+  font-size: 17px;
   padding-top: 10px;
   padding-bottom: 4px;
 }
 
+.ca-md-surface .cm-line.cm-md-h3,
 .ca-md-surface .cm-line.cm-md-h4,
 .ca-md-surface .cm-line.cm-md-h5,
 .ca-md-surface .cm-line.cm-md-h6 {
@@ -350,7 +347,12 @@
   font-size: 0.88em;
 }
 
-/* Lists & task checkboxes */
+/* Lists & task checkboxes — hanging indent matching `.markdown-content ul, ol` */
+.ca-md-surface .cm-line.cm-md-list-line {
+  padding-left: 24px;
+  text-indent: -16px;
+}
+
 .ca-md-surface .cm-md-bullet {
   display: inline-block;
   width: 1.1em;
@@ -382,8 +384,7 @@
 }
 
 .ca-md-surface .cm-md-task-done {
-  color: var(--muted);
-  text-decoration: line-through;
+  color: inherit;
 }
 
 /* Blockquotes */
@@ -515,10 +516,10 @@
 
 .ca-md-code-widget pre {
   margin: 0;
-  padding: 12px 14px;
+  padding: 12px;
   overflow-x: auto;
   font-family: var(--code-font);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
   background: transparent;
 }
@@ -582,12 +583,12 @@
   background: color-mix(in srgb, var(--panel-2) 60%, transparent);
 }
 
-/* GFM Alert widget */
+/* GFM Alert widget — matches `.markdown-content blockquote.markdown-alert` */
 .ca-md-alert-widget {
-  border-left: 3.5px solid var(--accent);
-  border-radius: 0 8px 8px 0;
-  padding: 10px 14px;
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel-2));
+  border-left: 3px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
   cursor: pointer;
 }
 
@@ -635,32 +636,74 @@
   margin: 0;
 }
 
-/* YAML Front matter summary pill */
-.ca-md-frontmatter-widget {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--panel-2) 70%, transparent);
-  color: var(--muted);
-  font-size: 12px;
+/* YAML Front matter — rendered identically to Preview's `.markdown-content table.markdown-front-matter` */
+.ca-md-frontmatter-host {
   cursor: pointer;
 }
 
-.ca-md-frontmatter-widget:hover {
-  border-color: var(--accent);
-  color: var(--text);
+.ca-md-surface table.markdown-front-matter {
+  width: 100%;
+  margin: 0;
+  border: 1px solid var(--md-ed-line, var(--line));
+  border-radius: 8px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: auto;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--md-ed-text, color-mix(in srgb, var(--text) 91%, var(--muted)));
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
 }
 
-.ca-md-frontmatter-keys {
-  font-family: var(--code-font);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.ca-md-surface table.markdown-front-matter th,
+.ca-md-surface table.markdown-front-matter td {
+  padding: 5px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--md-ed-line, var(--line));
+  vertical-align: top;
+  text-align: left;
+}
+
+.ca-md-surface table.markdown-front-matter th {
+  width: 1%;
+  padding-right: 16px;
+  color: var(--muted);
+  background: transparent;
+  font: 500 11.5px/1.65 var(--code-font);
   white-space: nowrap;
+}
+
+.ca-md-surface table.markdown-front-matter td {
+  white-space: pre-wrap;
+}
+
+.ca-md-surface table.markdown-front-matter tr:last-child > * {
+  border-bottom: 0;
+}
+
+.ca-md-surface .markdown-front-matter ul {
+  margin: 0;
+  padding-left: 18px;
+  white-space: normal;
+}
+
+.ca-md-surface .markdown-front-matter pre {
+  margin: 0;
+  padding: 6px 8px;
+  font-family: var(--code-font);
+  font-size: 12px;
+}
+
+.ca-md-surface div.markdown-front-matter {
+  margin: 0;
+  border: 1px solid var(--md-ed-line, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+}
+
+.ca-md-frontmatter-host:hover table.markdown-front-matter,
+.ca-md-frontmatter-host:hover div.markdown-front-matter {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 
 /* Image widget */
@@ -723,7 +766,7 @@
 .ca-md-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12px;
   table-layout: auto;
 }
 
@@ -761,8 +804,8 @@
 }
 
 .ca-md-table-cell-view {
-  padding: 7px 10px;
-  min-height: 32px;
+  padding: 6px 8px;
+  min-height: 28px;
   cursor: text;
   white-space: pre-wrap;
   word-break: break-word;
@@ -779,8 +822,8 @@
 
 .ca-md-table-cell-input {
   width: 100%;
-  min-height: 32px;
-  padding: 7px 10px;
+  min-height: 28px;
+  padding: 6px 8px;
   border: 0;
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -823,12 +866,14 @@
   background: transparent;
 }
 
-/* Narrow viewport adjustments */
+/* Narrow viewport adjustments: keep hanging `#` inline when horizontal gutter is narrow */
 @media (max-width: 680px) {
   .ca-md-surface .cm-scroller {
-    padding: 14px 12px 48px;
+    padding: 14px 16px 48px;
   }
-  .ca-md-surface .cm-content {
-    padding-left: 18px;
+  .ca-md-surface .cm-md-heading-mark-active {
+    margin-left: 0;
+    width: auto;
+    text-align: left;
   }
 }
