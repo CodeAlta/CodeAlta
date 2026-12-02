@@ -9,7 +9,7 @@ import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
 import { ProviderIcon } from "./ProviderIcon";
 import type { SessionTab } from "./sessionTabs";
-import { browseSessions, browseTree, browserLimit } from "./sessionBrowser";
+import { allProjects, browseSessions, browseTree, browserLimit, browserOmitted, browserRow, browserScopeHas, type BrowserScope } from "./sessionBrowser";
 import type { RuntimeObservationControls } from "./RuntimeObservation";
 import { sessionRunning } from "./runtimeObservations";
 import { tabKey } from "./sessionTabs";
@@ -26,10 +26,13 @@ const rowHeight = 30;
 const headerHeight = 31;
 const noSnapshot = () => null;
 
-type SortColumn = "title" | "provider" | "updated" | "messages";
+type SortColumn = "title" | "project" | "provider" | "updated" | "messages";
 const columns: readonly [SortColumn, MessageKey][] = [["title", "Session"], ["provider", "Provider"], ["updated", "Updated"], ["messages", "Messages"]];
 // The archived sessions are sorted by when they were archived, in the column of the time.
 const archivedColumns: readonly [SortColumn, MessageKey][] = [["title", "Session"], ["provider", "Provider"], ["updated", "Archived"], ["messages", "Messages"]];
+// Every project shows where each session is, after its title.
+const projectColumn: readonly [SortColumn, MessageKey] = ["project", "Project"];
+const widths: Readonly<Record<Exclude<SortColumn, "title">, number>> = { project: 150, provider: 150, updated: 130, messages: 96 };
 
 /** The archived sessions of the scopes the browser shows, and what it does with one. */
 export type ArchivedSessionControls = Readonly<{
@@ -69,10 +72,11 @@ export type CheckedSessionControls = Readonly<{
 }>;
 
 /**
- * The saved sessions of a project (or the global ones) as a sortable table: title, provider, last update and
- * message count. Typing filters by title or id, the arrows move the selection and Enter opens it. **Archived** shows
- * the archived sessions instead, where Enter restores the selected one. Sessions checked in the first column are
- * archived, restored or deleted together; a session at work is not checked.
+ * The saved sessions of a project, of the chats, or of every project of the space shown with its chats, as a sortable
+ * table: title, provider, last update and message count, and the project of each session in every project. Typing
+ * filters by title or id, the arrows move the selection and Enter opens it. **Archived** shows the archived sessions
+ * instead, where Enter restores the selected one. Sessions checked in the first column are archived, restored or
+ * deleted together; a session at work, or one of an archived project, is not checked.
  */
 export function SessionBrowser({ snapshot, projectId, stale, open, close, observations, archived, checking, onWant }: {
   snapshot: WorkspaceSnapshot; projectId: string | null; stale: boolean;
@@ -82,14 +86,15 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   archived?: ArchivedSessionControls;
   checking?: CheckedSessionControls;
   /** Told the scope shown, what is typed and the rows shown: the window reads the sessions of that scope with it, the old ones too. */
-  onWant?: (scope: string | null, query: string, rows: number) => void;
+  onWant?: (scope: BrowserScope, query: string, rows: number) => void;
 }) {
   const { t, locale } = useShellLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   // A question asked in the window opens in it: outside, it would be under the modal window.
   const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
   const search = useRef<HTMLInputElement>(null);
-  const [scope, setScope] = useState(projectId);
+  const [scope, setScope] = useState<BrowserScope>(projectId);
+  const everyProject = scope === allProjects;
   const [query, setQuery] = useState("");
   // The rows shown at most: "Show more" adds as many again, for a scope that has more.
   const [limit, setLimit] = useState(browserLimit);
@@ -120,8 +125,12 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const source = archive && archivedSnapshot ? archivedSnapshot : snapshot;
   const archivedHere = archivedSnapshot ? browseSessions(archivedSnapshot, scope, "").matched : 0;
   const time = (row: WorkspaceSession) => archive ? row.archivedAt ?? row.updatedAt : row.updatedAt;
+  const projectNames = new Map(snapshot.projects.map(project => [project.id, project.name]));
+  // Where a session is: the name of its project, or the chats.
+  const placeOf = (row: WorkspaceSession) => row.scopeKind === "project" && row.projectId !== null ? projectNames.get(row.projectId) ?? row.projectId : t("Chats");
   const order = (a: WorkspaceSession, b: WorkspaceSession) => {
     const value = sort.column === "title" ? plainTitle(a.title).localeCompare(plainTitle(b.title), locale)
+      : sort.column === "project" ? placeOf(a).localeCompare(placeOf(b), locale)
       : sort.column === "provider" ? (a.providerKey ?? "").localeCompare(b.providerKey ?? "")
       : sort.column === "messages" ? (a.messageCount ?? -1) - (b.messageCount ?? -1)
       : (Date.parse(time(a)) || 0) - (Date.parse(time(b)) || 0);
@@ -131,17 +140,17 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   // shown with a match are not matches themselves. A check acts on the rows shown only: nothing is checked unseen.
   const page = browseTree(source, scope, query, order, limit);
   // The rows of the scope the window was not given yet: they come as more are shown.
-  const older = archive || query.trim() ? 0 : scope === null ? snapshot.omittedChatSessions ?? 0 : snapshot.projects.find(row => row.id === scope)?.omittedSessions ?? 0;
+  const older = archive || query.trim() ? 0 : browserOmitted(snapshot, scope);
   const more = page.hidden + (snapshot.wantedTruncated ? 0 : older);
   const rows = page.rows;
   const scopeSessions = rows.map(item => item.row);
   const selected = Math.max(0, rows.findIndex(item => tabKey(item.tab) === selectedKey));
   function setSelected(index: number) { setSelectedKey(rows[index] ? tabKey(rows[index].tab) : null); }
-  // A session at work, or one whose identity is not sure, is not checked.
+  // A session at work, of an archived project, of a paired machine, or whose identity is not sure, cannot be locally mutated.
   const runningIn = (tab: SessionTab) => !archive && !stale && !!observations?.enabled && !!observed && observations.canObserve(tab) && sessionRunning(observed, tab);
-  // The sessions of an archived project are read-only: none is checked.
-  const readOnly = scope !== null && !!snapshot.projects.find(row => row.id === scope)?.archived;
-  const checkable = (item: { valid: boolean; tab: SessionTab }) => !stale && !readOnly && item.valid && !runningIn(item.tab);
+  const mutable = (item: { valid: boolean; readOnly: boolean; remote: boolean; tab: SessionTab }) =>
+    !stale && !item.readOnly && !item.remote && item.valid && !runningIn(item.tab);
+  const checkable = mutable;
   const shownCheckable = rows.filter(checkable).map(item => item.row.id);
   // The box of the header checks the matches shown, and with them the sessions below them.
   const shownMatches = rows.filter(item => item.match && checkable(item)).map(item => item.row.id);
@@ -151,9 +160,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   // A session is checked with the sessions below it, those that can be.
   const checkTree = (current: ReadonlySet<string>, ids: readonly string[], value: boolean) =>
     withCheckedTree(checkableChecked(current, scopeSessions, id => !notCheckable.has(id)), scopeSessions, ids, value, id => !notCheckable.has(id));
-  // The checked sessions of the scope and the view, also those the search hides now.
-  const inScope = (row: WorkspaceSession) => scope === null ? row.scopeKind === "global" && row.projectId === null : row.scopeKind === "project" && row.projectId === scope;
-  const checkedRows = (archive ? archive.sessions : snapshot.sessions).filter(row => shownChecked.has(row.id) && inScope(row));
+  // The checked sessions of the scope and the view, also those the search hides now, each revalidated before bulk dispatch.
+  const inScope = browserScopeHas(snapshot, scope);
+  const checkedRows = (archive ? archive.sessions : snapshot.sessions).filter(row => shownChecked.has(row.id) && inScope(row) && mutable(browserRow(source, row)));
   const plan = checking && deletingChecked ? sessionDeletionPlan(checkedRows, checking.catalog) : null;
   const foundWorktrees = plan && checking ? deletedSessionsWorktrees(checking.catalog, plan.order) : [];
   const worktrees = checkedWorktrees ?? foundWorktrees;
@@ -197,20 +206,22 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     setChecked(current => withChecked(current, done, false));
   }
   const titleOf = (row: WorkspaceSession) => plainTitle(row.fullTitle || row.title) || t("Untitled session");
-  // The check column, then the provider, the time and the messages at their width; the title takes the rest.
-  const fixed = (checking ? 40 : 0) + 150 + 130 + 96;
+  const shownColumns = (archive ? archivedColumns : columns).flatMap(column => column[0] === "title" && everyProject ? [column, projectColumn] : [column]);
+  // The check column, then the project, the provider, the time and the messages at their width; the title takes the rest.
+  const fixed = (checking ? 40 : 0) + shownColumns.reduce((sum, [column]) => sum + (column === "title" ? 0 : widths[column]), 0);
   // Rows taller than the table leave the width of its vertical scroll bar: the title gives it up, so nothing scrolls sideways.
   const scrollBar = rows.length * rowHeight + headerHeight > height ? 16 : 0;
-  const columnWidths = [...(checking ? [40] : []), Math.max(220, width - fixed - 2 - scrollBar), 150, 130, 96];
+  const columnWidths = [...(checking ? [40] : []), ...shownColumns.map(([column]) => column === "title" ? Math.max(220, width - fixed - 2 - scrollBar) : widths[column])];
   const cellClass = (index: number, name: string) => [name, index === selected ? "session-browser-selected" : "",
     stale || !rows[index].valid ? "session-browser-unavailable" : "", rows[index].match ? "" : "session-browser-context"].filter(Boolean).join(" ");
   function cellContent(index: number, column: SortColumn) {
-    const { row, valid, tab, depth } = rows[index];
+    const { row, valid, tab, depth, readOnly } = rows[index];
     if (column === "title") return <span className="session-browser-title-cell" style={{ paddingInlineStart: depth * 18 }}>
       {depth > 0 && <span className="session-browser-child" aria-hidden="true">↳</span>}
       {runningIn(tab) ? <ActivitySpinner size={12} label={t("Running")} /> : <AppIcon name={archive ? "archive" : "assistant"} size={13} />}
       <strong className="session-browser-name">{titleOf(row)}</strong>
       {!valid && <small>{t("Ambiguous or unverified identity — unavailable")}</small>}</span>;
+    if (column === "project") return `${placeOf(row)}${readOnly ? t(" (archived, read-only)") : ""}`;
     if (column === "provider") return row.providerKey ? <span className="with-logo"><ProviderIcon providerKey={row.providerKey} size={13} />{row.providerKey}</span> : "—";
     if (column === "messages") return row.messageCount ?? "—";
     // A time after the browser opened (an archive since) is said as now, not as to come.
@@ -218,7 +229,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     return <time dateTime={shownTime.dateTime} title={shownTime.title}>{shownTime.label || t("unknown")}</time>;
   }
   const project = snapshot.projects.filter(row => row.id === projectId);
-  const scopeName = scope === null ? t("Chats") : project.length === 1 ? project[0].name : t("ambiguous or missing");
+  const scopeName = everyProject ? t("All projects") : scope === null ? t("Chats") : project.length === 1 ? project[0].name : t("ambiguous or missing");
   useEffect(() => { const element = dialog.current!; element.showModal(); search.current?.focus(); return () => element.close(); }, []);
   useEffect(() => { if (rows[selected]) table.current?.scrollToRegion(Regions.row(selected)); }, [selected, query, scope]);
   useEffect(() => {
@@ -232,7 +243,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   }, []);
   function activate(index: number) {
     const item = rows[index];
-    if (archive) { if (item && !stale && !archive.busy) archive.restore(item.row); return; }
+    if (archive) { if (item && mutable(item) && !archive.busy) archive.restore(item.row); return; }
     if (stale || !item?.valid || !open(item.tab)) setRefused(true);
   }
   async function remove(row: WorkspaceSession, remember: boolean) {
@@ -244,7 +255,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     if (!archive || archive.busy) return;
     if (archive.deleteAsks) setDeleting({ id: row.id, error: null }); else void remove(row, false);
   }
-  const selectedRow = rows[selected]?.row;
+  const selectedItem = rows[selected];
+  const selectedRow = selectedItem?.row;
+  const selectedMutable = !!selectedItem && mutable(selectedItem);
   return <dialog ref={element => { dialog.current = element; setLayer(element); }} className="session-browser" aria-labelledby="session-browser-title"
     onCancel={event => { event.preventDefault(); close(); }} onKeyDown={event => {
       event.stopPropagation();
@@ -266,10 +279,16 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
       <InputGroup inputRef={search} className="session-browser-filter" type="search" size="small" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />}
         placeholder={t("Title or ID")} aria-label={t("Find saved sessions")} maxLength={256} value={query}
         onChange={event => { setQuery(event.target.value); setSelectedKey(null); }} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="session-browser-results" />
-      <HTMLSelect aria-label={t("Session browser scope")} value={scope === null ? "global" : "project"}
-        onChange={event => { setScope(event.target.value === "global" ? null : projectId); setSelectedKey(null); clearChecked(); }}>
+      <HTMLSelect aria-label={t("Session browser scope")} value={everyProject ? "all" : scope === null ? "global" : "project"}
+        onChange={event => {
+          const next = event.target.value === "all" ? allProjects : event.target.value === "global" ? null : projectId;
+          setScope(next); setSelectedKey(null); clearChecked();
+          // The column of the project is shown in every project only: its order goes with it.
+          if (next !== allProjects) setSort(current => current.column === "project" ? { column: "updated", descending: true } : current);
+        }}>
         {projectId !== null && <option value="project">{project.length === 1 ? project[0].name : t("ambiguous or missing")}{project[0]?.archived ? t(" (archived, read-only)") : ""}</option>}
         <option value="global">{t("Chats")}</option>
+        <option value="all">{t("All projects")}</option>
       </HTMLSelect>
       {archived && <Button className="session-browser-archived" size="small" variant={showArchived ? "solid" : "outlined"} active={showArchived}
         aria-pressed={showArchived} icon={<AppIcon name="archive" size={14} className="bp6-icon" />}
@@ -279,6 +298,8 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
       <span className="bp6-text-muted" role="status">{t("{shown} of {matching} sessions", { shown: page.shownMatches, matching: page.matched })}</span>
       {more > 0 && <Button className="session-browser-more" size="small" variant="minimal" onClick={() => setLimit(value => value + browserLimit)}>
         {t("Show more…")} <span className="bp6-text-muted">({more})</span></Button>}
+      {snapshot.wantedTruncated && more === 0 && older > 0 && <span className="bp6-text-muted session-browser-omitted" role="note"
+        title={t("Only the first results are shown. Narrow the search to see the others.")}>{t("Older sessions not listed: {count}", { count: older })}</span>}
     </div>
     {(stale || refused) && <p role="alert">{t("Catalog, host or selection changed, or identity is ambiguous. Close and reopen the browser; nothing was opened.")}</p>}
     <div ref={results} id="session-browser-results" className="session-browser-results" role="region" aria-label={t(archive ? "Archived sessions" : "Saved sessions")}>
@@ -290,8 +311,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
         selectedRegionTransform={region => region.rows ? Regions.row(region.rows[0]) : region} selectedRegions={[Regions.row(selected)]}
         onSelection={regions => { const index = regions[0]?.rows?.[0]; if (index !== undefined && rows[index]) setSelected(index); }}
         // What the cells show, as values that stay the same while it does: a new list of the same rows draws nothing again.
-        cellRendererDependencies={[rows.map(item => [tabKey(item.tab), item.depth, item.match, item.valid, checkable(item), item.row.title, item.row.fullTitle,
-          item.row.providerKey, time(item.row), item.row.messageCount].join("\u0000")).join("\n"), [...shownChecked].join("\n"), selected, stale, observed, !!archive, locale, sort.column, sort.descending]}>
+        cellRendererDependencies={[rows.map(item => [tabKey(item.tab), item.depth, item.match, item.valid, item.readOnly, checkable(item), item.row.title, item.row.fullTitle,
+          everyProject ? placeOf(item.row) : "", item.row.providerKey, time(item.row), item.row.messageCount].join("\u0000")).join("\n"), [...shownChecked].join("\n"),
+          selected, stale, observed, !!archive, everyProject, locale, sort.column, sort.descending]}>
         {[...(checking ? [<Column key="check" columnHeaderCellRenderer={() => <ColumnHeaderCell className="session-browser-check" nameRenderer={() =>
           <input type="checkbox" aria-label={t("Select every session shown")} disabled={shownCheckable.length === 0}
             checked={shownMatches.length > 0 && shownMatches.every(id => shownChecked.has(id))}
@@ -302,7 +324,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
               checked={shownChecked.has(rows[index].row.id)} disabled={!checkable(rows[index])}
               ref={element => { if (element) element.indeterminate = !shownChecked.has(rows[index].row.id) && treeCheckState(shownChecked, scopeSessions, rows[index].row.id) === "partial"; }}
               onClick={event => check(rows[index].row.id, event)} onChange={() => { }} /></Cell>} />] : []),
-          ...(archive ? archivedColumns : columns).map(([column, label]) => <Column key={column} columnHeaderCellRenderer={() => <ColumnHeaderCell
+          ...shownColumns.map(([column, label]) => <Column key={column} columnHeaderCellRenderer={() => <ColumnHeaderCell
             nameRenderer={() => <button type="button" className="session-browser-sort" data-column={column}
               onClick={() => setSort(current => ({ column, descending: current.column === column ? !current.descending : column === "updated" || column === "messages" }))}>
               {t(label)}{sort.column === column && <><AppIcon name="chevronDown" size={12} className={sort.descending ? undefined : "sort-ascending"} />
@@ -342,14 +364,14 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
       <span className="bp6-text-muted">{t("Enter or double-click restores the selected session.")}</span>
       <Button size="small" variant="minimal" text={t("Info…")} disabled={!selectedRow} onClick={() => { if (selectedRow) archive.info(selectedRow); }} />
       <span className="session-browser-delete">
-        <Button size="small" variant="minimal" intent="danger" text={archive.deleteAsks ? `${t("Delete")}…` : t("Delete")} disabled={stale || !selectedRow || archive.busy}
-          onClick={() => { if (selectedRow) askRemove(selectedRow); }} />
+        <Button size="small" variant="minimal" intent="danger" text={archive.deleteAsks ? `${t("Delete")}…` : t("Delete")} disabled={!selectedMutable || archive.busy}
+          onClick={() => { if (selectedRow && selectedMutable) askRemove(selectedRow); }} />
         {deleting && selectedRow?.id === deleting.id && layer && <PortalProvider portalContainer={layer}><ConfirmPopover placement="top-end" title={t("Delete this session?")} subject={plainTitle(selectedRow.title)}
           detail={t("Its history is deleted and cannot be restored. The files of the project are kept.")}
           confirmLabel={t("Delete")} intent="danger" busy={archive.busy} error={deleting.error}
           onConfirm={remember => void remove(selectedRow, remember)} onCancel={() => setDeleting(null)} /></PortalProvider>}
       </span>
-      <Button size="small" intent="primary" text={t("Restore")} disabled={stale || !selectedRow || archive.busy} onClick={() => activate(selected)} />
+      <Button size="small" intent="primary" text={t("Restore")} disabled={!selectedMutable || archive.busy} onClick={() => activate(selected)} />
     </footer> : <footer className="session-browser-footer">
       <span className="bp6-text-muted">{t("Enter or double-click opens the selected session.")}</span>
       <button type="button" className="bp6-button bp6-small bp6-intent-primary" disabled={stale || !rows[selected]?.valid} onClick={() => activate(selected)}>{t("Open")}</button>

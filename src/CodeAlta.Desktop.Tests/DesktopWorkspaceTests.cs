@@ -676,6 +676,82 @@ public sealed class DesktopWorkspaceTests
         Assert.AreEqual("old-row", snapshot.Sessions.Single(static session => session.Id == "new-child").ParentSessionId);
     }
 
+    // The session browser shows every project of the space as one table: its "Show more" asks for one list, whatever the
+    // number of projects, and a session comes with the sessions below it in other projects, to be checked and deleted whole (#548).
+    [TestMethod]
+    public void Projection_TheListOfEveryProject_HasTheNewestRowsOfAllOfThem_EachWithItsWholeTree()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        // The newest session of the workspace, in the quiet project, has the oldest session of the busy project below it.
+        Add(sessions, headers, "lead", "quiet", DateTimeOffset.UnixEpoch.AddDays(31));
+        sessions[699] = sessions[699] with { ParentSessionId = "lead" };
+        Assert.IsFalse(WorkspaceService.ProjectSnapshot(projects, sessions, headers).Sessions.Any(static session => session.Id == "busy-699"));
+        // A list of one project has the sessions below its rows in that project only.
+        Assert.IsFalse(WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("quiet", 9)] }).Sessions.Any(static session => session.Id == "busy-699"));
+
+        var one = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new(null, 1) { All = true }] });
+        Assert.AreEqual("lead", one.Sessions.Single(static session => session.Id == "busy-699").ParentSessionId);
+
+        // The rows of every list, the newest first: lead with its child, then the 599 newest rows of the busy project.
+        var snapshot = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("ignored", 600) { All = true }] });
+        CollectionAssert.AreEqual(Enumerable.Range(0, 599).Select(static index => $"busy-{index:D3}").Append("busy-699").ToArray(), Ids(snapshot, "busy"));
+        Assert.AreEqual(100, snapshot.Projects.Single(static project => project.Id == "busy").OmittedSessions);
+        Assert.HasCount(9, Ids(snapshot, "quiet"));
+        Assert.AreEqual(3, snapshot.Sessions.Count(static session => session.ScopeKind == "global"));
+        Assert.IsNull(snapshot.WantedTruncated);
+
+        // A search of every list finds as many as a search of one list, in every project.
+        WorkspaceSnapshot Search(string text, bool scoped, string? project) => WorkspaceService.ProjectSnapshot(projects, sessions, headers,
+            wanted: new() { Searches = [new(text, scoped, project) { All = true }] });
+        Assert.HasCount(700, Ids(Search("busy", false, null), "busy"));
+        Assert.HasCount(700, Ids(Search("busy", true, "quiet"), "busy"), "The list of a search of every list is not looked at.");
+
+        // Searching for an old session in All projects fetches its whole cross-project tree (both parent and child outside initial limits).
+        Add(sessions, headers, "ancient-parent", "busy", DateTimeOffset.UnixEpoch.AddHours(2));
+        sessions[^1] = sessions[^1] with { Details = new RawApiSessionMetadataDetails(Title: "Ancient parent") };
+        Add(sessions, headers, "ancient-child", "quiet", DateTimeOffset.UnixEpoch.AddHours(1));
+        sessions[^1] = sessions[^1] with { ParentSessionId = "ancient-parent", Details = new RawApiSessionMetadataDetails(Title: "Ancient child") };
+        // Push quiet past its default fair share so ancient-child is omitted at first too.
+        for (var index = 0; index < 300; index++) Add(sessions, headers, $"quiet-extra-{index:D3}", "quiet", DateTimeOffset.UnixEpoch.AddDays(3).AddMinutes(-index));
+        var baseline = WorkspaceService.ProjectSnapshot(projects, sessions, headers);
+        Assert.IsFalse(baseline.Sessions.Any(static s => s.Id == "ancient-parent"));
+        Assert.IsFalse(baseline.Sessions.Any(static s => s.Id == "ancient-child"));
+        var byChild = Search("Ancient child", false, null);
+        Assert.IsTrue(byChild.Sessions.Any(static s => s.Id == "ancient-parent"), "Searching for an old child brings its cross-project parent.");
+        Assert.IsTrue(byChild.Sessions.Any(static s => s.Id == "ancient-child"));
+        var byParent = Search("Ancient parent", false, null);
+        Assert.IsTrue(byParent.Sessions.Any(static s => s.Id == "ancient-parent"));
+        Assert.IsTrue(byParent.Sessions.Any(static s => s.Id == "ancient-child"), "Searching for an old parent brings its cross-project child.");
+
+        // In a space-filtered aggregate list, out-of-space children of in-space parents and unknown-scope rows are not emitted.
+        SpaceDescriptor[] spaces = [SpaceDescriptor.CreateDefault(), new() { Id = "space-a", Name = "Space A" }, new() { Id = "space-b", Name = "Space B" }];
+        ProjectDescriptor[] twoSpaceProjects = [Project("in-a"), Project("in-b")];
+        twoSpaceProjects[0].Spaces = ["space-a"];
+        twoSpaceProjects[1].Spaces = ["space-b"];
+        var twoSpaceSessions = new List<AgentSessionMetadata>();
+        var twoSpaceHeaders = new Dictionary<string, SessionViewJournalHeader>();
+        Add(twoSpaceSessions, twoSpaceHeaders, "root-a", "in-a", DateTimeOffset.UnixEpoch.AddDays(10));
+        twoSpaceSessions[^1] = twoSpaceSessions[^1] with { SpaceId = "space-a" };
+        Add(twoSpaceSessions, twoSpaceHeaders, "child-b", "in-b", DateTimeOffset.UnixEpoch.AddDays(9));
+        twoSpaceSessions[^1] = twoSpaceSessions[^1] with { ParentSessionId = "root-a", SpaceId = "space-b" };
+        // Unknown-scope row: no header so ScopeKind is null.
+        twoSpaceSessions.Add(new AgentSessionMetadata("unknown-scope", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(8)));
+        var ordered = twoSpaceSessions.OrderByDescending(static s => s.UpdatedAt).ToArray();
+        var scopes = ordered.Select(s => WorkspaceService.ScopeOf(s, twoSpaceHeaders, twoSpaceProjects)).ToArray();
+        var projectMap = twoSpaceProjects.ToDictionary(static p => p.Id, StringComparer.Ordinal);
+        var wantedOrder = WorkspaceService.WantedOrder(
+            new() { Space = "space-a", Lists = [new(null, 10) { All = true }] },
+            ordered,
+            i => scopes[i].ProjectId,
+            i => ordered[i].SessionId,
+            i => scopes[i].ProjectId,
+            static _ => false,
+            i => WorkspaceService.InSpace(scopes[i], scopes[i].ProjectId is { } id ? projectMap.GetValueOrDefault(id) : null, "space-a", spaces),
+            i => scopes[i].ScopeKind == "global" ? scopes[i].ProjectId is null : scopes[i].ScopeKind == "project" && scopes[i].ProjectId is not null);
+        CollectionAssert.AreEqual(new[] { "root-a" }, wantedOrder.Select(item => ordered[item.Position].SessionId).ToArray(),
+            "Aggregate list must not spend wanted budget on out-of-space children or unknown-scope rows.");
+    }
+
     [TestMethod]
     public void Projection_ASearchOfTheWindow_FindsTheSessionsLeftOut_ByTheirTitleOrTheirId()
     {

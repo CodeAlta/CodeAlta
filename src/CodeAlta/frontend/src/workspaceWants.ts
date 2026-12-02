@@ -31,19 +31,24 @@ const mostSessions = 256, mostLists = 64, mostSearches = 4;
  */
 export function wantedRequest(wants: WorkspaceWants): WorkspaceRequest {
   const sessions = [...new Set(wants.sessions.filter((id): id is string => !!id))].slice(0, mostSessions).sort();
-  const lists = new Map<string | null, number>();
-  for (const list of wants.lists) if (list.count > 0) lists.set(list.projectId, Math.max(lists.get(list.projectId) ?? 0, Math.floor(list.count)));
+  // The list of every project (the session browser's) is apart from the one of the chats, and first: never left out.
+  const lists = new Map<string, WorkspaceWantedList>();
+  for (const list of wants.lists) {
+    if (!(list.count > 0)) continue;
+    const value: WorkspaceWantedList = list.all ? { projectId: null, count: Math.floor(list.count), all: true } : { projectId: list.projectId, count: Math.floor(list.count) };
+    const key = JSON.stringify([!value.all, value.projectId ?? ""]);
+    lists.set(key, { ...value, count: Math.max(lists.get(key)?.count ?? 0, value.count) });
+  }
   const searches = new Map<string, WorkspaceWantedSearch>();
   for (const search of wants.searches) {
     const text = search?.text.trim().slice(0, 256) ?? "";
     if (!search || !text) continue;
-    const value = { text, scoped: search.scoped, projectId: search.scoped ? search.projectId : null };
+    const value: WorkspaceWantedSearch = search.all ? { text, scoped: false, projectId: null, all: true } : { text, scoped: search.scoped, projectId: search.scoped ? search.projectId : null };
     searches.set(JSON.stringify(value), value);
   }
   return {
     sessions: sessions.length ? sessions : null,
-    lists: lists.size ? [...lists].map(([projectId, count]) => ({ projectId, count }))
-      .sort((left, right) => (left.projectId ?? "").localeCompare(right.projectId ?? "")).slice(0, mostLists) : null,
+    lists: lists.size ? [...lists.keys()].sort().slice(0, mostLists).map(key => lists.get(key)!) : null,
     searches: searches.size ? [...searches.keys()].sort().slice(0, mostSearches).map(key => searches.get(key)!) : null,
     archived: wants.archived,
     space: wants.space,

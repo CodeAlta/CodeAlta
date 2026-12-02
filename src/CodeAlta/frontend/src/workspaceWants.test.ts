@@ -29,6 +29,17 @@ test("what a window needs is asked once, in a fixed order", () => {
   assert.notEqual(wantsKey(nothingWanted), wantsKey(request));
 });
 
+test("the list and the search of every project are one each, apart from the chats, and never cut by the bound on lists", () => {
+  // As many projects as the host extends lists: the one of every project still goes first.
+  const projects = Array.from({ length: 70 }, (_, index) => ({ projectId: `p${String(index).padStart(2, "0")}`, count: 5 }));
+  const request = wantedRequest({ sessions: [], lists: [...projects, { projectId: null, count: 4 }, { projectId: "ignored", count: 400, all: true }, { projectId: null, count: 200, all: true }],
+    searches: [{ text: "release", scoped: true, projectId: "p", all: true }, { text: "release", scoped: false, projectId: null }], archived: false, space: null });
+  assert.equal(request.lists?.length, 64);
+  assert.deepEqual(request.lists?.slice(0, 3), [{ projectId: null, count: 400, all: true }, { projectId: null, count: 4 }, { projectId: "p00", count: 5 }]);
+  // A search of every project names no list, and is not the search of every list of the Explorer, which finds fewer.
+  assert.deepEqual(request.searches, [{ text: "release", scoped: false, projectId: null, all: true }, { text: "release", scoped: false, projectId: null }]);
+});
+
 test("the session that is being opened is asked for with the others", () => {
   const request = wantedRequest({ sessions: ["a"], lists: [], searches: [], archived: false, space: null });
   assert.deepEqual(withWantedSession(request, "old").sessions, ["old", "a"]);
