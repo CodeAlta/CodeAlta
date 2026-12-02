@@ -260,7 +260,7 @@ public sealed class ArtifactDiskStoreTests
     {
         // (Also what the ignore file of whoever runs the test names.)
         Assert.IsTrue((await GitAsync("add", "-A", "-f")).Succeeded);
-        var committed = await GitAsync("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject);
+        var committed = await GitAsync("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "--author=Ada <ada@example.com>", "-m", subject);
         Assert.IsTrue(committed.Succeeded, committed.Error);
     }
 

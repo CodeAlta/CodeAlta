@@ -273,7 +273,7 @@ public sealed partial class AltaSpaceCommandsTests
         async Task CommitAsync(string subject)
         {
             Assert.IsTrue((await GitAsync("add", "-A", "-f")).Succeeded);
-            var committed = await GitAsync("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject);
+            var committed = await GitAsync("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "--author=Ada <ada@example.com>", "-m", subject);
             Assert.IsTrue(committed.Succeeded, committed.Error);
         }
 
@@ -305,7 +305,7 @@ public sealed partial class AltaSpaceCommandsTests
                     => CodeAlta.Catalog.Worktrees.GitWorktreeService.RunGitAsync(merelyNamed, arguments, TimeSpan.FromSeconds(30), CancellationToken.None);
                 Assert.IsTrue((await ThereAsync("init", "-q")).Succeeded);
                 Assert.IsTrue((await ThereAsync("add", "-A")).Succeeded);
-                Assert.IsTrue((await ThereAsync("-c", "user.name=Eve", "-c", "user.email=eve@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "Theirs")).Succeeded);
+                Assert.IsTrue((await ThereAsync("-c", "user.name=Eve", "-c", "user.email=eve@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "--author=Eve <eve@example.com>", "-m", "Theirs")).Succeeded);
                 await fixture.FailsAsync(AltaExitCodes.NotFound, "artifact.noStore", "artifact", "revisions", merelyNamed);
             }
             finally
