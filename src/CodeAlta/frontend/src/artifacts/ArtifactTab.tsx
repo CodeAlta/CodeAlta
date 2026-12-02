@@ -17,6 +17,7 @@ import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
+import { beginPaneResize } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
@@ -617,22 +618,27 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
   }, [view?.revision]);
 
-  // Resizable right Inspector (260px - 440px); defaults to 304px so the spatial canvas stays primary.
+  // Resizable right Inspector (260px - 520px); defaults to 304px so the spatial canvas stays primary.
   const [inspectorWidth, setInspectorWidth] = useState(304);
-  const [draggingInspector, setDraggingInspector] = useState(false);
+  const [resizingPane, setResizingPane] = useState<"inspector" | null>(null);
+  const paneResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => paneResizeCleanupRef.current?.(), []);
   const startInspectorResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startW = inspectorWidth;
-    setDraggingInspector(true);
-    const onMove = (e: PointerEvent) => setInspectorWidth(Math.max(260, Math.min(440, Math.round(startW - (e.clientX - startX)))));
-    const onUp = () => {
-      setDraggingInspector(false);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    if (event.button !== 0) return;
+    paneResizeCleanupRef.current?.();
+    setResizingPane("inspector");
+    paneResizeCleanupRef.current = beginPaneResize({
+      event,
+      startWidth: inspectorWidth,
+      edge: "left",
+      minWidth: 260,
+      maxWidth: 520,
+      onWidth: setInspectorWidth,
+      onEnd: () => {
+        paneResizeCleanupRef.current = null;
+        setResizingPane(null);
+      },
+    });
   };
 
   const editorShown = useRef<Omit<ArtifactEditorState, "revision">>({ id: null, type: null, folder, page: null, selection: [] });
@@ -1267,7 +1273,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       : problem && !kept ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
-      : <div ref={bodyRef} className="artifact-body">
+      : <div ref={bodyRef} className="artifact-body" data-resizing={resizingPane || undefined}>
           {board && view && (
             <StageNavigatorRail
               board={board}
@@ -1365,7 +1371,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
             </div>
           )}
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <>
-            <div className="artifact-inspector-resizer" data-dragging={draggingInspector || undefined} onPointerDown={startInspectorResize} title="Drag to resize inspector" />
+            <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector"
+              data-dragging={resizingPane === "inspector" || undefined} onPointerDown={startInspectorResize} title="Drag to resize inspector" />
             <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
               artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} width={inspectorWidth} onClosed={editorCalls.forget} />
           </>}

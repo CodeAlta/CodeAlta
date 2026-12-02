@@ -15,6 +15,8 @@
 .artifact-viewport { flex: none; }
 /* The page, and beside it the comments of its review when the person opened them. */
 .artifact-body { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.artifact-body[data-resizing] { cursor: col-resize; user-select: none; }
+.artifact-body[data-resizing] iframe { pointer-events: none !important; }
 .artifact-comments { display: flex; flex-direction: column; flex: none; width: 320px; max-width: 45%; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); font-size: 13px; }
 /* Its title, then what starts a comment, on a line of their own: the panel is narrow. */
 .artifact-comments > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
