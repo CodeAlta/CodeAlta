@@ -98,11 +98,13 @@ export function tweaksProblem(status: string): MessageKey {
  * to the page at once, and kept in the tab; it is written into the artifact when they save, by the operation of its
  * type that an agent runs too.
  */
-export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onReset, onSave }: {
+export function ArtifactTweaks({ tweaks, values, problem, busy, width, onChange, onReset, onSave }: {
   tweaks: readonly ArtifactViewTweak[];
   values: ArtifactTweakValues;
   problem: MessageKey | null;
   busy: boolean;
+  /** Optional width in pixels when resized by the user (`260`–`520`). */
+  width?: number;
   onChange: (id: string, value: string) => void;
   onReset: () => void;
   onSave: () => void;
@@ -113,7 +115,7 @@ export function ArtifactTweaks({ tweaks, values, problem, busy, onChange, onRese
   const panel = useId();
   // What a save writes is of the manifest; a control of the page is tried, and reset with the others.
   const changed = changedTweaks(tweaks.filter(tweak => !tweak.fromPage), values).length, tried = changedTweaks(tweaks, values).length;
-  return <aside className="artifact-comments artifact-tweaks" aria-label={t("Tweaks")}>
+  return <aside className="artifact-comments artifact-tweaks" aria-label={t("Tweaks")} style={width ? { width, maxWidth: "55%" } : undefined}>
     <header><h3>{t("Tweaks")}</h3></header>
     {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
     <div className="artifact-threads">

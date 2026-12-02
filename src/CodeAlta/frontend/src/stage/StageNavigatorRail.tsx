@@ -8,6 +8,8 @@ export type StageNavigatorRailProps = Readonly<{
   activePage: string;
   selectedBoardId: string | null;
   collapsed: boolean;
+  /** Optional width in pixels when resized by the user (`150`–`360`). */
+  width?: number;
   onToggleCollapse: () => void;
   onSelectPage: (pageId: string) => void;
   onSelectArtboard: (boardId: string, pageId: string) => void;
@@ -29,6 +31,7 @@ export function StageNavigatorRail({
   activePage,
   selectedBoardId,
   collapsed,
+  width,
   onToggleCollapse,
   onSelectPage,
   onSelectArtboard,
@@ -88,7 +91,7 @@ export function StageNavigatorRail({
   };
 
   return (
-    <aside className="stage-rail" aria-label="Pages navigation">
+    <aside className="stage-rail" aria-label="Pages navigation" style={width ? { width, maxWidth: "40%" } : undefined}>
       <div className="stage-rail-head">
         <span className="stage-rail-title">Pages</span>
         <div className="stage-rail-head-actions">

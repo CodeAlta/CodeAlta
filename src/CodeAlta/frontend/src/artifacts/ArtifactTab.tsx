@@ -17,7 +17,7 @@ import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
-import { beginPaneResize } from "./paneResize";
+import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
@@ -618,22 +618,32 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
   }, [view?.revision]);
 
-  // Resizable right Inspector (260px - 520px); defaults to 304px so the spatial canvas stays primary.
+  // Resizable side panes (left Pages rail, right Inspector, right Comments & Tweaks).
+  const [railWidth, setRailWidth] = useState(196);
   const [inspectorWidth, setInspectorWidth] = useState(304);
-  const [resizingPane, setResizingPane] = useState<"inspector" | null>(null);
+  const [commentsWidth, setCommentsWidth] = useState(340);
+  const [tweaksWidth, setTweaksWidth] = useState(320);
+  const [resizingPane, setResizingPane] = useState<"rail" | "inspector" | "comments" | "tweaks" | null>(null);
   const paneResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => paneResizeCleanupRef.current?.(), []);
-  const startInspectorResize = (event: React.PointerEvent<HTMLDivElement>) => {
+  const startPaneResize = (
+    pane: "rail" | "inspector" | "comments" | "tweaks",
+    startWidth: number,
+    edge: PaneResizeEdge,
+    minWidth: number,
+    maxWidth: number,
+    setWidth: (next: number) => void,
+  ) => (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     paneResizeCleanupRef.current?.();
-    setResizingPane("inspector");
+    setResizingPane(pane);
     paneResizeCleanupRef.current = beginPaneResize({
       event,
-      startWidth: inspectorWidth,
-      edge: "left",
-      minWidth: 260,
-      maxWidth: 520,
-      onWidth: setInspectorWidth,
+      startWidth,
+      edge,
+      minWidth,
+      maxWidth,
+      onWidth: setWidth,
       onEnd: () => {
         paneResizeCleanupRef.current = null;
         setResizingPane(null);
@@ -1274,12 +1284,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
       : <div ref={bodyRef} className="artifact-body" data-resizing={resizingPane || undefined}>
-          {board && view && (
+          {board && view && <>
             <StageNavigatorRail
               board={board}
               activePage={activePageId}
               selectedBoardId={selectedBoardId ?? (stageViewMode === "focused" ? focusedBoard?.id ?? null : null)}
               collapsed={railCollapsed}
+              width={railWidth}
               onToggleCollapse={() => { railUserToggledRef.current = true; setRailCollapsed(c => !c); }}
               onSelectPage={pageId => {
                 setActiveBoardPage(pageId);
@@ -1318,7 +1329,12 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-artboard", input: { id: boardId }, expectedRevision: revisionOf.current }).catch(() => undefined);
               } : undefined}
             />
-          )}
+            {!railCollapsed && (
+              <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize pages rail"
+                data-dragging={resizingPane === "rail" || undefined}
+                onPointerDown={startPaneResize("rail", railWidth, "right", 150, 360, setRailWidth)} title="Drag to resize pages rail" />
+            )}
+          </>}
           {board && view ? (
             <ArtboardCanvas
               board={board}
@@ -1372,19 +1388,30 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           )}
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <>
             <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector"
-              data-dragging={resizingPane === "inspector" || undefined} onPointerDown={startInspectorResize} title="Drag to resize inspector" />
+              data-dragging={resizingPane === "inspector" || undefined}
+              onPointerDown={startPaneResize("inspector", inspectorWidth, "left", 260, 520, setInspectorWidth)} title="Drag to resize inspector" />
             <ArtifactEditor path={view.editor.path} pluginKey={view.editor.pluginKey} rpc={editorCalls.rpc} visible={visible}
               artifactId={view.id ?? null} typeId={view.typeId ?? null} label={t("Editor")} width={inspectorWidth} onClosed={editorCalls.forget} />
           </>}
-          {view && tweaking && !commenting && tweaks.length > 0 && <ArtifactTweaks tweaks={tweaks} values={shownTweakValues} problem={tweaksNote} busy={tweaksBusy} onChange={setTweak}
-            onReset={resetTweaks} onSave={saveTweaks} />}
-          {commenting && view && <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy}
-            sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
-            onCancelDraft={() => { setDraft(null); unmark(); }}
-            onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body, draft?.picture ?? null), () => { setDraft(null); unmark(); })}
-            onPicture={thread => host!.picture(view, thread)}
-            onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
-            onSend={sendReview} note={reviewNote} />}
+          {view && tweaking && !commenting && tweaks.length > 0 && <>
+            <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize tweaks"
+              data-dragging={resizingPane === "tweaks" || undefined}
+              onPointerDown={startPaneResize("tweaks", tweaksWidth, "left", 260, 520, setTweaksWidth)} title="Drag to resize tweaks" />
+            <ArtifactTweaks tweaks={tweaks} values={shownTweakValues} problem={tweaksNote} busy={tweaksBusy} width={tweaksWidth} onChange={setTweak}
+              onReset={resetTweaks} onSave={saveTweaks} />
+          </>}
+          {commenting && view && <>
+            <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comments"
+              data-dragging={resizingPane === "comments" || undefined}
+              onPointerDown={startPaneResize("comments", commentsWidth, "left", 260, 520, setCommentsWidth)} title="Drag to resize comments" />
+            <ArtifactComments threads={threads} problem={reviewProblem} pointing={pointing} draft={draft} busy={reviewBusy} width={commentsWidth}
+              sessions={sessionsOf?.(view.projectId ?? null) ?? []} onPoint={point} onWhole={() => { unmark(); setDraft({ anchor: null }); }}
+              onCancelDraft={() => { setDraft(null); unmark(); }}
+              onAdd={body => void reviewed(current => host!.comment(current, draft?.anchor ?? null, body, draft?.picture ?? null), () => { setDraft(null); unmark(); })}
+              onPicture={thread => host!.picture(view, thread)}
+              onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
+              onSend={sendReview} note={reviewNote} />
+          </>}
         </div>}
   </div>;
 }

@@ -21,3 +21,11 @@ test("pane resizing disables iframe pointer-events and uses pointer capture with
   assert.ok(resizeSource.includes("pointercancel") && resizeSource.includes("lostpointercapture"), "Pane resizer must clean up on cancel and lost capture.");
   assert.ok(/\.artifact-body\[data-resizing\]\s+iframe\s*\{[^}]*pointer-events:\s*none/u.test(cssSource), "Active pane resize must disable iframe pointer events.");
 });
+
+test("ArtifactTab wires consistent resize handles for Pages rail, Inspector, Tweaks, and Comments", () => {
+  const tabSource = readFileSync(new URL("./ArtifactTab.tsx", import.meta.url), "utf8");
+  assert.ok(tabSource.includes('aria-label="Resize pages rail"'));
+  assert.ok(tabSource.includes('aria-label="Resize inspector"'));
+  assert.ok(tabSource.includes('aria-label="Resize comments"'));
+  assert.ok(tabSource.includes('aria-label="Resize tweaks"'));
+});

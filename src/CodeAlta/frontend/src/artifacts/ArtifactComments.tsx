@@ -117,7 +117,7 @@ function ThreadPicture({ read }: { read: () => Promise<string | null> }) {
  * The review of an artifact, beside its page: the person points at an element or comments the artifact as a whole,
  * answers and resolves the threads, and sends what is open to a session. An agent answers with `alta artifact comment`.
  */
-export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, onPoint, onWhole, onCancelDraft, onAdd, onReply, onResolve, onSend, onPicture }: {
+export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, onPoint, onWhole, onCancelDraft, onAdd, onReply, onResolve, onSend, onPicture }: {
   /** The threads; null while they are read. */
   threads: readonly ArtifactThread[] | null;
   /** Why the last request failed. */
@@ -130,6 +130,8 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   draft: ArtifactCommentDraft | null;
   sessions: readonly ArtifactReviewSession[];
   busy: boolean;
+  /** Optional width in pixels when resized by the user (`260`–`520`). */
+  width?: number;
   onPoint: (on: boolean) => void;
   onWhole: () => void;
   onCancelDraft: () => void;
@@ -158,7 +160,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     void onReply(thread, reply.trim()).then(kept => { if (kept) { setReplying(current => current === thread ? null : current); setReply(""); } });
   };
 
-  return <aside className="artifact-comments" aria-label={t("Comments")}>
+  return <aside className="artifact-comments" aria-label={t("Comments")} style={width ? { width, maxWidth: "55%" } : undefined}>
     <header>
       <h3>{t("Comments")}</h3>
       <Button size="small" active={pointing} intent={pointing ? "primary" : "none"} icon={<AppIcon name="locate" size={14} />} disabled={busy} onClick={() => onPoint(!pointing)}
