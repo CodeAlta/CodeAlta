@@ -182,6 +182,9 @@ internal enum DetailList : byte
 
     /// <summary>A library script a run loaded with <c>workflow("name")</c>, once per load.</summary>
     ScriptCalled,
+
+    /// <summary>A skill automatically bound and activated by a session's agent prompt.</summary>
+    SkillBound,
 }
 
 /// <summary>The measures that have a distribution in fixed steps.</summary>

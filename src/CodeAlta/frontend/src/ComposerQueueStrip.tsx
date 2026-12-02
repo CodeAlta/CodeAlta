@@ -12,11 +12,13 @@ type Owner = ReturnType<typeof createComposerQueue>;
  * The prompts waiting above the composer, one compact row each: steering for the running turn first, then
  * the queue in the order it will be sent.
  */
-export function ComposerQueueStrip({ owner, epoch, sessionId, disabled, running, retry, commandTarget = false }: {
+export function ComposerQueueStrip({ owner, epoch, sessionId, disabled, running, retry, withdraw, commandTarget = false }: {
   owner: Owner; epoch: string; sessionId: string; disabled: boolean;
   /** A turn is running: a queued prompt can be sent to it as steering. */
   running: boolean;
   retry: (item: ComposerQueueItem) => void;
+  /** Takes a sent steering prompt back from the run. */
+  withdraw: (item: ComposerQueueItem) => void;
   /** The composer is the one in front: its Clear queue button is what the Clear Queue command presses. */
   commandTarget?: boolean;
 }) {
@@ -48,19 +50,21 @@ export function ComposerQueueStrip({ owner, epoch, sessionId, disabled, running,
         title={`${t("Remove every queued prompt")} (F10)`} onClick={() => owner.clear(epoch, sessionId)}>{t("Clear queue")}</Button>}
     </header>
     <ol className="composer-queue-list">
-      {items.map(item => <QueueRow key={item.id} item={item} owner={owner} disabled={disabled} running={running} retry={retry}
+      {items.map(item => <QueueRow key={item.id} item={item} owner={owner} disabled={disabled} running={running} retry={retry} withdraw={withdraw}
         position={item.kind === "Queue" ? ++position : 0} edit={() => setEditing(item.id)} />)}
     </ol>
     {edited && !disabled && <ExpandedPromptEditor text={edited.text} onChange={text => owner.edit(edited, text)} onClose={() => setEditing(null)} />}
   </section>;
 }
 
-function QueueRow({ item, owner, disabled, running, retry, position, edit }: {
+function QueueRow({ item, owner, disabled, running, retry, withdraw, position, edit }: {
   item: ComposerQueueItem; owner: Owner; disabled: boolean; running: boolean; position: number;
-  retry: (item: ComposerQueueItem) => void; edit: () => void;
+  retry: (item: ComposerQueueItem) => void; withdraw: (item: ComposerQueueItem) => void; edit: () => void;
 }) {
   const { t } = useShellLanguage();
   const steer = item.kind === "Steer";
+  // A sent steering prompt is held by the run until the agent's next step: deleting it takes it back from there.
+  const withdrawable = steer && item.state === "delivering" && item.withdrawal !== "taken";
   const editable = !disabled && !steer && (item.state === "waiting" || item.state === "failed");
   const [copied, setCopied] = useState(false);
   const reset = useRef<number>(undefined);
@@ -74,6 +78,9 @@ function QueueRow({ item, owner, disabled, running, retry, position, edit }: {
   const status = item.state === "sending" ? t("Sending…")
     : item.state === "uncertain" ? t("Not confirmed")
     : item.state === "failed" ? t("Not sent")
+    : item.withdrawal === "asking" ? t("Taking back…")
+    : item.withdrawal === "failed" ? t("Not confirmed")
+    : item.withdrawal === "taken" ? t("No matching pending prompt")
     : steer ? t(item.state === "delivering" ? "Steer pending" : "Steering…")
     : null;
   return <li className="composer-queue-row" data-kind={item.kind} data-state={item.state}>
@@ -84,7 +91,7 @@ function QueueRow({ item, owner, disabled, running, retry, position, edit }: {
     <span className="composer-queue-preview" title={item.text}>{preview || t("Prompt")}</span>
     {images > 0 && <span className="composer-queue-images"><AppIcon name="fileImage" size={13} />{images}</span>}
     {status && <span className="composer-queue-status" title={item.code && item.state !== "delivering" ? item.code : undefined}>
-      {(item.state === "sending" || steer && item.state !== "uncertain" && item.state !== "failed") && <ActivitySpinner size={12} />}{status}</span>}
+      {(item.state === "sending" || steer && item.state !== "uncertain" && item.state !== "failed" && item.withdrawal !== "failed" && item.withdrawal !== "taken") && <ActivitySpinner size={12} />}{status}</span>}
     <span className="composer-queue-actions">
       {!steer && <RepeatCount value={item.count} disabled={!editable} onChange={count => owner.edit(item, item.text, count)} />}
       <Button size="small" variant="minimal" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />}
@@ -99,8 +106,10 @@ function QueueRow({ item, owner, disabled, running, retry, position, edit }: {
         aria-label={t("Try again")} title={t("Try again")} disabled={disabled} onClick={() => retry(item)} />}
       <Button size="small" variant="minimal" className="composer-queue-delete" icon={<AppIcon name="trash" size={14} />}
         aria-label={t(steer ? "Delete steering prompt" : "Delete queued prompt")}
-        title={t(steer ? item.state === "delivering" ? "Remove from this list (the agent may already have it)" : "Delete steering prompt" : "Delete queued prompt")}
-        disabled={disabled || item.state === "sending" || item.state === "uncertain"} onClick={() => owner.remove(item)} />
+        title={t(!steer ? "Delete queued prompt" : item.withdrawal === "taken" ? "Remove from this list"
+          : withdrawable ? "Take back from the agent" : "Delete steering prompt")}
+        disabled={disabled || item.state === "sending" || item.state === "uncertain" || item.withdrawal === "asking"}
+        onClick={() => withdrawable ? withdraw(item) : owner.remove(item)} />
     </span>
   </li>;
 }

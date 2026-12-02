@@ -66,7 +66,7 @@ The commands stay in the window until it closes.
 In CodeAlta Desktop, the line above the editor shows:
 
 - **The status**: **Prompt ready**, or **Thinking · 4m 13s**, and the count of background tasks (click it to see or stop them). **N provider errors** opens the settings of failing providers.
-- **The Workspace chip**: the project, the worktree (in turquoise) or branch, and the lines changed since the last commit (click them for the [changes](code.md#changes)), with buttons for the [code editor](code.md#code-editor) and a [terminal](code.md#terminals). Before a session starts, it chooses **Project folder** or **New worktree** and its base branch.
+- **The Workspace chip**: the project, the worktree (in turquoise) or branch, and the lines changed since the last commit (click them for the [changes](code.md#changes)), with buttons for the [code editor](code.md#code-editor) and a [terminal](code.md#terminals). Before a session starts, it chooses **Project folder** or **Worktree**: a new one with its base branch, or an [existing one](../worktrees.md#start-in-an-existing-worktree). Before the session starts, the code editor and terminal buttons open where it will work: the folder of the project, the worktree it joins, or the new worktree, which git makes first.
 - **The MCP servers**: their status; click it to see the [servers and tools of the session](../plugins/mcp.md#servers-and-tools-of-a-session).
 
 Click the project or the branch for the **Workspace** popover: switch the branch, copy the path or open it in your [external editor](code.md#external-editor) or file manager, **View changes**, **Pull request** (asks the session for one), **Open editor** and **Open terminal**.
@@ -104,6 +104,10 @@ In CodeAlta Desktop, the **Agent** chip opens one picker for the agent prompt, t
 - **Agent prompt**: built-in prompts, then yours and the project's (see [Agent Prompts](../prompts.md)). A new session starts with the agent prompt of its [space](../spaces.md), **Default** unless you changed it; a prompt you pick, such as **Plan**, is for that session only.
 - **Provider**: type part of a name, key or type in the search box and press `Enter`. The [favorite providers](../model-providers/readme.md) of **Settings > Providers** come first, then the others, each group by name; each provider shows its logo, and its key and type beside its name when they say more.
 - **Model**: type part of a name or id in the search box and press `Enter`. The models are in the order of the provider. When its **Model order** sorts them by name, the latest version of each model family comes first, such as Gemini 4 Argon and Gemini 3.8 Flash, and the older versions come after **Other models**; both parts keep the models of each vendor together and list the highest version first. [Model tiers](../model-tiers.md) come first, with the model each gives now, then [Adaptive](../model-tiers.md#adaptive) and its levels, where CodeAlta runs each turn on the models of a level and has its changes reviewed. **Settings > Models** sets how many models the list shows.
+
+  The models are read again when you open the list and they are more than two minutes old; the button in its search box reads them now. A server that adds or drops models while CodeAlta runs, such as llama.cpp or a server of your own, needs no **Test provider**. When a read fails, the list keeps the models it had.
+
+  A model the provider no longer lists shows **Not offered** with a warning, on the chip and in the list. **Send** then reads the models of the provider again, unless they were read in the last ten seconds: the prompt goes if the provider lists the model, otherwise the picker opens to choose another one, and the status line says whether the model is not offered or the models could not be read. A run that fails because its provider no longer has the model has them read again the same way, and the chip shows the result when the run ends. A model shows **Unverified** while its provider lists no model yet.
 - **Reasoning effort**: the efforts of the model. For Claude Code, Copilot and the Anthropic API, a model that lists none has none. With other providers, an effort the model does not list is marked **Unverified**.
 - **Model options**, for a model whose provider offers some, such as **Context** and **Fast** for Cursor's models: a list or a switch under the reasoning effort. An option belongs to the model: it applies to every session of the provider that uses this model.
 - **Review before commit**: **On**, **Off**, or **Default** (the setting of **Settings > Sessions**). See [Review before commit](../reviews.md#review-before-commit).
@@ -137,22 +141,23 @@ Agents use the same choices: `alta session choices <session-id>` lists the model
 
 ## Permission modes
 
-The **Permissions** row of the picker sets what the session asks before it acts. The shield on the chip is green for **Ask first**, blue for **Accept edits** and **Auto**, yellow for the modes that ask nothing.
+The **Permissions** row of the picker sets what the session asks before it acts. The shield on the chip is green for **Ask first**, blue for **Accept edits**, **Assisted Permissions** and **Auto**, yellow for the modes that ask nothing.
 
 | Mode | What the session does |
 | --- | --- |
 | **Ask first** | Asks before it runs a command or changes a file |
 | **Accept edits** | Changes files without asking; asks before commands |
+| **Assisted Permissions** (Copilot SDK only) | Copilot reviews actions and asks you when unsure. Its approvals are identified in the session. |
 | **Bypass permissions** | Runs commands and changes files without asking |
 | **Auto** (Claude Code only) | Claude Code decides for each request |
 | **Don't ask** (Claude Code only) | Runs what Claude Code's own settings allow and refuses the rest |
 
-The [policy of your organization](../model-providers/setup.md#policy-of-your-organization) for Copilot can turn **Bypass permissions** and **Auto** off: they are then offered to no session.
+The [policy of your organization](../model-providers/setup.md#policy-of-your-organization) can turn off bypass or assisted decisions. Disabled modes are not offered.
 
 - **Default** is the mode of the provider, or else that of **Settings > Permissions** (see [Tool permissions](settings.md#tool-permissions)).
 - A mode applies at once, also to a running turn and to a request that waits. It stays with the session until you switch provider.
 - With **Auto** and **Don't ask**, what the agent changes and runs goes through Claude Code's own tools: [scripts](../sessions/code-mode.md) cannot do it for them.
-- An agent sets the mode of a session it creates with `alta session create --permission-mode <mode>` (`default`, `acceptEdits`, `bypassPermissions`, and for Claude Code `auto` and `dontAsk`), never one that asks less than its own.
+- An agent sets the mode of a session it creates with `alta session create --permission-mode <mode>` (`default`, `acceptEdits`, `bypassPermissions`, `assisted` for Copilot SDK, or `auto` and `dontAsk` for Claude Code), never one that asks less than its own.
 
 ## Attachments
 
@@ -165,7 +170,7 @@ Type `@` in the prompt to search the files and folders of the project. An accept
 @"src/path with spaces/file.cs":10-40
 ```
 
-`Esc` closes the picker for that `@`; put the caret right after it and press `Ctrl+Space` to open it again. The `#` picker works the same way. `Ctrl+E` or `/edit` opens the same picker to edit a file in the [code editor](code.md#code-editor).
+`Esc` closes the picker for that `@`; put the caret right after it and press `Ctrl+Space` to open it again. The `#` picker works the same way. Only a typed `@` or `#` opens a picker by itself: a path or a number that arrives by pasting, by taking a suggestion or by putting the caret after it stays plain text, and `Ctrl+Space` opens the picker there. `Ctrl+E` or `/edit` opens the same picker to edit a file in the [code editor](code.md#code-editor).
 
 > [!NOTE]
 > Attach only what the task needs: focused context is easier to review and compacts less often.
@@ -352,7 +357,7 @@ Open it with the context ring below the prompt, or `Ctrl+G Ctrl+U`. It shows the
 
 - **Last operation**: the tokens of the last request (cache reads, cache writes, other input, output, reasoning), with its cost in AI credits for Copilot. See [Prompt caching](../model-providers/readme.md#prompt-caching).
 - **Current session** (desktop): the same for the whole session, with the time and the cost; a fork counts from the fork. **Copy as Markdown** copies it.
-- **Subscription usage** (desktop; Codex, Copilot and Claude Code): the limits of your plan and when they reset. See [Usage of a subscription](../model-providers/readme.md#subscription-usage).
+- **Subscription usage** (desktop; Codex, Copilot, Claude Code and Google Antigravity): the limits of your plan and when they reset. See [Usage of a subscription](../model-providers/readme.md#subscription-usage).
 - **Sign-in** (desktop; Claude Code signed in to claude.ai): when the [sign-in](#below-the-editor) ends.
 
 When the provider reports no token usage, as some [ACP agents](../model-providers/acp-agents.md#limitations) do, CodeAlta estimates the context from the conversation: the count starts with `~` and the window says **Estimated**.

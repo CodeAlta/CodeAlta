@@ -248,7 +248,9 @@ public sealed class StatisticsPluginTests
                         InputTokens: 100,
                         OutputTokens: 50,
                         CachedInputTokens: 20,
-                        ReasoningTokens: 15))),
+                        ReasoningTokens: 15,
+                        Cost: 2.5,
+                        CostUnit: "AI credits"))),
             new AgentSessionUpdateEvent(
                 ProviderId,
                 "session-1",
@@ -260,7 +262,9 @@ public sealed class StatisticsPluginTests
                     LastOperation: new AgentOperationUsageSnapshot(
                         InputTokens: 10,
                         OutputTokens: 30,
-                        ReasoningTokens: 5))),
+                        ReasoningTokens: 5,
+                        Cost: 0.5,
+                        CostUnit: " ai credits "))),
             new AgentActivityEvent(ProviderId, "session-1", startedAt.AddSeconds(1), runId, AgentActivityKind.Turn, AgentActivityPhase.Completed, "turn-1", null, "turn", null),
         };
 
@@ -268,8 +272,10 @@ public sealed class StatisticsPluginTests
 
         var completed = await WaitForDynamicProjectionAsync(result.Single());
         StringAssert.Contains(completed.Markdown, "110 in (provider aggregate) / 80 out (provider aggregate");
+        StringAssert.Contains(completed.Markdown, "cost 3 AI credits");
         var detailsMarkdown = completed.DetailSections.Single().Markdown;
         StringAssert.Contains(detailsMarkdown, "Provider operations | 2");
+        StringAssert.Contains(detailsMarkdown, "Cost (provider aggregate, AI credits) | 3");
         StringAssert.Contains(detailsMarkdown, "Input total (provider aggregate) | 110");
         StringAssert.Contains(detailsMarkdown, "Fresh input (provider aggregate) | 90");
         StringAssert.Contains(detailsMarkdown, "Cached input (provider aggregate) | 20");
@@ -280,6 +286,124 @@ public sealed class StatisticsPluginTests
         StringAssert.Contains(detailsMarkdown, "Observed non-reasoning estimate | 2");
         StringAssert.Contains(detailsMarkdown, "Provider minus observed output | +78");
         StringAssert.Contains(detailsMarkdown, "Provider minus observed reasoning | +20");
+    }
+
+    [TestMethod]
+    public async Task Projection_CountsIdenticalCostOnlyRequestsAndDeduplicatesTheIdleSnapshot()
+    {
+        var plugin = new StatisticsPlugin();
+        var contribution = plugin.GetSessionEventProjections().Single();
+        var providerId = new ModelProviderId("copilot");
+        var runId = new AgentRunId("run-cost-only");
+        var startedAt = DateTimeOffset.Parse("2026-05-08T10:00:00Z");
+        var operation = new AgentOperationUsageSnapshot(Cost: 1, CostUnit: "AI credits");
+        var usage = new AgentSessionUsage(LastOperation: operation);
+        var events = new AgentEvent[]
+        {
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt, runId, AgentContentKind.User, "user-1", null, "prompt"),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(1), runId, AgentSessionUpdateKind.UsageUpdated, null, Usage: usage),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(2), runId, AgentSessionUpdateKind.UsageUpdated, null, Usage: usage),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(3), runId, AgentSessionUpdateKind.Idle, null, Usage: usage),
+        };
+
+        var result = await contribution.ProjectAsync(CreateContext(events), CancellationToken.None);
+        var completed = await WaitForDynamicProjectionAsync(result.Single());
+
+        StringAssert.Contains(completed.Markdown, "cost 2 AI credits");
+        var detailsMarkdown = completed.DetailSections.Single().Markdown;
+        StringAssert.Contains(detailsMarkdown, "Provider operations | 2");
+        StringAssert.Contains(detailsMarkdown, "Cost (provider aggregate, AI credits) | 2");
+    }
+
+    [TestMethod]
+    public async Task Projection_DeduplicatesRepeatedWholeTurnCostAndDuration_WhileKeepingRequestTokens()
+    {
+        var plugin = new StatisticsPlugin();
+        var contribution = plugin.GetSessionEventProjections().Single();
+        var providerId = new ModelProviderId("claude-code");
+        var runId = new AgentRunId("run-claude-cost");
+        var startedAt = DateTimeOffset.Parse("2026-05-08T10:00:00Z");
+        var events = new AgentEvent[]
+        {
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt, runId, AgentContentKind.User, "user-1", null, "prompt"),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(1), runId, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(Model: "claude-opus-5-5", InputTokens: 2, OutputTokens: 669, CacheReadTokens: 14932, CacheWriteTokens: 24624, CachedInputTokens: 14932))),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(2), runId, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(Model: "claude-opus-5-5", InputTokens: 3, OutputTokens: 995, CacheReadTokens: 245627, CacheWriteTokens: 1656, CachedInputTokens: 245627, Cost: 6.5957132, DurationMs: 806888.0))),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(3), runId, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(Model: "claude-opus-5-5", InputTokens: 3, OutputTokens: 995, CacheReadTokens: 245627, CacheWriteTokens: 1656, CachedInputTokens: 245627, Cost: 6.5957132, DurationMs: 806888.0))),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(4), runId, AgentSessionUpdateKind.Idle, null),
+        };
+
+        var result = await contribution.ProjectAsync(CreateContext(events), CancellationToken.None);
+        var completed = await WaitForDynamicProjectionAsync(result.Single());
+
+        StringAssert.Contains(completed.Markdown, "cost 6.5957132 usd");
+        var detailsMarkdown = completed.DetailSections.Single().Markdown;
+        StringAssert.Contains(detailsMarkdown, "Provider operations | 3");
+        StringAssert.Contains(detailsMarkdown, "Cost (provider aggregate, usd) | 6.5957132");
+        StringAssert.Contains(detailsMarkdown, "Input total (provider aggregate) | 534,130");
+    }
+
+    [TestMethod]
+    public async Task Projection_DoesNotChargePreviousTurnCostFromCarriedIdleSnapshot()
+    {
+        var plugin = new StatisticsPlugin();
+        var contribution = plugin.GetSessionEventProjections().Single();
+        var providerId = new ModelProviderId("copilot");
+        var run1 = new AgentRunId("run-1");
+        var run2 = new AgentRunId("run-2");
+        var startedAt = DateTimeOffset.Parse("2026-05-08T10:00:00Z");
+        var usage = new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(Cost: 1, CostUnit: "AI credits"));
+        var events = new AgentEvent[]
+        {
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt, run1, AgentContentKind.User, "user-1", null, "first"),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(1), run1, AgentSessionUpdateKind.UsageUpdated, null, Usage: usage),
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt.AddSeconds(2), run1, AgentContentKind.Assistant, "assistant-1", null, "answer 1"),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(3), run1, AgentSessionUpdateKind.Idle, null, Usage: usage),
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt.AddSeconds(4), run2, AgentContentKind.User, "user-2", null, "second"),
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt.AddSeconds(5), run2, AgentContentKind.Assistant, "assistant-2", null, "answer 2"),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(6), run2, AgentSessionUpdateKind.Idle, null, Usage: usage),
+        };
+
+        var result = await contribution.ProjectAsync(CreateContext(events), CancellationToken.None);
+        Assert.AreEqual(2, result.Count);
+        var turn1 = await WaitForDynamicProjectionAsync(result[0]);
+        var turn2 = await WaitForDynamicProjectionAsync(result[1]);
+
+        StringAssert.Contains(turn1.Markdown, "cost 1 AI credits");
+        Assert.IsFalse(turn2.Markdown.Contains("cost ", StringComparison.Ordinal), "Turn 2 reported no usage and must not inherit turn 1's cost from its idle snapshot.");
+    }
+
+    [TestMethod]
+    public async Task Projection_NormalizesImplicitAndExplicitUsdAndIgnoresWindowOnlyUsageUpdates()
+    {
+        var plugin = new StatisticsPlugin();
+        var contribution = plugin.GetSessionEventProjections().Single();
+        var providerId = new ModelProviderId("provider-1");
+        var runId = new AgentRunId("run-usd-units");
+        var startedAt = DateTimeOffset.Parse("2026-05-08T10:00:00Z");
+        var events = new AgentEvent[]
+        {
+            new AgentContentCompletedEvent(providerId, "session-1", startedAt, runId, AgentContentKind.User, "user-1", null, "prompt"),
+            // Window-only live context notification (e.g. Codex CLI): must not count as a provider operation.
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(1), runId, AgentSessionUpdateKind.UsageUpdated, "Context usage updated.",
+                Usage: new AgentSessionUsage(Window: new AgentWindowUsageSnapshot(150, 400_000, 1), LastOperation: null)),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(2), runId, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(InputTokens: 100, OutputTokens: 50, Cost: 0.25, CostUnit: null))),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(3), runId, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(InputTokens: 50, OutputTokens: 25, Cost: 0.75, CostUnit: " USD "))),
+            new AgentSessionUpdateEvent(providerId, "session-1", startedAt.AddSeconds(4), runId, AgentSessionUpdateKind.Idle, null),
+        };
+
+        var result = await contribution.ProjectAsync(CreateContext(events), CancellationToken.None);
+        var completed = await WaitForDynamicProjectionAsync(result.Single());
+
+        StringAssert.Contains(completed.Markdown, "cost 1 usd");
+        var detailsMarkdown = completed.DetailSections.Single().Markdown;
+        StringAssert.Contains(detailsMarkdown, "Provider operations | 2");
+        StringAssert.Contains(detailsMarkdown, "Cost (provider aggregate, usd) | 1");
+        Assert.IsFalse(detailsMarkdown.Contains("USD", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -413,7 +537,7 @@ public sealed class StatisticsPluginTests
         var events = new AgentEvent[]
         {
             new AgentActivityEvent(ProviderId, "session-1", DateTimeOffset.UtcNow, runId, AgentActivityKind.Turn, AgentActivityPhase.Started, "turn-1", null, "turn", null),
-            new AgentContentDeltaEvent(ProviderId, "session-1", DateTimeOffset.UtcNow.AddSeconds(1), runId, AgentContentKind.Assistant, "assistant-1", "turn-1", "still running"),
+            new AgentContentDeltaEvent(ProviderId, "session-1", DateTimeOffset.UtcNow.AddSeconds(1), runId, AgentContentKind.Assistant, "assistant-1", "turn-1", "still running"), // not a limit
         };
 
         var result = await contribution.ProjectAsync(CreateContext(events), CancellationToken.None);

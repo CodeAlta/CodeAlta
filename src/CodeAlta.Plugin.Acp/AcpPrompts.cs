@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Acp;
+using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 
 namespace CodeAlta.Plugin.Acp;
@@ -156,8 +157,11 @@ internal static class AcpPrompts
         return blocks;
     }
 
-    /// <summary>Joins the text of the content of a tool call or of a message chunk; diffs are summarized.</summary>
-    public static string RenderToolContent(JsonElement content)
+    /// <summary>
+    /// Joins the text of the content of a tool call or of a message chunk; diffs are summarized. The pictures of the
+    /// content are added to <paramref name="images"/> when it is given, and named <c>[image]</c> in the text otherwise.
+    /// </summary>
+    public static string RenderToolContent(JsonElement content, List<AgentToolResultItem>? images = null)
     {
         if (content.ValueKind != JsonValueKind.Array)
         {
@@ -170,7 +174,15 @@ internal static class AcpPrompts
             switch (AcpJson.GetString(item, "type"))
             {
                 case "content" when AcpJson.TryGetObject(item, "content", out var block):
-                    AppendLine(builder, RenderContentBlock(block));
+                    if (images is not null && ReadImage(block) is { } image)
+                    {
+                        images.Add(image);
+                    }
+                    else
+                    {
+                        AppendLine(builder, RenderContentBlock(block));
+                    }
+
                     break;
                 case "diff":
                     var path = AcpJson.GetString(item, "path") ?? "a file";
@@ -180,11 +192,24 @@ internal static class AcpPrompts
                     break;
                 case "terminal":
                     break;
+                case "session":
+                    var sessionId = AcpJson.GetString(item, "sessionId");
+                    AppendLine(builder, string.IsNullOrWhiteSpace(sessionId) ? "Session" : $"Session {sessionId}");
+                    break;
             }
         }
 
         return builder.ToString();
     }
+
+    // The picture of an image block, named by the file of its address when it has one.
+    private static AgentToolResultItem.Image? ReadImage(JsonElement block)
+        => AcpJson.GetString(block, "type") == "image" && AcpJson.GetString(block, "data") is { Length: > 0 } data
+            ? new AgentToolResultItem.Image(
+                data,
+                AcpJson.GetString(block, "mimeType") ?? "image/png",
+                AcpJson.GetString(block, "uri") is { Length: > 0 } uri && Path.GetFileName(uri.TrimEnd('/')) is { Length: > 0 } name ? name : null)
+            : null;
 
     /// <summary>Returns the text of a content block, or a short note for content that is not text.</summary>
     public static string RenderContentBlock(JsonElement block)

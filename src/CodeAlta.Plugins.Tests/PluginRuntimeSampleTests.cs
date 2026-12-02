@@ -13,6 +13,7 @@ public sealed class PluginRuntimeSampleTests
         "package-reference",
         "background-task",
         "instruction-path-normalizer",
+        "multi-file",
         "multi-plugin-assembly",
         "desktop-and-terminal",
         "agent-tool",
@@ -66,7 +67,7 @@ public sealed class PluginRuntimeSampleTests
             GlobalJsonContent = """
 {
   "sdk": {
-    "version": "10.0.100",
+    "version": "11.0.100",
     "rollForward": "latestMinor",
     "allowPrerelease": false
   }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canSaveDocument, documentChecked, documentConflictDismissed, documentEdited, documentImageRead, documentKind, documentPreview, documentRead, documentSaved, documentSaveUnknown, documentSaving, documentStatus, documentTooLarge, formatFileSize, newDocument, documentName, documentNamed, isUntitledPath, newUntitledDocument, nextUntitledPath } from "./editorDocuments";
+import { canSaveDocument, documentChecked, documentConflictDismissed, documentEdited, documentImageRead, documentKind, documentPreview, documentRead, documentSaved, documentSaveUnknown, documentSaving, documentStatus, documentTooLarge, formatFileSize, newDocument, documentName, documentNamed, isUntitledPath, newUntitledDocument, nextUntitledPath, isHtmlDocument } from "./editorDocuments";
 
 const read = (content: string, revision: string, stamp: string, readOnly = false) =>
   ({ status: "ok", content, revision, readOnly, stamp, encoding: "UTF-8", length: content.length });
@@ -153,4 +153,9 @@ test("a new file is text in the editor only, until it is given a name", () => {
   assert.equal(canSaveDocument(named), true);
   const saved = documentSaved(named, { status: "ok", revision: "r1", stamp: "15:2" });
   assert.deepEqual([saved.revision, saved.stamp, documentStatus({ ...saved, dirty: false })], ["r1", "15:2", "Saved"]);
+});
+
+test("an HTML document is a file named .html or .htm", () => {
+  for (const path of ["index.html", "docs/Report.HTML", "site\\old.htm"]) assert.ok(isHtmlDocument(path), path);
+  for (const path of ["index.html.bak", "html", ".html", "docs/.htm", "page.xhtml.txt", "notes.md"]) assert.ok(!isHtmlDocument(path), path);
 });

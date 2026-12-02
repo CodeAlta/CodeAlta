@@ -42,13 +42,25 @@ internal static class AgentUsageFactory
             UpdatedAt: updatedAt);
     }
 
-    public static AgentSessionUsage? RecoverUsageFromHistory(IReadOnlyList<AgentEvent> history)
+    public static AgentSessionUsage? RecoverUsageFromHistory(IReadOnlyList<AgentEvent> history, long skipDurableEvents = 0)
     {
         ArgumentNullException.ThrowIfNull(history);
 
         AgentSessionUsage? usage = null;
+        long durableIndex = 0;
         foreach (var @event in history)
         {
+            if (@event is AgentContentDeltaEvent)
+            {
+                continue;
+            }
+
+            durableIndex++;
+            if (durableIndex <= skipDurableEvents)
+            {
+                continue;
+            }
+
             if (@event is AgentSessionUpdateEvent { Usage: { } updateUsage })
             {
                 usage = MergeUsage(usage, updateUsage);

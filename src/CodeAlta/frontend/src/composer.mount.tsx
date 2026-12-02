@@ -22,7 +22,7 @@ import { createNextSendSelectionStore } from "./nextSendSelection";
 import { askPluginComposer } from "./pluginUi";
 import { deliverHostDrop } from "./hostDrops";
 import type { SessionAbortRunRequest, SessionAdmission, SessionCompactRequest, SessionReceiptView, SessionRuntimeBackgroundTaskResponse, SessionRuntimeStateResponse,
-  SessionSendRequest, SessionSteerRequest } from "#neoastra";
+  SessionSendRequest, SessionSteerRequest, SessionWithdrawSteerRequest } from "#neoastra";
 
 const unavailable = async (): Promise<never> => { throw new Error("The composer fixture does not offer this operation"); };
 const epoch = "fixture-epoch";
@@ -41,6 +41,7 @@ let heldSend: (() => void) | null = null;
 // The command of the shell (`slow`) that ends when the test says.
 let slowCommand: (() => void) | null = null;
 let steerMode: "accept" | "refuse" | "expired" = "accept";
+let withdrawMode: "withdrawn" | "taken" = "withdrawn";
 const operationId = () => `22222222-2222-4222-8222-${String(++operations).padStart(12, "0")}`;
 
 const queue = createComposerQueue();
@@ -60,6 +61,10 @@ const steering = createSteeringSubmissions(async (request): Promise<SessionAdmis
   return { status: "accepted", epoch: request.expectedEpoch, receipt: { kind: "Steer", clientRequestId: request.clientRequestId,
     sessionId: request.sessionId, operationId: operationId(), targetOperationId: null, state: "terminal", outcome: "Completed", code: null,
     runId: request.expectedRunId } };
+}, async request => {
+  // The run gives a steering prompt to the agent at its next step: until then, the host takes it back.
+  fixture.withdrawCalls.push(request);
+  return { status: withdrawMode, epoch: request.expectedEpoch, sessionId: request.sessionId };
 });
 const abortRuns = createAbortRunSubmissions(async (request): Promise<SessionAdmission> => {
   fixture.abortRunCalls.push(request);
@@ -118,6 +123,8 @@ const fixture = {
     page.fixtureReceiptRows = (page.fixtureReceiptRows ?? []).map(row => row.kind === "Compact" ? { ...row, state: "terminal", outcome, code } : row);
   },
   steerCalls: [] as SessionSteerRequest[],
+  withdrawCalls: [] as SessionWithdrawSteerRequest[],
+  withdrawMode(value: typeof withdrawMode) { withdrawMode = value; },
   abortRunCalls: [] as SessionAbortRunRequest[],
   sendMode(value: typeof sendMode) { sendMode = value; },
   /** Accepts the Send the host holds. */
@@ -143,7 +150,7 @@ const fixture = {
     queue.add("Queue", epoch, sessionId, text, [{ title: "Image 1", mediaType: "image/png", base64: "AAAA" }]);
   },
   /** What the shell asks of the composer (a work item started in this session): its answer, and how its prompt ended once it did. */
-  ask(kind: "send" | "enqueue", text: string) {
+  ask(kind: "send" | "enqueue" | "text" | "insert" | "draft", text: string) {
     const request = askPluginComposer(kind, sessionId, text);
     const asked = { handled: request.handled, result: request.result, outcome: undefined as boolean | null | undefined };
     void request.completion?.then(value => { asked.outcome = value; }, () => { asked.outcome = null; });

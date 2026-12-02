@@ -198,6 +198,9 @@ h1, h2, h3, p { margin-top: 0; }
 .session-tabs { flex: 1; min-width: 0; min-height: 0; }
 .session-dock { position: absolute; inset: 0; }
 .session-dock[hidden] { display: none; }
+/* A kept pane (keptPanes.ts) stays laid out while the dock hides it, out of the dock. Only this element changes then: a
+   property its content inherits (visibility, pointer-events) or the inert attribute would compute every style in it again. */
+.session-dock .flexlayout__tab[data-kept-pane][style*="display: none"] { display: block !important; transform: translateX(-200vw); }
 .session-tab-content { height: 100%; min-width: 0; min-height: 0; overflow: hidden; overflow-anchor: none; }
 .session-dock { --flexlayout-splitter-size: 2px; --flexlayout-splitter-active-size: 10px; --flexlayout-splitter-handle-visibility: visible; --flexlayout-color-splitter-handle: var(--line-strong); }
 .session-dock .flexlayout__splitter, .session-dock .flexlayout__splitter:hover, .session-dock .flexlayout__splitter_drag { border-radius: 0; }
@@ -218,6 +221,12 @@ h1, h2, h3, p { margin-top: 0; }
 .session-background { flex: 0 0 auto; display: inline-block; width: 7px; height: 7px; margin-inline: 4px; border-radius: 50%; background: var(--green); opacity: .75; animation: session-background 2.4s ease-in-out infinite; }
 @keyframes session-background { 0%, 100% { opacity: .3; } 50% { opacity: .9; } }
 @media (prefers-reduced-motion: reduce) { .session-background { animation: none; } }
+/* A session whose turn ended while the user looked elsewhere (UnreadMark.tsx): a dot of the accent color, apart from the
+   green of a run and the yellow of a wait. In the Explorer it comes before the time, on its line: the time is in the last
+   span of the button of the row, which the rule of the title (`.nav-list button > span:last-child`) would make a grid of one column. */
+.session-unread { flex: 0 0 auto; align-self: center; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.nav-list button > .session-meta:has(> .session-unread) { display: flex; align-items: center; gap: 4px; }
+.flexlayout__tab_button_leading .session-unread { margin-inline: 4px; }
 .background-tasks-status.bp6-button { min-height: 0; padding: 0 6px; color: var(--muted); font-size: inherit; }
 .background-tasks-status.bp6-button[data-running="true"] { color: var(--green); font-weight: 500; }
 .background-tasks-spinner { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-right-color: currentColor; border-radius: 50%; animation: background-tasks-spin 1s linear infinite; }
@@ -261,6 +270,7 @@ h1, h2, h3, p { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { .logo-alta { animation: none; } }
 @media (forced-colors: active) { .logo-alta { background: none; color: CanvasText; animation: none; } }
 .session-timeline-area { position: relative; flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
+/* The browser of the session, at the top left of its timeline: the notes are at the top right. */
 .session-notes-overlay { position: absolute; inset: 8px 14px calc(8px + var(--session-proposals-reserved, 0px)) 8px; z-index: 4; pointer-events: none; }
 .session-notes-overlay[data-collapsed="false"] .session-notes-window { pointer-events: auto; }
 /* Hidden by its command: still laid out, so the notes stay loaded and keep their place. */
@@ -382,7 +392,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .task-reference-card strong { font-weight: 600; overflow-wrap: anywhere; }
 .task-reference-card-item[data-closed] strong { text-decoration: line-through; color: var(--muted); }
 .task-reference-card p { margin: 0; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
-.task-reference-card-item + .task-reference-card-item p, .task-reference-card-item:has(+ .task-reference-card-item) p { -webkit-line-clamp: 2; }
+.task-reference-card-item:not(:only-of-type) p { -webkit-line-clamp: 2; }
 .task-reference-card small { color: var(--muted); font-size: 11px; }
 .markdown-content pre { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-family: var(--code-font); font-size: 12px; white-space: pre; }
 .markdown-content pre code { padding: 0; border: 0; color: inherit; background: transparent; font-size: inherit; }
@@ -397,7 +407,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .markdown-content img.markdown-local-image:not([src]),
 .markdown-content a:has(> img.markdown-local-image[src]) > .markdown-local-image-alt { display: none; }
 .markdown-content a:has(> img.markdown-local-image[src]) { display: inline-block; max-width: 100%; vertical-align: top; }
-.markdown-content a:has(> img.markdown-local-image[src]):hover > img, .markdown-content a:has(> img.markdown-local-image[src]):focus-visible > img { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.markdown-content a:hover > img.markdown-local-image[src], .markdown-content a:focus-visible > img.markdown-local-image[src] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .markdown-content a:has(> img.markdown-local-image[src]):focus-visible { outline: none; }
 .markdown-content hr { border: 0; border-top: 1px solid var(--line); }
 /* The front matter of a document: its entries, as names and values. */
@@ -481,7 +491,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Reserve a two-line read-notice slot; longer notices still grow and wrap. */
 .history > .error-text { min-block-size: 2lh; }
 /* A long timeline lays out and paints only the rows near the view; a row keeps the height it last had. */
-.messages > .timeline-single-row, .messages > .timeline-tool-group { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+.messages > .timeline-tool-group { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+/* A row far from the view rests (restingRows.tsx): a box of its height, with an empty element where each element of the
+   row that others look up by an attribute was. */
+.messages > .timeline-rest { position: relative; min-width: 0; overflow: hidden; pointer-events: none; }
+.messages > .timeline-rest > .timeline-rest-stub { position: absolute; left: 0; right: 0; height: 0; }
 .load-more-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; min-height: 24px; margin: 9px auto 2px; }
 .load-more-progress { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The button and the line of a read share one place, so nothing moves when the line comes and goes. A read
@@ -527,7 +541,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .composer-queue-strip .composer-queue-count[data-repeats="true"] input { color: var(--text); font-weight: 600; }
 .composer-queue-strip .composer-queue-count input:focus { outline: 0; color: var(--text); }
 .composer-queue-strip .composer-queue-count input:disabled { background: transparent; cursor: default; }
-@media (max-width: 720px) { .composer-queue-status { display: none; } .composer-queue-row:not(:hover):not(:focus-within) .composer-queue-actions > .bp6-button:not(.composer-queue-delete) { display: none; } }
+/* The row under the pointer or with the focus is said positively: a negated state on an ancestor is costly (styleInvalidation.ts). */
+@media (max-width: 720px) { .composer-queue-status { display: none; } .composer-queue-actions > .bp6-button:not(.composer-queue-delete) { display: none; }
+  .composer-queue-row:hover .composer-queue-actions > .bp6-button:not(.composer-queue-delete), .composer-queue-row:focus-within .composer-queue-actions > .bp6-button:not(.composer-queue-delete) { display: inline-flex; } }
 .active-provider-status .bp6-button-text { display: flex; gap: 8px; }
 .active-provider-status { white-space: nowrap; }
 .observation-status { display: inline-block; padding: 4px 8px; font-size: 12px; color: var(--muted); }
@@ -931,6 +947,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line-strong); border-bottom-widt
 .timeline-details-dialog header, .history-source header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .timeline-details-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50dvh; overflow: auto; }
 .ide-shell .session-list-disclosure { display: flex; gap: 6px; }
+.ide-shell .session-list-disclosure .session-list-browse { flex: 0 0 auto; width: auto; margin-left: auto; }
 .ide-shell .session-list-disclosure button { padding: 3px 6px; font-size: 11px; }
 .ide-shell .session-list-omitted { padding: 2px 6px 8px; font-size: 11px; }
 .ide-shell .file-change-inspection ul { list-style: none; padding: 0; margin: 3px 0; }
@@ -1516,22 +1533,25 @@ dialog.app-window-layer { position: fixed; inset: 0; width: 100vw; height: 100dv
    (react-rnd) is the visible window, so the dialog's own box, padding and scrolling are dropped. */
 dialog:is(.app-dialog, .session-browser):has(> .app-window) { position: fixed; inset: 0; display: block; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; overflow: hidden; color: var(--text); background: transparent; box-shadow: none; text-align: start; }
 dialog:is(.app-dialog, .session-browser):has(> .app-window):not([open]) { display: none; }
-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 10px; padding: 14px 16px; overflow: auto; }
-dialog:has(> .app-window) > .app-window > .app-window-body > * { flex-shrink: 0; min-width: 0; }
-dialog:has(> .app-window) > .app-window > .app-window-body > :is(p, h3, dl, pre, section) { margin: 0; }
-dialog:has(> .app-window) > .app-window > .app-window-body > footer { position: sticky; bottom: -14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: auto -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 12px; }
-dialog:has(> .app-window) > .app-window > .app-window-body > footer > span:last-child { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
-dialog:has(> .app-window) > .app-window > .app-window-body > pre,
-dialog:has(> .app-window) > .app-window > .app-window-body > .detail-pane { flex: 1 1 auto; min-height: 80px; max-height: none; overflow: auto; }
-dialog:has(> .app-window) .app-window-body pre { max-height: none; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
-dialog:has(> .app-window) .app-window-body h3 { margin: 4px 0 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-dialog.session-info-dialog:has(> .app-window) .app-window-body > section { display: grid; gap: 6px; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields { margin: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields > div { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr); gap: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields > div:last-child { border-bottom: 0; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields dt { color: var(--muted); }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields dd small { display: block; color: var(--muted); }
+/* What is in such a window is named from the dialog down, without a `:has()`: behind one, each of these rules would have
+   every change of the page compute again the style of what it can style (styleInvalidation.ts). A window is drawn in an
+   open dialog only, and `[open]` gives the rules of its body the weight of one more class. */
+dialog[open] > .app-window > .app-window-body { gap: 10px; padding: 14px 16px; overflow: auto; }
+dialog[open] > .app-window > .app-window-body > * { flex-shrink: 0; min-width: 0; }
+dialog[open] > .app-window > .app-window-body > :is(p, h3, dl, pre, section) { margin: 0; }
+dialog[open] > .app-window > .app-window-body > footer { position: sticky; bottom: -14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: auto -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 12px; }
+dialog[open] > .app-window > .app-window-body > footer > span:last-child { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+dialog[open] > .app-window > .app-window-body > pre,
+dialog[open] > .app-window > .app-window-body > .detail-pane { flex: 1 1 auto; min-height: 80px; max-height: none; overflow: auto; }
+dialog > .app-window .app-window-body pre { max-height: none; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+dialog > .app-window .app-window-body h3 { margin: 4px 0 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+dialog.session-info-dialog > .app-window .app-window-body > section { display: grid; gap: 6px; }
+dialog.session-info-dialog > .app-window .session-info-fields { margin: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+dialog.session-info-dialog > .app-window .session-info-fields > div { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr); gap: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+dialog.session-info-dialog > .app-window .session-info-fields > div:last-child { border-bottom: 0; }
+dialog.session-info-dialog > .app-window .session-info-fields dt { color: var(--muted); }
+dialog.session-info-dialog > .app-window .session-info-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+dialog.session-info-dialog > .app-window .session-info-fields dd small { display: block; color: var(--muted); }
 
 /* Composer: compact context-usage ring and its details window. */
 .context-usage.bp6-button { gap: 6px; min-height: 26px; padding: 2px 8px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -1579,7 +1599,7 @@ dialog.session-info-dialog:has(> .app-window) .session-info-fields dd small { di
 .session-reference:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .session-reference-id { margin-inline-start: 6px; font-family: var(--code-font); }
 /* Reminders window: toolbar, schedule list and a create/edit pane. */
-dialog.reminders-dialog:has(> .app-window) > .app-window > .app-window-body { padding: 0; }
+dialog.reminders-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .reminder-page { flex: 1 1 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 12px 16px; overflow: auto; }
 .reminder-page > * { flex-shrink: 0; }
 .reminder-toolbar { display: flex; align-items: center; gap: 8px; }
@@ -1600,7 +1620,7 @@ dialog.reminders-dialog:has(> .app-window) > .app-window > .app-window-body { pa
 .reminder-confirm { margin: 8px; }
 .reminder-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; padding: 12px 14px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
 .reminder-editor > * { flex-shrink: 0; }
-dialog:has(> .app-window) .app-window-body :is(.reminder-editor, .reminder-recovery) h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
+dialog > .app-window .app-window-body :is(.reminder-editor, .reminder-recovery) h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
 .reminder-editor-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .reminder-editor label { color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .reminder-editor textarea.reminder-message { flex: 1 1 96px; width: 100%; min-height: 96px; padding: 8px 10px; resize: none; font-size: 13px; line-height: 1.5; }
@@ -1708,18 +1728,18 @@ dialog:has(> .app-window) .app-window-body :is(.reminder-editor, .reminder-recov
 .usage-card .context-usage-grid > div { background: var(--panel); }
 
 /* Session info window: field tables without the legacy inner padding, and a quiet provenance note. */
-dialog.session-info-dialog:has(> .app-window) .session-info-fields { display: block; padding: 0; overflow: visible; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields dt { margin: 0; font-size: 12px; }
-dialog.session-info-dialog:has(> .app-window) .session-info-fields dd { font-size: 12.5px; white-space: normal; }
-dialog.session-info-dialog:has(> .app-window) .app-window-body > section > p, .session-info-note { margin: 0; color: var(--muted); font-size: 11.5px; }
+dialog.session-info-dialog > .app-window .session-info-fields { display: block; padding: 0; overflow: visible; }
+dialog.session-info-dialog > .app-window .session-info-fields dt { margin: 0; font-size: 12px; }
+dialog.session-info-dialog > .app-window .session-info-fields dd { font-size: 12.5px; white-space: normal; }
+dialog.session-info-dialog > .app-window .app-window-body > section > p, .session-info-note { margin: 0; color: var(--muted); font-size: 11.5px; }
 /* Timeline inspection windows (details, file change, tool record, raw source): panes fill the window and scroll together. */
-dialog:has(> .app-window) > .app-window > .app-window-body > .dialog-panes { flex: 1 1 auto; min-height: 0; gap: 10px; overflow: auto; }
-dialog:has(> .app-window) .dialog-panes .detail-pane { max-height: none; overflow: visible; }
-dialog:has(> .app-window) .dialog-panes .detail-pane > h3 { margin: 0 0 6px; text-transform: none; letter-spacing: 0; font-size: 12px; }
-dialog:has(> .app-window) .dialog-panes .detail-pane:only-child { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-dialog:has(> .app-window) .dialog-panes .detail-pane:only-child > :is(pre, .code-preview) { flex: 1 1 auto; min-height: 0; overflow: auto; }
-dialog:has(> .app-window) .file-dialog-summary { gap: 8px; }
-dialog:has(> .app-window) .file-dialog-summary > span:first-child { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--text); text-transform: capitalize; }
+dialog[open] > .app-window > .app-window-body > .dialog-panes { flex: 1 1 auto; min-height: 0; gap: 10px; overflow: auto; }
+dialog > .app-window .dialog-panes .detail-pane { max-height: none; overflow: visible; }
+dialog > .app-window .dialog-panes .detail-pane > h3 { margin: 0 0 6px; text-transform: none; letter-spacing: 0; font-size: 12px; }
+dialog > .app-window .dialog-panes .detail-pane:only-child { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+dialog > .app-window .dialog-panes .detail-pane:only-child > :is(pre, .code-preview) { flex: 1 1 auto; min-height: 0; overflow: auto; }
+dialog > .app-window .file-dialog-summary { gap: 8px; }
+dialog > .app-window .file-dialog-summary > span:first-child { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--text); text-transform: capitalize; }
 
 .app-window-titlebar h2 > svg { vertical-align: -2px; margin-inline-end: 4px; color: var(--muted); }
 
@@ -1861,7 +1881,7 @@ dialog:has(> .app-window) .file-dialog-summary > span:first-child { padding: 1px
 /* A prompt's tags (scope, spaces, editor button) go under its name when both do not fit on one line, so the name is not cut short. */
 .prompt-settings .settings-editor-list.bp6-card-list > .bp6-card { flex-wrap: wrap; row-gap: 6px; }
 .prompt-settings .settings-editor-list .settings-editor-name { flex: 1 1 10em; }
-.prompt-settings .settings-editor-list .settings-editor-tags { flex-wrap: wrap; gap: 6px; min-width: 0; }
+.prompt-settings .settings-editor-list .settings-editor-tags { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 6px; min-width: 0; margin-inline-start: 0; }
 @media (max-width: 900px) { .settings-editor-layout { grid-template-columns: minmax(0, 1fr); } }
 /* A list beside the detail of its selected item (providers, MCP servers, agent prompts, pull requests): side by side, the page
    fits the dialog under its heading, the list and the detail scroll each on their own, and the detail keeps its title and its
@@ -1901,14 +1921,14 @@ dialog:has(> .app-window) .file-dialog-summary > span:first-child { padding: 1px
 .ide-shell .project-root-list > li > button.project-actions-trigger { flex: 0 0 24px; width: 24px; min-height: 24px; height: 24px; padding: 0; justify-content: center; }
 
 /* Prompt pickers (project files, issues): a search field over one keyboard-driven list. */
-dialog.reference-palette:has(> .app-window) > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.reference-palette[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
 .reference-project { color: var(--muted); font-weight: 400; }
 .reference-status { display: inline-flex; align-items: center; gap: 6px; margin-inline-end: 6px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .reference-search.bp6-input-group { margin: 10px 12px 8px; }
 .reference-search .bp6-icon, .command-help-filter .bp6-icon { top: 50%; margin-block: 0; color: var(--muted); transform: translateY(-50%); }
 .reference-list { min-height: 0; overflow-y: auto; padding: 0 6px 6px; }
 /* Window bodies do not shrink their children by default; the scrolling list of a picker must. */
-dialog:has(> .app-window) > .app-window > .app-window-body > .reference-list, dialog:has(> .app-window) > .app-window > .app-window-body > .command-help { flex: 1 1 0; }
+dialog[open] > .app-window > .app-window-body > .reference-list, dialog[open] > .app-window > .app-window-body > .command-help { flex: 1 1 0; }
 .reference-row { display: grid; grid-template-columns: 20px auto auto minmax(0, 1fr); align-items: center; gap: 8px; min-height: 28px; padding: 3px 10px; border-radius: 5px; cursor: default; font-size: 13px; }
 .reference-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .reference-icon { display: inline-flex; color: var(--muted); }
@@ -1916,7 +1936,7 @@ dialog:has(> .app-window) > .app-window > .app-window-body > .reference-list, di
 .reference-recent { display: inline-flex; color: var(--muted); }
 .reference-parent { grid-column: 4; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
 .reference-empty { margin: 0; padding: 28px 12px; color: var(--muted); text-align: center; }
-dialog:has(> .app-window) > .app-window > .app-window-body > footer.reference-hint { position: static; justify-content: flex-start; gap: 16px; margin: 0; padding: 6px 14px; }
+dialog[open] > .app-window > .app-window-body > footer.reference-hint { position: static; justify-content: flex-start; gap: 16px; margin: 0; padding: 6px 14px; }
 .reference-hint .reference-actions { display: flex; gap: 8px; align-items: center; margin-inline-start: auto; }
 .reference-hint .reference-actions kbd { margin: 0 0 0 4px; }
 .reference-hint .bp6-intent-primary kbd { border-color: rgb(255 255 255 / .45); background: transparent; color: inherit; }
@@ -2031,7 +2051,7 @@ dialog.global-search > .app-window > .app-window-body > .global-search-results {
 .key-stroke { display: inline-flex; align-items: center; gap: 2px; }
 .key-gesture kbd { min-width: 20px; padding: 0 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); color: var(--text); font: 11px/1.7 "Segoe UI", system-ui, sans-serif; text-align: center; }
 /* Help window: every command with its shortcuts, in columns per category. */
-dialog.command-help-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.command-help-dialog[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
 .command-help { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .command-help-filter.bp6-input-group { flex: none; margin: 10px 14px 4px; }
 .command-help-groups { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 14px 14px; columns: 2 380px; column-gap: 28px; }
@@ -2089,10 +2109,10 @@ dialog.command-help-dialog:has(> .app-window) > .app-window > .app-window-body {
 .reference-empty.reference-note { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 12px; font-size: 12px; }
 
 /* Open project: saved projects as a picker list, with the add-folder controls underneath. */
-dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.open-project-dialog[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
 .open-project-dialog .reference-row[aria-disabled="true"] { opacity: .5; }
 /* What a move does, above the list of the windows of a move to a project or to a space. */
-dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body > .move-session-hint { margin: 10px 14px 8px; font-size: 12px; }
+dialog.open-project-dialog[open] > .app-window > .app-window-body > .move-session-hint { margin: 10px 14px 8px; font-size: 12px; }
 .open-project-dialog .project-import { display: grid; justify-items: stretch; gap: 6px; margin: 0; padding: 10px 12px; border-top: 1px solid var(--line); overflow: visible; }
 .open-project-dialog .project-import p { margin: 0; font-size: 12px; }
 .project-import-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -2110,7 +2130,7 @@ dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body >
 .ide-shell { --titlebar-height: var(--neoastra-titlebar-height, 38px); --titlebar-inset-end: var(--neoastra-titlebar-inset-right, 0px); --brand-room: calc(298px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); --window-actions-width: 100px; }
 /* Without the Explorer the mark has the room of the whole rail: 11px and 6px of padding, the 22px mark and its 9px gap, and
    nine 26px buttons 2px apart. The developer instance says so beside the mark: its navigation needs that much more room. */
-.ide-shell:has(.window-brand-tag) { --brand-room: calc(344px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
+.ide-shell[data-developer] { --brand-room: calc(344px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
 .ide-shell .workspace-shell:has(> .window-controls) { --titlebar-inset-end: 138px; }
 /* In a very narrow window the mark ends where the actions of the title bar start: its buttons that have no room fold into its menu. */
 /* --window-actions-room is the room of the title bar buttons once folded (titleBar/titleBar.css). */
@@ -2129,15 +2149,18 @@ dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body >
 .activity-rail-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
 .bp6-menu-item .activity-rail-dot { position: static; display: inline-block; box-shadow: none; }
 .window-actions { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px)); height: var(--titlebar-height); }
-.window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
-.window-actions > .bp6-button:hover { color: var(--text); }
+.window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; }
+/* Its buttons are muted until pointed at, active or open, in both themes. The rules have the weight of Blueprint's colors of
+   a minimal button of the dark theme (`.bp6-dark .bp6-button.bp6-minimal`, with `:hover` or `.bp6-active`), which come
+   first; a disabled button keeps Blueprint's color. */
+.window-actions .bp6-button.bp6-minimal:not(.bp6-disabled) { color: var(--muted); }
+.window-actions .bp6-button.bp6-minimal:not(.bp6-disabled):is(:hover, .bp6-active), .window-actions .bp6-popover-open > .bp6-button.bp6-minimal:not(.bp6-disabled) { color: var(--text); }
 /* Home, Documentation and theme take 28px each, plus their gaps; zoom adds 40px and another gap. Both reservations
    keep 12px before the controls so the last tab strip's buttons do not touch them. */
-.ide-shell:has(.window-zoom) { --window-actions-width: 142px; }
+.ide-shell[data-window-zoom] { --window-actions-width: 142px; }
 /* The padding leaves four characters ("100%") inside the 40px with the font of every system: a wider one would
    move the button, and Home and Documentation with it, as the zoom changes. */
-.window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 3px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.window-zoom.bp6-button:hover, .bp6-popover-open > .window-zoom.bp6-button { color: var(--text); }
+.window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 3px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-zoom-steps { display: inline-flex; align-items: center; gap: 1px; padding: 3px; }
 .window-zoom-value.bp6-button { min-width: 50px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-brand-mark { flex: none; width: 22px; height: 22px; }
@@ -2148,7 +2171,7 @@ dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body >
 @media (max-width: 875px) {
   /* The tabs keep the room they had with eight buttons: one more folds into the menu rather than push the first tab under the mark. */
   .ide-shell { --brand-room: calc(270px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
-  .ide-shell:has(.window-brand-tag) { --brand-room: calc(316px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
+  .ide-shell[data-developer] { --brand-room: calc(316px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
   .ide-shell .workspace-shell .window-brand { grid-area: auto; position: absolute; z-index: 2; top: 0; left: 0; width: var(--brand-width); height: var(--titlebar-height); }
   .ide-shell .workspace-shell .flexlayout__tabset_tabbar_outer[data-titlebar-start] { padding-left: var(--brand-width); }
 }
@@ -2221,7 +2244,7 @@ dialog.open-project-dialog:has(> .app-window) > .app-window > .app-window-body >
 .ide-shell .project-rail .project-action-row > button:first-child:focus-visible, .ide-shell .project-rail .session-row > button:first-child:focus-visible { outline: 0; }
 
 /* Detail lists: a copy button at the end of a row that has a value worth copying. */
-dialog.session-info-dialog:has(> .app-window) .project-details-fields > div { grid-template-columns: minmax(120px, 30%) minmax(0, 1fr) 26px; align-items: center; padding: 8px 6px 8px 12px; }
+dialog.session-info-dialog > .app-window .project-details-fields > div { grid-template-columns: minmax(120px, 30%) minmax(0, 1fr) 26px; align-items: center; padding: 8px 6px 8px 12px; }
 dialog .copy-value, .copy-value { display: grid; place-items: center; width: 26px; height: 26px; min-width: 0; padding: 0; border: 0; border-radius: 5px; color: var(--muted); background: transparent; cursor: pointer; }
 .copy-value > svg { width: 14px; height: 14px; }
 .copy-value:hover { color: var(--text); background: var(--panel-3); }
@@ -2403,6 +2426,8 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .plugin-region .bp6-button.bp6-small { min-height: 20px; padding: 0 7px; font-size: 11px; }
 .ide-shell .timeline-plugin-html .plugin-html { overflow: hidden; color: inherit; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .ide-shell .timeline-plugin-html .plugin-html > * { display: inline; margin: 0; }
+/* The text of a notification with a title, under it: its lines as they were written. */
+.plugin-notice-body { margin-top: 2px; white-space: pre-line; overflow-wrap: anywhere; }
 .plugin-dialog .app-window-body { display: flex; flex-direction: column; min-height: 0; }
 .plugin-dialog-body { display: flex; flex: 1 1 0; flex-direction: column; gap: 10px; min-height: 0; padding: 12px 14px; overflow: auto; }
 .plugin-dialog-body[aria-busy="true"] { opacity: .7; }
@@ -2417,6 +2442,11 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .plugin-picker-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .plugin-picker-label, .plugin-picker-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-picker-description { color: var(--muted); font-size: 12px; text-align: right; }
+.skill-picker-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+/* A skill a prompt names as `/name`, in the prompt and in the message sent: it is given to the model with the prompt. */
+.skill-mention { color: var(--green); font-weight: 550; }
+/* In the editor, over the color its tokens give the text. */
+.monaco-editor .prompt-skill-mention { color: var(--green); font-weight: 550; }
 .plugin-settings .settings-editor-name .plugin-canvas { color: var(--muted); }
 .plugin-settings .settings-editor-name .plugin-failure, .plugin-problems .plugin-failure { color: var(--red); white-space: normal; overflow-wrap: anywhere; }
 .plugin-problems { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 12px; }
@@ -2472,7 +2502,10 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .bp6-overlay-backdrop { background-color: var(--scrim); }
 
 /* Toasts appear below the title bar, clear of the window controls. */
-.app-toaster.bp6-toast-container { padding-top: var(--app-toaster-top, 46px); }
+/* The toasts that stay until closed can outgrow a short window: the list scrolls under the wheel. */
+/* Toasts stay beside a native view (nativeViewOcclusion.ts sets these properties on the toasters): one over it would keep the view hidden. */
+.app-toaster.bp6-toast-container, .app-update-toaster.bp6-toast-container { left: var(--native-view-toast-left, 0); right: var(--native-view-toast-right, 0); width: auto; }
+.app-toaster.bp6-toast-container { box-sizing: border-box; max-height: 100%; padding-top: var(--app-toaster-top, 46px); overflow-y: auto; }
 /* The popover of the toasts (appToaster.ts): only a layer, the toast container places them in the window. */
 .app-toaster-layer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; pointer-events: none; }
 
@@ -2583,8 +2616,8 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .message-image .timeline-image-thumbnail.bp6-button[data-state="failed"] { width: 162px; }
 .message-image .timeline-image-thumbnail img { max-width: min(420px, 100%); height: 160px; object-fit: contain; }
 .message-image .timeline-image-placeholder { width: 240px; height: 160px; }
-dialog.timeline-image-dialog:has(> .app-window) > .app-window > .app-window-body { padding: 12px; overflow: hidden; }
-dialog.timeline-image-dialog:has(> .app-window) > .app-window > .app-window-body > .timeline-image-view { position: relative; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+dialog.timeline-image-dialog[open] > .app-window > .app-window-body { padding: 12px; overflow: hidden; }
+dialog.timeline-image-dialog[open] > .app-window > .app-window-body > .timeline-image-view { position: relative; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .timeline-image-view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: scale-down; }
 /* A picture of the disk names its file under it. */
 .timeline-image-file { flex: none; display: flex; align-items: center; min-width: 0; font-size: 12.5px; }
@@ -2706,7 +2739,7 @@ svg.pele {
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M9 21H3v-6'/%3E%3Cpath d='M21 3l-7 7'/%3E%3Cpath d='M3 21l7-7'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M9 21H3v-6'/%3E%3Cpath d='M21 3l-7 7'/%3E%3Cpath d='M3 21l7-7'/%3E%3C/svg%3E") center / contain no-repeat; }
 .markdown-rendered[data-source] > .markdown-block-tools > .markdown-diagram-expand { display: none; }
-dialog.diagram-viewer-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.diagram-viewer-dialog[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
 .diagram-viewer { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
 .diagram-viewer > .editor-image { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .diagram-viewer .editor-image-view { background: var(--panel-2); }
@@ -3112,7 +3145,7 @@ dialog.diagram-viewer-dialog:has(> .app-window) > .app-window > .app-window-body
 .dialog-panes .detail-pane.detail-pane-diff { max-height: 60dvh; }
 
 /* The window of a tool call: a line of facts, then tabs. The view of the first tab fills the window. */
-dialog.tool-call-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 8px; padding: 10px 14px 12px; overflow: hidden; }
+dialog.tool-call-dialog[open] > .app-window > .app-window-body { gap: 8px; padding: 10px 14px 12px; overflow: hidden; }
 .tool-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; vertical-align: middle; }
 .app-window-titlebar h2 > .tool-title > svg { flex: none; margin: 0; color: var(--accent); }
 .tool-title-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--bp-typography-family-mono); font-size: 13px; }
@@ -3132,7 +3165,7 @@ dialog.tool-call-dialog:has(> .app-window) > .app-window > .app-window-body { ga
 .tool-tabs.bp6-tabs { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
 /* The tabs take the height that is left, whatever they hold: a long result scrolls in its view. The parts of
    a window body do not shrink by default, which would let them grow past the window. */
-dialog.tool-call-dialog:has(> .app-window) > .app-window > .app-window-body > .tool-tabs { flex-shrink: 1; }
+dialog.tool-call-dialog[open] > .app-window > .app-window-body > .tool-tabs { flex-shrink: 1; }
 .tool-tabs > .bp6-tab-list { flex: none; border-bottom: 1px solid var(--line); }
 .tool-tabs > .bp6-tab-list > .bp6-tab { font-size: 13px; line-height: 28px; }
 .tool-tabs > .bp6-tab-panel { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; margin-top: 10px; }
@@ -3226,8 +3259,8 @@ dialog.tool-call-dialog .app-window-body .tool-record > h4 { margin: 0 0 4px; co
 
 /* The window of a system prompt: a line of facts, then what changed and the prompt as it was sent. */
 dialog.system-prompt-dialog { cursor: auto; }
-dialog.system-prompt-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 8px; padding: 10px 14px 12px; overflow: hidden; }
-dialog.system-prompt-dialog:has(> .app-window) > .app-window > .app-window-body > :is(.tool-tabs, .prompt-view) { flex-shrink: 1; }
+dialog.system-prompt-dialog[open] > .app-window > .app-window-body { gap: 8px; padding: 10px 14px 12px; overflow: hidden; }
+dialog.system-prompt-dialog[open] > .app-window > .app-window-body > :is(.tool-tabs, .prompt-view) { flex-shrink: 1; }
 .prompt-title-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .prompt-facts .prompt-agent > strong { color: var(--text); font-weight: 600; }
 /* The path takes what the other facts leave of the line, and loses its start when that is too little. */
@@ -3310,31 +3343,35 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .prompt-surface { --prompt-chip-height: 26px; --prompt-editor-background: color-mix(in srgb, var(--bg) 45%, var(--panel)); }
 .ide-shell .owned-session.prompt-surface { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px 7px; border-radius: 10px; }
 .prompt-surface-top { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 28px; }
-.prompt-surface-top > .composer-status-line { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 4px; color: var(--muted); font-size: 12px; }
-.composer-foreground-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.prompt-surface-top > .composer-status-line { flex: 1 1000 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 4px; color: var(--muted); font-size: 12px; }
+.composer-foreground-status { flex: 0 10 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-foreground-status > svg { flex: none; }
 .composer-foreground-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-status-line[data-busy="true"] .composer-foreground-status { color: var(--accent); font-weight: 500; }
 .composer-foreground-status[data-tone="danger"] { color: var(--red); }
 .composer-foreground-status[data-tone="danger"] .composer-foreground-text,
 .composer-foreground-status[data-tone="notice"] .composer-foreground-text { white-space: normal; }
 .prompt-surface-top .observation-status { padding: 0; font-size: 12px; }
-.prompt-surface .background-tasks-status.bp6-button { gap: 5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); font-size: 12px; }
+.prompt-surface .background-tasks-status.bp6-button { flex: none; gap: 5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); font-size: 12px; white-space: nowrap; }
 .prompt-surface .background-tasks-status.bp6-button[data-running="true"] { background: color-mix(in srgb, var(--green) 14%, transparent); font-weight: 400; }
-.prompt-surface .background-tasks-status .bp6-button-text { display: inline-flex; align-items: center; gap: 4px; }
+.prompt-surface .background-tasks-status .bp6-button-text { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .background-tasks-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 .background-tasks-icon { display: inline-flex; align-items: center; }
 .background-tasks-icon[data-running] .background-tasks-glyph { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-icon[data-running] .background-tasks-spinner { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-icon[data-running] .background-tasks-glyph { display: inline-block; }
-.prompt-surface .composer-provider-alert.bp6-button { height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; color: var(--yellow); font-size: 12px; }
+.prompt-surface .composer-provider-alert.bp6-button { flex: none; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; color: var(--yellow); font-size: 12px; white-space: nowrap; }
+.prompt-surface .composer-provider-alert .bp6-button-text { white-space: nowrap; }
 .prompt-surface .composer-provider-alert.bp6-button svg { color: var(--yellow); }
+.composer-provider-alert-short { display: none; font-weight: 600; font-variant-numeric: tabular-nums; }
 .prompt-surface-place { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; margin-left: auto; }
 .prompt-surface-place > .composer-status-end { flex: none; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 
 /* The Workspace chip: project, worktree or branch with the lines changed, and a terminal. */
 .workspace-chip { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; height: var(--prompt-chip-height); border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); overflow: hidden; }
-.workspace-chip > .bp6-popover-target { display: inline-flex; align-items: stretch; min-width: 0; }
-.prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.workspace-chip > .bp6-popover-target { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; }
+.prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser { flex: none; }
 .prompt-surface button.workspace-chip-part:not(.workspace-chip-project) { border-left: 1px solid var(--line); }
 .prompt-surface button.workspace-chip-part:hover, .prompt-surface button.workspace-chip-part:focus-visible, .prompt-surface button.workspace-chip-part[aria-expanded="true"] { background: var(--panel-3); color: var(--text); outline: none; }
 .workspace-chip-part svg { flex: none; }
@@ -3350,7 +3387,7 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .workspace-chip-part:is([data-worktree="yes"], .workspace-chip-work-place[data-worktree]) > svg:first-child { color: var(--worktree); }
 .workspace-chip-part[data-worktree="missing"] > svg:first-child { color: var(--worktree-missing); }
 .workspace-chip-caret { opacity: .65; }
-.workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
+.workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The counts that are not a button: the window cannot show the changes. */
 span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-items: center; padding: 0 8px; border-left: 1px solid var(--line); font-size: 12px; }
 .workspace-chip-counts [data-change="added"] { color: var(--green); }
@@ -3377,6 +3414,10 @@ span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-it
 .composer-plugin-status-item.bp6-button .bp6-button-text { display: inline-flex; align-items: center; gap: 6px; }
 .composer-plugin-status-item.bp6-button:hover { background: var(--panel-3); color: var(--text); }
 .composer-plugin-status-item strong { color: var(--text); font-weight: 600; }
+/* A status item with other ways to run it: the item and a caret, joined as one split button. */
+.composer-plugin-status-split { display: inline-flex; align-items: stretch; }
+.composer-plugin-status-split > .composer-plugin-status-item.bp6-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.composer-plugin-status-split .composer-plugin-status-caret.bp6-button { min-width: 0; padding: 0 5px; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .composer-plugin-status-text { font-variant-numeric: tabular-nums; }
 .composer-plugin-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .composer-plugin-status-item[data-tone="success"] .composer-plugin-status-dot { background: var(--green); }
@@ -3385,7 +3426,7 @@ span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-it
 .composer-plugin-status-item[data-tone="muted"] .composer-plugin-status-dot { background: var(--muted); }
 .composer-plugin-status-item[data-tone="error"] strong { color: var(--red); }
 /* The MCP window of a session: a summary, a filter, then each server with its tools. Green is what the session has. */
-dialog.mcp-session-dialog:has(> .app-window) > .app-window > .app-window-body { padding: 0; }
+dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .mcp-session-page { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
 .mcp-session-page > * { flex-shrink: 0; }
 .mcp-session-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 14px 16px 4px; }
@@ -3485,6 +3526,10 @@ dialog.mcp-session-dialog:has(> .app-window) > .app-window > .app-window-body { 
 .composer-selection-model-unit { flex: 0 1 auto; min-width: 0; }
 .composer-selection-provider { flex: none; }
 .composer-selection-model-name { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; }
+/* A model its provider does not offer now: its warning and its name in the color of a warning, on the chip and the button of the list. */
+.composer-selection-model[data-missing] .composer-selection-model-name, .composer-selection-missing,
+.composer-model-select[data-missing], .composer-model-select[data-missing] .bp6-button-text, .composer-model-select[data-missing] svg { color: var(--orange, #d9822b); }
+.composer-selection-missing { flex: none; margin-right: 3px; vertical-align: -2px; }
 .composer-selection-fast { margin-right: 2px; }
 /* Fast mode was chosen, but the provider ran the last turn at standard speed. */
 .composer-selection-fast[data-standard] { filter: grayscale(1); opacity: 0.55; }
@@ -3565,6 +3610,8 @@ dialog.mcp-session-dialog:has(> .app-window) > .app-window > .app-window-body { 
 
 /* Narrower surfaces: labels shorten, then become icons; at last the sub-agents fold into the `⋯` menu. */
 .prompt-surface[data-density="medium"] .workspace-chip-name { max-width: 14ch; }
+/* Below wide, drop the repository prefix so the project name, branch and diff counts keep room. */
+.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-repository { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .workspace-chip-project .workspace-chip-name { display: none; }
 .prompt-surface[data-density="narrow"] .workspace-chip-place .workspace-chip-name { max-width: 10ch; }
 /* "Worktree" is said in words where there is room; the tone and the icon say it elsewhere. The place of a new session
@@ -3574,10 +3621,14 @@ dialog.mcp-session-dialog:has(> .app-window) > .app-window > .app-window-body { 
 .prompt-surface[data-density="narrow"] .workspace-chip-work-place:not([data-worktree]) .workspace-chip-name,
 .prompt-surface[data-density="tiny"] .workspace-chip-work-place .workspace-chip-name { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-word { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert-full { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert-short { display: inline; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert.bp6-button { padding: 0 6px; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-selection-agent > span { display: none; }
 /* Its icon alone, the agent prompt keeps its room: the provider gives way before it. */
 .prompt-surface[data-density="narrow"] .composer-selection-agent { flex-shrink: 0; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .context-usage-text { display: none; }
+.prompt-surface[data-density="tiny"] button.workspace-chip-part { padding: 0 6px; }
 .prompt-surface[data-density="tiny"] .workspace-chip-place .workspace-chip-name, .prompt-surface[data-density="tiny"] .workspace-chip-caret { display: none; }
 .prompt-surface[data-density="tiny"] .composer-plugin-status-item strong { display: none; }
 /* The tiniest surface keeps the icon of the changes; the code editor stays in the Workspace popover. */
@@ -3602,7 +3653,7 @@ dialog.mcp-session-dialog:has(> .app-window) > .app-window > .app-window-body { 
 /* Nor does the ring of the context: its tokens stay, colored by its intent, and the model name keeps room in a wider font
    (San Francisco on macOS) than Segoe UI. */
 .prompt-surface[data-density="tiny"] .context-usage-ring { display: none; }
-.prompt-surface[data-density="tiny"] .composer-status-line[data-busy="false"] .composer-foreground-status:not([data-tone]) .composer-foreground-text { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-status-line[data-busy="false"] .composer-foreground-status:not([data-tone]) .composer-foreground-text { display: none; }
 
 /* The search in a rendered page (Ctrl+F): a box over the top of the page, and the places found marked in it, the one
    shown brighter. Its host is positioned and places the box. */

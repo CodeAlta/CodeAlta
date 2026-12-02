@@ -500,7 +500,7 @@ public sealed class DesktopPromptImagesTests
             _store = store;
             _session = session;
             Reads = reads;
-            Service = new PromptImagesService(reads, Epoch);
+            Service = new PromptImagesService(reads.ReadPromptImageAsync, Epoch);
         }
 
         public string Root { get; }

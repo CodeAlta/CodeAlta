@@ -36,6 +36,8 @@ internal sealed class FakeServiceMachine : IDisposable
 
     public ServicePlatform Platform { get; }
 
+    public string UserName { get; init; } = "alice";
+
     public string Root { get; }
 
     public string Home { get; }
@@ -93,8 +95,8 @@ internal sealed class FakeServiceMachine : IDisposable
     {
         Platform = Platform,
         Home = Home,
-        UserName = "alice",
-        UserDisplayName = Platform == ServicePlatform.Windows ? @"PC\alice" : "alice",
+        UserName = UserName,
+        UserDisplayName = Platform == ServicePlatform.Windows ? $@"PC\{UserName}" : UserName,
         UserId = Platform == ServicePlatform.Windows ? "S-1-5-21-1-2-3-1001" : IsRoot ? "0" : "501",
         IsRoot = IsRoot,
         ConfigHome = Path.Combine(Home, ".config"),

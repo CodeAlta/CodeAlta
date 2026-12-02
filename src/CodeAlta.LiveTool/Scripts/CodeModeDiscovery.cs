@@ -72,11 +72,11 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
     // send does not wait for the answer. One that needs a function of the host is there only when the run has it.
     private static IReadOnlyList<GlobalFunction> Globals { get; } =
     [
-        new("agent", "Starts a sub-agent: creates a child session for a part of the work, sends it the prompt, waits for it and resolves with its final answer. Several at once with Promise.all or parallel; worktree: true gives each its own git worktree and branch; subSessions: false creates it without sessions of its own; machine: \"<name>\" starts it on another machine (`alta session machines`), with at most what this session has, in the project of the same repository there, when that machine allows it.",
-            "declare function agent(prompt: string, options?: { tier?: \"complex\" | \"standard\" | \"quick\"; model?: string; title?: string; schema?: object; worktree?: boolean; base?: string; subSessions?: boolean; machine?: string }): Promise<any>;",
+        new("agent", "Starts a sub-agent: creates a child session for a part of the work, sends it the prompt, waits for it and resolves with its final answer, or with the JSON value it answered when schema is given. Several at once with Promise.all or parallel. It runs on the model and the reasoning effort of this session, unless model, tier or reasoning say otherwise; an option it does not take is an error.",
+            CodeModeAgentBinding.AgentDeclaration,
             CodeModeAgentBinding.Path),
         new("session", "Creates a sub-agent session the script keeps for several prompts: run(prompt) sends one and resolves with its answer, close() ends it; with worktree: true it works in its own git worktree, named by worktree.",
-            "declare function session(options?: { tier?: \"complex\" | \"standard\" | \"quick\"; model?: string; title?: string; worktree?: boolean; base?: string; subSessions?: boolean }): Promise<{ id: string; worktree: { folder: string; branch: string } | null; run(prompt: string, options?: { schema?: object }): Promise<any>; close(): Promise<void> }>;",
+            CodeModeAgentBinding.SessionDeclaration,
             CodeModeAgentBinding.Path),
         new("workflow", "Runs a script of the library by its name (search finds them as workflow:<name>), or a script file, with its arguments, and resolves with what it returns.",
             "declare function workflow(name: string, args?: Record<string, unknown>): Promise<any>;\ndeclare function workflow(file: { scriptPath: string }, args?: Record<string, unknown>): Promise<any>;",
@@ -93,6 +93,9 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
         new("ask", "Asks the user a question and resolves with the answer; throws an AskError when nobody can answer.",
             "declare function ask(question: string, options?: { choices?: string[]; default?: string }): Promise<string>;",
             CodeModeAskBinding.Path),
+        new("notify", "Tells the user with a notification of CodeAlta: one of the system while CodeAlta is in the background, a notice in the window otherwise. A click opens the session named, else the session that runs the script; resolves with shown false when nothing can show it.",
+            "declare function notify(notification: string | { title: string; body?: string; tone?: \"info\" | \"success\" | \"warning\" | \"danger\"; session?: string }): Promise<{ shown: boolean }>;",
+            CodeModeNotifyBinding.Path),
         new("image", "Attaches a picture file (PNG, JPEG, GIF or WebP, 8 MB at most) to the result of the script: the user sees it, and the model too. A relative path starts from the working folder; 8 pictures per run at most.",
             "declare function image(path: string, options?: { title?: string }): void;",
             null),
@@ -203,7 +206,8 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
 
     private static CodeModeCallResult Search(CodeModeApi api, IReadOnlyList<CodeModeLibraryScript> scripts, string query, int limit)
     {
-        var words = query.ToLowerInvariant().Split([' ', '.', '_', '-', ',', '/'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // `workflow:` is how the results name a script of the library: a query for it is a query for `workflow`.
+        var words = query.ToLowerInvariant().Split([' ', '.', '_', '-', ',', '/', ':'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (words.Length == 0)
         {
             return CodeModeCallResult.Failure(new CodeModeCallError("TypeError", "codemode.search({ query }): say what you want to do, in a few words."));
@@ -217,11 +221,12 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
             .ToArray();
         var hits = globals.Where(static hit => hit.Score >= 2).OrderByDescending(static hit => hit.Score).Concat(api.Functions
             .Where(static function => !function.Path.StartsWith(Namespace + ".", StringComparison.Ordinal))
-            .Select(function => (Path: function.Path, Description: FirstLine(function.Description), Score: Score(function.Path, function.Description, words)))
+            .Select(function => (Path: function.Path, Description: FirstLine(function.Description), Score: Score(function.Path, function.Description + "\n" + ArgumentNames(function.InputSchemaJson), words)))
             .Concat(scripts.Where(static script => script.Problem is null).Select(script => (Path: WorkflowPrefix + script.Name,
                 Description: $"Script of the library, run with workflow(\"{script.Name}\", args): {FirstLine(script.Description)}",
-                // A query for library scripts or workflows finds them all.
-                Score: Score(script.Name, "script library workflow\n" + script.Description + "\n" + script.Source.Descriptor?.WhenToUse, words)))
+                // A query for library scripts or workflows finds them all, among its first results: what they are counts
+                // as their name does, so that the many commands that list or run something do not come before them.
+                Score: Score(script.Name + " script library workflow", script.Description + "\n" + script.Source.Descriptor?.WhenToUse, words)))
             .Concat(globals.Where(static hit => hit.Score < 2)))
             .Where(static hit => hit.Score > 0)
             .OrderByDescending(static hit => hit.Score)
@@ -274,7 +279,29 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
     // A function a script calls by its name, outside the namespaces.
     private sealed record GlobalFunction(string Name, string Description, string Declaration, string? Requires);
 
-    // A word of the query in the path (or the name of a script) counts more than one in the description.
+    // The names of the arguments of a function: a function is also found by an option it takes.
+    private static string ArgumentNames(string? schemaJson)
+    {
+        if (string.IsNullOrEmpty(schemaJson))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            using var schema = JsonDocument.Parse(schemaJson);
+            return schema.RootElement.ValueKind == JsonValueKind.Object && schema.RootElement.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object
+                ? string.Join(' ', properties.EnumerateObject().Select(static property => property.Name))
+                : string.Empty;
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
+        }
+    }
+
+    // A word of the query in the path (or the name of a script) counts more than one in the description or in the
+    // names of the arguments.
     private static int Score(string functionPath, string? text, string[] words)
     {
         var path = functionPath.ToLowerInvariant();
@@ -295,10 +322,20 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
         return score;
     }
 
+    // The most functions one describe declares: more would not fit the result of a script.
+    private const int MaxDescribed = 100;
+
     private static CodeModeCallResult Describe(CodeModeApi api, string path)
     {
         var trimmed = path.Trim().TrimEnd('.');
         var functions = api.Under(trimmed).ToArray();
+        // A function every member of a namespace carries (`alta.session.create.help`) is declared once, at its root.
+        if (functions.Length == 0 && trimmed.LastIndexOf('.') is > 0 and var dot && api.Under(trimmed[..dot]).Any()
+            && api.Find(trimmed[..trimmed.IndexOf('.')] + trimmed[dot..]) is { OnEveryMember: true } carried)
+        {
+            functions = [carried with { Path = trimmed }];
+        }
+
         if (functions.Length == 0)
         {
             var near = api.Functions.Select(static function => function.Path)
@@ -310,7 +347,19 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
 
         var declarations = functions.Length == 1 && functions[0].Path == trimmed
             ? CodeModeDeclarations.RenderFunction(functions[0])
-            : CodeModeDeclarations.Render(functions.Take(100));
+            : CodeModeDeclarations.Render(functions.Take(MaxDescribed));
+        if (functions.Length > MaxDescribed)
+        {
+            declarations += $"\n// … {(functions.Length - MaxDescribed).ToString(CultureInfo.InvariantCulture)} more functions under `{trimmed}` are not shown: describe a narrower path (codemode.help({{ path: \"{trimmed}\" }}) lists its namespaces).\n";
+        }
+
+        // The declaration says the arguments and the result; the help of the command says the rest (examples, notes).
+        if (api.Find(AltaScriptBinding.HelpPath) is not null && !trimmed.EndsWith(".help", StringComparison.Ordinal)
+            && (trimmed.StartsWith(AltaScriptBinding.Namespace + ".", StringComparison.Ordinal) || trimmed == AltaScriptBinding.Namespace))
+        {
+            declarations += $"\n// `await {trimmed}.help()` gives its help, as `--help` writes it: examples and notes.\n";
+        }
+
         if (trimmed.StartsWith(AltaScriptBinding.Namespace + ".", StringComparison.Ordinal) || trimmed == AltaScriptBinding.Namespace)
         {
             declarations += ReferencedTypes(declarations, AltaScriptBinding.Types);

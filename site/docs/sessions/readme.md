@@ -27,7 +27,7 @@ To create a session without sending a prompt, click **+** on the row of a projec
 - a title, if you want one;
 - the agent, the model (or a [tier](../model-tiers.md)), the reasoning and the [permissions](../workspace/prompt.md#agent-and-model);
 - **Review before commit** (see [Reviews](../reviews.md#review-before-commit));
-- the project folder or a new [worktree](../worktrees.md).
+- the project folder, or a new or existing [worktree](../worktrees.md).
 
 Click **Create**. The session opens in its own tab, titled **Starting…** until it is ready, and you can keep working meanwhile. For a new worktree, the tab shows each step with its time, and **Retry** or **Close** if a step fails. The form remembers your choices for the next session of that project.
 
@@ -112,6 +112,7 @@ Focus on the parser only. Do not refactor unrelated files.
 
 - When no turn runs, steering is a normal send.
 - When the provider cannot steer, the prompt waits in the queue for the next turn.
+- A steering prompt shows **Steer pending** until the agent reads it, after its current step. In CodeAlta Desktop, its delete button takes it back before then. If no matching prompt is pending, the delete button only removes the row. If the host cannot confirm the withdrawal, press delete again to retry.
 - Steering takes text only. A prompt with pictures stays in the queue, and its **Steer now** button is disabled: send a separate text prompt to adjust the running turn.
 
 ## Compaction
@@ -187,6 +188,29 @@ Archive a session you are done with for now but may come back to. In CodeAlta De
 </figure>
 
 Agents use `alta session archive <id>` and `alta session restore <id>` (with `--with-children` for the sessions below), for sessions of their own space only. `alta session list` shows archived sessions only with `--archived`. CodeAlta TUI does not list archived sessions.
+
+### Archive policies
+
+An archive policy archives sessions by itself: those of some [labels](../labels.md#labels-of-sessions), or the runs of some [automations](../automations.md), once they have been inactive for some days, or beyond the most recent ones. For example, a weekly cleanup of the audits and the pull request reviews:
+
+```toml
+[[sessions.archive_policies]]
+labels = ["audit", "pr-review"]
+older_than_days = 7
+
+[[sessions.archive_policies]]
+automations = ["Nightly review"]
+keep_last = 10
+```
+
+- `labels` names labels for sessions by their id; a label under one of them counts too. `automations` names automations by their name or their id. A policy applies to the sessions that match either.
+- `older_than_days` archives a session inactive for more days than that; `keep_last` keeps that many of the most recent ones, counted in each project. With both, a session is archived only when it is old enough and beyond the most recent ones.
+- A policy without a label or an automation, or without `older_than_days` or `keep_last`, is not applied.
+- A session is archived, never deleted: find it with **Archived** in the session browser, or in the search. Its sessions below are archived with it, and a session below another one is never archived alone.
+- A session is kept while it is open in a tab, bookmarked, at work, waits for an answer or has queued prompts, and so is a session with such a session below it.
+- CodeAlta Desktop applies the policies once the window is restored, then every hour.
+
+Policies in your `~/.alta/config.toml` apply to the sessions of every project and to the chats. Policies in the `.alta/config.toml` of a project apply to its own sessions: commit the file to share them with your team.
 
 ## Move a session
 

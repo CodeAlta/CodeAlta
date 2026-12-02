@@ -6,7 +6,7 @@ title: Code Mode
 
 With Code Mode, an agent can write a short JavaScript program that calls its tools, instead of calling them one by one. Loops, filters and calls in parallel then run without a round trip to the model, and only what the script returns comes back to it: fewer turns, fewer tokens, and work that keeps going while the model waits.
 
-Code Mode is on by default, for every provider and model. Agents keep all their tools and get two more: `exec`, which runs a script, and `wait`, which waits for a script that goes on in the background.
+Code Mode is on by default, for every provider and model. Agents keep all their tools and get one more, `exec`, which runs a script.
 
 Their instructions lead them to it for work that splits. A request about several topics, files, modules or options becomes one script that gives each part to a sub-agent and runs them all at once, and you follow its steps and sessions [in the timeline](#in-the-timeline). A sub-agent does its own part itself instead of starting sub-agents of its own.
 
@@ -17,8 +17,8 @@ Turn it off for a small model with a short context: the description of `exec` ta
 In CodeAlta Desktop, **Settings > Code Mode** has **Mode**, for every session:
 
 - **Off**: agents call their tools one at a time, as usual.
-- **On**, the default: agents also get `exec` and `wait`.
-- **Only**: agents get `exec` and `wait` in place of their tools, which they call from scripts. They still look at images and ask you questions directly.
+- **On**, the default: agents also get `exec`.
+- **Only**: agents get `exec` in place of their tools, which they call from scripts. They still look at images and ask you questions directly.
 
 For a provider or one of its models: in **Settings > Providers**, select the provider, then **Code Mode**. Its select sets the mode of the provider; **Code Mode by model** adds a model with a mode of its own. **Follow the settings** leaves it to the next place: a session takes the mode of its model, else of its provider, else the one of **Settings > Code Mode**. **Where it applies**, on the Code Mode page, lists the providers and models that choose one, each a link to its provider.
 
@@ -37,7 +37,7 @@ code_mode = "off"
 
 A session takes the change with its next prompt. It applies to the sessions of the window, to the sessions agents create, and to CodeAlta TUI. With `altacli`, `--code-mode=on|only|off` sets the mode of every session of `run` and `acp`, whatever the file says; without it, the settings decide (on by default).
 
-Agents of Claude Code get `exec` and `wait` through CodeAlta's MCP server, beside `alta`. They and the [ACP agents](../model-providers/acp-agents.md) keep their own tools, so **Only** works as **On** for them.
+Agents of Claude Code get `exec` through CodeAlta's MCP server, beside `alta`. They and the [ACP agents](../model-providers/acp-agents.md) keep their own tools, so **Only** works as **On** for them.
 
 ## What a script can call
 
@@ -47,12 +47,15 @@ A script is the body of an async function: it uses `await` and `return`, in plai
 | --- | --- |
 | `tools.<name>(args)` | The tools of the session, such as `tools.read_file({ path })` or `tools.shell_command({ command })` |
 | `mcp.<server>.<tool>(args)` | The tools of the [MCP servers](../plugins/mcp.md) of the session |
-| `alta.<group>.<command>(args)` | The [`alta` commands](delegation.md#what-agents-can-use), such as `alta.session.list({ limit: 20 })` |
+| `alta.<group>.<command>(args)` | The [`alta` commands](delegation.md#what-agents-can-use), such as `alta.session.list({ limit: 20 })`: every command the session's `alta` tool has, with its arguments and options by name. A session whose `alta` tool is turned off has none |
+| `alta.<group>.<command>.help()` | The help of a command, a group (`alta.session.help()`) or `alta` itself (`alta.help()`), as `--help` writes it |
+| `alta.run({ args, stdin })` | Any `alta` command line as it is, such as `alta.run({ args: ["session", "list", "--limit=5"] })`; it gives the exit code, the output and the records, also when the command fails |
 | `codemode.help()`, `codemode.search({ query })`, `codemode.describe({ path })` | Find functions and read their TypeScript declarations |
-| `agent(prompt, { tier, model, title, schema, worktree, subSessions })` | Start a session of its own for a part of the work, and get its final answer, or the JSON value it answered with `schema`. It is a sub-agent of the session, which you can open; 8 run at once, 50 per script. A [tier](../model-tiers.md) that is not set up runs it on the model of the session that runs the script, and the output says so once. With `worktree: true` it works in a new [worktree](../worktrees.md) of the project, on a branch of its own, so that sub-agents that change files at the same time do not collide; the worktree stays, with the work to merge. With `subSessions: false` it starts no session of its own. A session [without sub-sessions](delegation.md#sessions-without-sub-sessions) has neither `agent()` nor `session()` |
-| `session({ tier, title, worktree })` | Keep a session for several prompts: `run(prompt)` sends one, `close()` ends it, and `worktree` names the folder and branch of its worktree. Its tier works as for `agent()` |
+| `agent(prompt, { tier, model, reasoning, agent, title, schema, worktree, subSessions })` | Start a session of its own for a part of the work, and get its final answer, or the JSON value it answered with `schema`. It is a sub-agent of the session, which you can open; 8 run at once. It runs on the model and the reasoning effort of the session that runs the script, unless a `tier`, a `model` (`provider:model` or `provider:model@effort`) or a `reasoning` effort names another; `agent` names its agent prompt, `sandbox` a sandbox profile, `timeout` the milliseconds it is given. An option it does not take is an error, not ignored. A [tier](../model-tiers.md) that is not set up runs it on the model of the session that runs the script, and the output says so once. With `worktree: true` it works in a new [worktree](../worktrees.md) of the project, on a branch of its own, so that sub-agents that change files at the same time do not collide; the worktree stays, with the work to merge. With `subSessions: false` it starts no session of its own. A session [without sub-sessions](delegation.md#sessions-without-sub-sessions) has neither `agent()` nor `session()` |
+| `session({ tier, model, reasoning, agent, title, worktree })` | Keep a session for several prompts: `run(prompt)` sends one, `close()` ends it, and `worktree` names the folder and branch of its worktree. Its options work as for `agent()` |
 | `present(markdown)` | Show you Markdown on the card of the run, at once: progress, findings, a report. Each call adds a part, which the card keeps. See [the result](#the-result) |
 | `ask(question, { choices, default })` | Ask you a question and get your answer. It shows at once where the session asks its questions, also while the turn runs, one question of a script at a time. The time you take counts neither toward the script's time limit nor toward its `yield_ms`: the turn waits for your answer. In an automation, nobody is asked: the script gets an `AskError` |
+| `notify({ title, body, tone, session })` | Tell you with a notification of CodeAlta: one of the system while you are in another application, a notice in the window otherwise. `tone` is `info`, `success`, `warning` or `danger`; a click opens the session named by `session`, else the session that runs the script. `notify("Done")` gives a title alone. It resolves with `{ shown }`, `false` where nothing can show it (CodeAlta TUI, `altacli`). Also in an automation that runs a script [without a model](../automations.md#without-a-model) |
 | `sleep(duration)` | Wait: milliseconds, or `"30s"`, `"5m"`, `"2h"`, `"1d"`, up to 7 days. A sleeping script goes on in the background, and the time it sleeps does not count toward its time limit. If CodeAlta closes meanwhile, the script goes on by itself when it wakes |
 | `parallel(functions, { limit })`, `pipeline(items, ...stages)` | Run work at once: a failure is `null`, and a warning in the output |
 | `workflow("name", args)`, `workflow({ scriptPath }, args)` | Run a [script of the library](#scripts-of-the-library), or a script file read with the session's own `read_file` |
@@ -106,13 +109,13 @@ Click the card of a script without steps or sessions, or **Show the call** on a 
 
 ## Long scripts
 
-`exec` waits 30 seconds for a script, or what its first line says (`yield_ms`). A script still running then goes on in the background: the agent can call `wait` for it, which waits 30 seconds by default and at least 10 seconds unless it stops the script, or end its turn. When it ends, its result comes back to the session as a **Workflow** message.
+`exec` waits 30 seconds for a script, or what its first line says (`yield_ms`). A script still running then goes on in the background, and the agent goes on with other work or ends its turn: when the script ends, its result comes back to the session as a **Workflow** message, so you can write to the session meanwhile. A script that waits for its sub-agents or sleeps never keeps the turn longer than those 30 seconds, whatever `yield_ms` says. No tool waits for a script: an agent never holds its turn for one.
 
 While it runs, it is listed above the prompt with what the session runs in the background: click it there to go to its card in the timeline.
 
 Another session, or you from a terminal, reads a run with `alta workflow list`, `alta workflow show <run-id>` (its steps and the sessions it started) and `alta workflow result <run-id>`, and stops it with `alta workflow cancel <run-id>`. CodeAlta Desktop and CodeAlta TUI keep the runs that ended, the 100 newest for 14 days at most, so these commands, the **Workflows** tab and the tab of a run still find them after CodeAlta starts again.
 
-The source of each script is kept in the scratchpad of the session, and its result says where. An agent fixes a long script by editing that file and running it again with `workflow({ scriptPath })`.
+The source of each script is kept in the scratchpad of the session, and its result says where. An agent fixes a long script by editing that file and running it again with `workflow({ scriptPath })`. A [sandboxed](sandbox.md) session keeps none: it writes its scripts itself, in the scratchpad of its sandbox.
 
 ## The result
 
@@ -144,7 +147,7 @@ A run that CodeAlta closed during a `sleep()` resumes by itself when it wakes, a
 A run does not resume:
 
 - when the script changed: rerun it with recorded results instead;
-- when a call that may not run twice, such as a command, was in flight when it stopped: the agent asks you first, because its outcome is unknown.
+- when it would repeat a call that may change something, such as a command: the agent asks you first, even if the call finished. Put the call inside a `step()` so a resume can reuse its result.
 
 Reads, listings and searches are run again without asking. A step whose value is not JSON, or is larger than 256 KB, always runs again.
 
@@ -190,8 +193,8 @@ Agents manage the library with `alta script`:
 | --- | --- |
 | `alta script list`, `alta script show <name>` | List the scripts, read one (`--declarations` for how to call it) |
 | `alta script run <name> --arg <key>=<value>` | Run a script in a new session of the project, as **Run…** does. A value is JSON (`7`, `["a","b"]`) unless the parameter is a string |
-| `alta script edit <name>` | Copy a script into the scratchpad of the session, where the agent changes it with its file tools |
-| `alta script check <name-or-path>` | Check that a script parses and describes itself |
+| `alta script edit <name>` | Copy a script into the scratchpad of the session, where the agent changes it with its file tools. A sandboxed session gets its source instead, and writes the copy itself |
+| `alta script check <name-or-path>` | Check that a script parses and describes itself. A sandboxed session gives the script with `--stdin` |
 | `alta script save <name> --from <path>` | Publish a script, in the project (`--scope global` for yours). With the `--hash` that `edit` gave, a save is refused when the library copy changed since |
 | `alta script delete <name>` | Delete a script |
 
@@ -232,7 +235,7 @@ A script can run for hours, or sleep for days. To stop one:
 - in the timeline, click **Stop** on its card, or in its tab;
 - or click **Stop** beside it in the list of what the session runs in the background, above the prompt.
 
-An agent stops one with `wait` and `terminate`, or one of another session with `alta workflow cancel <run-id>`, as it can stop that session. The sessions the script started stop with it. Its session is told who stopped it.
+An agent stops one, its own or one of another session it can stop, with `alta workflow cancel <run-id>`. The sessions the script started stop with it. Its session is told who stopped it.
 
 ## Limits
 

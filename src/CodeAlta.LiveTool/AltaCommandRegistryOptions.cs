@@ -19,6 +19,7 @@ public sealed record AltaCommandRegistryOptions
         StringComparer.Ordinal,
         "version",
         "project",
+        "artifact",
         "space",
         "session",
         "sandbox",

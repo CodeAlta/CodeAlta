@@ -45,7 +45,7 @@ The permissions and the sandbox are those of the machine, never less than it giv
 
 In a project in a git repository, the session works in a worktree of its own on the machine, on a new `alta/` branch that starts from the commit its checkout is on: two sessions of the machine never change the same files, and the checkout of the project there stays as it is. A session started by an agent of another computer, or by a run of an automation, gets one too. A project that is not a git repository is worked in where it is.
 
-The machine removes a worktree once its session is archived, deleted or idle for 7 days, unless something in it is not committed. Its branch stays when it holds commits that no other branch has: no work is lost. Give that session a prompt again and it works in a new worktree, from that branch. The **Projects** section of the page of the machine says how many worktrees its sessions work in and what they take on its disk.
+The machine removes a worktree only when every session that uses it is archived, deleted or idle for 7 days, and none is working or waiting for an answer. Uncommitted changes keep the worktree, but files that git ignores do not. Its branch stays when it holds commits that no other branch has. Give that session a prompt again and it works in a new worktree, from that branch. The **Projects** section of the page of the machine says how many worktrees its sessions work in and what they take on its disk.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-fleet-run-on.webp" alt="The prompt of a new session with the Run on menu open: This machine, and Workstation with 1 of 1 at work, 1 queued" loading="lazy">
@@ -68,19 +68,21 @@ A machine runs agents for you while nobody sits at it, so its sessions bypass pe
 
 An agent of a session on this computer can hand part of its work to a session on a machine ("run the iOS tests on the Mac"), and get its final answer back as it does from a session of this computer.
 
-1. Allow it for the spaces you want: on the page of the machine in **Settings** > **Fleet** > **Machines**, turn on the space under **Agents of other machines** (or, on the machine, `altanode agents allow --space default`). It is off until you do, and `altanode agents` shows what is allowed.
+1. Under **Agents of other machines**, turn on the spaces you want. It is off in every space by default.
+   - **CodeAlta Desktop:** On the target computer, open **Settings** > **Fleet** > **Machines** > **This computer**.
+   - **CodeAlta Node:** From another computer that manages the node, open its page in **Settings** > **Fleet** > **Machines**. Or run `altanode agents allow --space <id>` on the node itself; `altanode agents` shows what is allowed.
 2. Ask the agent to do it. It runs `alta session create --machine <name> --stdin` (or, in a script, `agent(prompt, { machine: "<name>" })`). `alta fleet machine list` lists the machines, with which ones take a session now ([Let agents use the fleet](#let-agents-use-the-fleet)).
 
-The session starts in the project of the same repository on the machine, as a child of the session of the agent: it shows under it in the Explorer and among its child sessions, with the name of the machine, and opens like any session of the machine. Its final answer, or its failure, comes back to the parent, also when this computer was closed meanwhile: the machine keeps it until this computer takes it. The agent can send it more prompts with `alta session send`.
+The session starts in the project of the same repository on the machine, as a child of the session of the agent: it shows under it in the Explorer and among its child sessions, with the name of the machine, and opens like any session of the machine. With `alta session create`, the answer or failure comes back as a message to the parent, even if this computer was closed meanwhile. The agent can send more prompts with `alta session send`, read the session with `alta session status`, `turns` and `tail`, and see or take back the prompts it queued or steered with `alta session queued`, `unqueue` and `unsteer`. With `agent()`, the script gets the final answer after the child and its background work finish. Stopping the script, or reaching the timeout it set for the child, asks the machine to stop that work.
 
 What the session may do:
 
 - At most what the session of the agent has: its space, the tools it does without, its permission mode and its sandbox. The agent cannot give it more. A sandbox goes with what it allows on this computer: the machine runs the session in a profile at least as strict, or refuses it, even when its own profile of that name allows more (see [sandbox](../sessions/sandbox.md#on-other-machines)).
-- It never bypasses permissions on the machine unless you allow it there: **Bypass permissions** under **Agents of other machines**, which asks first (or `altanode agents allow --bypass`). When it asks before a command, or asks a question, its parent and its row show that it waits for you, with a notice.
-- **Sandbox** under **Agents of other machines** (or `altanode agents allow --sandbox strict`) makes the sessions of agents run in that sandbox at least; the machine refuses one it cannot sandbox.
+- It never bypasses permissions on the machine unless you allow it there: **Bypass permissions** under **Agents of other machines**, which asks first (on a node, `altanode agents allow --bypass` also sets it). When a session asks before a command, or asks a question, its parent and its row show that it waits for you, with a notice.
+- **Sandbox** under **Agents of other machines** makes the sessions of agents run in that sandbox at least; the machine refuses one it cannot sandbox. On a node you can also set it with `altanode agents allow --sandbox strict`.
 - Each request is signed by this computer: neither a server nor anyone else can start a session in its name. The machine limits how many sessions and prompts agents send it, and logs each one with the session and the computer that asked.
 
-Turning the space off, or `altanode agents deny --space <id>` (or `--all`), turns it off again. A Private session never starts a session on another machine.
+Turn the space off to stop agents on other machines from starting sessions there or using the prompt and session commands above. On a node you can also run `altanode agents deny --space <id>` or use `--all` to turn off every space. An agent in a Private session cannot use these commands on a remote session.
 
 ## Run your automations on it
 
@@ -90,7 +92,7 @@ An automation of yours can run on a paired machine, or on a machine of your serv
 2. In the **Automations** tab, edit the automation and choose the machine in **Runs on**. Until a machine is paired or your server lists one, **Runs on** offers **This computer** alone, with **Add a machine…** beside it. An automation kept in the configuration of a project runs on the machines that have the project, so **Runs on** is off for it.
 3. Save. CodeAlta copies the automation to the machine: its card says **On** and the name of the machine, and its details say **Copied to** that machine. A machine that is offline gets it when it answers.
 
-The machine fires its schedules and starts its sessions; **Run now** runs it there too. When a [budget](operations.md#set-budgets-for-your-machines) of the machine holds new runs, **Run now** says at once that the run waits, with **Continue anyway**, and the run is listed as **Waits for Continue anyway** until you decide. Its runs are listed with the automation, as the machine reports them, and their sessions are those of the machine. Choose **This computer** to bring it back: the machine no longer has it.
+The machine fires its schedules and starts its sessions; **Run now** runs it there too. If the machine cannot record its claim for a scheduled run, it reports the run as skipped rather than risk running it twice. When a [budget](operations.md#set-budgets-for-your-machines) of the machine holds new runs, **Run now** says at once that the run waits, with **Continue anyway**, and the run is listed as **Waits for Continue anyway** until you decide. Its runs are listed with the automation, as the machine reports them, and their sessions are those of the machine. Choose **This computer** to bring it back: the machine no longer has it.
 
 - The automation keeps its definition here; edit it here, and the machine gets the change.
 - Its **Runs with** lists what that machine offers: its providers and their models with their efforts, its agent prompts, the permission modes of its providers and its sandbox profiles. A machine of an older version says only its providers and models: the rest is then what this computer has.
@@ -112,7 +114,7 @@ An automation can run on whichever of your machines has some [tags](machines.md#
 1. In **Runs on**, choose **Machines with tags…**, then add the tags. The tags your machines have are offered under the field, and **Runs on now** names the machines that have them all.
 2. Save. Every machine of your server that has all the tags gets the automation, and its details list each machine with where its copy stands.
 
-Each machine fires the triggers itself and asks the server before it runs one: one machine runs each due time and each issue, pull request or Jira event. A machine that already runs as many sessions as it [lets work at once](machines.md#limit-the-sessions-at-work) lets the others take it first.
+Each machine fires the triggers itself and asks the server before it runs one: one machine runs each due time and each issue, pull request or Jira event. If a machine cannot record its claim for an event, it checks the event again later. A machine that already runs as many sessions as it [lets work at once](machines.md#limit-the-sessions-at-work) lets the others take it first.
 
 - A machine that gains the tags gets the automation, and one that loses a tag has its copy taken away. Also while this computer is closed, a machine that lost a tag runs nothing more of it.
 - A machine that cannot reach the server runs nothing of it: a due time is listed as skipped with why, and an event is looked at again later.

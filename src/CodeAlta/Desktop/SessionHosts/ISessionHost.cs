@@ -92,6 +92,9 @@ internal interface ISessionHost
     /// <summary>Reads the record of a journal at an offset; null when there is none.</summary>
     Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken);
 
+    /// <summary>Reads one image of a user message or of a tool result of a journal, from the files of the machine that owns the session.</summary>
+    Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken);
+
     /// <summary>Reads the system prompt record of a journal at an offset.</summary>
     Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken);
 
@@ -120,6 +123,12 @@ internal interface ISessionHost
     /// <summary>Admits a steering message for the run of a session.</summary>
     OwnedSessionCommandAdmission AdmitSteer(OwnedTextSteerRequest request, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Takes back a steering message, by the client request id of its steer, while the run has not given it to the model;
+    /// returns the status of the request (<see cref="OwnedSessionCommandService.TryWithdrawSteerAsync"/>).
+    /// </summary>
+    Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken);
+
     /// <summary>Admits the compaction of a session.</summary>
     OwnedSessionCommandAdmission AdmitCompact(OwnedCompactRequest request, CancellationToken cancellationToken);
 
@@ -144,8 +153,11 @@ internal interface ISessionHost
     /// <summary>Lists the permission requests of a session that wait for the user.</summary>
     ValueTask<SessionOwnedPermissionPage> ListPermissionsAsync(string sessionId, CancellationToken cancellationToken);
 
-    /// <summary>Resolves a permission request by its exact handle; false when the host no longer holds it.</summary>
-    ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, CancellationToken cancellationToken);
+    /// <summary>
+    /// Resolves a permission request by its exact handle, with what the user tells the agent with a denial, or null; false
+    /// when the host no longer holds it, or cannot give the request those words with its answer.
+    /// </summary>
+    ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback, CancellationToken cancellationToken);
 
     /// <summary>Lists the questions of a provider of a session that wait for the user.</summary>
     ValueTask<SessionOwnedUserInputPage> ListUserInputsAsync(string sessionId, CancellationToken cancellationToken);
@@ -171,6 +183,10 @@ internal interface ISessionHost
     /// <summary>Reads the agent prompts a new session can start with; null when the host has none to offer.</summary>
     Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, CancellationToken cancellationToken);
 
+    /// <summary>Lists prompt choices for a draft of the given kind. A host without typed sessions offers none.</summary>
+    Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, string? sessionKind, CancellationToken cancellationToken)
+        => PromptTargets.Normalize(sessionKind) == PromptTargets.Session ? GetDraftPromptsAsync(scope, spaceId, cancellationToken) : Task.FromResult<OwnedDraftPrompts?>(null);
+
     /// <summary>Creates a session on the host, before its first prompt.</summary>
     /// <param name="project">The project of the session; null for a session of no project.</param>
     /// <param name="provider">The provider of the session.</param>
@@ -181,4 +197,9 @@ internal interface ISessionHost
     /// <param name="options">The options of the session, or null for the defaults.</param>
     Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
         string? spaceId, string? permissionMode, AgentSessionOptions? options);
+
+    /// <summary>Creates a session on the host with an explicit agent prompt identifier, before its first prompt.</summary>
+    Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId, string? sessionKind = null)
+        => PromptTargets.Normalize(sessionKind) != PromptTargets.Session ? throw new NotSupportedException("This host does not support typed sessions.") : CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options);
 }

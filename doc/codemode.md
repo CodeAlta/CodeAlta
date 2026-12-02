@@ -56,7 +56,7 @@ paths of the functions, their schemas) and an `ICodeModeCallHandler` (what runs 
 
 ## Hosts
 
-`exec` and `wait` (`CodeModeToolFactory`, in `CodeAlta.LiveTool`) are tools of the session, given by the host beside
+`exec` (`CodeModeToolFactory`, in `CodeAlta.LiveTool`) is a tool of the session, given by the host beside
 `alta` while the mode of the session is `on` or `only` (`CodeModeSessionTools`, read at each send). The mode depends on
 the provider and the model of the send, by one rule (`CodeModeScopes`, in `CodeAlta.Catalog`): the model's
 `code_mode`, its provider's, `[code_mode] mode`, else `on`; only the user's file decides it. Every host passes the
@@ -66,13 +66,20 @@ over (`AgentToolSpec.ScriptsTakeOver`): the model is offered only the tools of e
 direct (`view_image`), and calls the others from scripts. Each `exec` binds the functions of
 its run: the session's tools through `AgentToolInvocation.Tools` (`ToolScriptBinding`: `tools.*`, `mcp.<server>.*`), the
 typed `alta` commands for its caller (`AltaScriptBinding`), and discovery over that same API (`CodeModeDiscovery`).
+A call of `alta.*` is a call of the session's own `alta` tool (`AltaScriptCallHandler`), as a call of `tools.*` is a call
+of its tool: a session whose `alta` is turned off has no `alta.*`, the tool hooks of the session check each command, and
+the tool answers a script with all the command wrote instead of the transcript it makes for a model.
 A tool's structured value (`AgentToolResult.Structured`) is what a script receives; the model reads its text.
 
 Runs belong to the host (`CodeModeRunRegistry`, owned by `CodeAltaHost`), not to a turn:
 
-- `exec` waits for its run until the yield time; the run then goes on in the background, and the turn may end.
-- Its result is taken once: by the `exec` that waited, by a `wait` that waits when it ends, or else delivered to its
-  session as a prompt of provenance `workflow`.
+- `exec` waits for its run until the yield time; the run then goes on in the background, and the turn may end. A turn
+  is never held for sessions: a run that waits for its sub-agents or sleeps is left by `exec` after the default yield,
+  whatever yield its script asks for.
+- No tool waits for a run that went on: its result finds the session by itself, and a tool call that waits keeps the
+  user out of the session.
+- Its result is taken once: by the `exec` that waited, or else delivered to its session as a prompt of provenance
+  `workflow`.
 - That result is one text for the model (`CodeModeResultFormatter`), the value last. The value is data for the model,
   never Markdown for the user: what is for the user, the script shows with `present()` (see [records](#records)), and the
   result tells the model what was shown, in a block of its own, so that it does not repeat it. The window shows the value
@@ -102,7 +109,7 @@ mode the host gives it (`CodeModeRunRegistry.CodeModeOf`, set by the tools that 
 and the tools never disagree. Without it, models rarely write a script on their own: they work through the parts of a
 request one turn after another. The section is the same text for every session of a mode, for prompt caches; a session
 a script started is also told to do its part itself, since each level of sub-agents is a whole session more. Claude
-Code loads `exec` and `wait` with `alta` instead of deferring them behind its tool search.
+Code loads `exec` with `alta` instead of deferring it behind its tool search.
 
 ## Records
 
@@ -129,8 +136,8 @@ Jint cannot save a suspended script, so a resume runs the script again over what
 its id and occurrence under the path of the `workflow()` calls that reach it (`lib#0/read#0`), and a run with the
 scripts it calls shares one step space (indexes, occurrences, the replay cursor, under one lock) so that parallel
 scripts keep their keys. A replayed step gives its recorded value without running; a resume replays the longest
-unchanged prefix, a rerun every matching step or the steps before one. A step that would repeat a call of a tool that
-is not idempotent and was in flight is refused unless the user agrees: its outcome is unknown. Closing CodeAlta leaves
+unchanged prefix, a rerun every matching step or the steps before one. A replay that would repeat a non-idempotent call
+needs the user's consent: the call may already have had an effect, whether or not the script received its result. Closing CodeAlta leaves
 its runs without an end, and the next start marks them interrupted. Only a run cut during `sleep()` resumes by itself,
 at its wake time: a sleep is the script's own request to go on later.
 
@@ -146,7 +153,7 @@ call.
 An automation that runs a script **without a model** has no session, so no one is there to approve a call: what the run
 may do is declared on the automation and bound by `UnattendedScriptRunner` (`CodeAlta.LiveTool`). Its `alta` is the
 commands whose policy changes nothing, plus those of plugins, with caller kind `automation` and no sub-sessions; nothing
-that starts or drives an agent, and no `agent()`, `ask()` or MCP. Its `tools.*` are the built-in tools that read, and,
+that starts or drives an agent, and no `agent()`, `ask()` or MCP; `notify()` goes where `UnattendedScriptRunner.Notifications` says. Its `tools.*` are the built-in tools that read, and,
 when the automation declares write access, those that write, behind the same `SandboxToolRouter` as a session's
 (`SessionRuntimeService.CreateUnattendedToolsAsync`). A script of a project's configuration that writes needs a sandbox,
 since others change that file; only the user's own configuration may write without one. The value of the script is
@@ -173,6 +180,11 @@ run's clocks (its time limit and `exec`'s yield), and the questions and approval
 nobody watches (an automation's, `altacli`) gets `unavailable`. `sleep()` counts toward the yield, so a sleeping script
 goes to the background, but not toward the time limit, and its wake time is recorded for a resume.
 
+`notify()` calls `codemode.notify` (`CodeModeNotifyBinding`), which hands a `PluginNotification` to the host's
+`IUserNotifications`: in the desktop, `DesktopNotices` (see [desktop](desktop.md#notifications)); a host without one answers
+`shown: false`. A click opens the session the script names, else the session that runs it. A notification changes
+nothing a resume must protect: it is idempotent, so a resume does not stop on it and may show it again.
+
 ## Limits
 
 The limits protect the process, never the length of the work: memory, statements and CPU time per synchronous slice
@@ -184,7 +196,7 @@ guard (deep recursion would end the process), no promise timeout (its 10 s defau
 run's token bounds the wall time when the script sets one), and Task interop for host promises (the public promise API
 cannot be settled from another thread).
 
-A run is stopped by its model (`wait` with `terminate`), by the user (its card, its tab, the background tasks of its
+A run is stopped by its model (`alta workflow cancel`), by the user (its card, its tab, the background tasks of its
 session), by any session that may abort its session (`alta workflow cancel`; a sandboxed one, only its own runs and those
 of the sessions it started), and with the tree of its session. Who stopped it is in its result, so that its session does
 not start it again blindly.

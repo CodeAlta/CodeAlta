@@ -18,6 +18,7 @@ public sealed partial class SessionRuntimeService
     // What keeps something about a session (its bookmarks) drops it; a handler that fails does not undo the deletion.
     private void NotifySessionDeleted(string sessionId)
     {
+        ForgetArtifactViewNote(sessionId);
         try { SessionDeleted?.Invoke(sessionId); }
         catch (Exception) { /* The session is deleted whatever a listener does. */ }
     }

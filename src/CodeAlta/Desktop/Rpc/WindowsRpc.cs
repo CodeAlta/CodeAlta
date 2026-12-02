@@ -80,12 +80,17 @@ internal sealed class WindowsService
         await foreach (var value in events.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) yield return value;
     }
 
-    /// <summary>The tabs the window of the page holds, and, for a secondary window, what its page keeps of them.</summary>
+    /// <summary>
+    /// The tabs the window of the page holds, the ones in front of its panes, and, for a secondary window, what its page
+    /// keeps of them.
+    /// </summary>
     [NeoRpcMethod("report")]
     public WindowsStatusResponse Report(WindowsReportRequest request, NeoRpcContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return new(_windows is not null && _windows.Report(context.ViewLabel, request.Tabs ?? [], request.Active, request.PageState) ? "ok" : "unavailable");
+        // A page that does not say what its panes show (one loaded before the host changed) shows at least the tab in front.
+        var shown = request.Shown ?? (request.Active is { } active ? [active] : []);
+        return new(_windows is not null && _windows.Report(context.ViewLabel, request.Tabs ?? [], request.Active, shown, request.PageState) ? "ok" : "unavailable");
     }
 
     /// <summary>
@@ -118,7 +123,7 @@ internal sealed class WindowsService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_windows is null) return new("unavailable", null);
-        return _windows.FocusTab(request.Tab) is { } id ? new("ok", id) : new("not_found", null);
+        return _windows.FocusTab(request.Tab, request.Payload) is { } id ? new("ok", id) : new("not_found", null);
     }
 
     /// <summary>Opens a new secondary window, or a saved one that is closed.</summary>
@@ -269,8 +274,9 @@ internal sealed record WindowsDisplaysResponse(string Status, WindowsDisplay[] D
 
 /// <param name="Tabs">The tabs the window holds.</param>
 /// <param name="Active">The tab in front.</param>
+/// <param name="Shown">The tabs in front of its panes, one for each pane: what the window shows.</param>
 /// <param name="PageState">What the page of a secondary window keeps of its tabs and panes.</param>
-internal sealed record WindowsReportRequest(string[]? Tabs, string? Active, string? PageState);
+internal sealed record WindowsReportRequest(string[]? Tabs, string? Active, string[]? Shown, string? PageState);
 
 internal sealed record WindowsStatusResponse(string Status);
 
@@ -285,7 +291,9 @@ internal sealed record WindowsMoveTabResponse(string Status, string? WindowId);
 
 internal sealed record WindowsRefuseMoveRequest(string RequestId, string? Status);
 
-internal sealed record WindowsTabRequest(string Tab);
+/// <param name="Tab">The tab, as <c>session:&lt;id&gt;</c>, <c>editor:&lt;project&gt;</c> and so on.</param>
+/// <param name="Payload">What the window that holds the tab is asked to show in it once in front, when more than the tab.</param>
+internal sealed record WindowsTabRequest(string Tab, string? Payload = null);
 
 internal sealed record WindowsWindowIdResponse(string Status, string? WindowId);
 

@@ -14,7 +14,7 @@ public sealed partial class FleetNodeService
     private Task<FleetCreateSessionResult> CreateSessionAsync(FleetNodeCall call, FleetCreateSessionParams parameters, CancellationToken cancellationToken)
     {
         ValidateCreation(parameters, call.Device!.Permissions);
-        if (parameters.Agent is not null) return CreateAgentSessionAsync(call, parameters);
+        if (parameters.Agent is not null || parameters.ForScript) return CreateAgentSessionAsync(call, parameters);
         var retryKey = RetryKey(call);
         return CreateRecordedAsync(call, Once(call, FleetNodeJsonContext.Default.FleetCreateSessionResult, () => CreateSessionCoreAsync(call.Device, retryKey, parameters)));
     }
@@ -139,6 +139,7 @@ public sealed partial class FleetNodeService
     private async Task<SessionViewDescriptor> RequireWorktreeAsync(SessionViewDescriptor session, bool isolate)
     {
         if (session.ProjectRef is not { } projectId || session.WorktreeDirectory is { Length: > 0 } folder && Directory.Exists(folder)
+            && (File.Exists(Path.Combine(folder, ".git")) || !_worktreeCleanup.IsDamagedFolder(session.SessionId, folder))
             || !isolate && string.IsNullOrEmpty(session.WorktreeDirectory)) return session;
         var project = await _host.ProjectCatalog.GetByIdAsync(projectId).ConfigureAwait(false);
         if (project is null || project.Archived || !Directory.Exists(project.ProjectPath))
@@ -311,8 +312,9 @@ public sealed partial class FleetNodeService
             {
                 var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Send, session.SessionId, text, parameters.Selection,
                     CancellationToken.None).ConfigureAwait(false);
-                // A seat of the machine first, as any work of another machine: it may wait for its turn.
-                return await WithinSeatAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null), "agent").ConfigureAwait(false);
+                Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
+                // Budgets first, then a seat of the machine, as any work of another machine: it may wait for its turn.
+                return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null), "agent").ConfigureAwait(false);
             }).ConfigureAwait(false);
         }
 
@@ -333,6 +335,7 @@ public sealed partial class FleetNodeService
             var text = parameters.Agent is null ? parameters.Text
                 : await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Queue, session.SessionId, parameters.Text, null, CancellationToken.None)
                     .ConfigureAwait(false);
+            Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
             var item = await _host.RuntimeService.QueuePromptAsync(session, text, "queue", null, CancellationToken.None).ConfigureAwait(false);
             return new FleetQueueResult("queued", item.QueueItemId);
         }).ConfigureAwait(false);
@@ -364,7 +367,15 @@ public sealed partial class FleetNodeService
     }
 
     private async Task<FleetCommandResult> AbortAsync(FleetNodeCall call, FleetAbortParams parameters, CancellationToken cancellationToken)
-        => await AbortPersonAsync(RetryKey(call), parameters, cancellationToken).ConfigureAwait(false);
+    {
+        if (parameters.ScriptOperationId is not { } operation)
+            return await AbortPersonAsync(RetryKey(call), parameters, cancellationToken).ConfigureAwait(false);
+
+        var id = await RequireRemoteSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
+        if (_agents.Find(id)?.ParentDeviceId != call.Caller.DeviceId)
+            throw new FleetException(FleetErrorCodes.Forbidden, null, "Only the device that started the script child may stop its operation.");
+        return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, () => StopScriptChildAsync(id, operation, cancellationToken)).ConfigureAwait(false);
+    }
 
     private async Task<FleetCommandResult> AbortPersonAsync(string retryKey, FleetAbortParams parameters, CancellationToken cancellationToken)
     {

@@ -22,6 +22,8 @@ export type PreparedWorktree = Readonly<{
   state: "preparing" | "ready" | "failed" | "dismissed";
   steps: readonly SessionStartStep[];
   branch: string | null;
+  /** The folder of the checkout, once ready. */
+  root: string | null;
   reason: string | null;
   message: string | null;
   warning: string | null;
@@ -56,7 +58,7 @@ export function createPreparedWorktrees(api: PreparedWorktreesApi, newId: () => 
     if (reply && ["unknown", "used", "discarded"].includes(reply.status) && reply.hostEpoch === epoch) { publish(next => next.delete(projectId)); return; }
     const known = reply && reply.hostEpoch === epoch && ["preparing", "ready", "failed"].includes(reply.status);
     publish(next => next.set(projectId, Object.freeze(known
-      ? { ...current, state: reply.status as PreparedWorktree["state"], steps: reply.steps, branch: reply.branch, reason: reply.reason, message: reply.message, warning: reply.warning }
+      ? { ...current, state: reply.status as PreparedWorktree["state"], steps: reply.steps, branch: reply.branch, root: reply.root ?? null, reason: reply.reason, message: reply.message, warning: reply.warning }
       : { ...current, state: "failed" as const, reason: reply?.status ?? "failed", message: null })));
   }
 
@@ -89,9 +91,31 @@ export function createPreparedWorktrees(api: PreparedWorktreesApi, newId: () => 
       if (current && current.base === base) return;
       if (current) discardEntry(project.id);
       const id = newId();
-      publish(next => next.set(project.id, Object.freeze({ id, projectId: project.id, base, state: "preparing", steps: [], branch: null, reason: null, message: null, warning: null })));
+      publish(next => next.set(project.id, Object.freeze({ id, projectId: project.id, base, state: "preparing", steps: [], branch: null, root: null, reason: null, message: null, warning: null })));
       void call(api.prepare, { expectedHostEpoch: hostEpoch, projectId: project.id, projectPath: project.path, baseBranch: base, requestId: id }, 30_000)
         .then(reply => { apply(project.id, id, reply); void follow(project.id, id); }, () => apply(project.id, id, null));
+    },
+    /**
+     * The folder of the worktree made for the next session of a project, from a branch: made now when none is, and
+     * given once git made it; null when it could not be made, or when another one is wanted before it is.
+     */
+    checkout(hostEpoch: string, project: Readonly<{ id: string; path: string }>, base: string | null): Promise<string | null> {
+      this.ensure(hostEpoch, project, base);
+      // Undefined while git makes it.
+      const folder = () => {
+        const current = entries.get(project.id);
+        return !current || current.base !== base ? null : current.state === "preparing" ? undefined : current.state === "ready" ? current.root : null;
+      };
+      return new Promise(resolve => {
+        const check = () => {
+          const found = folder();
+          if (found === undefined && !disposed) return;
+          listeners.delete(check);
+          resolve(found ?? null);
+        };
+        listeners.add(check);
+        check();
+      });
     },
     /** The worktree made for the next session of a project, if any. */
     get(projectId: string): PreparedWorktree | undefined { return entries.get(projectId); },
@@ -134,6 +158,14 @@ export function createPreparedWorktrees(api: PreparedWorktreesApi, newId: () => 
 }
 
 export type PreparedWorktrees = ReturnType<typeof createPreparedWorktrees>;
+
+/**
+ * The branch of a worktree made ahead, as soon as git names it: the one of the worktree once it is ready, before that
+ * the one its first step says. Null when none is made, or while none is known.
+ */
+export function preparedBranch(worktree: PreparedWorktree | undefined): string | null {
+  return worktree ? worktree.branch ?? worktree.steps.find(step => step.kind === "worktree")?.detail ?? null : null;
+}
 
 /** How far git is in a progress line it wrote, such as `Updating files:  45% (450/1000)`; null when it says no percentage. */
 export function progressPercent(line: string | null | undefined): number | null {

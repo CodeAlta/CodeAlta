@@ -18,7 +18,7 @@ What it is not:
   on the same machine;
 - not a UI: it is driven from CodeAlta Desktop, the phone, or `altanode` commands for the basics.
 
-**Prerequisite.** It needs .NET 10 and its ASP.NET Core runtime, because the built-in Mobile plugin serves the phone page
+**Prerequisite.** It needs .NET 11 and its ASP.NET Core runtime, because the built-in Mobile plugin serves the phone page
 with Kestrel; a self-contained publish carries both ([deployment](deployment.md)). The plugins of `altacli` (`Cli`) and
 those that name `Node` run on a node; `altacli` never starts a plugin that names `Node` alone.
 
@@ -231,8 +231,8 @@ tags, its local policy).
   a commit yet, is worked in where it is; a worktree that cannot be made refuses the session rather than share the
   checkout.
 - A headless node runs no CodeAlta Desktop to remove them, so it removes them itself (`FleetSessionWorktreeCleanup`,
-  hourly): the worktree on an `alta/` branch of a session archived, deleted or idle for 7 days, when the session neither
-  works nor waits and nothing in it is uncommitted. Its branch goes only when all its commits are in another branch. A
+  hourly): a worktree on an `alta/` branch can go when every session that records it is archived, deleted or idle for 7 days,
+  none works or waits for a person, and git reports no uncommitted changes. Its branch goes only when all its commits are in another branch. A
   session whose worktree went gets a new one, from the branch that kept its commits, at its next prompt. The worktrees a
   pass saw are kept in `fleet/session-worktrees.json`, since a deleted session no longer names its own.
 - What the worktrees take on the disk is measured at each pass and shown on the page of the machine.

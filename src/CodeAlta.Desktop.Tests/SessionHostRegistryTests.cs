@@ -96,6 +96,30 @@ public sealed class SessionHostRegistryTests
     }
 
     [TestMethod]
+    public async Task WithdrawSteer_AsksTheHostOfTheSession_ByTheKeyOfItsSteer()
+    {
+        var local = new RecordingSessionHost(null);
+        var remote = new RecordingSessionHost("mac-mini");
+        var hosts = new SessionHostRegistry(local, [remote]);
+        var service = new SessionOperationsService(Epoch, hosts);
+        const string key = "6f1c8a52-3a4b-4d6e-9f10-000000000003";
+
+        Assert.AreEqual("withdrawn", (await service.WithdrawSteerAsync(new(Epoch, SessionId, key), CancellationToken.None)).Status);
+        remote.Listed.Add(SessionId);
+        Assert.AreEqual("withdrawn", (await service.WithdrawSteerAsync(new(Epoch, SessionId, key), CancellationToken.None)).Status);
+        CollectionAssert.AreEqual(new[] { $"TryWithdrawSteer {SessionId} {key}" }, local.Calls.ToArray());
+        CollectionAssert.AreEqual(new[] { $"TryWithdrawSteer {SessionId} {key}" }, remote.Calls.ToArray());
+
+        // Checked like every request of the page before a host is asked.
+        Assert.AreEqual("unconfigured", (await new SessionOperationsService().WithdrawSteerAsync(new(Epoch, SessionId, key), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.WithdrawSteerAsync(new("another", SessionId, key), CancellationToken.None)).Status);
+        foreach (var refused in new SessionWithdrawSteerRequest[] { new(Epoch, " ", key), new(Epoch, SessionId, ""), new(Epoch, SessionId, " " + key), new(Epoch, SessionId, new string('x', 257)) })
+            Assert.AreEqual("invalid_request", (await service.WithdrawSteerAsync(refused, CancellationToken.None)).Status);
+        Assert.HasCount(1, local.Calls);
+        Assert.HasCount(1, remote.Calls);
+    }
+
+    [TestMethod]
     public void Resolve_RefusesAMachineItHasNoHostFor()
     {
         var registry = new SessionHostRegistry(new RecordingSessionHost(null));
@@ -241,6 +265,8 @@ public sealed class SessionHostRegistryTests
         public Task<OwnedTimelineTail> ReadTimelineTailAsync(string sessionId, string? knownStamp, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<AgentHistorySourceChunk> ReadHistorySourceAsync(AgentHistoryRevision revision, long start, long end, long offset, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OwnedRuntimeObservation> ObserveRuntimeStateAsync(string sessionId, DateTimeOffset createdAt, string scope, string? projectId, string? projectPath,
             CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -253,12 +279,17 @@ public sealed class SessionHostRegistryTests
 
         public OwnedSessionCommandAdmission AdmitAbort(OwnedAbortRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
         public OwnedSessionCommandAdmission AdmitSteer(OwnedTextSteerRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken)
+        {
+            Calls.Add($"TryWithdrawSteer {sessionId} {clientRequestId}");
+            return Task.FromResult("withdrawn");
+        }
         public OwnedSessionCommandAdmission AdmitCompact(OwnedCompactRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
         public OwnedSessionCommandAdmission AdmitAbortRun(OwnedAbortRunRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
         public OwnedAskDisposition? ObserveAsk(Guid actionId, OwnedAskHandle handle) => throw new NotSupportedException();
         public Task<OwnedAskDisposition> AnswerAskAsync(OwnedAskAction action, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OwnedAskDisposition> CancelAskAsync(OwnedAskAction action, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<bool> ResolveUserInputAsync(SessionOwnedUserInputHandle handle, IReadOnlyList<SessionOwnedUserInputAnswer> answers, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<bool> CancelUserInputAsync(SessionOwnedUserInputHandle handle, CancellationToken cancellationToken) => throw new NotSupportedException();
         public IAsyncEnumerable<RuntimeToolOutputUpdate> ObserveJobOutputAsync(string sessionId, string jobId, CancellationToken cancellationToken) => throw new NotSupportedException();

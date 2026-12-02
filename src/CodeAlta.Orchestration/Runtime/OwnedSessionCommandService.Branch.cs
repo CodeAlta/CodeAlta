@@ -55,9 +55,7 @@ public sealed partial class OwnedSessionCommandService
         {
             if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService));
             // A send or another command of this owner that is under way for the session would be cut with it.
-            if (_deleteWork is not null || _active.ContainsKey(sessionId) || _steering.Contains(sessionId) || _compacting.Contains(sessionId)
-                || _abortingRuns.Contains(sessionId) || _remoteControlling.ContainsKey(sessionId)
-                || _operations.Values.Any(operation => !operation.Released && string.Equals(operation.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)))
+            if (IsSessionHeld(sessionId))
                 return new("session_in_use");
         }
 

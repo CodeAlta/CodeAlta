@@ -9,7 +9,9 @@ using CodeAlta.Catalog;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Desktop.Fleet;
 
@@ -60,17 +62,83 @@ internal sealed partial class RemoteSessionHost
     /// <inheritdoc />
     public async Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken)
     {
-        // A forward window that starts at the record: its first event is the one at that offset.
-        string? cursor = null;
-        if (offset > 0)
+        if (offset < 0) throw new AgentSessionHistoryException("invalid_cursor");
+        if (offset == 0) return await ReadForwardAsync(null).ConfigureAwait(false);
+        if (_revisions.TryGetValue(sessionId, out var cached) && offset < cached.Length)
         {
-            if (!_revisions.TryGetValue(sessionId, out var revision) || offset >= revision.Length) throw new AgentSessionHistoryException("invalid_cursor");
-            cursor = Cursor('f', revision.Length, revision.LastWriteUtcTicks, offset);
+            try { return await ReadForwardAsync(cached).ConfigureAwait(false); }
+            catch (AgentSessionHistoryException exception) when (exception.Code == "history_changed") { }
         }
 
-        var result = await ReadEventsAsync(new FleetHistoryParams(sessionId, cursor, "forward", "events"), cancellationToken).ConfigureAwait(false);
-        return ToPage(sessionId, result, backward: false).Entries.FirstOrDefault(entry => entry.Offset == offset)?.Event
-            ?? throw new AgentSessionHistoryException("invalid_cursor");
+        // A live row (or one restored by the page) may be newer than the last revision this host saw.
+        // Refresh once. The tail usually already contains the record; older offsets need a forward read.
+        var tail = await ReadTimelineTailAsync(sessionId, null, cancellationToken).ConfigureAwait(false);
+        if (tail.Page?.Entries.FirstOrDefault(entry => entry.Offset == offset) is { } entry) return entry.Event;
+        if (tail.Page?.Revision is not { } latest || offset >= latest.Length) throw new AgentSessionHistoryException("invalid_cursor");
+        return await ReadForwardAsync(latest).ConfigureAwait(false);
+
+        async Task<AgentEvent> ReadForwardAsync(AgentHistoryRevision? revision)
+        {
+            var cursor = revision is null ? null : Cursor('f', revision.Length, revision.LastWriteUtcTicks, offset);
+            var result = await ReadEventsAsync(new FleetHistoryParams(sessionId, cursor, "forward", "events"), cancellationToken).ConfigureAwait(false);
+            return ToPage(sessionId, result, backward: false).Entries.FirstOrDefault(entry => entry.Offset == offset)?.Event
+                ?? throw new AgentSessionHistoryException("invalid_cursor");
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The record names the file by a path of the machine; the machine serves the saved copy of that name from the folder
+    /// of the session (<c>session.image</c>), whatever system it runs on. The type is read again from the bytes here.
+    /// </remarks>
+    public async Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken)
+    {
+        AgentEvent? record;
+        try { record = await ReadHistoryRecordAsync(sessionId, offset, cancellationToken).ConfigureAwait(false); }
+        catch (AgentSessionHistoryException exception)
+        {
+            return new(exception.Code switch
+            {
+                "missing_session" => PromptImageReadStatus.MissingSession,
+                "invalid_cursor" => PromptImageReadStatus.MissingRecord,
+                _ => PromptImageReadStatus.ReadFailed,
+            });
+        }
+
+        if (record is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput } message) return new(PromptImageReadStatus.MissingRecord);
+        var recorded = PromptImageHistory.ReadImages(message.Details);
+        if (index < 0 || index >= recorded.Count) return new(PromptImageReadStatus.MissingImage);
+        var path = recorded[index].Path;
+        var name = path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+        var client = RequireClient();
+        var answer = await new FleetMachineAlta(Machine.Name, _ => ValueTask.FromResult<FleetNodeClient?>(client))
+            .InvokeAsync(["session", "image", sessionId, name], options: new PluginAltaInvocationOptions { MaxOutputBytes = PromptImageHistory.MaximumImageBytes / 3 * 4 + 64 * 1024 },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (answer.ExitCode == AltaExitCodes.NotFound) return new(PromptImageReadStatus.MissingFile);
+        if (answer.ExitCode != 0 || answer.Truncated) return new(PromptImageReadStatus.ReadFailed);
+        byte[] bytes;
+        try
+        {
+            using var lines = new StringReader(answer.TranscriptJsonl);
+            string? base64 = null;
+            while (lines.ReadLine() is { } line)
+            {
+                if (line.Length == 0) continue;
+                using var json = JsonDocument.Parse(line);
+                if (json.RootElement.TryGetProperty("type", out var type) && type.GetString() == "alta.session.image" && json.RootElement.TryGetProperty("base64", out var text))
+                    base64 = text.GetString();
+            }
+
+            if (base64 is null) return new(PromptImageReadStatus.ReadFailed);
+            bytes = Convert.FromBase64String(base64);
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException)
+        {
+            return new(PromptImageReadStatus.ReadFailed);
+        }
+
+        if (bytes.Length > PromptImageHistory.MaximumImageBytes) return new(PromptImageReadStatus.TooLarge);
+        return PromptImageHistory.FindMediaType(bytes) is { } mediaType ? new(PromptImageReadStatus.Ok, mediaType, bytes) : new(PromptImageReadStatus.UnsupportedType);
     }
 
     /// <inheritdoc />

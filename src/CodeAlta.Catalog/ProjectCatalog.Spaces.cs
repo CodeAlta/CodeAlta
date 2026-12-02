@@ -303,9 +303,15 @@ public sealed partial class ProjectCatalog
     // The project an edit of its own file works on: a sub-project nobody used yet gets its file first, with the
     // identifier it had in memory.
     private async Task<ProjectDescriptor?> GetEditableAsync(string projectId, CancellationToken cancellationToken)
+        => await GetEditableAsync(await GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+
+    // (The project as it was listed: another window may have given it its file since.)
+    internal async Task<ProjectDescriptor?> GetEditableAsync(ProjectDescriptor? project, CancellationToken cancellationToken)
     {
-        var project = await GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false);
-        if (project is { IsSubProject: true, SourcePath: null } && !IsReadOnly) await SaveAsync(project, null, cancellationToken).ConfigureAwait(false);
+        // Its file is made only when there is none: one another window made since this project was listed is read, and
+        // edited from there, not written over.
+        if (project is { IsSubProject: true, SourcePath: null } && !IsReadOnly && !await TryCreateFileAsync(project, null, cancellationToken).ConfigureAwait(false))
+            project = await GetByIdAsync(project.Id, cancellationToken).ConfigureAwait(false);
         else if (project is { MovedFrom: not null, SourcePath: not null } && !IsReadOnly) await WriteMovedPathAsync(project, cancellationToken).ConfigureAwait(false);
         if (project is { IsSubProject: true, SourcePath: not null }) await WriteBindingAsync(project, cancellationToken).ConfigureAwait(false);
         return project;

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Compaction;
 
 namespace CodeAlta.Tests;
 
@@ -74,30 +75,84 @@ public sealed class AgentRuntimeResumeHistoryTests
     }
 
     [TestMethod]
-    public async Task SessionMovedToAProviderThatDoesNotKeepIt_IsGivenItsWholeConversation()
+    public async Task NativelyCompactedSessionWithoutPortableCheckpoint_ReplaysAndRecountsItsWholeConversation()
     {
         using var temp = TestTempDirectory.Create();
         string sessionId;
-        await using (var runtime = CreateRuntime(temp.Path, new KeptConversationExecutor(), new ApiExecutor()))
+        var kept = new KeptConversationExecutor
+        {
+            ReportedUsage = new AgentSessionUsage(
+                Window: new AgentWindowUsageSnapshot(CurrentTokens: 500_020, TokenLimit: 1_000_000, MessageCount: 2),
+                LastOperation: new AgentOperationUsageSnapshot(Model: "kept-model", InputTokens: 500_000, OutputTokens: 20),
+                RateLimits: new AgentRateLimitSummary(Name: "kept-quota", Primary: new AgentRateLimitWindow(UsedPercent: 95)),
+                Scope: AgentUsageScope.CurrentWindow,
+                Source: AgentUsageSource.ProviderUsage,
+                UpdatedAt: DateTimeOffset.UtcNow),
+        };
+        await using (var runtime = CreateRuntime(temp.Path, kept, new ApiExecutor()))
         {
             await using var session = await runtime.CreateSessionAsync(CreateOptions(KeptProviderKey));
             sessionId = session.SessionId;
-            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("one") });
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("one " + new string('x', 600)) });
+            await session.CompactAsync();
         }
 
         var api = new ApiExecutor();
-        await using var resumedRuntime = CreateRuntime(temp.Path, new KeptConversationExecutor(), api);
-        await using var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, new AgentSessionResumeOptions
+        await using (var resumedRuntime = CreateRuntime(temp.Path, new KeptConversationExecutor(), api))
+        await using (var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, ResumeOptions(ApiProviderKey)))
         {
-            ProviderKey = ApiProviderKey,
-            WorkingDirectory = "C:\\repo\\sample",
-            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
-        });
-        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("two") });
+            await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("two") });
+        }
 
         var request = api.Requests.Single();
         Assert.IsNull(request.EarlierConversation);
-        CollectionAssert.AreEqual(new[] { "one", "kept #1", "two" }, Texts(request.Conversation));
+        CollectionAssert.AreEqual(new[] { "one " + new string('x', 600), "kept #1", "two" }, Texts(request.Conversation));
+        Assert.AreEqual(AgentUsageSource.LocalEstimate, request.State.Usage?.Source);
+        Assert.IsNull(request.State.Usage?.LastOperation, "The old provider's operation usage must not survive transfer.");
+        Assert.IsNull(request.State.Usage?.RateLimits, "The old provider's rate limits must not survive transfer.");
+        Assert.IsGreaterThan(100L, request.State.Usage!.CurrentTokens!.Value, "The old provider counted its compacted context, not the history sent to the new one.");
+
+        // Reopen on provider B after B's first turn (which only recorded a local estimate):
+        // history recovery must not merge provider A's earlier operation or rate limits back in.
+        var reopenedApi = new ApiExecutor();
+        await using var reopenedRuntime = CreateRuntime(temp.Path, new KeptConversationExecutor(), reopenedApi);
+        await using var reopened = await reopenedRuntime.ResumeSessionAsync(sessionId, ResumeOptions(ApiProviderKey));
+        await reopened.SendAsync(new AgentSendOptions { Input = AgentInput.Text("three") });
+
+        var reopenedRequest = reopenedApi.Requests.Single();
+        Assert.AreEqual(AgentUsageSource.LocalEstimate, reopenedRequest.State.Usage?.Source);
+        Assert.IsNull(reopenedRequest.State.Usage?.LastOperation, "Old-provider operation usage must not return after reopening on the new provider.");
+        Assert.IsNull(reopenedRequest.State.Usage?.RateLimits, "Old-provider rate limits must not return after reopening on the new provider.");
+    }
+
+    [TestMethod]
+    public async Task NativeCompactionDoesNotReplaceThePortableCheckpointOrLoseItsTailOnTransfer()
+    {
+        using var temp = TestTempDirectory.Create();
+        var api = new ApiExecutor();
+        await using var runtime = CreateRuntime(temp.Path, new KeptConversationExecutor(), api);
+        string sessionId;
+        await using (var session = await runtime.CreateSessionAsync(CreateOptions(ApiProviderKey)))
+        {
+            sessionId = session.SessionId;
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Superseded prefix") });
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Retained task") });
+            await session.CompactAsync();
+        }
+
+        await using (var native = await runtime.ResumeSessionAsync(sessionId, ResumeOptions(KeptProviderKey)))
+        {
+            await native.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Native tail") });
+            await native.CompactAsync();
+        }
+
+        await using var resumed = await runtime.ResumeSessionAsync(sessionId, ResumeOptions(ApiProviderKey));
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Pending prompt") });
+        var replay = api.Requests[^1].Conversation;
+        Assert.IsNotNull(AgentCompactionCheckpoint.TryExtractSummary(replay[0]));
+        var texts = Texts(replay);
+        CollectionAssert.DoesNotContain(texts, "Superseded prefix");
+        CollectionAssert.AreEqual(new[] { "Native tail", "kept #1", "Pending prompt" }, texts[^3..]);
     }
 
     [TestMethod]
@@ -147,9 +202,10 @@ public sealed class AgentRuntimeResumeHistoryTests
             OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
         };
 
-    private static AgentSessionResumeOptions ResumeOptions()
+    private static AgentSessionResumeOptions ResumeOptions(string? providerKey = null)
         => new()
         {
+            ProviderKey = providerKey,
             WorkingDirectory = "C:\\repo\\sample",
             OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
         };
@@ -216,8 +272,10 @@ public sealed class AgentRuntimeResumeHistoryTests
 
         public bool LoadsEarlierConversation { get; init; }
 
+        public AgentSessionUsage? ReportedUsage { get; init; }
+
         public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
-            => Task.FromResult(new AgentCompactionOutcome(true, "Compacted by the provider."));
+            => Task.FromResult(new AgentCompactionOutcome(true, "Compacted by the provider.", PostCompactionTokens: 12));
 
         public async Task<AgentTurnResponse> ExecuteTurnAsync(
             AgentTurnRequest request,
@@ -236,6 +294,7 @@ public sealed class AgentRuntimeResumeHistoryTests
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text($"kept #{Requests.Count}")]),
                 ProviderSessionId = "cli-conversation",
                 ProviderState = JsonSerializer.SerializeToElement(new Dictionary<string, int> { ["turns"] = turns }),
+                Usage = ReportedUsage is null ? null : ReportedUsage with { UpdatedAt = DateTimeOffset.UtcNow },
             };
         }
     }

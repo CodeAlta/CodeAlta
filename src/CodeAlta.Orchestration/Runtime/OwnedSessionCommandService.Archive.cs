@@ -29,30 +29,11 @@ public sealed partial class OwnedSessionCommandService : ISessionArchive
             if (_closed || _retained) return Task.FromResult(SessionArchiveResult.Refused("closed"));
             if (_deleteWork is not null) return Task.FromResult(SessionArchiveResult.Refused("busy"));
             if (archived && Asks.List(sessionId).Head is not null) return Task.FromResult(SessionArchiveResult.Refused("interaction_pending", sessionId));
-            var completion = new TaskCompletionSource<SessionArchiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var reservation = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = reservation.Task;
-            _ = RunArchiveAsync(sessionId, archived, withChildren, completion, reservation);
-            return completion.Task;
-        }
-    }
-
-    private async Task RunArchiveAsync(string sessionId, bool archived, bool withChildren, TaskCompletionSource<SessionArchiveResult> completion,
-        TaskCompletionSource<string> reservation)
-    {
-        try
-        {
-            completion.TrySetResult(await _runtime.SetOwnedSessionArchivedAsync(sessionId, archived, withChildren, OwnerBusyOrAsking).ConfigureAwait(false));
-        }
-        catch (Exception)
-        {
-            // Some journals may already have been written. The caller must inspect, never retry automatically.
-            completion.TrySetResult(SessionArchiveResult.Refused("archive_unconfirmed"));
-        }
-        finally
-        {
-            lock (_gate) { if (ReferenceEquals(_deleteWork, reservation.Task)) _deleteWork = null; }
-            reservation.TrySetResult(completion.Task.IsCompletedSuccessfully ? completion.Task.Result.Status : "archive_unconfirmed");
+            // Some journals may already have been written on failure; the caller must inspect, never retry automatically.
+            return ReserveCatalogWork(
+                () => _runtime.SetOwnedSessionArchivedAsync(sessionId, archived, withChildren, OwnerBusyOrAsking),
+                static _ => SessionArchiveResult.Refused("archive_unconfirmed"),
+                static result => result.Status);
         }
     }
 }

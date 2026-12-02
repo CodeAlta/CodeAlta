@@ -15,7 +15,7 @@ public sealed record CopilotRuntimePackage(string Platform, long Size, string Sh
 
 /// <summary>
 /// The release of the Copilot runtime that the Copilot SDK of this build pins (<c>CopilotCliVersion</c> of
-/// <c>GitHub.Copilot.SDK.props</c>). CodeAlta does not ship it: it downloads it the first time a Copilot provider
+/// <c>Microsoft.Copilot.SDK.props</c>). CodeAlta does not ship it: it downloads it the first time a Copilot provider
 /// needs the managed settings of its account, into a cache shared by the normal and the developer instance.
 /// </summary>
 /// <remarks>
@@ -23,10 +23,13 @@ public sealed record CopilotRuntimePackage(string Platform, long Size, string Sh
 /// <c>github-copilot-&lt;version&gt;-&lt;platform&gt;.tgz</c> asset
 /// (<c>gh release view v&lt;version&gt; -R github/copilot-cli --json assets</c>).
 /// </remarks>
-public static class CopilotPinnedRuntime
+public static partial class CopilotPinnedRuntime
 {
     /// <summary>The version of the Copilot runtime CodeAlta runs.</summary>
-    public const string Version = "1.0.109";
+    public const string Version = "1.0.117";
+
+    /// <summary>Gets the runtime version declared by the restored Copilot SDK.</summary>
+    internal static string SdkVersion => SdkCopilotCliVersion;
 
     /// <summary>The name of the file that marks a complete installation in its folder.</summary>
     public const string MarkerFileName = "codealta-copilot-runtime.json";
@@ -35,14 +38,14 @@ public static class CopilotPinnedRuntime
 
     private static readonly FrozenDictionary<string, CopilotRuntimePackage> PackagesByPlatform = new CopilotRuntimePackage[]
     {
-        new("darwin-arm64", 100_847_453, "0e315203a2a90f78dd11def8b44c02083518ac7a94276aa56ca3584a630ff083"),
-        new("darwin-x64", 110_154_801, "622c642422124e362bd95c00dad4a27dcc2c18b3399ceee82af4745597ad4996"),
-        new("linux-arm64", 108_301_533, "8cb2f4fd8e59401ca581de603c7886903940042c0ae5bb49cc568e24477078a8"),
-        new("linux-x64", 104_126_196, "d08b7a68fc0ca1f3167e22794e04d6aecc44ddc9e70f4482ae3b3d28104af03a"),
-        new("linuxmusl-arm64", 95_855_744, "942e7b5fc39aabddf3ea9e9b5ad7f63c2f117a3b18a1eb0cfe71d224fcdb34c0"),
-        new("linuxmusl-x64", 99_694_658, "6c1a297b8baf282e4f536377acb60aa38c3cb26514601e49b1d9ad83862c023a"),
-        new("win32-arm64", 102_256_939, "04b2821e5541f1bc6fca29365385921d3ea72c61f05210ebcb004a207a18aa48"),
-        new("win32-x64", 96_624_417, "5ba9bfc3104d8e37462e9a5214a3cc88e6e2201b972981b6bdf447ee2f8f49bc"),
+        new("darwin-arm64", 117_438_484, "ab9cbf77070712e4cd6ba71dc96cf56102425acf31f72a79f4e6c4f1050e0c72"),
+        new("darwin-x64", 124_420_808, "e623c9396eff4f7c82dc690eb943b2e8093ff9982a2e8f1958bd46e621bc6e54"),
+        new("linux-arm64", 120_288_216, "d548560166da2f6d1f57d78048025e5c3115c18061e5814c4a67d438481e4b5b"),
+        new("linux-x64", 125_523_417, "08028767179c283df82d1ca8b0eb8004e6ac8ea9e9a5d2b9b82d52dd7b9b837e"),
+        new("linuxmusl-arm64", 116_907_627, "7849d5e9170040572f659bee94105478e9ddac60c347fafd6d526325d3da65c8"),
+        new("linuxmusl-x64", 130_919_763, "b25690ab04f8ae62aba9811fe903d7a46ea16b60477f69e5724f018c2f70c18d"),
+        new("win32-arm64", 116_964_425, "565f3b7f4812757504d40f3b8819d47744e4aa46f249276dcbda3ce6311c6fd8"),
+        new("win32-x64", 110_305_888, "444a124fc7316410e0359f3318741663fb8b682039db31f5f44301b19be38331"),
     }.ToFrozenDictionary(static package => package.Platform, StringComparer.Ordinal);
 
     /// <summary>Gets the packages of the pinned release, one per platform.</summary>

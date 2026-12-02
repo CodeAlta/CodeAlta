@@ -74,6 +74,7 @@ internal sealed class DesktopWindowChrome : IAsyncDisposable
     /// and <c>history.back()</c> leave the view on the document it shows, where they would bring the start-up
     /// screen again. The Tab key stops on links on every platform. DevTools stay open to the user: F12 on
     /// Windows, and on macOS, where the engine default is off, the Develop menu of Safari (macOS 13.3 and later).
+    /// Peer connections (WebRTC) are off where the engine can turn them off.
     /// </summary>
     internal static NeoAstraOptions ViewOptions() => ViewOptions(Windows.DesktopWindows.MainLabel);
 
@@ -85,6 +86,10 @@ internal sealed class DesktopWindowChrome : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(label);
         var features = NeoBrowserFeatures.ApplicationShell();
         features.DevTools = true;
+        // Nothing of the window opens a peer connection, and the page of an artifact, a frame of this view, must not:
+        // a connection of that kind passes the policy of its page and reaches the network. The engine holds the switch
+        // where it has one (WKWebView, WebKitGTK); WebView2 has none, and the view says so (ArePeerConnectionsOff).
+        features.PeerConnections = false;
         return new NeoAstraOptions
         {
             ViewLabel = label,

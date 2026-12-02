@@ -436,6 +436,37 @@ public sealed class SessionForkRewindTests
     }
 
     [TestMethod]
+    public async Task ArtifactPromptsAreScopedFromTheDraftThroughThePersistedSessionAndFirstTurn()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var drafts = (await host.Commands.GetDraftPromptsAsync(null, null, "artifact/page"))!;
+        CollectionAssert.AreEqual(new[] { "artifact-page" }, drafts.Prompts.Select(p => p.Id).ToArray());
+        Assert.IsEmpty((await host.Commands.GetDraftPromptsAsync(null, null, "artifact/acme.board"))!.Prompts);
+        Assert.IsFalse((await host.Commands.GetDraftPromptsAsync(null, null))!.Prompts.Any(p => p.Id is "core" or "artifact" or "artifact-page"));
+        var options = Options(temp, provider);
+        SessionExecutionOptions For(string? id) => new() { ProviderId = options.ProviderId, ProviderKey = options.ProviderKey,
+            WorkingDirectory = options.WorkingDirectory, ProjectRoots = options.ProjectRoots, OnPermissionRequest = options.OnPermissionRequest,
+            Model = options.Model, AgentPromptId = id, SessionKind = "artifact/page" };
+        foreach (var invalid in new[] { "artifact", "default" })
+            await Assert.ThrowsExactlyAsync<AgentPromptSelectionException>(() => host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, For(invalid), null));
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, For(null), null);
+        Assert.AreEqual("artifact-page", session.AgentPromptId);
+        Assert.AreEqual("artifact/page", (await host.RuntimeService.ResolveOwnedSessionAsync(session.SessionId, default))!.SessionKind);
+        CollectionAssert.AreEqual(new[] { "artifact-page" }, (await host.Commands.GetSelectionChoicesAsync(session.SessionId))!.Prompts.Select(p => p.Id).ToArray());
+        await Assert.ThrowsExactlyAsync<AgentPromptSelectionException>(() => host.RuntimeService.SetActiveSessionAgentPromptIdAsync(session.SessionId, "core"));
+        await Assert.ThrowsExactlyAsync<AgentPromptSelectionException>(() => host.RuntimeService.SetActiveSessionAgentPromptIdAsync(session.SessionId, "plan"));
+        await SendAsync(host, session, For(null), "one");
+        var first = provider.Requests.Last(r => r.SessionId == session.SessionId).DeveloperInstructions!;
+        StringAssert.Contains(first, "<skill_content name=\"artifact-page\"");
+        StringAssert.Contains(first, "Never leave a finished card");
+        Assert.DoesNotContain("<skill name=\"artifact-page\"", first);
+        Assert.DoesNotContain("# Agent Prompts", first);
+        Assert.DoesNotContain("## Git branches", first);
+    }
+
+    [TestMethod]
     public async Task ASession_IsOfferedTheAgentPromptsAndSkillsOfItsOwnSpace()
     {
         using var temp = TempDirectory.Create();
@@ -667,7 +698,7 @@ public sealed class SessionForkRewindTests
     }
 
     [TestMethod]
-    public async Task ASession_WorksUnderTheCliProfilesOfItsSpace_WithTheOnesOfItsProjectOverThem()
+    public async Task ASession_WorksUnderSpaceAndProjectCliProfiles_WithTheProjectEnvironmentOnTop()
     {
         using var temp = TempDirectory.Create();
         var provider = new RecordingProvider();
@@ -678,7 +709,7 @@ public sealed class SessionForkRewindTests
             Identity = new SpaceIdentity(Cli:
             [
                 new("azure", [new("AZURE_CONFIG_DIR", "/srv/azure-contoso")]),
-                new("kubectl", [new("KUBECONFIG", "/srv/kube/contoso"), new("KUBE_EDITOR", "vim")]),
+                new("kubectl", [new("KUBECONFIG", "/srv/kube/contoso"), new("KUBE_EDITOR", "vim"), new("KUBE_CACHE", "/srv/cache")]),
             ]),
         })).Succeeded);
         // The project targets another cluster than the rest of its space.
@@ -686,18 +717,169 @@ public sealed class SessionForkRewindTests
         await File.WriteAllTextAsync(Path.Combine(host.CurrentProject.ProjectPath, ".alta", "config.toml"), """
             [identity.cli.kubectl.env]
             KUBECONFIG = "/srv/kube/contoso-prod-readonly"
+            KUBE_CACHE = "/srv/prod-cache"
+
+            [env]
+            KUBECONFIG = "~/.kube/acme"
+            KUBE_CACHE = "${var:TEST_MISSING_KUBE_CACHE}"
+            GRAFANA_URL = "${var:TEST_GRAFANA_URL}/dashboards"
             """);
+        new CodeAlta.Catalog.Secrets.LocalSecretStore(temp.GlobalRoot).SetVariable("TEST_GRAFANA_URL", "https://grafana.example", "test");
         var options = Options(temp, provider);
         var business = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Infra", null, null, null, "business", CancellationToken.None);
         await SendAsync(host, business, options, "one");
 
         var environment = provider.Requests.Last(value => value.SessionId == business.SessionId).Environment!;
         Assert.AreEqual("/srv/azure-contoso", environment.Get("AZURE_CONFIG_DIR"));
-        Assert.AreEqual("/srv/kube/contoso-prod-readonly", environment.Get("KUBECONFIG"), "The project's variable is over the space's.");
+        Assert.AreEqual(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('/', '\\') + "/.kube/acme",
+            environment.Get("KUBECONFIG"), "[env] wins over the project's CLI profile and expands ~.");
+        Assert.AreEqual("https://grafana.example/dashboards", environment.Get("GRAFANA_URL"));
+        Assert.IsNull(environment.Get("KUBE_CACHE"), "An unavailable [env] value does not fall back to a CLI profile.");
         Assert.AreEqual("vim", environment.Get("KUBE_EDITOR"), "The variables the project does not name stay the space's.");
         var identity = await host.RuntimeService.GetSessionIdentityAsync(business.SessionId);
         CollectionAssert.AreEqual(new[] { "kubectl" }, identity.ProjectProfiles.ToArray());
+        CollectionAssert.AreEquivalent(new[] { "KUBECONFIG", "KUBE_CACHE", "GRAFANA_URL" }, identity.ProjectEnvironmentNames.ToArray());
+        StringAssert.Contains(identity.SecretProblems.Single(), "KUBE_CACHE was left out: The variable TEST_MISSING_KUBE_CACHE is not set");
         Assert.IsFalse(identity.IsUsual);
+    }
+
+    [TestMethod]
+    public async Task ASessionsProjectEnvironment_AsksBeforeUseEvenWithoutASpaceIdentity()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostWithAskingSecretAsync(temp, provider,
+            new AvailableVerifier { Answer = CodeAlta.Credentials.UserPresenceResult.Verified });
+        var options = Options(temp, provider);
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Deploy", null, null, null, "business", CancellationToken.None);
+        Directory.CreateDirectory(Path.Combine(temp.ProjectRoot, ".alta"));
+        await File.WriteAllTextAsync(Path.Combine(temp.ProjectRoot, ".alta", "config.toml"), """
+            [env]
+            DEPLOY_TOKEN = "${secret:DEPLOY}"
+            """);
+        await host.RuntimeService.DetachRuntimeSessionAsync(session.SessionId);
+        var sending = Task.Run(() => SendAsync(host, session, options, "one"));
+        var use = $"shell of the session {session.SessionId}";
+        await AwaitedAsync(host, use);
+        Assert.AreEqual(CodeAlta.Credentials.UserPresenceResult.Verified, await host.Credentials!.ConfirmAsync("DEPLOY", use));
+        await sending.WithinAsync(TestTime.Seconds(30));
+        var identity = await host.RuntimeService.GetSessionIdentityAsync(session.SessionId);
+        Assert.IsTrue(identity.SecretAnswers["DEPLOY"]);
+        Assert.IsEmpty(identity.SecretProblems);
+        Assert.AreEqual("local-deploy-value-1", provider.Requests.Last(value => value.SessionId == session.SessionId).Environment!.Get("DEPLOY_TOKEN"));
+    }
+
+    [TestMethod]
+    public async Task RestrictedSecretsAreRefusedInAnotherProjectsEnvironmentAndSpaceProfileBeforeAsking()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostWithAskingSecretAsync(temp, provider);
+        var allowed = await host.ProjectCatalog.GetOrAddTransientAsync(Path.Combine(temp.GlobalRoot, "allowed"));
+        new CodeAlta.Catalog.Secrets.LocalSecretStore(temp.GlobalRoot).Bindings.SetProjects("DEPLOY", [new(allowed.Id, allowed.Slug)]);
+        Directory.CreateDirectory(Path.Combine(temp.ProjectRoot, ".alta"));
+        await File.WriteAllTextAsync(Path.Combine(temp.ProjectRoot, ".alta", "config.toml"), """
+            [env]
+            DEPLOY_TOKEN = "${secret:DEPLOY}"
+            """);
+        Assert.IsTrue((await host.SpaceCatalog.UpdateSettingsAsync("business", settings => settings with
+        {
+            Identity = new SpaceIdentity(Cli: [new("deploy", [new("DEPLOY_CLI", "${secret:DEPLOY}")])]),
+        })).Succeeded);
+        var options = Options(temp, provider);
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Deploy", null, null, null, "business", CancellationToken.None);
+        await SendAsync(host, session, options, "one");
+
+        var identity = await host.RuntimeService.GetSessionIdentityAsync(session.SessionId);
+        Assert.IsNull(identity.Environment.Get("DEPLOY_TOKEN"));
+        Assert.IsNull(identity.Environment.Get("DEPLOY_CLI"));
+        StringAssert.Contains(identity.SecretProblems.Single(), $"DEPLOY is limited to the projects {allowed.Slug}");
+        Assert.IsEmpty(host.Credentials!.ListPending());
+        Assert.IsTrue(host.Credentials.ListUses().Any(use => use.Name == "DEPLOY" && use.Outcome == "restricted" &&
+            use.Use == $"shell of the session {session.SessionId}"));
+    }
+
+    [TestMethod]
+    public async Task ASandboxedSession_GetsTheSecretsLimitedToItsProject_InAHomeOfItsProject_AndNoOtherSecretItsRepositoryNames()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        var sandbox = new RefusingSandbox();
+        await File.WriteAllTextAsync(Path.Combine(temp.GlobalRoot, "config.toml"), "[sandbox]\nall_sessions = \"workspace\"\n");
+        await using var host = await CreateHostAsync(temp, provider, identities: true, sandbox);
+        var store = new CodeAlta.Catalog.Secrets.LocalSecretStore(temp.GlobalRoot);
+        store.SetSecret("ACME_GH_TOKEN", "acme-token-value", "test");
+        store.Bindings.SetProjects("ACME_GH_TOKEN", [new(host.CurrentProject.Id, host.CurrentProject.Slug)]);
+        store.SetSecret("SHARED_TOKEN", "shared-token-value", "test");
+        store.SetVariable("REGISTRY_HOST", "registry.example", "test");
+        Directory.CreateDirectory(Path.Combine(temp.ProjectRoot, ".alta"));
+        var config = Path.Combine(temp.ProjectRoot, ".alta", "config.toml");
+        await File.WriteAllTextAsync(config, """
+            [env]
+            GH_TOKEN = "${secret:ACME_GH_TOKEN}"
+            NPM_TOKEN = "${secret:SHARED_TOKEN}"
+            REGISTRY_URL = "https://ci:${secret:ACME_GH_TOKEN}@${var:REGISTRY_HOST}"
+            DEPLOY_AUTH = "${secret:SHARED_TOKEN}"
+            BOTH = "${secret:ACME_GH_TOKEN}:${secret:SHARED_TOKEN}"
+            WITH_PATH = "${env:PATH}:${secret:ACME_GH_TOKEN}"
+            NODE_ENV = "development"
+            """);
+        var options = Options(temp, provider);
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Release", CancellationToken.None);
+        await SendAsync(host, session, options, "one");
+
+        var identity = await host.RuntimeService.GetSessionIdentityAsync(session.SessionId);
+        Assert.IsEmpty(identity.SecretProblems);
+        CollectionAssert.AreEquivalent(new[] { "GH_TOKEN", "REGISTRY_URL" }, identity.ProjectSecretVariables.ToArray(), "the variables whose secrets are all limited to the project");
+        CollectionAssert.AreEquivalent(new[] { "NPM_TOKEN", "DEPLOY_AUTH", "BOTH", "WITH_PATH" }, identity.SharedSecretVariables.ToArray(),
+            "one that holds a secret every project gets, or a variable of the application beside a secret, is not");
+        Assert.AreEqual("shared-token-value", provider.Requests.Last(value => value.SessionId == session.SessionId).Environment!.Get("DEPLOY_AUTH"),
+            "outside a sandbox, the session gets them all");
+
+        // The worker of the session is started with its policy: the sandbox of the test records it and starts nothing.
+        async Task<CodeAlta.Sandbox.SandboxPolicy> PolicyAsync()
+        {
+            sandbox.Policies.Clear();
+            var (starter, _, refusal) = await host.RuntimeService.GetJobStarterAsync(session.SessionId);
+            Assert.IsNull(starter);
+            Assert.Contains("refused by the test", refusal!);
+            return sandbox.Policies.Single();
+        }
+
+        var policy = await PolicyAsync();
+        Assert.AreEqual("acme-token-value", policy.Environment["GH_TOKEN"]);
+        Assert.AreEqual("https://ci:acme-token-value@registry.example", policy.Environment["REGISTRY_URL"]);
+        Assert.AreEqual("development", policy.Environment["NODE_ENV"]);
+        Assert.IsFalse(policy.Environment.ContainsKey("NPM_TOKEN"), "a secret every project gets does not enter the sandbox because a repository names it");
+        Assert.IsFalse(policy.Environment.Values.Any(static value => value.Contains("shared-token-value", StringComparison.Ordinal)), "whatever the name of its variable");
+        Assert.IsFalse(policy.Environment.ContainsKey("WITH_PATH"));
+        var projectHome = Path.Combine("profiles", "workspace", "projects", host.CurrentProject.Id, "home");
+        Assert.IsTrue(policy.Home.EndsWith(projectHome, StringComparison.OrdinalIgnoreCase), policy.Home);
+
+        // Without a secret of its project, the session is in the home of its profile, as the sessions of the other projects are.
+        await File.WriteAllTextAsync(config, "[env]\nNODE_ENV = \"development\"\nDEPLOY_AUTH = \"${secret:SHARED_TOKEN}\"\n");
+        await host.RuntimeService.DetachRuntimeSessionAsync(session.SessionId);
+        await SendAsync(host, session, options, "two");
+        policy = await PolicyAsync();
+        Assert.IsTrue(policy.Home.EndsWith(Path.Combine("profiles", "workspace", "home"), StringComparison.OrdinalIgnoreCase), policy.Home);
+        Assert.IsFalse(policy.Environment.ContainsKey("GH_TOKEN"));
+        Assert.IsFalse(policy.Environment.ContainsKey("DEPLOY_AUTH"));
+        Assert.AreEqual("development", policy.Environment["NODE_ENV"]);
+    }
+
+    // A sandbox that can run, records the policy of each start and starts nothing.
+    private sealed class RefusingSandbox : CodeAlta.Sandbox.ISandboxBackend
+    {
+        public ConcurrentQueue<CodeAlta.Sandbox.SandboxPolicy> Policies { get; } = new();
+
+        public CodeAlta.Sandbox.SandboxAvailability GetAvailability() => new(true, "test", null, null,
+            new HashSet<CodeAlta.Sandbox.SandboxNetwork> { CodeAlta.Sandbox.SandboxNetwork.Off, CodeAlta.Sandbox.SandboxNetwork.Hosts, CodeAlta.Sandbox.SandboxNetwork.On });
+
+        public Task<CodeAlta.Sandbox.ISandboxProcess> StartAsync(CodeAlta.Sandbox.SandboxPolicy policy, string commandLine, string? proxyEndpoint, CancellationToken cancellationToken)
+        {
+            Policies.Enqueue(policy);
+            throw new CodeAlta.Sandbox.SandboxUnavailableException("refused by the test.");
+        }
     }
 
     [TestMethod]
@@ -740,7 +922,10 @@ public sealed class SessionForkRewindTests
         CollectionAssert.Contains(Tools(), "shell_command");
         CollectionAssert.DoesNotContain(Tools(), "webget", "The space does without it.");
         Assert.IsNull(provider.Requests.Last(value => value.SessionId == session.SessionId).WriteGuard, "A session with the shell could change anything with it.");
-        StringAssert.Contains(Instructions(), "Default shell for shell commands");
+        // The shell the commands run in: on Windows, Windows PowerShell where PATH has no pwsh.
+        StringAssert.Contains(Instructions(), "Default shell for shell commands: " + (OperatingSystem.IsWindows()
+            ? CodeAlta.Agent.Runtime.Tools.AgentBuiltInToolFactory.GetWindowsShellFileNameForCurrentProcess()
+            : Environment.GetEnvironmentVariable("SHELL") is { Length: > 0 } shell ? shell.Trim() : "/bin/sh"));
         StringAssert.Contains(Instructions(), "Background jobs");
         Assert.IsFalse(Instructions().Contains("<!-- if-tool", StringComparison.Ordinal), "The markers of the prompt files are never sent.");
 
@@ -802,7 +987,7 @@ public sealed class SessionForkRewindTests
 
     private static async Task WaitIdleAsync(CodeAltaHost host, SessionViewDescriptor session)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        var deadline = DateTimeOffset.UtcNow + TestTime.Seconds(10);
         while (await host.RuntimeService.HasActiveRunAsync(session, CancellationToken.None))
         {
             Assert.IsTrue(DateTimeOffset.UtcNow < deadline, "The run did not end.");
@@ -898,7 +1083,7 @@ public sealed class SessionForkRewindTests
         }
     }
 
-    private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, RecordingProvider provider, bool identities = false)
+    private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, RecordingProvider provider, bool identities = false, CodeAlta.Sandbox.ISandboxBackend? sandbox = null)
         => CodeAltaHost.CreateAsync(
             new CodeAltaHostOptions
             {
@@ -908,6 +1093,7 @@ public sealed class SessionForkRewindTests
                 HasInteractiveUi = false,
                 StartPlugins = false,
                 AppliesSpaceIdentities = identities,
+                SandboxBackend = sandbox,
                 ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
             },
             CancellationToken.None);

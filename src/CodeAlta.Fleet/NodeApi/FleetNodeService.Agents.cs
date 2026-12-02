@@ -13,6 +13,9 @@ namespace CodeAlta.Fleet.NodeApi;
 // is signed by that device, the node's policy is the final authority, and nothing is given more than its parent has.
 public sealed partial class FleetNodeService
 {
+    // Orders the handoff of a seated script prompt to the runtime against cancellation of that operation.
+    private readonly Lock _scriptAdmission = new();
+
     /// <summary>Gets what the node keeps of the sessions agents of other machines started on it: its owner's policy, their lineage and their outbox.</summary>
     public FleetAgentSessions AgentSessions => _agents;
 
@@ -38,27 +41,8 @@ public sealed partial class FleetNodeService
     // Who may change it is who manages the node: an agent never reaches this method (it is no session's to call).
     private async Task<FleetAgentPolicyInfo> SetAgentPolicyAsync(FleetNodeCall call, FleetAgentPolicyInfo parameters, CancellationToken cancellationToken)
     {
-        if (parameters.Spaces is null || parameters.Spaces.Count > 64 || parameters.Spaces.Any(static space => string.IsNullOrWhiteSpace(space) || space.Length > 128))
-            throw new FleetException(FleetErrorCodes.InvalidParams, null, "The policy names at most 64 spaces.");
         var spaces = await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var space in parameters.Spaces)
-        {
-            if (!spaces.Any(known => string.Equals(known.Id, space.Trim(), StringComparison.OrdinalIgnoreCase)))
-                throw new FleetException(FleetNodeErrorCodes.Unavailable, null, $"The node has no space '{space}'.");
-        }
-
-        if (parameters.Sandbox is { } sandbox && !KnowsSandbox(sandbox.Trim()))
-            throw new FleetException(FleetNodeErrorCodes.Unavailable, null, $"The node has no sandbox profile '{sandbox}'.");
-        try
-        {
-            _agents.WritePolicy(parameters);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            throw new FleetException(FleetErrorCodes.InternalError, FleetErrorHints.Retry, $"The policy could not be written: {exception.Message}");
-        }
-
-        var policy = _agents.ReadPolicy();
+        var policy = _agents.WriteValidatedPolicy(parameters, spaces, _host.RuntimeService);
         LogInfo($"The policy of agents of other machines changed ({(call.Caller.IsOwner ? "the owner" : call.Caller.DeviceId)}): spaces [{string.Join(", ", policy.Spaces)}], sandbox {policy.Sandbox ?? "as their parent"}, bypass {(policy.AllowBypass ? "allowed" : "never")}.");
         return policy;
     }
@@ -101,8 +85,14 @@ public sealed partial class FleetNodeService
     {
         var policy = _agents.ReadPolicy();
         if (!policy.Spaces.Any(space => string.Equals(space, spaceId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var where = _options.IsDesktop
+                ? "in Settings > Fleet > Machines > This computer on the desktop itself"
+                : $"with `altanode agents allow --space {spaceId}` on the node, or on its page in Settings > Fleet > Machines from another computer that manages it";
             throw new FleetException(FleetNodeErrorCodes.AgentSessionsOff, null,
-                $"{_options.Name} does not accept sessions or prompts from agents of other machines in the space '{spaceId}': its owner turns it on (`altanode agents allow --space {spaceId}`, or Settings > Fleet > Machines).");
+                $"{_options.Name} does not accept session requests from agents of other machines in the space '{spaceId}': its owner turns it on {where}.");
+        }
+
         return policy;
     }
 
@@ -112,7 +102,7 @@ public sealed partial class FleetNodeService
     // policy of the node; the node refuses what it cannot hold.
     private Task<FleetCreateSessionResult> CreateAgentSessionAsync(FleetNodeCall call, FleetCreateSessionParams parameters)
     {
-        var request = VerifyAgent(call, parameters.Agent, FleetAgentRequestKinds.Start);
+        var request = VerifyAgent(call, parameters.Agent, parameters.ForScript ? FleetAgentRequestKinds.StartScript : FleetAgentRequestKinds.Start);
         if (!SameId(parameters.SpaceId, request.SpaceId) || !SameId(parameters.ProjectId, request.ProjectId)
             || (parameters.Prompt is { } prompt ? request.TextHash != FleetAgentRequestDocuments.HashText(prompt) : request.TextHash is not null))
             throw new FleetException(FleetNodeErrorCodes.AgentRequestInvalid, null, "The space, the project or the prompt is not the one the agent request signs.");
@@ -157,9 +147,10 @@ public sealed partial class FleetNodeService
         if (toolsOff.Select(AgentToolPatterns.Validate).FirstOrDefault(static error => error is not null) is { } invalidTools)
             throw Refused($"The tools the policy of the organization turns off do not read: {invalidTools}");
         var sessionId = Guid.NewGuid().ToString();
+        Guid? scriptOperation = request.Kind == FleetAgentRequestKinds.StartScript ? Guid.NewGuid() : null;
         var createdBy = new AltaActorProvenance
         {
-            Kind = "agent",
+            Kind = scriptOperation is null ? "agent" : AltaActorProvenance.WorkflowKind,
             SourceSessionId = request.ParentSessionId,
             SourceMachineId = call.Caller.DeviceId,
             SourceMachineName = request.ParentMachineName,
@@ -187,7 +178,7 @@ public sealed partial class FleetNodeService
         }
 
         _agents.Add(new FleetAgentChild(session.SessionId, request.ParentSessionId, call.Caller.DeviceId, request.ParentMachineName, request.SpaceId,
-            toolsOff, request.Nonce, _options.TimeProvider.GetUtcNow()));
+            toolsOff, request.Nonce, _options.TimeProvider.GetUtcNow()) { ScriptOperationId = scriptOperation });
         Work.Record(session.SessionId, request.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
         if (sandbox is not null)
         {
@@ -208,10 +199,63 @@ public sealed partial class FleetNodeService
         {
             var selection = Selection(parameters.Selection, provider.ProviderId.Value, session.AgentPromptId);
             // The first run asks a seat of the machine: it may wait for its turn there, the creation does not.
-            send = await WithinSeatAsync(session, parameters.Title, HeldSendOf(retryKey, session.SessionId, prompt, parameters.Title, selection), "agent").ConfigureAwait(false);
+            var held = HeldSendOf(retryKey, session.SessionId, prompt, parameters.Title, selection) with { ScriptOperationId = scriptOperation };
+            send = await WithinSeatAsync(session, parameters.Title, held, "agent").ConfigureAwait(false);
         }
 
-        return new FleetCreateSessionResult(session.SessionId, provider.ProviderId.Value, send) { PermissionMode = permissionMode, Sandbox = sandbox };
+        return new FleetCreateSessionResult(session.SessionId, provider.ProviderId.Value, send) { PermissionMode = permissionMode, Sandbox = sandbox, ScriptOperationId = scriptOperation };
+    }
+
+    private void FailScriptSend(FleetHeldSend held, string failure)
+    {
+        if (held.ScriptOperationId is { } operation) _agents.EndScript(held.SessionId, operation, failure: failure);
+    }
+
+    private async Task<FleetCommandResult> StopScriptChildAsync(string sessionId, Guid operation, CancellationToken cancellationToken)
+    {
+        lock (_scriptAdmission)
+        {
+            if (!_agents.EndScript(sessionId, operation)) return new FleetCommandResult("unknown_target");
+            var holdId = operation.ToString("N");
+            Seats.Cancel(holdId);
+            HeldSends.Remove(holdId);
+        }
+
+        await _host.RuntimeService.AbortTreeAsync(sessionId, "cancelled", cancellationToken).ConfigureAwait(false);
+        return new FleetCommandResult("accepted");
+    }
+
+    // Called once the first prompt was actually admitted, not when its creation merely queued it for a seat.
+    // The workflow provenance keeps ordinary per-turn parent notifications off. Only the settled outcome is delivered.
+    private async Task ReportScriptChildAsync(string sessionId, Guid operation, Task<OwnedSessionCommandResult> first)
+    {
+        try
+        {
+            var sent = await first.ConfigureAwait(false);
+            var runtime = _host.RuntimeService;
+            if (_agents.Find(sessionId)?.ScriptOperationId != operation) return;
+            if (await runtime.TryGetRecoverableSessionAsync(sessionId).ConfigureAwait(false) is not { } session)
+            {
+                _agents.EndScript(sessionId, operation, failure: "The session is no longer available.");
+                return;
+            }
+
+            var outcome = await runtime.ReadSettledOutcomeAsync(session, sent.RunId).ConfigureAwait(false);
+            if (await IsPrivateAsync(sessionId, CancellationToken.None).ConfigureAwait(false))
+            {
+                _agents.EndScript(sessionId, operation, failure: "The session is no longer available.");
+                return;
+            }
+            var answer = sent is { RunId: null, Code: OwnedSessionCommandService.PluginHandledCode } ? sent.Message
+                : outcome.Status == SessionOutcomeStatus.Completed ? outcome.FinalMessage : null;
+            _agents.EndScript(sessionId, operation, session.ProjectRef, answer, answer is null
+                ? outcome.FailureMessage ?? sent.Message ?? $"The session ended without an answer ({outcome.Status})." : null, sent.RunId?.Value);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException or IOException or UnauthorizedAccessException or FleetException)
+        {
+            LogWarn($"The script child {sessionId} could not report its result: {exception.Message}");
+            _agents.EndScript(sessionId, operation, failure: "The machine could not read the outcome of the script child.");
+        }
     }
 
     // The mode the session runs in: at most the parent's, never bypassing permissions unless the owner allows it, and one
@@ -287,10 +331,6 @@ public sealed partial class FleetNodeService
         return sandbox;
     }
 
-    private bool KnowsSandbox(string profile)
-        => SandboxProfiles.BuiltIn.Any(builtIn => string.Equals(builtIn.Name, profile, StringComparison.OrdinalIgnoreCase))
-            || _host.RuntimeService.ReadSandboxSettings().Profiles.Any(own => string.Equals(own.Name, profile, StringComparison.OrdinalIgnoreCase));
-
     // A prompt of an agent: signed for this session and this text, in a space the policy allows, never a change of model
     // or mode, and held for a person when the session bypasses permissions and no agent of the same parent started it.
     private async Task<string> AgentPromptAsync(FleetNodeCall call, FleetSignedAgentRequest? signed, string kind, string sessionId, string text,
@@ -339,7 +379,7 @@ public sealed partial class FleetNodeService
         var mode = await _host.RuntimeService.GetPermissionModeAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (SessionPermissionModes.Rank(mode) > SessionPermissionModes.Rank(floor.PermissionMode))
             throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null,
-                $"The session runs in '{mode}', which asks less than the agent that sends the prompt ('{floor.PermissionMode}'): a person sends it from the session.");
+                $"The session runs in '{mode}', which asks less than the calling agent ('{floor.PermissionMode}'): ask the person to run this command.");
         if (floor.Confinement is not { } wire) return mode;
         var sandbox = await _host.RuntimeService.GetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var why = !sandbox.IsSandboxed ? "it runs without a sandbox"
@@ -348,7 +388,7 @@ public sealed partial class FleetNodeService
             : null;
         if (why is not null)
             throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null,
-                $"The agent that sends the prompt is sandboxed (profile '{floor.Sandbox}'), and the session is less confined than it ({why}): a person sends it from the session.");
+                $"The calling agent is sandboxed (profile '{floor.Sandbox}'), and the session is less confined than it ({why}): ask the person to run this command.");
         return mode;
     }
 

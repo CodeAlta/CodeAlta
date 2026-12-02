@@ -44,6 +44,9 @@ public sealed class HelloPlugin : PluginBase
 - **A contribution method is called once per activation.** What it returns is what the plugin contributes until it is
   stopped or rebuilt. The runtime owns handles, registration, ordering, validation and removal; a contribution that
   breaks a rule (a duplicate id, too many buttons) is left out with a diagnostic, not thrown.
+- **A notification with a title** (`IPluginUiService.NotifyAsync(PluginNotification)`: title, body, tone, session) is a
+  default interface method that falls back to `NotifyAsync(string)` with the title and the body; the desktop sends it
+  through `DesktopNotices`, the channel of the sessions that are done or wait.
 - **Plugins see services, not frontends.** A command receives `PluginCommandContext` (`Ui`, `Sessions`, `Prompts`,
   `Workspace`), never raw command text, frontend view models or controls. `IPluginServices` gives the `alta` bridge,
   state, database, tasks, canvases, spaces, identity and asks. A host without a window gives no-op services
@@ -132,14 +135,19 @@ the one place they run: `AgentSession` wraps each tool of its table with the `Ag
 agent CLI calls over MCP), and `SessionRuntimeService` makes it from `PluginOrchestrationBridge.CreateToolInterceptor`
 for every host. A plugin tool's own wrapper keeps only its checks (`StartsPrograms`, `SafeInSandbox`), so its hooks run
 once. A turn executor whose agent runs its own tools asks the same interceptor before them: Claude Code from a
-`PreToolUse` callback for every tool (block only, the model reads why), an ACP agent when it asks permission (block
-only; the protocol carries no reason). Their results are not hooked.
+`PreToolUse` callback for every tool (block, the model reads why; approve, below), an ACP agent when it asks permission
+(block only; the protocol carries no reason). Their results are not hooked.
 
 The order is an invariant: **plugin before-hooks → host guards (`AgentCommandGuard`, `AgentWriteGuard`, disabled
 tools, `StartsPrograms`) → permission prompt → sandbox router → the tool → plugin after-hooks.** The guards and the
 prompt live in the handlers of the tools, below the interceptor, so arguments a hook replaces go through all of them: a
-plugin can make the policy stricter, never looser. That is also why there is no hook that answers a permission prompt:
-one that could allow would be the only way around the guards.
+plugin can make the policy stricter, never looser. That is also why no plugin hook answers a permission prompt: one that
+could allow would be the only way around the guards. The one decision that answers a prompt,
+`AgentToolCallDecision.Approve`, belongs to the guard of an automation with Autonomy (`SessionToolGuards` keeps it, the
+plugin bridge masks its capability): Claude Code offers it (`AgentToolHookCapabilities.Approve`) for a tool of an MCP
+server it runs itself (`mcp__<server>__<tool>`, named by the CLI), and answers the `can_use_tool` of that same call
+(same id, tool and input) without asking the run, after its own checks (no shell, plan mode). An ACP agent names its
+tools by a title it writes, so it offers none.
 
 The adapter calls only the plugins that override a hook (read once at activation), one after the other: the first block
 wins, replaced arguments are the next hook's input, each result hook sees the result the one before left, and details a
@@ -183,7 +191,7 @@ flowchart LR
     Activate --> Register[register contributions]
 ```
 
-- **Layout.** A package is `<root>/<package-id>/plugin.cs` (a file-based C# program, plus any files it wants). CodeAlta
+- **Layout.** A package is `<root>/<package-id>/plugin.cs` (a file-based C# program, plus any files it pulls in with `#:include`, `#:exclude` or `#:ref`). CodeAlta
   owns the root files `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props` and `global.json`:
   they pin the SDK and the versions of the host assemblies and shared packages, so a plugin always compiles against
   the API it will run with. A package that brings its own copies of those files is diagnosed as unsupported. A generated `.gitignore`
@@ -301,8 +309,8 @@ no native bridge, so plugin calls cannot be services of that contract. Instead:
   `Open` (`DesktopCanvasRpc.cs`: `PluginRpcRegistry`, `CanvasRpcEndpoint`). Requests are `JsonElement` to NeoAstra and
   typed records to the plugin, read with the plugin's `JsonOptions`. The abstractions know nothing of NeoAstra, so the
   terminal and the plugin contract take no dependency on it.
-- Frames travel on the existing `canvases.watch` channel (`ICanvasRpcCarrier`), because the page has a fixed budget of
-  36 channels; frames are batched by the page and queued in order by the host, and a slow page holds back the stream
+- Frames travel on the existing `canvases.watch` channel (`ICanvasRpcCarrier`), because the page has a fixed
+  [budget of channels](desktop.md#limits-and-the-channel-budget); frames are batched by the page and queued in order by the host, and a slow page holds back the stream
   behind it (stream credits stop the plugin's iterator, also while the tab is hidden).
 - Connections are named per instance and per page generation, so a reloaded page never talks to the session of the
   page it replaced. Handlers run on the thread pool; the page's RPC thread never waits for a plugin.
@@ -380,6 +388,6 @@ issue picker, statistics visuals) from `src/CodeAlta.Tui`.
 
 - **Build failures**: Settings > Plugins and `alta plugin status <id>` show compiler errors with file, line and
   column; the log has the full output.
-- **Missing SDK**: source plugins need the .NET 10 SDK the generated `global.json` selects.
+- **Missing SDK**: source plugins need the .NET 11 SDK the generated `global.json` selects.
 - **Dependency load failures**: plugin-owned packages must be copied to the plugin output by the SDK.
 - **A broken plugin**: start in safe mode, then disable or fix it.

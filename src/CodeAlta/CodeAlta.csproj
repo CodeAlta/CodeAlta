@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../../img/alta.ico</ApplicationIcon>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>CodeAlta</RootNamespace>
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
@@ -76,9 +76,13 @@
     <ProjectReference Include="../CodeAlta.Plugin.Mcp/CodeAlta.Plugin.Mcp.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Acp/CodeAlta.Plugin.Acp.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.CodexCli/CodeAlta.Plugin.CodexCli.csproj" />
+    <ProjectReference Include="../CodeAlta.Plugin.CopilotSdk/CodeAlta.Plugin.CopilotSdk.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Git/CodeAlta.Plugin.Git.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Jira/CodeAlta.Plugin.Jira.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Statistics/CodeAlta.Plugin.Statistics.csproj" />
+    <ProjectReference Include="../CodeAlta.Plugin.Artifacts/CodeAlta.Plugin.Artifacts.csproj" />
+    <ProjectReference Include="../CodeAlta.Plugin.DesignSystem/CodeAlta.Plugin.DesignSystem.csproj" />
+    <ProjectReference Include="../CodeAlta.Plugin.ArtifactDrives/CodeAlta.Plugin.ArtifactDrives.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Pseudonymizer/CodeAlta.Plugin.Pseudonymizer.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Mobile/CodeAlta.Plugin.Mobile.csproj" />
     <ProjectReference Include="../CodeAlta.Plugin.Browser/CodeAlta.Plugin.Browser.csproj" />
@@ -98,6 +102,7 @@
   <ItemGroup>
     <!-- The catalog of the built-in settings: the page reads it for its search, the host for agents and the index. -->
     <EmbeddedResource Include="frontend/src/settings/builtInSettings.json" LogicalName="CodeAlta.Desktop.Settings.builtInSettings.json" />
+    <EmbeddedResource Include="Desktop/Artifacts/artifactHelper.js" LogicalName="CodeAlta.Desktop.Artifacts.artifactHelper.js" />
   </ItemGroup>
   <!-- The per-runtime builds of a pack run in parallel, and the page is the same for all of them. Only the
        build without a runtime restores and builds it: a per-runtime build takes frontend/dist as it is and
@@ -116,6 +121,28 @@
          A publish with ReadyToRun gives a build without a runtime the current one: that build would come back here. -->
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="NeoAstraPrepareFrontend" RemoveProperties="RuntimeIdentifier"
              Properties="UseCurrentRuntimeIdentifier=false;UseDefaultPublishRuntimeIdentifier=false" />
+  </Target>
+  <!-- The libraries CodeAlta gives the pages of artifacts: the build of the page makes them (frontend/artifact-vendor,
+       scripts/build-artifact-vendor.mjs), and they ship beside the application, as content/artifact-vendor. -->
+  <Target Name="CodeAltaReadArtifactVendor" DependsOnTargets="NeoAstraPrepareFrontend">
+    <ItemGroup>
+      <_CodeAltaArtifactVendorFile Include="$(MSBuildProjectDirectory)/frontend/artifact-vendor/**/*" />
+    </ItemGroup>
+    <Error Condition="'@(_CodeAltaArtifactVendorFile)' == ''" Text="The libraries of the artifact pages are missing: run `npm run artifact-vendor` in frontend." />
+  </Target>
+  <Target Name="CodeAltaCopyArtifactVendorToOutput" AfterTargets="CopyFilesToOutputDirectory" DependsOnTargets="CodeAltaReadArtifactVendor">
+    <Copy SourceFiles="@(_CodeAltaArtifactVendorFile)" DestinationFiles="@(_CodeAltaArtifactVendorFile->'$(OutDir)content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <FileWrites Include="@(_CodeAltaArtifactVendorFile->'$(OutDir)content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CodeAltaAddArtifactVendorToPublish" BeforeTargets="ComputeFilesToPublish" DependsOnTargets="CodeAltaReadArtifactVendor">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_CodeAltaArtifactVendorFile)">
+        <RelativePath>content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
   </Target>
   <Target Name="CodeAltaExcludeNativeSymbols" AfterTargets="ComputeResolvedFilesToPublishList">
     <!-- SkiaSharp and HarfBuzzSharp ship the symbols of their Windows libraries: 100 MB the application never reads. -->

@@ -82,6 +82,9 @@ public sealed class FleetNodeApiTests
             var outcome = await waiting;
             Assert.AreEqual("redeemed", outcome.Status);
             Assert.AreEqual("viewer", outcome.DeviceName);
+            // A wait call that reaches the node after the redemption still observes the redeemed outcome.
+            var lateOutcome = await owner.WaitPairingAsync(Patience, token);
+            Assert.AreEqual(("redeemed", "viewer"), (lateOutcome.Status, lateOutcome.DeviceName));
         }
 
         var trusted = fixture.Fleet.Service.TrustedDevices.FindTrusted(fixture.ViewerIdentity.Fingerprint);

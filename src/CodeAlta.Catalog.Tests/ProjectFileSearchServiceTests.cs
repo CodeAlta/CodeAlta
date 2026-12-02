@@ -102,6 +102,39 @@ public sealed class ProjectFileSearchServiceTests
     }
 
     [TestMethod]
+    public async Task ProjectFileSearchSession_SetQueryDuringFinalRankingKeepsTheCompletedSnapshot()
+    {
+        using var temp = TempDirectory.Create();
+        var candidates = new GatedCandidates([CreateItem(temp.Path, "one.txt"), CreateItem(temp.Path, "two.txt")]);
+        var service = new ProjectFileSearchService(
+            new ProjectFileSnapshotCache(),
+            new InMemoryProjectFileUsageStore(),
+            new FakeTraversal([new TraversalPlan(DelayMs: 0, Batches: [], FinalItems: candidates)]),
+            new ProjectFileSearchScorer());
+        await using var session = await service.CreateSessionAsync(new ProjectFileSearchSessionOptions { ProjectRoot = temp.Path });
+
+        var queryRanked = new TaskCompletionSource<ProjectFileSearchState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Updated += (_, args) =>
+        {
+            if (args.State.Query == "two") queryRanked.TrySetResult(args.State);
+        };
+        try
+        {
+            // The traversal has handed off its final snapshot, but the worker has not published it yet.
+            await candidates.RankingStarted.Task.WithinAsync(TestTime.Seconds(10));
+            await session.SetQueryAsync("two");
+        }
+        finally { candidates.Release.TrySetResult(); }
+
+        var state = await queryRanked.Task.WithinAsync(TestTime.Seconds(10));
+        Assert.IsFalse(state.IsRefreshing, "Changing the query must not reopen the completed traversal.");
+        Assert.IsTrue(state.HasSnapshot);
+        Assert.AreEqual(state.RefreshGeneration, state.SnapshotGeneration);
+        Assert.AreEqual(2, state.CandidateCount);
+        Assert.AreEqual("two.txt", state.Results.Single().Item.RelativePath);
+    }
+
+    [TestMethod]
     [Ignore("Timing-sensitive migrated coverage; retained traversal/filtering tests cover Catalog migration.")]
     public async Task ProjectFileSearchSession_PublishesIncrementalUpdatesAndIgnoresStaleRefreshes()
     {
@@ -274,7 +307,25 @@ public sealed class ProjectFileSearchServiceTests
         File.WriteAllText(Path.Combine(rootPath, ".git", "config"), string.Empty);
     }
 
-    private sealed record TraversalPlan(int DelayMs, IReadOnlyList<IReadOnlyList<ProjectFileSearchItem>> Batches);
+    private sealed class GatedCandidates(IReadOnlyList<ProjectFileSearchItem> items) : IReadOnlyList<ProjectFileSearchItem>
+    {
+        public TaskCompletionSource RankingStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Count => items.Count;
+        public ProjectFileSearchItem this[int index] => items[index];
+
+        public IEnumerator<ProjectFileSearchItem> GetEnumerator()
+        {
+            RankingStarted.TrySetResult();
+            Release.Task.WithinAsync(TestTime.Seconds(10)).GetAwaiter().GetResult();
+            return items.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed record TraversalPlan(int DelayMs, IReadOnlyList<IReadOnlyList<ProjectFileSearchItem>> Batches,
+        IReadOnlyList<ProjectFileSearchItem>? FinalItems = null);
 
     private sealed class FakeTraversal(IReadOnlyList<TraversalPlan> plans) : IProjectFileSearchTraversal
     {
@@ -302,7 +353,7 @@ public sealed class ProjectFileSearchServiceTests
                 onBatch(batch);
             }
 
-            return new ProjectFileTraversalSnapshot(IsGitAware: false, finalItems);
+            return new ProjectFileTraversalSnapshot(IsGitAware: false, plan.FinalItems ?? finalItems);
         }
     }
 

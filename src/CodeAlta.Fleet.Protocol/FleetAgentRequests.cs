@@ -117,10 +117,13 @@ public static class FleetAgentRequestKinds
     /// <summary>Starts a session, the child of the agent's session, with its first prompt.</summary>
     public const string Start = "start";
 
+    /// <summary>Starts a child for a script. It answers after its tree settles. Nodes without this contract refuse the kind.</summary>
+    public const string StartScript = "startScript";
+
     /// <summary>Sends a prompt that starts a turn of a session.</summary>
     public const string Send = "send";
 
-    /// <summary>Queues a prompt for after the running turn of a session.</summary>
+    /// <summary>Queues a prompt of a session: it is sent once the session has no turn at work, at once for a session that is idle.</summary>
     public const string Queue = "queue";
 
     /// <summary>Gives a prompt to the running turn of a session.</summary>
@@ -204,7 +207,7 @@ public static class FleetAgentRequestDocuments
             return false;
         }
 
-        if (read.Kind is not (FleetAgentRequestKinds.Start or FleetAgentRequestKinds.Send or FleetAgentRequestKinds.Queue or FleetAgentRequestKinds.Steer))
+        if (read.Kind is not (FleetAgentRequestKinds.Start or FleetAgentRequestKinds.StartScript or FleetAgentRequestKinds.Send or FleetAgentRequestKinds.Queue or FleetAgentRequestKinds.Steer))
         {
             reason = $"'{read.Kind}' is not a kind of agent request";
             return false;
@@ -217,8 +220,14 @@ public static class FleetAgentRequestDocuments
             return false;
         }
 
-        if (read.Kind == FleetAgentRequestKinds.Start)
+        if (read.Kind is FleetAgentRequestKinds.Start or FleetAgentRequestKinds.StartScript)
         {
+            if (read.Kind == FleetAgentRequestKinds.StartScript && read.TextHash is null)
+            {
+                reason = "a script starts its child with a prompt";
+                return false;
+            }
+
             if (read.Limits is not { } limits || read.SessionId is not null)
             {
                 reason = "a start names its limits, and no session";
@@ -248,7 +257,7 @@ public static class FleetAgentRequestDocuments
             reason = "a prompt names its session and its text, and no limits";
             return false;
         }
-        else if (read.Floor is not { } floor || !IsName(floor.PermissionMode) || !IsSandboxFloor(floor.Sandbox, floor.Confinement))
+        else if (!IsValidFloor(read.Floor))
         {
             reason = "a prompt names the permission mode of its sender, and its sandbox with what it confines, or none";
             return false;
@@ -296,6 +305,12 @@ public static class FleetAgentRequestDocuments
     }
 
     private static bool IsName([NotNullWhen(true)] string? text) => !string.IsNullOrEmpty(text) && text.Length <= MaxIdLength && !text.Any(char.IsControl);
+
+    /// <summary>Checks the shape and bounds of the floor a calling agent sends to another machine.</summary>
+    /// <param name="floor">The floor on the wire.</param>
+    /// <returns>Whether it names a mode and gives the confinement of any sandbox it names.</returns>
+    public static bool IsValidFloor([NotNullWhen(true)] FleetAgentFloor? floor)
+        => floor is not null && IsName(floor.PermissionMode) && IsSandboxFloor(floor.Sandbox, floor.Confinement);
 
     // A sandbox is named with what it confines, under the same name, or neither is.
     private static bool IsSandboxFloor(string? sandbox, FleetSandboxConfinement? confinement)

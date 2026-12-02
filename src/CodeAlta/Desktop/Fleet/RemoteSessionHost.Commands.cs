@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
@@ -267,6 +268,7 @@ internal sealed partial class RemoteSessionHost
         {
             Title = question.Title, Question = question.Question, Description = question.Description,
             Choices = [.. question.Choices.Select(static choice => new AltaAskChoice { Title = choice.Title, Description = choice.Description })],
+            AllowMultiSelect = question.AllowMultiSelect,
             Freeform = question.AllowsText ? new AltaAskFreeform { Title = question.FreeformTitle, Placeholder = question.FreeformPlaceholder } : null,
         })],
     };
@@ -340,9 +342,14 @@ internal sealed partial class RemoteSessionHost
     };
 
     /// <inheritdoc />
-    public async ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, CancellationToken cancellationToken)
+    /// <remarks>
+    /// The answer a node takes carries no words of the user: its requests never offer them
+    /// (<see cref="SessionPermissionSnapshot.DenialTakesFeedback"/>), and the window sends them as a prompt instead.
+    /// </remarks>
+    public async ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(handle);
+        if (!string.IsNullOrWhiteSpace(userFeedback)) return false;
         var answer = decision switch
         {
             AgentPermissionDecisionKind.AllowOnce => "allow_once",
@@ -376,6 +383,44 @@ internal sealed partial class RemoteSessionHost
 
     /// <inheritdoc />
     public Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The node holds the steer under the retry key it recorded, <c>fleet:&lt;device&gt;:&lt;key&gt;</c>, and takes it back
+    /// by <c>session.unsteer</c>. A steer still on its way to the node is waited for first; <see cref="MachineOfflineCode"/>
+    /// when the machine could not be asked.
+    /// </remarks>
+    public async Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientRequestId);
+        if (_ownKey is null) return "unavailable";
+        // Taken back before the node admitted it, it would reach the run afterwards; refused by the node, it never reaches it.
+        // One whose answer was lost may have reached it: the node is asked.
+        if (_receipts.TryGetValue(clientRequestId, out var receipt) && receipt.Kind == OwnedSessionCommandKind.Steer
+            && string.Equals(receipt.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)
+            && SteerAdmissionRefused(await receipt.Completion.WaitAsync(cancellationToken).ConfigureAwait(false)))
+            return "withdrawn";
+        try
+        {
+            var result = await RequireClient().ReadSessionAsync(new FleetSessionReadParams("session.unsteer", sessionId) { Arguments = [_ownKey + clientRequestId] },
+                cancellationToken).ConfigureAwait(false);
+            if (result.ExitCode != 0) return "unavailable";
+            var withdrawn = result.Records.FirstOrDefault(static record => record.TryGetProperty("type", out var type) && type.ValueEquals("alta.session.unsteered"));
+            if (withdrawn.ValueKind != JsonValueKind.Object || !withdrawn.TryGetProperty("withdrawn", out var value)) return "unavailable";
+            return value.ValueKind switch { JsonValueKind.True => "withdrawn", JsonValueKind.False => "taken", _ => "unavailable" };
+        }
+        catch (FleetException) { return "unavailable"; }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or InvalidOperationException)
+        {
+            return MachineOfflineCode;
+        }
+    }
+
+    // Only an explicit admission refusal establishes that this steer never reached the run. A lost connection,
+    // a timeout, or an expired receipt can all follow admission: ask the node about the original key.
+    internal static bool SteerAdmissionRefused(OwnedSessionCommandResult result)
+        => result is { Outcome: OwnedSessionCommandOutcome.Failed, Code: "busy" or "capacity" or "closed" or "unknown_target" or "conflict" };
 
     /// <inheritdoc />
     /// <exception cref="NotSupportedException">Always: a session of another machine is created with <see cref="CreateRemoteSessionAsync"/>.</exception>

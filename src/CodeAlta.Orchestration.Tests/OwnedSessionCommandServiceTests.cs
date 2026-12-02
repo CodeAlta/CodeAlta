@@ -995,6 +995,32 @@ public sealed class OwnedSessionCommandServiceTests
     }, sessionPermissionModes: true);
 
     [TestMethod]
+    [DataRow("copilot-sdk", "assisted")]
+    [DataRow("copilot", "default")]
+    [DataRow("openai-responses", "default")]
+    [DataRow("anthropic", "default")]
+    [DataRow("codex-cli", "default")]
+    [DataRow("claude-code", "default")]
+    public Task ManagedPolicy_AssistedDefaultRequiresProviderSupport(string type, string expected) => Fixture.RunAsync(async f =>
+    {
+        var descriptor = f.Provider.Descriptor with { ProviderType = type, PermissionModes = type switch
+        {
+            "copilot-sdk" => ["default", "acceptEdits", "assisted", "bypassPermissions"],
+            "claude-code" => ["default", "acceptEdits", "auto", "bypassPermissions"],
+            _ => [],
+        } };
+        f.Host.ModelProviderRegistry.RegisterOrReplace(descriptor, f.Provider.CreateRuntime);
+        f.Host.RuntimeService.ManagedPolicies.Set("organization", new ManagedPolicy { DefaultPermissionMode = "assisted" });
+        var choices = f.Host.Commands.GetNewSessionPermissionModes(descriptor.ProviderId.Value);
+        Assert.AreEqual(expected, choices.DefaultMode);
+        Assert.AreEqual(type == "copilot-sdk", choices.Modes.Contains("assisted"));
+        f.Provider.ReleaseAll();
+        var send = f.Accept(f.AdmitSend(new OwnedTextSendRequest("attach", f.SessionId, "input")));
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(send.Completion)).Outcome);
+        Assert.AreEqual(expected, f.Provider.Options!.PermissionMode);
+    }, sessionPermissionModes: true);
+
+    [TestMethod]
     public Task ManagedPolicy_GivesAnExplicitMode_ToAProviderWithModesOfItsOwn_ThatWouldStartInItsOwnSettings() => Fixture.RunAsync(async f =>
     {
         // Claude Code given no mode starts in the one of its own settings, which may be Bypass.
@@ -1682,6 +1708,54 @@ public sealed class OwnedSessionCommandServiceTests
         Assert.HasCount(0, (await f.Observe(permissions.ListOwnedCommandsAsync(f.SessionId, CancellationToken.None).AsTask())).Entries);
     }, reviewPermissions: true);
 
+    // What the user says with a denial reaches the request with the denial, in one answer: sent after it, as a prompt, it
+    // reached the model one request late, after the model had answered the bare denial (#489).
+    [TestMethod]
+    public Task OwnedPermission_DeniedWithWords_GivesTheRequestTheDenialAndTheWordsTogether() => Fixture.RunAsync(async f =>
+    {
+        f.Provider.RequestPerSendPermission = true;
+        f.Provider.RequestedDenialTakesFeedback = true;
+        var send = f.Send();
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        var pending = f.Track(f.Provider.SendPermission!);
+        var permissions = f.Host.RuntimeService.Permissions;
+        var entry = (await f.Observe(permissions.ListOwnedCommandsAsync(f.SessionId, CancellationToken.None).AsTask())).Entries.Single();
+        Assert.IsTrue(entry.Request.DenialTakesFeedback, "the review knows the request takes the words");
+
+        // Words go with a denial only, and within the limit: the request keeps waiting, for an answer that is sent another way.
+        Assert.IsFalse(await f.Observe(permissions.ResolveOwnedCommandAsync(entry.Handle, AgentPermissionDecisionKind.AllowOnce, "run it in tmp", CancellationToken.None).AsTask()));
+        Assert.IsFalse(await f.Observe(permissions.ResolveOwnedCommandAsync(entry.Handle, AgentPermissionDecisionKind.Deny, new string('x', SessionPermissionService.UserFeedbackLimit + 1), CancellationToken.None).AsTask()));
+        Assert.IsFalse(pending.IsCompleted);
+
+        Assert.IsTrue(await f.Observe(permissions.ResolveOwnedCommandAsync(entry.Handle, AgentPermissionDecisionKind.Deny, "  run it in tmp instead \n", CancellationToken.None).AsTask()));
+        var decision = await f.Observe(pending);
+        Assert.AreEqual((AgentPermissionDecisionKind.Deny, AgentPermissionDecisionSource.User, "run it in tmp instead"), (decision.Kind, decision.Source, decision.UserFeedback));
+        Assert.AreEqual("The user denied this action in CodeAlta. The user said: run it in tmp instead", decision.DescribeDenial());
+        f.Provider.ReleaseSend.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(send.Completion)).Outcome);
+    }, reviewPermissions: true);
+
+    // A request whose answer carries no text (an ACP agent, Codex) refuses the words rather than lose them: the window
+    // sends them as a prompt.
+    [TestMethod]
+    public Task OwnedPermission_ThatTakesNoWords_RefusesADenialWithWords_AndStillWaits() => Fixture.RunAsync(async f =>
+    {
+        f.Provider.RequestPerSendPermission = true;
+        var send = f.Send();
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        var pending = f.Track(f.Provider.SendPermission!);
+        var permissions = f.Host.RuntimeService.Permissions;
+        var entry = (await f.Observe(permissions.ListOwnedCommandsAsync(f.SessionId, CancellationToken.None).AsTask())).Entries.Single();
+        Assert.IsFalse(entry.Request.DenialTakesFeedback);
+
+        Assert.IsFalse(await f.Observe(permissions.ResolveOwnedCommandAsync(entry.Handle, AgentPermissionDecisionKind.Deny, "run it in tmp instead", CancellationToken.None).AsTask()));
+        Assert.IsFalse(pending.IsCompleted);
+        Assert.IsTrue(await f.Observe(permissions.ResolveOwnedCommandAsync(entry.Handle, AgentPermissionDecisionKind.Deny, "  ", CancellationToken.None).AsTask()), "blank words are no words");
+        Assert.IsNull((await f.Observe(pending)).UserFeedback);
+        f.Provider.ReleaseSend.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(send.Completion)).Outcome);
+    }, reviewPermissions: true);
+
     [TestMethod]
     public Task OwnedPermission_TooLongToShowInFull_WaitsForTheUserShortened() => Fixture.RunAsync(async f =>
     {
@@ -1841,6 +1915,107 @@ public sealed class OwnedSessionCommandServiceTests
     }, reviewPermissions: true);
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public Task SkillSend_GivesEachNamedSkillOnceBeforeTheTypedText_WhenTheComposerAsks(bool skills) => Fixture.RunAsync(async f =>
+    {
+        // The skill is named twice, and once more in code and in a link; the two thousand other names are no skills.
+        var typed = "/fixture-builtin and /unknown-skill, then /FIXTURE-builtin again, `/fixture-builtin` [x](/fixture-builtin)"
+            + string.Concat(Enumerable.Range(0, 2000).Select(static index => $" /u{index}"));
+        var admission = f.AdmitSend(new OwnedTextSendRequest("skill-send", f.SessionId, typed) { Skills = skills });
+        Assert.IsNotNull(admission.Receipt);
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, admission.Receipt, "skill send");
+        var items = f.Provider.Input!.Items;
+        var notes = items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind).ToArray();
+        Assert.HasCount(skills ? 1 : 0, notes);
+        if (skills)
+        {
+            Assert.AreSame(notes[0], items[0], "The content of a skill goes before the text of the prompt.");
+            StringAssert.Contains(notes[0].Value, "<skill_content name=\"fixture-builtin\"");
+        }
+        Assert.AreEqual(typed, items.OfType<AgentInputItem.Text>().Single().Value);
+        // A retry of the send is the same send only with the same choice.
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict, f.AdmitSend(new OwnedTextSendRequest("skill-send", f.SessionId, typed) { Skills = !skills }).Kind);
+        f.Provider.ReleaseAll();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);
+    });
+
+    [TestMethod]
+    public Task SkillSend_GivesTheSkillsTheComposerIsOffered_AndNoOther() => Fixture.RunAsync(async f =>
+    {
+        // Beside the skill of the fixture: one of another space, one turned off, and one of the project of the session.
+        var builtin = Path.Combine(Path.GetDirectoryName(f.GlobalRoot)!, "builtin");
+        foreach (var (folder, name) in new[] { (builtin, "elsewhere"), (builtin, "turned-off"), (Path.Combine(f.ProjectRoot, ".alta", "skills"), "of-project") })
+        {
+            Directory.CreateDirectory(Path.Combine(folder, name));
+            File.WriteAllText(Path.Combine(folder, name, "SKILL.md"), $"---\nname: {name}\ndescription: The {name} skill.\n---\nText of {name}.\n");
+        }
+        File.WriteAllText(Path.Combine(f.GlobalRoot, "config.toml"), "[skills]\ndisabled = [\"turned-off\"]\n\n[skills.spaces]\nelsewhere = [\"business\"]\n");
+
+        var project = await f.Observe(f.Host.ProjectCatalog.GetByPathAsync(f.ProjectRoot, CancellationToken.None));
+        var offered = (await f.Observe(f.Host.RuntimeService.ListPromptSkillsAsync(project, null))).Select(static skill => skill.Name).ToArray();
+        CollectionAssert.AreEqual(new[] { "fixture-builtin", "of-project" }, offered);
+        // A chat has no project: it is not offered the skills of one.
+        CollectionAssert.AreEqual(new[] { "fixture-builtin" }, (await f.Observe(f.Host.RuntimeService.ListPromptSkillsAsync(null, null))).Select(static skill => skill.Name).ToArray());
+
+        var admission = f.AdmitSend(new OwnedTextSendRequest("offered-send", f.SessionId, "/elsewhere /turned-off /of-project /fixture-builtin") { Skills = true });
+        Assert.IsNotNull(admission.Receipt);
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, admission.Receipt, "offered send");
+        var given = f.Provider.Input!.Items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind)
+            .Select(static item => System.Text.RegularExpressions.Regex.Match(item.Value, "<skill_content name=\"([^\"]+)\"").Groups[1].Value).ToArray();
+        CollectionAssert.AreEquivalent(offered, given, "A send gives what the composer is offered, and nothing else.");
+        f.Provider.ReleaseAll();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);
+    });
+
+    [TestMethod]
+    public Task SkillSend_AnotherNameOfASkill_GivesThatSkill_AndLeadsNowhereElse() => Fixture.RunAsync(async f =>
+    {
+        // The host gives other names for skills, as the command of a type of artifact is one. A name that is the name
+        // of a skill, that leads to no skill a prompt can name, or that a prompt cannot write, is none.
+        f.Host.RuntimeService.PromptSkillAliases = static (_, _) =>
+        [
+            new("page", "fixture-builtin", "Page", "A page."), new("fixture-builtin", "fixture-builtin", "Itself", "The name of a skill."),
+            new("nowhere", "no-such-skill", "Nowhere", "Leads to no skill."), new("two words", "fixture-builtin", "No name", "Not a name of a prompt."),
+        ];
+        var project = await f.Observe(f.Host.ProjectCatalog.GetByPathAsync(f.ProjectRoot, CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { "page" }, f.Host.RuntimeService.PromptSkillAliasesOf(project, await f.Observe(f.Host.RuntimeService.ListPromptSkillsAsync(project, null))).Select(static alias => alias.Name).ToArray());
+
+        // Named by its other name, once: the skill is given as when it is named by its own, and the text stays what was typed.
+        const string Typed = "/page for the quarter, /PAGE again, and /nowhere";
+        var admission = f.AdmitSend(new OwnedTextSendRequest("alias-send", f.SessionId, Typed) { Skills = true });
+        Assert.IsNotNull(admission.Receipt);
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, admission.Receipt, "alias send");
+        var items = f.Provider.Input!.Items;
+        var notes = items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind).ToArray();
+        Assert.HasCount(1, notes);
+        StringAssert.Contains(notes[0].Value, "<skill_content name=\"fixture-builtin\"");
+        // The note says the name the message uses, which a history then shows as the skill it gave.
+        StringAssert.Contains(notes[0].Value, PromptSkillHistory.CalledAs("page"));
+        Assert.AreEqual(Typed, items.OfType<AgentInputItem.Text>().Single().Value);
+        f.Provider.ReleaseAll();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);
+    });
+
+    [TestMethod]
+    public Task SkillSteer_GivesTheNamedSkillBeforeTheTypedText() => Fixture.RunAsync(async f =>
+    {
+        var send = f.Send();
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        var request = await f.SteerRequest() with { Text = "/fixture-builtin now", Skills = true };
+        var steer = f.Accept(f.AdmitSteer(request));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "steer");
+        var items = f.Provider.SteerOptions!.Input.Items;
+        Assert.HasCount(2, items);
+        Assert.AreEqual(AgentInputItem.HostContext.SkillKind, ((AgentInputItem.HostContext)items[0]).Kind);
+        Assert.AreEqual("/fixture-builtin now", ((AgentInputItem.Text)items[1]).Value);
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(steer.Completion)).Outcome);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
     public Task OwnedSteer_AlongsideSendPreservesExactReplayAndIndependentSlot() => Fixture.RunAsync(async f =>
     {
         var send = f.Send();
@@ -1865,6 +2040,31 @@ public sealed class OwnedSessionCommandServiceTests
         Assert.AreEqual(request.ExpectedRunId, result.RunId!.Value.Value);
         Assert.AreEqual(request.ExpectedRunId, f.Provider.SteerOptions!.ExpectedRunId!.Value.Value);
         Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await f.Observe(f.Permission(f.Provider.FirstSendOptions!.OnPermissionRequest!))).Kind);
+    });
+
+    [TestMethod]
+    public Task OwnedSteer_IsTakenBackByItsClientRequestId_WhileTheRunHoldsIt() => Fixture.RunAsync(async f =>
+    {
+        var send = f.Send();
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        var request = await f.SteerRequest();
+        var steer = f.Accept(f.AdmitSteer(request));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "steer");
+        // The desktop deleted its steering prompt, and the run gave it to the model at the next tool result: the run
+        // held it under no identifier the desktop knew.
+        Assert.AreEqual(request.ClientRequestId, f.Provider.SteerOptions!.WithdrawalId);
+        Assert.AreEqual(request.ClientRequestId, f.Provider.SteerOptions.Input.ClientRequestId, "The timeline identifies the consumed steer, not another one with the same text.");
+        // A steer on its way to the run is waited for: taken back before it arrives, it would arrive afterwards.
+        var early = f.Track(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, request.ClientRequestId));
+        Assert.IsFalse(early.IsCompleted);
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(steer.Completion)).Outcome);
+        Assert.AreEqual("withdrawn", await f.Observe(early));
+        Assert.AreEqual("taken", await f.Observe(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, request.ClientRequestId)), "It was taken back already.");
+        Assert.AreEqual("taken", await f.Observe(f.Host.Commands.TryWithdrawSteerAsync(f.SessionId, "unknown")));
+        Assert.AreEqual("unavailable", await f.Observe(f.Host.Commands.TryWithdrawSteerAsync("missing-session", request.ClientRequestId)));
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
     });
 
     [TestMethod]
@@ -2777,6 +2977,7 @@ public sealed class OwnedSessionCommandServiceTests
         internal AgentSteerOptions? SteerOptions { get; private set; }
         internal CancellationToken SteerToken { get; private set; }
         internal int SteerDeliveries { get; private set; }
+        private readonly HashSet<string> _heldSteers = new(StringComparer.Ordinal);
         private Action<AgentEvent>? _handler;
         internal void RecordRun(string run, string marker)
         {
@@ -2822,8 +3023,9 @@ public sealed class OwnedSessionCommandServiceTests
         internal Task? AbortDependency { get; set; }
         internal string RequestedCommand { get; set; } = "inert fixture command";
         internal string RequestedReason { get; set; } = "fixture";
+        internal bool RequestedDenialTakesFeedback { get; set; }
         internal AgentCommandPermissionRequest CommandRequest() => new(Descriptor.ProviderId, LastSessionId!, DateTimeOffset.UtcNow,
-            null, "owned-permission", null, RequestedCommand, Options!.WorkingDirectory, null, RequestedReason, null, null, null);
+            null, "owned-permission", null, RequestedCommand, Options!.WorkingDirectory, null, RequestedReason, null, null, null) { DenialTakesFeedback = RequestedDenialTakesFeedback };
         internal TaskCompletionSource PreparationStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleasePreparation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource SendStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -3052,9 +3254,15 @@ public sealed class OwnedSessionCommandServiceTests
                     if (options.ExpectedRunId?.Value != owner.CurrentRun || owner.CurrentRun is null)
                         throw new InvalidOperationException("Exact run no longer active.");
                     owner.SteerDeliveries++;
+                    if (options.WithdrawalId is { } withdrawalId) lock (owner._heldSteers) owner._heldSteers.Add(withdrawalId);
                     return new AgentRunId(owner.WrongSteerResult ? "wrong-returned-run" : owner.CurrentRun);
                 }
                 finally { Interlocked.Decrement(ref owner._active); }
+            }
+            // The run holds what was steered until the test gives it to the model.
+            public Task<bool> TryWithdrawSteerAsync(string withdrawalId, CancellationToken cancellationToken = default)
+            {
+                lock (owner._heldSteers) return Task.FromResult(owner._heldSteers.Remove(withdrawalId));
             }
             public Task CompactAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException("Unexpected compaction.");
             public Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AgentEvent>>([]);

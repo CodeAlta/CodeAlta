@@ -1,7 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodeAlta.Catalog;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Sandbox;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -15,7 +18,11 @@ namespace CodeAlta.Fleet.NodeApi;
 /// <param name="Nonce">The nonce of the request that started it, never accepted again.</param>
 /// <param name="CreatedAt">When it was started.</param>
 public sealed record FleetAgentChild(string ChildSessionId, string ParentSessionId, string ParentDeviceId, string ParentMachineName, string SpaceId,
-    IReadOnlyList<string> DisabledTools, string Nonce, DateTimeOffset CreatedAt);
+    IReadOnlyList<string> DisabledTools, string Nonce, DateTimeOffset CreatedAt)
+{
+    /// <summary>Gets the script operation until its result is enqueued or the script cancels it. An ordinary child has none.</summary>
+    public Guid? ScriptOperationId { get; init; }
+}
 
 /// <summary>
 /// What a node keeps of the sessions agents of other machines start on it (<c>doc/fleet/sessions-across-machines.md</c>,
@@ -78,7 +85,7 @@ public sealed class FleetAgentSessions : IRemoteParentNotifications
         return policy is null ? new FleetAgentPolicyInfo([]) : policy with { Spaces = [.. (policy.Spaces ?? []).Where(static space => !string.IsNullOrWhiteSpace(space))] };
     }
 
-    /// <summary>Writes the policy of the owner.</summary>
+    /// <summary>Writes the policy of the owner without checking the host's catalog, as when the node is offline.</summary>
     /// <param name="policy">The policy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="policy"/> is null.</exception>
     /// <exception cref="IOException">The file could not be written.</exception>
@@ -95,6 +102,42 @@ public sealed class FleetAgentSessions : IRemoteParentNotifications
             Directory.CreateDirectory(Path.GetDirectoryName(_policyPath)!);
             FleetFiles.WriteAtomically(_policyPath, JsonSerializer.SerializeToUtf8Bytes(normalized, FleetAgentJsonContext.Default.FleetAgentPolicyInfo));
         }
+    }
+
+    /// <summary>Checks the policy against the running host's spaces and sandbox profiles, then saves it.</summary>
+    /// <param name="policy">The policy to save.</param>
+    /// <param name="spaces">The spaces of the host.</param>
+    /// <param name="runtime">The runtime that reads its sandbox profiles.</param>
+    /// <returns>The saved policy, with names normalized.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="FleetException">The policy is invalid, or the file could not be written.</exception>
+    public FleetAgentPolicyInfo WriteValidatedPolicy(FleetAgentPolicyInfo policy, IReadOnlyList<SpaceDescriptor> spaces, SessionRuntimeService runtime)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(spaces);
+        ArgumentNullException.ThrowIfNull(runtime);
+        if (policy.Spaces is null || policy.Spaces.Count > 64 || policy.Spaces.Any(static space => string.IsNullOrWhiteSpace(space) || space.Length > 128))
+            throw new FleetException(FleetErrorCodes.InvalidParams, null, "The policy names at most 64 spaces.");
+        foreach (var space in policy.Spaces)
+        {
+            if (!spaces.Any(known => string.Equals(known.Id, space.Trim(), StringComparison.OrdinalIgnoreCase)))
+                throw new FleetException(FleetNodeErrorCodes.Unavailable, null, $"The machine has no space '{space}'.");
+        }
+
+        if (policy.Sandbox is { } sandbox
+            && !SandboxProfiles.BuiltIn.Any(profile => string.Equals(profile.Name, sandbox.Trim(), StringComparison.OrdinalIgnoreCase))
+            && !runtime.ReadSandboxSettings().Profiles.Any(profile => string.Equals(profile.Name, sandbox.Trim(), StringComparison.OrdinalIgnoreCase)))
+            throw new FleetException(FleetNodeErrorCodes.Unavailable, null, $"The machine has no sandbox profile '{sandbox}'.");
+        try
+        {
+            WritePolicy(policy);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FleetException(FleetErrorCodes.InternalError, FleetErrorHints.Retry, $"The policy could not be written: {exception.Message}");
+        }
+
+        return ReadPolicy();
     }
 
     /// <summary>Finds the lineage of a session.</summary>
@@ -155,15 +198,36 @@ public sealed class FleetAgentSessions : IRemoteParentNotifications
             // Only to the device that started the session, for the parent it named.
             var child = _state.Children.FirstOrDefault(value => string.Equals(value.ChildSessionId, notification.ChildSessionId, StringComparison.OrdinalIgnoreCase));
             if (child is null || !string.Equals(child.ParentSessionId, notification.ParentSessionId, StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
-            var body = notification.Body.Length > MaxDeliveryText ? notification.Body[..MaxDeliveryText] : notification.Body;
-            var delivery = new FleetAgentStoredDelivery(child.ParentDeviceId, new FleetAgentDelivery(Guid.NewGuid().ToString("N"), child.ChildSessionId,
-                notification.ChildProjectId, child.ParentSessionId, notification.Kind, body, notification.RunId, notification.ContentId, _time.GetUtcNow()));
-            var deliveries = _state.Deliveries.Append(delivery).ToList();
-            if (deliveries.Count > MaxDeliveries) deliveries.RemoveRange(0, deliveries.Count - MaxDeliveries);
-            Save(_state with { Deliveries = deliveries });
+            Save(WithDelivery(_state, child, notification.ChildProjectId, notification.Kind, notification.Body, notification.RunId, notification.ContentId));
         }
 
         return Task.CompletedTask;
+    }
+
+    // Recording the outcome and retiring the operation that cancels it are one change. A late cancellation cannot
+    // stop a later turn of the same session; an outcome that lost to a cancellation has no waiting script.
+    internal bool EndScript(string sessionId, Guid operation, string? project = null, string? answer = null, string? failure = null, string? runId = null)
+    {
+        lock (_gate)
+        {
+            var child = Find(sessionId);
+            if (child?.ScriptOperationId != operation) return false;
+            var state = _state with { Children = [.. _state.Children.Select(item => item == child ? item with { ScriptOperationId = null } : item)] };
+            if ((failure ?? answer) is { } body)
+                state = WithDelivery(state, child, project, failure is null ? "answer" : "error", body, runId, operation.ToString("N"));
+            Save(state);
+            return true;
+        }
+    }
+
+    private FleetAgentState WithDelivery(FleetAgentState state, FleetAgentChild child, string? project, string kind, string body, string? runId, string contentId)
+    {
+        if (body.Length > MaxDeliveryText) body = body[..MaxDeliveryText];
+        var delivery = new FleetAgentStoredDelivery(child.ParentDeviceId, new FleetAgentDelivery(Guid.NewGuid().ToString("N"), child.ChildSessionId,
+            project, child.ParentSessionId, kind, body, runId, contentId, _time.GetUtcNow()));
+        var deliveries = state.Deliveries.Append(delivery).ToList();
+        if (deliveries.Count > MaxDeliveries) deliveries.RemoveRange(0, deliveries.Count - MaxDeliveries);
+        return state with { Deliveries = deliveries };
     }
 
     /// <summary>Takes the deliveries of a device, oldest first, without forgetting them.</summary>

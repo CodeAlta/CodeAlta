@@ -169,6 +169,12 @@ public sealed record RemoteMessageRequest(string SenderSessionId, string Session
     public string? Machine { get; init; }
 
     /// <summary>
+    /// Gets whether a <c>send</c> to a session whose turn runs is queued for after that turn rather than steered into it, as
+    /// <c>--queue-if-busy</c> does on one machine; a session that is idle starts its turn with it.
+    /// </summary>
+    public bool QueueIfBusy { get; init; }
+
+    /// <summary>
     /// Gets the floor of the sender: the machine refuses the prompt for a session that runs in a wider permission mode,
     /// or less confined, than the sender (<c>doc/fleet/security-and-privacy.md</c>, "Remote execution", rule 8).
     /// </summary>
@@ -184,6 +190,59 @@ public sealed record RemoteMessageResult(string Status, string? Code, string? Me
 {
     /// <summary>Gets the run the prompt started or steered, once known.</summary>
     public string? RunId { get; init; }
+
+    /// <summary>
+    /// Gets the id the receiving machine assigned to a queued prompt, for <c>session unqueue</c>.
+    /// </summary>
+    public string? QueueItemId { get; init; }
+
+    /// <summary>
+    /// Gets the key a steer is taken back by, as the machine recorded it: the withdrawal id of <c>alta session unsteer</c>
+    /// on that machine. Null for a prompt that is not a steer.
+    /// </summary>
+    public string? WithdrawalId { get; init; }
+}
+
+/// <summary>
+/// A read of a session of another machine, or a small action on it that starts no work, as the <c>alta</c> command that
+/// machine runs for it (<c>session.queued</c>, <c>session.unqueue</c>, <c>session.unsteer</c>, <c>session.tail</c>,
+/// <c>session.turns</c>, <c>session.status</c>...): the machine checks each value against what that read takes, and builds the
+/// command itself.
+/// </summary>
+/// <param name="SessionId">The session of the other machine.</param>
+/// <param name="Read">The name of the read or the action, such as <c>session.queued</c>.</param>
+public sealed record RemoteSessionReadRequest(string SessionId, string Read)
+{
+    /// <summary>Gets what it names beside the session, in order: the id of a queued prompt, of a steer.</summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
+
+    /// <summary>Gets its options by name; a flag has an empty value.</summary>
+    public IReadOnlyDictionary<string, string> Options { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Gets the limits the receiving machine must check against its session; null for a person's command.</summary>
+    public RemoteSessionReadScope? AgentScope { get; init; }
+}
+
+/// <summary>The effective space and limits of the agent that reads or takes a prompt back.</summary>
+/// <param name="SpaceId">The caller's space.</param>
+/// <param name="Floor">The caller's permission and sandbox floor.</param>
+public sealed record RemoteSessionReadScope(string SpaceId, SessionFleetFloor Floor);
+
+/// <summary>What a machine answered to a <see cref="RemoteSessionReadRequest"/>.</summary>
+/// <param name="Status"><c>done</c> when the machine ran the command, whatever its exit code; <c>refused</c> otherwise.</param>
+/// <param name="Code">Why it was refused (<c>session_missing</c>, <c>machine_offline</c>, <c>forbidden</c>...); null when done.</param>
+/// <param name="Message">What to tell the agent: why it was refused, or what failed in the command; null when it succeeded.</param>
+/// <param name="MachineName">The machine of the session, when known.</param>
+public sealed record RemoteSessionReadResult(string Status, string? Code, string? Message, string? MachineName)
+{
+    /// <summary>Gets the exit code of the command on the machine: 0 when it succeeded.</summary>
+    public int ExitCode { get; init; }
+
+    /// <summary>Gets the records the command wrote there, its result header and its errors left out.</summary>
+    public IReadOnlyList<System.Text.Json.JsonElement> Records { get; init; } = [];
+
+    /// <summary>Gets whether the machine cut the output: records are missing at its end.</summary>
+    public bool Truncated { get; init; }
 }
 
 /// <summary>What a session of another machine is doing, and what it said last.</summary>
@@ -200,7 +259,7 @@ public sealed record RemoteSessionReport(string SessionId, string MachineId, str
 
 /// <summary>
 /// The sessions of other machines the agents of this host start and reach (<c>alta session create --machine</c>, the
-/// <c>agent({ machine })</c> of scripts, <c>alta session send</c> to a session of another machine), within the rules of
+/// <c>agent({ machine })</c> of scripts, <c>alta session send</c> to a session of another machine and its reads), within the rules of
 /// <c>doc/fleet/access-control.md</c>: each request is signed by the device of the person, and the machine decides.
 /// </summary>
 public interface IRemoteChildSessions
@@ -225,11 +284,12 @@ public interface IRemoteChildSessions
     /// <returns>The session, or the refusal; a refusal is a result, not an exception.</returns>
     Task<RemoteChildResult> CreateAsync(RemoteChildRequest request, CancellationToken cancellationToken);
 
-    /// <summary>Waits for the answer of a session started for a script (<see cref="RemoteChildRequest.ForScript"/>).</summary>
+    /// <summary>Waits for the settled outcome of a session started for a script (<see cref="RemoteChildRequest.ForScript"/>).</summary>
     /// <param name="childSessionId">The session.</param>
-    /// <param name="timeout">How long to wait, or null for no limit.</param>
-    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <param name="timeout">How long to wait before asking the machine to stop the child, or null for no limit.</param>
+    /// <param name="cancellationToken">Cancels the wait and asks the machine to stop the child.</param>
     /// <returns>Its answer, or how it ended.</returns>
+    /// <exception cref="OperationCanceledException">The caller cancelled the wait.</exception>
     Task<RemoteChildAnswer> WaitForAnswerAsync(string childSessionId, TimeSpan? timeout, CancellationToken cancellationToken);
 
     /// <summary>Sends, queues or steers a prompt of a session of another machine, for an agent of this host.</summary>
@@ -243,6 +303,12 @@ public interface IRemoteChildSessions
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The report, or null when no machine this host reaches lists it.</returns>
     Task<RemoteSessionReport?> ReportAsync(string sessionId, CancellationToken cancellationToken);
+
+    /// <summary>Runs a read of a session of another machine, or a small action on it, on the machine that lists it.</summary>
+    /// <param name="request">The read.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The records of the machine, or the refusal; a refusal is a result, not an exception.</returns>
+    Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken);
 }
 
 public sealed partial class SessionRuntimeService

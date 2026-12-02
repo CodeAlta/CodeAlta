@@ -4,7 +4,7 @@
        cache, their downloads, and the llama-server processes it runs. It knows neither a host of CodeAlta nor a window
        (doc/model-servers.md), so that CodeAlta Desktop and CodeAlta Node compose the same code. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>

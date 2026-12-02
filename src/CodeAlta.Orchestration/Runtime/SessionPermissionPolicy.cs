@@ -29,6 +29,9 @@ public static class SessionPermissionModes
     /// <summary>The mode in which file changes are approved and commands wait for the user.</summary>
     public const string AcceptEdits = "acceptEdits";
 
+    /// <summary>Copilot reviews actions; the host asks about every request Copilot escalates.</summary>
+    public const string Assisted = "assisted";
+
     /// <summary>The mode in which nothing waits for the user.</summary>
     public const string Bypass = "bypassPermissions";
 
@@ -77,7 +80,7 @@ public static class SessionPermissionModes
             "plan" or "dontAsk" => 0,
             null or "" or Ask => 1,
             AcceptEdits => 2,
-            "auto" => 3,
+            "auto" or Assisted => 3,
             Bypass => 4,
             _ => 1,
         };

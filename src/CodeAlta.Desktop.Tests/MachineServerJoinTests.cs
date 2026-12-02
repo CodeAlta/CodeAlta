@@ -23,9 +23,9 @@ public sealed class MachineServerJoinTests
         user=me
         hostname=pc-ai
         dotnet=/usr/bin/dotnet
-        sdk=10.0.114 [/usr/lib/dotnet/sdk]
-        runtime=Microsoft.AspNetCore.App 10.0.14 [/usr/lib/dotnet/shared/Microsoft.AspNetCore.App]
-        runtime=Microsoft.NETCore.App 10.0.14 [/usr/lib/dotnet/shared/Microsoft.NETCore.App]
+        sdk=11.0.100 [/usr/lib/dotnet/sdk]
+        runtime=Microsoft.AspNetCore.App 11.0.0 [/usr/lib/dotnet/shared/Microsoft.AspNetCore.App]
+        runtime=Microsoft.NETCore.App 11.0.0 [/usr/lib/dotnet/shared/Microsoft.NETCore.App]
         linger=yes
         """;
 

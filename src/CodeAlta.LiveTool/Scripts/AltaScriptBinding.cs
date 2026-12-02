@@ -12,7 +12,14 @@ namespace CodeAlta.LiveTool.Scripts;
 /// <param name="CommandPath">The path of the command, such as <c>session create</c>.</param>
 /// <param name="Arguments">The arguments, without the executable name.</param>
 /// <param name="Stdin">What <c>--stdin</c> reads, or null.</param>
-public sealed record AltaScriptCommandLine(string CommandPath, IReadOnlyList<string> Arguments, string? Stdin);
+public sealed record AltaScriptCommandLine(string CommandPath, IReadOnlyList<string> Arguments, string? Stdin)
+{
+    /// <summary>Gets whether the script gave the arguments itself (<c>alta.run</c>): it receives all the command wrote, whatever its exit code.</summary>
+    public bool Raw { get; init; }
+
+    /// <summary>Gets whether the call asks for the help of a command (<c>.help()</c>): it receives the text of the help.</summary>
+    public bool Help { get; init; }
+}
 
 /// <summary>
 /// The <c>alta</c> commands as functions of the scripts of Code Mode. Each function takes one object: positional
@@ -20,25 +27,64 @@ public sealed record AltaScriptCommandLine(string CommandPath, IReadOnlyList<str
 /// quotes a command line: <c>alta.session.create({ project: "CodeAlta", tier: "quick" })</c> becomes
 /// <c>session create --project=CodeAlta --tier=quick</c>. The script receives the records the command writes: the
 /// record when it writes one, else the list; a failure throws an <c>AltaError</c> with the code of the command.
+/// Every command and every group has <c>help()</c>, which gives the help <c>--help</c> writes
+/// (<c>alta.session.create.help()</c>, <c>alta.session.help()</c>, <c>alta.help()</c>).
+/// <c>alta.run({ args, stdin })</c> runs any command line of the tree as the <c>alta</c> tool does, for a syntax the
+/// functions do not have.
 /// </summary>
 public sealed class AltaScriptBinding
 {
     /// <summary>The namespace of the functions in scripts.</summary>
     public const string Namespace = "alta";
 
-    // What a script does not get: older names of other commands, and commands that end the turn to wait for the user,
-    // which a script cannot do (its run would go on without the answer).
+    /// <summary>The path of the function that runs a command line as it is given.</summary>
+    public const string RunPath = Namespace + ".run";
+
+    // What a script does not get as functions: older names of other commands. `alta.run` still runs them.
     private static readonly FrozenSet<string> ExcludedPaths = new[]
     {
-        "note", "skills", "skills_activate", "issues", "ask", "review request",
+        "note", "skills", "skills_activate", "issues",
     }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>The path of the function that gives the help of a command or of a group, which each of them carries.</summary>
+    public const string HelpPath = Namespace + ".help";
+
+    private static readonly CodeModeFunction HelpFunction = new(HelpPath)
+    {
+        Description = "Gives the help of `alta`, as `alta --help` writes it. Every command and every group has it for itself: `alta.session.create.help()` is `alta session create --help`, and `alta.session.help()` is `alta session --help`.",
+        InputSchemaJson = """{"type":"object","properties":{}}""",
+        ResultType = "string",
+        Parallel = true,
+        OnEveryMember = true,
+    };
+
+    private static readonly CodeModeFunction RunFunction = new(RunPath)
+    {
+        Description = "Runs a command line of `alta` as the `alta` tool does, and resolves with all it wrote, also when it fails: for a syntax the functions do not have (`{ args: [\"session\", \"list\", \"--limit=5\"] }`). Prefer the function of a command, which checks its arguments and gives its records, and its `help()` for its help.",
+        InputSchemaJson = """{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"description":"The arguments, without `alta`: one string each, never quoted."},"stdin":{"type":"string","description":"What a command reads with --stdin."}},"required":["args"],"additionalProperties":false}""",
+        ResultType = "{ exitCode: number; output: string; records: AltaRecord[] }",
+        Parallel = true,
+        Annotations = ["mutating"],
+    };
 
     private readonly FrozenDictionary<string, Entry> _byFunction;
 
-    /// <summary>Creates the binding of the commands a caller gets.</summary>
+    /// <summary>Creates the binding of the commands a caller gets, without <c>alta.run</c>.</summary>
     /// <param name="commands">The commands, from <see cref="AltaCommandRegistry.Describe"/>.</param>
     /// <exception cref="ArgumentNullException"><paramref name="commands"/> is null.</exception>
     public AltaScriptBinding(IReadOnlyList<AltaCommandDescriptor> commands)
+        : this(commands, runsCommandLines: false)
+    {
+    }
+
+    /// <summary>Creates the binding of the commands a caller gets.</summary>
+    /// <param name="commands">The commands, from <see cref="AltaCommandRegistry.Describe"/>.</param>
+    /// <param name="runsCommandLines">
+    /// Whether scripts get <c>alta.run</c>, which runs any command of the tree of the caller. False for a caller whose
+    /// scripts get fewer commands than its tree has, which <c>alta.run</c> would give back.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="commands"/> is null.</exception>
+    public AltaScriptBinding(IReadOnlyList<AltaCommandDescriptor> commands, bool runsCommandLines)
     {
         ArgumentNullException.ThrowIfNull(commands);
         var entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
@@ -63,15 +109,32 @@ public sealed class AltaScriptBinding
             {
                 Description = command.Description,
                 InputSchemaJson = entry.InputSchemaJson,
-                ResultType = annotation?.Result ?? "AltaRecord | AltaRecord[]",
+                // One record, several, none, or the text of a command that writes no record.
+                ResultType = annotation?.Result ?? "AltaRecord | AltaRecord[] | string | null",
                 Parallel = true,
                 Annotations = PolicyTags(command.Policy),
             });
         }
 
+        // A command named `help` at the root keeps its function, as one named `run` does: its name is the tree's.
+        _helps = commands.Count > 0 && !entries.ContainsKey(HelpPath);
+        if (_helps)
+        {
+            functions.Add(HelpFunction);
+        }
+
+        _runsCommandLines = runsCommandLines && commands.Count > 0 && !entries.ContainsKey(RunPath);
+        if (_runsCommandLines)
+        {
+            functions.Add(RunFunction);
+        }
+
         _byFunction = entries.ToFrozenDictionary(StringComparer.Ordinal);
         Functions = functions;
     }
+
+    private readonly bool _runsCommandLines;
+    private readonly bool _helps;
 
     /// <summary>Gets the functions, one per command.</summary>
     public IReadOnlyList<CodeModeFunction> Functions { get; }
@@ -85,7 +148,8 @@ public sealed class AltaScriptBinding
     /// <summary>Gets whether a path of a script function is a command of this binding.</summary>
     /// <param name="functionPath">The path, such as <c>alta.session.create</c>.</param>
     /// <returns>True when it is one.</returns>
-    public bool Contains(string functionPath) => _byFunction.ContainsKey(functionPath);
+    public bool Contains(string functionPath)
+        => _byFunction.ContainsKey(functionPath) || (_runsCommandLines && functionPath == RunPath) || (_helps && functionPath == HelpPath);
 
     /// <summary>
     /// Gets whether a function is a command that only reads (a policy that does not mutate): it may run again with the same
@@ -94,7 +158,7 @@ public sealed class AltaScriptBinding
     /// <param name="functionPath">The path, such as <c>alta.session.list</c>.</param>
     /// <returns>True when it only reads.</returns>
     public bool IsReadOnly(string functionPath)
-        => _byFunction.TryGetValue(functionPath, out var entry) && entry.Command.Policy is { IsMutating: false };
+        => (_helps && functionPath == HelpPath) || (_byFunction.TryGetValue(functionPath, out var entry) && entry.Command.Policy is { IsMutating: false });
 
     /// <summary>Builds the command line of a call of a script.</summary>
     /// <param name="functionPath">The path of the function.</param>
@@ -105,7 +169,9 @@ public sealed class AltaScriptBinding
     public bool TryCreateCommandLine(string functionPath, string argumentsJson, out AltaScriptCommandLine? commandLine, out CodeModeCallError? error)
     {
         commandLine = null;
-        if (!_byFunction.TryGetValue(functionPath, out var entry))
+        var runs = _runsCommandLines && functionPath == RunPath;
+        var helps = _helps && functionPath == HelpPath;
+        if (!_byFunction.TryGetValue(functionPath, out var entry) && !runs && !helps)
         {
             error = new CodeModeCallError("TypeError", $"`{functionPath}` is not a command of this session.");
             return false;
@@ -129,7 +195,136 @@ public sealed class AltaScriptBinding
             return false;
         }
 
-        return entry.TryBuild(functionPath, arguments, out commandLine, out error);
+        return helps ? TryBuildHelp(arguments, out commandLine, out error)
+            : runs ? TryBuildRun(arguments, out commandLine, out error)
+            : entry!.TryBuild(functionPath, arguments, out commandLine, out error);
+    }
+
+    // The help of what the call was made on: the script gives the path of a function or of a namespace
+    // (`alta.session.setAgent`), and the words of the command are those of a command there (`session set_agent`).
+    private bool TryBuildHelp(JsonElement arguments, out AltaScriptCommandLine? commandLine, out CodeModeCallError? error)
+    {
+        commandLine = null;
+        var of = arguments.TryGetProperty("of", out var given) && given.ValueKind == JsonValueKind.String ? given.GetString()! : Namespace;
+        string[] words = [];
+        if (of != Namespace)
+        {
+            var depth = of.Count(static c => c == '.');
+            var under = _byFunction.FirstOrDefault(pair => pair.Key == of || pair.Key.StartsWith(of + ".", StringComparison.Ordinal));
+            if (under.Value is null)
+            {
+                error = new CodeModeCallError("TypeError", $"`{of}` is not a command nor a group of this session: {HelpPath}() gives the commands.");
+                return false;
+            }
+
+            words = [.. under.Value.Command.Path.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(depth)];
+        }
+
+        commandLine = new AltaScriptCommandLine(string.Join(' ', words), [.. words, "--help"], null) { Help = true };
+        error = null;
+        return true;
+    }
+
+    /// <summary>Reads the help a command wrote: its text.</summary>
+    /// <param name="result">The result of the command.</param>
+    /// <param name="commandPath">The path of the command.</param>
+    /// <returns>The text of the help, or the error of a command that could not give it.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="result"/> is null.</exception>
+    public static CodeModeCallResult ReadHelp(AltaCommandResult result, string commandPath)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return result.ExitCode == AltaExitCodes.Success ? CodeModeCallResult.Text(result.Stdout.TrimEnd()) : ReadResult(result, commandPath);
+    }
+
+    private static bool TryBuildRun(JsonElement arguments, out AltaScriptCommandLine? commandLine, out CodeModeCallError? error)
+    {
+        commandLine = null;
+        string? stdin = null;
+        List<string>? args = null;
+        foreach (var property in arguments.EnumerateObject())
+        {
+            switch (property.Name)
+            {
+                case "args" when property.Value.ValueKind == JsonValueKind.Array && property.Value.EnumerateArray().All(static item => item.ValueKind == JsonValueKind.String):
+                    args = [.. property.Value.EnumerateArray().Select(static item => item.GetString()!)];
+                    break;
+                case "stdin" when property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null:
+                    stdin = property.Value.GetString();
+                    break;
+                default:
+                    error = new CodeModeCallError("TypeError", $"{RunPath}({{ args, stdin }}): `args` is an array of strings, such as [\"session\", \"list\", \"--limit=5\"], and `stdin` a string.");
+                    return false;
+            }
+        }
+
+        if (args is not { Count: > 0 })
+        {
+            error = new CodeModeCallError("TypeError", $"{RunPath}({{ args, stdin }}): `args` names a command, such as [\"session\", \"list\"].");
+            return false;
+        }
+
+        commandLine = new AltaScriptCommandLine(string.Join(' ', args.TakeWhile(static arg => !arg.StartsWith('-'))), args, stdin) { Raw = true };
+        error = null;
+        return true;
+    }
+
+    /// <summary>Reads what a command line of <c>alta.run</c> wrote: its exit code, its output as text, and the records in it.</summary>
+    /// <param name="result">The result of the command.</param>
+    /// <returns>The value of the call; a command that failed is a value too, with its exit code.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="result"/> is null.</exception>
+    public static CodeModeCallResult ReadRun(AltaCommandResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        var records = new JsonArray();
+        foreach (var record in Records(result))
+        {
+            records.Add(record);
+        }
+
+        var output = result.Stdout.TrimEnd();
+        if (result.Stderr.Trim() is { Length: > 0 } errors)
+        {
+            output = output.Length == 0 ? errors : output + "\n" + errors;
+        }
+
+        return CodeModeCallResult.Success(new JsonObject { ["exitCode"] = result.ExitCode, ["output"] = output, ["records"] = records }.ToJsonString());
+    }
+
+    // Whether a line is a record of `alta`, its header included: an object that says its type.
+    private static bool IsRecord(string line)
+    {
+        try
+        {
+            return JsonNode.Parse(line) is JsonObject record && record["type"] is JsonValue type && type.TryGetValue<string>(out _);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    // The records of an output, without its header nor their envelope fields.
+    private static IEnumerable<JsonObject> Records(AltaCommandResult result)
+    {
+        foreach (var line in Lines(result.Stdout).Concat(Lines(result.Stderr)))
+        {
+            JsonNode? node;
+            try
+            {
+                node = JsonNode.Parse(line);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            if (node is JsonObject record && record["type"] is JsonValue type && type.TryGetValue<string>(out var name) && name != "alta.result")
+            {
+                record.Remove("version");
+                record.Remove("correlationId");
+                yield return record;
+            }
+        }
     }
 
     /// <summary>
@@ -145,31 +340,14 @@ public sealed class AltaScriptBinding
         ArgumentNullException.ThrowIfNull(result);
         var records = new List<JsonNode>();
         JsonObject? error = null;
-        foreach (var line in Lines(result.Stdout).Concat(Lines(result.Stderr)))
+        foreach (var record in Records(result))
         {
-            JsonNode? node;
-            try
-            {
-                node = JsonNode.Parse(line);
-            }
-            catch (JsonException)
-            {
-                continue;
-            }
-
-            if (node is not JsonObject record || record["type"]?.GetValue<string>() is not { } type || type == "alta.result")
-            {
-                continue;
-            }
-
-            if (type == "alta.error")
+            if (record["type"]!.GetValue<string>() == "alta.error")
             {
                 error ??= record;
                 continue;
             }
 
-            record.Remove("version");
-            record.Remove("correlationId");
             records.Add(record);
         }
 
@@ -197,6 +375,13 @@ public sealed class AltaScriptBinding
                 Code = error?["code"]?.GetValue<string>() ?? "alta.failed",
                 DataJson = data.ToJsonString(),
             });
+        }
+
+        // A command that wrote something else than records (the command of a plugin, a help) gives its text: what it
+        // wrote is never lost as an empty result.
+        if (records.Count == 0 && error is null && result.Stdout.Trim() is { Length: > 0 } text && !Lines(text).Any(IsRecord))
+        {
+            return CodeModeCallResult.Text(text);
         }
 
         return records.Count switch
@@ -257,6 +442,8 @@ public sealed class AltaScriptBinding
     {
         Argument,
         Option,
+        // An option whose value can be left out: true gives it alone, a value gives it with the value.
+        OptionalValue,
         Flag,
         Stdin,
     }
@@ -285,7 +472,7 @@ public sealed class AltaScriptBinding
 
             foreach (var option in command.Options)
             {
-                var kind = option.Name == "stdin" ? ParameterKind.Stdin : option.TakesValue ? ParameterKind.Option : ParameterKind.Flag;
+                var kind = option.Name == "stdin" ? ParameterKind.Stdin : !option.TakesValue ? ParameterKind.Flag : option.ValueOptional ? ParameterKind.OptionalValue : ParameterKind.Option;
                 var description = option.Description;
                 if (annotation?.Defaults.TryGetValue(option.Name, out var fallback) == true)
                 {
@@ -349,7 +536,16 @@ public sealed class AltaScriptBinding
                         }
 
                         break;
+                    case ParameterKind.OptionalValue:
+                        options.Add(property.Value.ValueKind == JsonValueKind.True ? "--" + parameter.CliName : $"--{parameter.CliName}={Text(property.Value)}");
+                        break;
                     case ParameterKind.Argument:
+                        if (property.Value.ValueKind == JsonValueKind.Array && !parameter.IsList)
+                        {
+                            error = new CodeModeCallError("TypeError", $"{functionPath}: `{parameter.JsName}` takes one value, not an array.");
+                            return false;
+                        }
+
                         var index = _parameters.IndexOf(parameter);
                         positional[index] = property.Value.ValueKind == JsonValueKind.Array
                             ? [.. property.Value.EnumerateArray().Select(Text)]
@@ -384,12 +580,18 @@ public sealed class AltaScriptBinding
                 return false;
             }
 
-            foreach (var values in positional.Values)
+            // The options first, then `--`: a positional value that starts with `-` (a title, a query, a file name) is
+            // a value, never an option of the command.
+            argv.AddRange(options);
+            if (positional.Count > 0)
             {
-                argv.AddRange(values);
+                argv.Add("--");
+                foreach (var values in positional.Values)
+                {
+                    argv.AddRange(values);
+                }
             }
 
-            argv.AddRange(options);
             commandLine = new AltaScriptCommandLine(_command.Path, argv, stdin);
             error = null;
             return true;
@@ -414,22 +616,7 @@ public sealed class AltaScriptBinding
         private AltaValue TypeOf(string cliName, AltaValue fallback)
             => _annotation?.Values.TryGetValue(cliName, out var value) == true ? value : fallback;
 
-        private string? Suggest(string name)
-        {
-            string? best = null;
-            var bestDistance = int.MaxValue;
-            foreach (var parameter in _parameters)
-            {
-                var distance = Distance(name.ToLowerInvariant(), parameter.JsName.ToLowerInvariant());
-                if (distance < bestDistance)
-                {
-                    best = parameter.JsName;
-                    bestDistance = distance;
-                }
-            }
-
-            return bestDistance <= Math.Max(2, name.Length / 3) ? best : null;
-        }
+        private string? Suggest(string name) => CodeModeNames.Closest(name, _parameters.Select(static parameter => parameter.JsName));
 
         private string BuildSchema()
         {
@@ -448,6 +635,13 @@ public sealed class AltaScriptBinding
                     {
                         case ParameterKind.Flag:
                             writer.WriteString("type", "boolean");
+                            break;
+                        case ParameterKind.OptionalValue:
+                            writer.WritePropertyName("type");
+                            writer.WriteStartArray();
+                            writer.WriteStringValue("boolean");
+                            writer.WriteStringValue("string");
+                            writer.WriteEndArray();
                             break;
                         case ParameterKind.Stdin:
                             if (_annotation?.Stdin != AltaStdinKind.Json)
@@ -554,29 +748,5 @@ public sealed class AltaScriptBinding
             JsonValueKind.Number => value.GetRawText(),
             _ => value.GetRawText(),
         };
-
-        private static int Distance(string a, string b)
-        {
-            var previous = new int[b.Length + 1];
-            var current = new int[b.Length + 1];
-            for (var j = 0; j <= b.Length; j++)
-            {
-                previous[j] = j;
-            }
-
-            for (var i = 1; i <= a.Length; i++)
-            {
-                current[0] = i;
-                for (var j = 1; j <= b.Length; j++)
-                {
-                    var cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                    current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
-                }
-
-                (previous, current) = (current, previous);
-            }
-
-            return previous[b.Length];
-        }
     }
 }

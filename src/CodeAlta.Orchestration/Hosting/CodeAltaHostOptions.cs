@@ -133,6 +133,14 @@ public sealed class CodeAltaHostOptions
     /// </summary>
     public bool FollowExternalSessions { get; init; }
 
+    /// <summary>
+    /// Gets whether a prompt queued for an idle session the host has not attached (a session nobody shows is detached once
+    /// idle) is sent at once: the host attaches the session again, with what it runs with. Default true; a host that ends
+    /// with its command (<c>altacli</c>) turns it off, so that it never starts a turn it would cut when it exits: the prompt
+    /// then waits for the next prompt of the session.
+    /// </summary>
+    public bool RunsQueuesOfDetachedSessions { get; init; } = true;
+
     /// <summary>Gets the instance-owned startup pass; null authorizes no deletion.</summary>
     public IStartupScratchpadCleanup? StartupScratchpadCleanup { get; init; }
 
@@ -256,10 +264,18 @@ public sealed class CodeAltaHostOptions
     public ISandboxBackend? SandboxBackend { get; init; }
 
     /// <summary>
-    /// Gets the ports of this computer of the host itself that no sandbox reaches, beside those of the MCP servers of
-    /// CodeAlta Desktop (<see cref="Runtime.SessionRuntimeService.ReservedLocalPorts"/>); null for none.
+    /// Gets the ports of this computer of the host itself that no sandbox reaches (its own listeners), beside those of the
+    /// MCP servers of CodeAlta Desktop, which every host keeps away from (<see cref="McpPorts"/>); null for none.
     /// </summary>
     public Func<IReadOnlyCollection<int>>? ReservedLocalPorts { get; init; }
+
+    /// <summary>
+    /// Gets the record of the ports the MCP servers of the CodeAlta Desktop instances of this user listen on, which no
+    /// sandbox of the host reaches; null, the default, for the record they share
+    /// (<see cref="CodeAlta.Core.IO.McpPortRecord.DefaultFolder"/>). An instance on explicit roots gives the record of its
+    /// own: a host with a <see cref="DiscoveryScope"/> and no record reads none.
+    /// </summary>
+    public CodeAlta.Core.IO.McpPortRecord? McpPorts { get; init; }
 
     /// <summary>
     /// Gets the profile the sessions of the host run in when no scope sandboxes them, where the sandbox can run

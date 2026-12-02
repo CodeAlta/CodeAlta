@@ -8,8 +8,11 @@ using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugin.Acp;
+using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.DesignSystem;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Jira;
 using CodeAlta.Plugin.Mcp;
@@ -33,6 +36,9 @@ internal sealed record CliHostRequest
     public bool StartMcp { get; init; } = true;
 
     public bool ListsSkills { get; init; } = true;
+
+    /// <summary>Gets whether <c>alta artifact open</c> shows an artifact in the web browser of this computer: for a command a person runs, not for a run.</summary>
+    public bool ShowsArtifacts { get; init; }
 
     public bool Offline { get; init; }
 
@@ -161,7 +167,7 @@ internal sealed class CliHost : IAsyncDisposable
             var browser = new BrowserPluginHost(storage.StateRoot) { HasUser = false, SecretRoots = [storage.GlobalRoot, storage.StateRoot] };
             host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
             {
-                ReservedLocalPorts = mcpPorts.Current,
+                McpPorts = mcpPorts,
                 GlobalRoot = storage.GlobalRoot,
                 StateRoot = storage.StateRoot,
                 Config = request.Config,
@@ -173,9 +179,11 @@ internal sealed class CliHost : IAsyncDisposable
                 FullTrust = true,
                 HeadlessInstructions = request.Headless,
                 // altacli offers no review (alta review), with a user or without.
-                WithoutReviews = true,
+                WithoutReviews = !AltaCommandRegistryOptions.Cli.AllowsBuiltInRoot("review"),
                 // A session another process runs (another altacli, CodeAlta Desktop or TUI) is refused as in use, exit code 5.
                 SessionLeaseOwner = SessionLeaseOwner.CliKind,
+                // The process ends with its command: a prompt it queues for a session it has not attached waits there.
+                RunsQueuesOfDetachedSessions = false,
                 ListsSkills = request.ListsSkills,
                 // A separate profile reads none of the user's home: not the skills and agents other tools keep there.
                 ReadsUserHome = storage.Mode != CliStorageMode.Profile,
@@ -238,7 +246,7 @@ internal sealed class CliHost : IAsyncDisposable
             {
                 Registry = request.ListsSkills ? AltaCommandRegistryOptions.Cli : WithoutSkills(AltaCommandRegistryOptions.Cli),
                 CodeMode = request.CodeMode,
-                CodeModeScratchpadRoot = Path.Combine(storage.GlobalRoot, "scratchpad"),
+                ShowsArtifacts = request.ShowsArtifacts,
             }).Dispatcher;
             // The MCP plugin that runs: one that was created but did not start is not used.
             var started = Volatile.Read(ref mcp) is { } created && host.PluginRuntime.ActivePlugins.Any(plugin => ReferenceEquals(plugin.Instance, created)) ? created : null;
@@ -306,6 +314,27 @@ internal sealed class CliHost : IAsyncDisposable
                 PluginType = typeof(JiraPlugin), Factory = static () => new JiraPlugin(),
                 Frontends = PluginFrontends.All | PluginFrontends.Cli,
             },
+            new()
+            {
+                Id = ArtifactsPlugin.Id, DisplayName = "Artifacts",
+                Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
+                PluginType = typeof(ArtifactsPlugin), Factory = static () => new ArtifactsPlugin(),
+                Frontends = PluginFrontends.All | PluginFrontends.Cli,
+            },
+            new()
+            {
+                Id = DesignSystemPlugin.Id, DisplayName = "Design System",
+                Description = "Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters.",
+                PluginType = typeof(DesignSystemPlugin), Factory = static () => new DesignSystemPlugin(),
+                Frontends = PluginFrontends.All | PluginFrontends.Cli,
+            },
+            new()
+            {
+                Id = CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin.Id, DisplayName = "Artifact drives",
+                Description = "Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta.",
+                PluginType = typeof(CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin), Factory = static () => new CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin(),
+                Frontends = PluginFrontends.All | PluginFrontends.Cli,
+            },
         };
         if (request.StartMcp)
         {
@@ -336,6 +365,13 @@ internal sealed class CliHost : IAsyncDisposable
             Id = CodexCliPlugin.PluginId, DisplayName = "Codex CLI",
             Description = "Runs OpenAI's Codex app-server as a model provider.",
             PluginType = typeof(CodexCliPlugin), Factory = static () => new CodexCliPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        plugins.Add(new()
+        {
+            Id = CopilotSdkPlugin.PluginId, DisplayName = "Copilot SDK",
+            Description = "Runs the GitHub Copilot coding agent through its native SDK.",
+            PluginType = typeof(CopilotSdkPlugin), Factory = static () => new CopilotSdkPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         if (browser is not null)

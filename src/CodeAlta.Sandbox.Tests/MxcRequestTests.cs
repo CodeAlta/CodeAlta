@@ -49,7 +49,7 @@ public sealed class MxcRequestTests
         var worktreeConfig = Path.Combine(git, "config.worktree");
         var policy = Policy(temp, project, SandboxNetwork.Off);
 
-        MxcRequests.Prepare(policy);
+        policy.PrepareFolders();
         var request = MxcRequests.Create(policy, "cmd /c echo", null);
 
         Assert.AreEqual(0, new FileInfo(worktreeConfig).Length);
@@ -58,7 +58,7 @@ public sealed class MxcRequestTests
 
         // One the user writes meanwhile is kept as it is.
         File.WriteAllText(worktreeConfig, "[core]\n\tsparseCheckout = true\n");
-        MxcRequests.Prepare(policy);
+        policy.PrepareFolders();
         Assert.AreEqual("[core]\n\tsparseCheckout = true\n", File.ReadAllText(worktreeConfig));
     }
 

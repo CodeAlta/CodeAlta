@@ -184,14 +184,25 @@ test("the sessions of an open scope are rows that open them, with more on demand
   assert.match(render(all, 0, true), /Show fewer/);
   assert.match(render([], 0, false), /No sessions in this project\./);
   assert.match(render([], 0, false, true), /No chats\./);
-  // A list that has older sessions the window was not given says so after its last row: they are not listed, not gone.
-  const omitted = (rows: typeof all, more: number, count: number) => renderToStaticMarkup(createElement(ExplorerSessions, { entries: list(rows), global: false, projectId: "a", more, omitted: count,
+  // "Show more" counts the older sessions the window was not given with the ones it hides: it asks for them. The saved
+  // sessions, where all of them are browsed, are offered beside it, with the keys of the command.
+  const omitted = (rows: typeof all, more: number, count: number, unreachable = false, filtered = false) => renderToStaticMarkup(createElement(ExplorerSessions, { entries: list(rows), global: false, projectId: "a", more, omitted: count,
+    unreachable, filtered, onBrowse: never, browseKeys: "Ctrl+Alt+B",
     extended: false, tree, access: () => ({ rename: true, delete: true }), marks: () => null, onAction: never, onMore: never, onFewer: never }));
-  assert.match(omitted(all, 0, 7), /role="note">Older sessions not listed: 7</);
-  assert.doesNotMatch(omitted(all.slice(0, 1), 2, 7), /Older sessions not listed/, "Show more comes first");
-  assert.match(omitted([], 0, 7), /Older sessions not listed: 7/);
+  assert.match(omitted(all, 0, 7), /Show more… <span class="muted-text">\(7\)<\/span>/);
+  assert.match(omitted(all.slice(0, 1), 2, 7), /Show more… <span class="muted-text">\(9\)<\/span>/);
+  assert.match(omitted(all, 0, 7), /title="Browse saved sessions \(Ctrl\+Alt\+B\)">Browse all…</);
+  assert.doesNotMatch(omitted(all, 0, 7), /Older sessions not listed/);
   assert.doesNotMatch(omitted([], 0, 7), /No sessions in this project/);
-  assert.doesNotMatch(html, /Older sessions not listed/);
+  assert.doesNotMatch(omitted(all, 0, 0), /Browse all|Show more/, "a list that is whole offers nothing");
+  // A filter shows what it finds: the older sessions of the list are not counted.
+  assert.doesNotMatch(omitted(all, 0, 7, false, true), /Show more|Browse all/);
+  // When the window cannot be given more, the list says how many sessions it leaves out, and the saved sessions stay.
+  assert.match(omitted(all, 0, 7, true), /Browse all…[\s\S]*role="note">Older sessions not listed: 7</);
+  assert.doesNotMatch(omitted(all, 0, 7, true), /Show more/);
+  assert.match(omitted(all.slice(0, 1), 2, 7, true), /Show more… <span class="muted-text">\(2\)<\/span>/);
+  assert.doesNotMatch(omitted(all.slice(0, 1), 2, 7, true), /Older sessions not listed/, "Show more comes first");
+  assert.doesNotMatch(html, /Older sessions not listed|Browse all/);
 });
 
 test("a session that has sub-agents hides them and shows them, and lists more of them on demand", () => {
@@ -276,4 +287,25 @@ test("a closed project shows its chevron only when it has something to show once
   // An open project keeps its chevron, which closes it.
   const [, , opened] = render(["b"]);
   assert.doesNotMatch(opened, /data-empty/);
+});
+
+test("artifact sub-projects nest inside a collapsible Artifacts group under their parent project", () => {
+  const parent = project("repo", "CodeAlta");
+  const artifact: WorkspaceProject = { id: "art", name: "shaders", path: "/repo/artifacts/shaders", archived: false, parentId: "repo", subPath: "artifacts/shaders", repositoryName: "CodeAlta", artifact: "declared", artifactType: "page" };
+  const collapsed = renderToStaticMarkup(createElement(ProjectRailRows, {
+    projects: [parent, artifact], selectedId: "repo", onSelect: never, canRename: false, renameBusy: false, onRename: never,
+    tree: tree(["repo"]),
+  }));
+  // Artifact group appears before the parent's sessions and starts collapsed when not selected.
+  assert.match(collapsed, /project-artifacts-twist[^>]*aria-expanded="false"/);
+  assert.match(collapsed, /project-artifacts-count">1<\/span>/);
+  assert.ok(collapsed.indexOf("project-artifacts-group") < collapsed.indexOf("sessions of repo") || !collapsed.includes("sessions of repo"));
+  assert.doesNotMatch(collapsed, /data-scope="art"/);
+  // Selecting the artifact auto-expands the Artifacts group so the selected artifact stays visible.
+  const selected = renderToStaticMarkup(createElement(ProjectRailRows, {
+    projects: [parent, artifact], selectedId: "art", onSelect: never, canRename: false, renameBusy: false, onRename: never,
+    tree: tree(["repo", "art"]),
+  }));
+  assert.match(selected, /project-artifacts-twist[^>]*aria-expanded="true"/);
+  assert.match(selected, /data-scope="art"/);
 });

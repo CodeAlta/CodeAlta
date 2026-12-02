@@ -61,9 +61,23 @@ public sealed partial class FleetNodeService
             ? new OwnedSessionSelection(provider, prompt, held.ModelId,
                 Enum.TryParse<CodeAlta.Agent.AgentReasoningEffort>(held.ReasoningEffort, ignoreCase: true, out var effort) ? effort : null) { PermissionMode = held.PermissionMode }
             : null;
-        var admission = _host.Commands.AdmitSend(new OwnedTextSendRequest(held.RunId, held.SessionId, held.Text) { Selection = selection }, CancellationToken.None);
+        var request = new OwnedTextSendRequest(held.RunId, held.SessionId, held.Text) { Selection = selection };
+        OwnedSessionCommandAdmission admission;
+        if (held.ScriptOperationId is { } operation)
+        {
+            lock (_scriptAdmission)
+            {
+                if (_agents.Find(held.SessionId)?.ScriptOperationId != operation) return new FleetCommandResult("cancelled");
+                admission = _host.Commands.AdmitSend(request, CancellationToken.None);
+            }
+        }
+        else admission = _host.Commands.AdmitSend(request, CancellationToken.None);
+
         if (admission is { Kind: OwnedSessionCommandAdmissionKind.Accepted or OwnedSessionCommandAdmissionKind.Replay, Receipt: { } receipt })
+        {
             _ = ForgetOnceStartedAsync(held.HoldId, receipt.Completion);
+            if (held.ScriptOperationId is { } script) _ = ReportScriptChildAsync(held.SessionId, script, receipt.Completion);
+        }
         else HeldSends.Remove(held.HoldId);
         return Admit(admission);
     }
@@ -203,7 +217,7 @@ public sealed partial class FleetNodeService
                 var result = held.IsQueued ? await WithinSeatAsync(session, held.Title, held, "send").ConfigureAwait(false)
                     : await WithinBudgetAsync(session, held.Title, held).ConfigureAwait(false);
                 // Nobody waits for this answer: a session at work takes the prompt into its queue rather than lose it.
-                if (result.Status == "busy") result = await QueueInSessionAsync(held).ConfigureAwait(false);
+                if (result.Status == "busy" && held.ScriptOperationId is null) result = await QueueInSessionAsync(held).ConfigureAwait(false);
                 LogInfo($"The held prompt {held.HoldId} of the session {held.SessionId} was taken again after a restart ({result.Status}).");
             }
             catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException or UnauthorizedAccessException
@@ -218,11 +232,11 @@ public sealed partial class FleetNodeService
     // holds it (the answer says it waits; the send is made once its owner continues it anyway). A send held is kept before the
     // answer says so: a restart takes it again, and its session waits for a person meanwhile. The run the budgets admit is the
     // one the hold is bound to (the session for the first prompt of a new one), asked again by the same after a restart.
-    private async Task<FleetCommandResult> WithinBudgetAsync(SessionViewDescriptor session, string? title, FleetHeldSend held)
+    private async Task<FleetCommandResult> WithinBudgetAsync(SessionViewDescriptor session, string? title, FleetHeldSend held, string seatKind = "send")
     {
         var runId = held.HoldId;
         // Once the budgets admit it, it asks a seat of the machine: it may wait for its turn there (FleetNodeService.Seats.cs).
-        Func<Task<FleetCommandResult>> send = () => WithinSeatAsync(session, title, held, "send");
+        Func<Task<FleetCommandResult>> send = () => WithinSeatAsync(session, title, held, seatKind);
         if (_options.AdmitBudget is not { } admit || _budgetAdmitted.ContainsKey(runId)) return await send().ConfigureAwait(false);
         if (_budgetHolds.ContainsKey(runId)) return new FleetCommandResult(FleetBudgetCommandStatuses.Held, Code: FleetBudgetCommandStatuses.Held);
         var project = session.ProjectRef is { Length: > 0 } projectId ? await _host.ProjectCatalog.GetByIdAsync(projectId).ConfigureAwait(false) : null;

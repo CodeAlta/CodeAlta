@@ -62,6 +62,10 @@ internal sealed record DesktopShellEvent(string Kind, int RunningSessions, int B
     /// <summary>What went wrong with the dialog of a <c>dialog-problem</c> notice: <c>unavailable</c> or <c>failed</c>.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Problem { get; init; }
+
+    /// <summary>The key chord of a <c>browser-shortcut</c> notice, as NeoAstra writes it (<c>Ctrl+Shift+P</c>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Chord { get; init; }
 }
 
 /// <summary>What was dropped on a window from the file manager, for the page of that window.</summary>
@@ -168,6 +172,30 @@ internal sealed class DesktopShell
     }
 
     /// <summary>
+    /// Lets the user choose one file of a kind with the dialog of the operating system. Choosing opens nothing: the
+    /// page decides what the file is for. One dialog is shown at a time.
+    /// </summary>
+    /// <param name="title">The title of the dialog.</param>
+    /// <param name="kind">The name of the kind of file, such as <c>Zip</c>.</param>
+    /// <param name="extension">Its extension, without a dot.</param>
+    /// <param name="initialDirectory">The folder shown first, when it exists.</param>
+    /// <param name="cancellationToken">Cancels the wait where the platform dialog can be canceled.</param>
+    /// <returns>The pick, whose path is the file; null while another dialog is open.</returns>
+    internal async Task<DesktopFolderPick?> PickFileAsync(string title, string kind, string extension, string? initialDirectory, CancellationToken cancellationToken)
+    {
+        if (Interlocked.CompareExchange(ref _pickingFolder, 1, 0) != 0) return null;
+        try
+        {
+            return await DesktopFolderPicker.PickFileAsync(DialogOwner?.Invoke() ?? _window, Dialogs, title, kind, extension, DesktopFolderPicker.ExistingDirectory(initialDirectory),
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _pickingFolder, 0);
+        }
+    }
+
+    /// <summary>
     /// Lets the user choose where to save a file with the dialog of the operating system: its full path, or null when they
     /// cancel, when another dialog is open or when this system has none. Choosing writes nothing.
     /// </summary>
@@ -263,6 +291,39 @@ internal sealed class DesktopShell
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ShowInMainPage(new DesktopShellEvent("show-session", 0, SessionId: sessionId));
+    }
+
+    /// <summary>
+    /// Tells the main page to show the built-in browser of a session in its tab beside the session (<c>show-browser</c>):
+    /// the user opened it, or an agent began to browse in it. The window is not brought to the front: the user may be
+    /// elsewhere while an agent works.
+    /// </summary>
+    internal void ShowBrowser(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        PublishTo(Windows.DesktopWindows.MainLabel, new DesktopShellEvent("show-browser", 0, SessionId: sessionId));
+    }
+
+    /// <summary>
+    /// Tells the main page to close the built-in browser tab of a session (<c>hide-browser</c>) after its tabs were closed.
+    /// </summary>
+    internal void HideBrowser(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        PublishTo(Windows.DesktopWindows.MainLabel, new DesktopShellEvent("hide-browser", 0, SessionId: sessionId));
+    }
+
+    /// <summary>
+    /// Tells the pages of a window that its built-in browser took a key chord of their shortcuts from its page
+    /// (<c>browser-shortcut</c>): they press it again as a key of their own. The window has the keyboard back.
+    /// </summary>
+    /// <param name="label">The label of the view of the window.</param>
+    /// <param name="chord">The key chord, as NeoAstra writes it.</param>
+    internal void PressShortcut(string label, string chord)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(label);
+        ArgumentException.ThrowIfNullOrWhiteSpace(chord);
+        PublishTo(label, new DesktopShellEvent("browser-shortcut", 0) { Chord = chord });
     }
 
     private void ShowInMainPage(DesktopShellEvent notice)

@@ -400,7 +400,10 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
         => CallAsync(FleetNodeMethods.SessionsSend, parameters, FleetNodeJsonContext.Default.FleetSendParams,
             FleetNodeJsonContext.Default.FleetCommandResult, retryKey ?? NewRetryKey(), cancellationToken);
 
-    /// <summary>Queues a prompt for after the running turn of a session, the prompt of an agent included (<see cref="FleetQueueParams.Agent"/>).</summary>
+    /// <summary>
+    /// Queues a prompt of a session, the prompt of an agent included (<see cref="FleetQueueParams.Agent"/>): it is sent once the session
+    /// has no turn at work, at once for a session that is idle.
+    /// </summary>
     /// <param name="parameters">The session and the prompt.</param>
     /// <param name="retryKey">The key of the call; null for a new key.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -507,9 +510,13 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
     public Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(parameters);
-        return CallAsync(FleetSessionReads.IsAction(parameters) ? FleetNodeMethods.SessionsAct : FleetNodeMethods.SessionsRead, parameters,
-            FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
-            FleetSessionReads.IsAction(parameters) ? parameters.ActionId ?? NewRetryKey() : null, cancellationToken);
+        var acts = FleetSessionReads.IsAction(parameters);
+        // An older node must refuse an agent call, not ignore its scope and run it as the person.
+        var method = parameters.AgentScope is not null
+            ? (acts ? FleetNodeMethods.SessionsAgentAct : FleetNodeMethods.SessionsAgentRead)
+            : (acts ? FleetNodeMethods.SessionsAct : FleetNodeMethods.SessionsRead);
+        return CallAsync(method, parameters, FleetNodeJsonContext.Default.FleetSessionReadParams, FleetNodeJsonContext.Default.FleetSessionReadResult,
+            acts ? parameters.ActionId ?? NewRetryKey() : null, cancellationToken);
     }
 
     /// <summary>The owner's local control, or a paired device that manages the node: whether the node serves the page of the phones.</summary>
@@ -594,7 +601,7 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
         => CallAsync(FleetNodeMethods.SeatsCancel, new FleetSeatRef(id), FleetNodeJsonContext.Default.FleetSeatRef, FleetNodeJsonContext.Default.FleetSeatResult,
             null, cancellationToken);
 
-    /// <summary>Queues a prompt for after the running turn of a session.</summary>
+    /// <summary>Queues a prompt of a session: it is sent once the session has no turn at work, at once for a session that is idle.</summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="text">The prompt.</param>
     /// <param name="retryKey">The key of the call; null for a new key.</param>

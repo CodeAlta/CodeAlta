@@ -149,7 +149,7 @@ public sealed class PluginBuildServiceTests
                 GlobalJsonContent = """
 {
   "sdk": {
-    "version": "10.0.100",
+    "version": "11.0.100",
     "rollForward": "latestMinor",
     "allowPrerelease": false
   }

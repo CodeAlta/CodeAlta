@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -39,6 +39,9 @@
          pictures show the windows of the other applications. They are read beside the application: Pack="false" keeps
          the copies NuGet adds for content files out of the package. -->
     <Content Include="../../site/docs/**/*.md" Link="content/user-guide/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <!-- The libraries CodeAlta gives the pages of artifacts (ECharts, Vega, KaTeX...), as CodeAlta Desktop ships them:
+         the set its build makes is kept in the repository, so that this application builds without npm. -->
+    <Content Include="../CodeAlta/frontend/artifact-vendor/**/*" Link="content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -64,8 +67,12 @@
     <ProjectReference Include="..\CodeAlta.Orchestration\CodeAlta.Orchestration.csproj" />
     <ProjectReference Include="..\CodeAlta.Catalog\CodeAlta.Catalog.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Acp\CodeAlta.Plugin.Acp.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.Artifacts\CodeAlta.Plugin.Artifacts.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.DesignSystem\CodeAlta.Plugin.DesignSystem.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.ArtifactDrives\CodeAlta.Plugin.ArtifactDrives.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Browser\CodeAlta.Plugin.Browser.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.CodexCli\CodeAlta.Plugin.CodexCli.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.CopilotSdk\CodeAlta.Plugin.CopilotSdk.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Git\CodeAlta.Plugin.Git.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Jira\CodeAlta.Plugin.Jira.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Mcp\CodeAlta.Plugin.Mcp.csproj" />

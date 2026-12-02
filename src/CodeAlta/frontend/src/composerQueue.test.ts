@@ -4,9 +4,9 @@ import { clampQueueCount, createComposerQueue, queuePreview } from "./composerQu
 import type { SessionReceiptView, SessionSendRequest, SessionSteerRequest } from "#neoastra";
 
 const send = (key: string, text = "queued text"): SessionSendRequest => ({ expectedEpoch: "epoch", sessionId: "session", clientRequestId: key,
-  text, selection: null, references: null, images: null });
+  text, selection: null, references: null, skills: true, images: null });
 const steer = (key: string, text = "steer text"): SessionSteerRequest => ({ expectedEpoch: "epoch", sessionId: "session", clientRequestId: key,
-  expectedRuntimeInstanceId: "runtime", expectedAttachmentGeneration: "1", expectedRunId: "run", text });
+  expectedRuntimeInstanceId: "runtime", expectedAttachmentGeneration: "1", expectedRunId: "run", text, skills: true });
 const receipt = (key: string, kind: string, outcome: string | null = "Completed"): SessionReceiptView => ({ clientRequestId: key, sessionId: "session",
   operationId: "operation", targetOperationId: null, kind, state: outcome ? "terminal" : "pending", outcome, code: null, runId: "run" });
 
@@ -153,13 +153,67 @@ test("steering that cannot reach the turn becomes the next queued prompt", () =>
   assert.equal(owner.list("epoch", "session")[0].text, "nothing runs");
 });
 
-test("a sent steering prompt can be taken off the list, a prompt on its way cannot", () => {
+test("a sent steering prompt is taken back from the run before it leaves the list", () => {
   const owner = createComposerQueue();
   const claimed = owner.claim(owner.add("Steer", "epoch", "session", "steer text")!, steer("key"))!;
-  assert.equal(owner.remove(claimed), false);
+  assert.equal(owner.remove(claimed), false, "on its way");
+  assert.equal(owner.withdraw(claimed), null, "not accepted yet");
   owner.sent(claimed.id);
-  assert.equal(owner.remove(owner.list("epoch", "session")[0]), true);
+  const delivering = owner.list("epoch", "session")[0];
+  // Only dropping the row left the prompt with the run, which gave it to the agent at its next tool result.
+  assert.equal(owner.remove(delivering), false, "the run may still give it to the agent");
+  assert.equal(owner.withdraw(delivering), claimed.request, "the request of its steer names it to the host");
+  const asking = owner.list("epoch", "session")[0];
+  assert.equal(asking.withdrawal, "asking");
+  assert.equal(owner.withdraw(asking), null, "one take-back at a time");
+  owner.withdrawn(asking.id, "withdrawn");
   assert.equal(owner.list("epoch", "session").length, 0);
+});
+
+test("a steering prompt the agent already has says so, and a lost answer can be tried again", () => {
+  const owner = createComposerQueue();
+  const claimed = owner.claim(owner.add("Steer", "epoch", "session", "steer text")!, steer("key"))!;
+  owner.sent(claimed.id);
+  owner.withdraw(owner.list("epoch", "session")[0]);
+  owner.withdrawn(claimed.id, "failed");
+  const again = owner.list("epoch", "session")[0];
+  assert.deepEqual([again.state, again.withdrawal], ["delivering", "failed"]);
+  owner.withdraw(again);
+  owner.withdrawn(claimed.id, "taken");
+  const taken = owner.list("epoch", "session")[0];
+  assert.deepEqual([taken.state, taken.withdrawal], ["delivering", "taken"]);
+  assert.equal(owner.withdraw(taken), null);
+  assert.equal(owner.remove(taken), true, "it can still leave the list");
+  assert.equal(owner.list("epoch", "session").length, 0);
+});
+
+test("a steering prompt taken back after the host refused it is not sent as the next prompt", () => {
+  const owner = createComposerQueue();
+  const claimed = owner.claim(owner.add("Steer", "epoch", "session", "steer text")!, steer("key"))!;
+  owner.sent(claimed.id);
+  owner.withdraw(owner.list("epoch", "session")[0]);
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [receipt("key", "Steer", "Failed")], next: null });
+  const pending = owner.list("epoch", "session")[0];
+  assert.equal(owner.claim(pending, send("fresh-send")), null, "an idle composer cannot resend a prompt being deleted");
+  owner.withdrawn(claimed.id, "failed");
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [receipt("key", "Steer", "Failed")], next: null });
+  const retry = owner.list("epoch", "session")[0];
+  assert.equal(owner.claim(retry, send("fresh-send")), null, "even a lost withdrawal reply must not authorize a new Send");
+  assert.equal(owner.withdraw(retry), claimed.request);
+  owner.withdrawn(claimed.id, "withdrawn");
+  assert.equal(owner.list("epoch", "session").length, 0);
+});
+
+test("an echo dismisses only its own steer even when two pending prompts have the same text", () => {
+  const owner = createComposerQueue();
+  for (const key of ["first", "second"]) {
+    const item = owner.add("Steer", "epoch", "session", "same")!;
+    owner.claim(item, steer(key, "same")); owner.sent(item.id);
+  }
+  owner.observeRun("epoch", "session", "run", [{ kind: "User", clientRequestId: "first" }]);
+  const remaining = owner.list("epoch", "session");
+  assert.equal(remaining.length, 1);
+  assert.equal(owner.withdraw(remaining[0])?.clientRequestId, "second");
 });
 
 test("steering now takes one send of a queued prompt", () => {

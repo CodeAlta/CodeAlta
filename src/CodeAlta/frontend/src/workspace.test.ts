@@ -76,11 +76,30 @@ test("workspace keeps persisted global/project scope and unverified or truncated
   assert.deepEqual(sessionsForProject(snapshot, null).map(value => value.id), ["global", "global-in-project", "unmatched", "omitted"]);
 });
 
-test("workspace shows truncation without implying paging", () => {
+test("workspace says what the display limits leave out, and that older sessions are still reached", () => {
   assert.equal(workspaceNotice(empty), null);
-  assert.match(workspaceNotice({ ...empty, projectsTruncated: true })!, /not paging/i);
-  assert.match(workspaceNotice({ ...empty, sessionsTruncated: true })!, /whole catalog/i);
+  assert.match(workspaceNotice({ ...empty, projectsTruncated: true })!, /up to 1000 projects/i);
+  assert.match(workspaceNotice({ ...empty, sessionsTruncated: true })!, /older sessions are listed when a list is extended or a search finds them/i);
   assert.match(workspaceNotice({ ...empty, displayTextTruncated: true })!, /shortened/i);
+});
+
+test("a list that leaves more or fewer older sessions out is another list: Show more counts them", () => {
+  const busy = (omittedSessions: number): WorkspaceSnapshot => ({ ...empty, sessionsTruncated: true, projects: [{ id: "busy", name: "Busy", path: "/busy", archived: false, omittedSessions }] });
+  assert.equal(sessionListSignature(busy(7)), sessionListSignature(busy(7)));
+  assert.notEqual(sessionListSignature(busy(7)), sessionListSignature(busy(8)));
+  assert.notEqual(sessionListSignature({ ...busy(7), omittedChatSessions: 2 }), sessionListSignature(busy(7)));
+  assert.notEqual(sessionListSignature({ ...busy(7), wantedTruncated: true }), sessionListSignature(busy(7)));
+});
+
+test("a session that gets or loses a label makes another list: the Explorer shows its labels", () => {
+  const session: WorkspaceSnapshot["sessions"][number] = { id: "s1", title: "Audit", fullTitle: "Audit", fullTitleTruncated: false, parentSessionId: null, scopeKind: "project",
+    projectId: "p1", lineageIssue: null, createdAt: null, workspacePath: "/p1", providerKey: "fixture", updatedAt: "2026-11-01T00:00:00Z", messageCount: null, automationId: null,
+    worktreePath: null, worktreeRoot: null, worktreeName: null, worktreeMissing: false, forkedFromSessionId: null, forkedFromTitle: null, forkKind: null, forkTurnCount: 0,
+    rewindCount: 0, spaceId: null, archived: false, archivedAt: null };
+  const listed = (labels?: string[]): WorkspaceSnapshot => ({ ...empty, sessions: [{ ...session, ...labels ? { labels } : {} }] });
+  assert.equal(sessionListSignature(listed()), sessionListSignature(listed([])));
+  assert.notEqual(sessionListSignature(listed()), sessionListSignature(listed(["audit"])));
+  assert.notEqual(sessionListSignature(listed(["audit"])), sessionListSignature(listed(["audit", "bug"])));
 });
 
 test("a list says how many of its older sessions the window was not given, and nothing when it has them all", () => {

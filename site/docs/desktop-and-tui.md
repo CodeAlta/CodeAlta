@@ -242,8 +242,6 @@ A program that starts CodeAlta Desktop and exits it by itself, such as a bot tha
 
 The desktop app checks for new versions at startup and every ten minutes, also from the notification area. A new version shows a notice with **Update and restart** in the bottom-right corner until you dismiss it; **Settings > About** keeps the update available afterwards. The TUI shows the `dotnet tool update` command to run.
 
-On macOS, the desktop app warns at startup when it runs on a .NET runtime older than 10.0.13, which can make it crash hours later. **Download .NET** opens the [.NET 10 download page](https://dotnet.microsoft.com/en-us/download/dotnet/10.0): install the latest .NET 10 runtime, then start CodeAlta again.
-
 ## Same feature, another name
 
 | | Desktop | TUI |

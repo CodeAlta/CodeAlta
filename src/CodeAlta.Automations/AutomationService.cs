@@ -136,6 +136,12 @@ internal sealed partial class AutomationService : IAsyncDisposable
     internal event Action? Changed;
 
     /// <summary>
+    /// Gets or sets where a run that ended tells the user, for an automation that asks for it (<see cref="AutomationDefinition.Notify"/>);
+    /// null for a host that has nowhere to show it.
+    /// </summary>
+    internal CodeAlta.Orchestration.Runtime.IUserNotifications? Notifications { get; set; }
+
+    /// <summary>
     /// Gets or sets what runs by hand an automation placed on another machine (<see cref="AutomationDefinition.RunsOn"/>);
     /// null when this host places none: such an automation then fails to run by hand here.
     /// </summary>
@@ -788,14 +794,15 @@ internal sealed partial class AutomationService : IAsyncDisposable
         }
 
         var runId = claimedRunId ?? NewRunId();
-        if (claimedRunId is null && occurrence is not null && _claims is not null && !_claims.TryClaim(entry.Id, occurrence, runId, _time.GetUtcNow()))
+        var claim = claimedRunId is null && occurrence is not null ? _claims?.TryClaim(entry.Id, occurrence, runId, _time.GetUtcNow()) : null;
+        if (claim is not null and not AutomationClaimOutcome.Granted)
         {
-            // Another run took this time already (fired twice, or caught up after a restart): it runs once.
             var now = _time.GetUtcNow();
             _state.Add(new AutomationRun(runId, entry.Id, now, trigger)
             {
                 Name = entry.Definition.Name, ProjectId = entry.ProjectId, Detail = detail, Status = AutomationRun.Skipped,
-                Message = "This time was already claimed by another run.", EndedAt = now,
+                Message = claim == AutomationClaimOutcome.Taken ? "This time was already claimed by another run." : AutomationClaimAnswers.StorageUnavailable,
+                EndedAt = now,
             });
             Changed?.Invoke();
             return false;
@@ -1000,7 +1007,23 @@ internal sealed partial class AutomationService : IAsyncDisposable
         _claims?.Release(runId, _time.GetUtcNow());
         if (waiting) Wake();
         Changed?.Invoke();
+        // A try is watched by who started it: only a run tells the user, as its automation asks.
+        if (ended is not null && ended.Trigger != TryTrigger && Notifications is { } notifications && Snapshot.Find(automationId)?.Definition.NotifiesOn(ended.Status) == true)
+            _ = NotifyAsync(notifications, AutomationRunNotice.Of(ended, outcome.Answer));
         return ended;
+    }
+
+    // A notification that could not be shown changes nothing of the run: the host logs why it could not show it.
+    private static async Task NotifyAsync(CodeAlta.Orchestration.Runtime.IUserNotifications notifications, CodeAlta.Plugins.Abstractions.PluginNotification notification)
+    {
+        try
+        {
+            await notifications.NotifyAsync(notification, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Nothing more to do here: the run ended as it is recorded.
+        }
     }
 
     private async Task ScanAsync(CancellationToken cancellationToken)

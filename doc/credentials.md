@@ -7,9 +7,10 @@ broker* of a host owns the providers, the values they read and the confirmations
 
 ## The model
 
-- **A binding** maps a name to a vault item: `~/.alta/secrets/bindings.json` (`SecretBindings`), beside the store,
-  `{ bindings: { NAME: { provider, ref, label, version, set_by, set_at } }, ask_before_use: { NAME: duration } }`. It
-  holds no value. Members it does not know are kept, so that a part that owns another member (`ReadMember`,
+- **A binding** maps a name to a vault item. `~/.alta/secrets/bindings.json` (`SecretBindings`), beside the store,
+  holds bindings, approval policy and optional project restrictions by name, never values. A restriction uses stable
+  catalog IDs for matching and slugs for diagnostics. It applies to both local values and vault bindings. Members it does
+  not know are kept, so that a part that owns another member (`ReadMember`,
   `ChangeMember`) and an older CodeAlta on the same profile do not lose each other's data.
 - **A provider** is a table `[credentials.<id>]` of the user's own `config.toml` (`CredentialProviderSettings`): its
   `type`, the settings of that type, `cache` and `unlock_at_start`. The configuration of a project never names a vault,
@@ -19,6 +20,11 @@ broker* of a host owns the providers, the values they read and the confirmations
 
 Why a separate file: an older CodeAlta, such as the normal instance beside a developer instance, rewrites `store.json`
 whole and would drop a field it does not know.
+
+`LocalSecretStore` checks the project restriction before reading either kind of secret or asking for confirmation.
+It matches the project and its catalog ancestors, independent of the working directory of a worktree. A use with no
+project or the wrong project is refused, recorded by the host broker, and does not fall through to another source.
+The check governs resolution, not values a process already received.
 
 ## The broker
 
@@ -155,7 +161,8 @@ both of which choose a program to run, and a setting that is a token names a loc
 
 A sandboxed session gets none of these commands (`AltaSandboxGate` is an allow list), and the session variables of
 vaults never enter its sandbox (`SandboxPolicyBuilder.IsVaultSessionName`), even when its profile names them. Nor does a
-value of a vault given to the shells of the sessions, whatever the variable that carries it (`SandboxHost.WithheldValues`).
+value of a vault given to the shells of the sessions, whatever the variable that carries it (`SandboxHost.WithheldValues`),
+unless that variable holds only secrets limited to the project of the session ([sandbox](sandbox.md#profiles-and-the-policy-of-a-session)).
 An MCP server never gets a secret of a vault in its command line, which other programs read: only in `env` or `headers`. Outside the
 sandbox, `VaultCommandGuard` refuses a shell command of an agent that runs the program of a configured vault, unless
 the user allows it (`agent_vault_commands`): a guardrail against mistakes, not a wall, since a session that is not

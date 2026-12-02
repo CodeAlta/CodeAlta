@@ -95,7 +95,7 @@ model and one permission path.
 | --- | --- |
 | `IAgentProviderToolHost` | The provider runs tools itself; the session shows and records each call and supplies host handlers (permissions, user input). Tools never run twice. |
 | `IAgentProviderKeptConversation` | The provider keeps the conversation (a CLI transcript): a resumed session does not read its history, and passes `AgentTurnRequest.EarlierConversation` unread, loaded only if the provider cannot continue its own. It compacts itself (`IAgentProviderCompaction`). |
-| `IAgentProviderStandaloneTurns` | The provider that keeps its conversation can still run a turn of no session: no tool, nothing kept, nothing changed. A side question about a session is asked that way; a provider without it does not answer side questions. |
+| `IAgentProviderStandaloneTurns` | The provider that keeps its conversation can still run a turn of no session: no tool, nothing kept, nothing changed. A side question about a session and the safety analysis of an artifact (`alta artifact analyze`) are asked that way; a provider without it answers neither. |
 | `IAgentProviderInstructionsChannel` | Instructions reach the model another way than system/developer messages (appended system prompt, first prompt); recorded with the system prompt. |
 | `IAgentProviderExternalTurns`, `IAgentProviderSharedConversation` | The conversation is shared with other programs (see "Turns made outside CodeAlta"). |
 
@@ -170,6 +170,10 @@ registered through `AgentToolInvocation.RunTools` and offered on the next model 
   interaction and a fresh attempt id, so an old or replayed answer resolves nothing. The mode of a session decides
   (`SessionPermissionModes.Policy`: `bypassPermissions` approves, `acceptEdits` grants file changes and reviews commands,
   anything else reviews); a change of mode applies to a running send at once. The provider still enforces the decision.
+  The requests of a send wait, as many as an agent makes at once; only the bounds against a runaway agent deny the
+  next one unseen: 32 requests and questions of one send (`OwnedPendingPerExecutionLimit`), so that it never takes the
+  places of the others, and 128 of the service (`OwnedPendingLimit`). The window of a session (`ListOwnedCommandsAsync`,
+  `ListOwnedUserInputsAsync`) lists its oldest four, and the card shows them one at a time.
 - **Command guards.** A command refused in every mode is an `AgentCommandGuard`, checked before any permission by the
   shell tool and by the Claude Code hook.
 - **Tools turned off.** A session does without the union of `[tools] disabled` (global), `tools.disabled` of its space
@@ -396,7 +400,9 @@ its own database. Two rules keep one writer per session across processes:
   since the journal alone would still be writable. The lease goes when the attachment goes
   for good (after its retirement) and no hold is left. A frontend says what it shows (`SetShownSessions`); from then
   on a session it does not show is detached once it has had nothing to do for a while (no run, queue, job, background
-  task, pending agent prompt or remote control), so a closed tab lets another process continue the session.
+  task, pending agent prompt or remote control), so a closed tab lets another process continue the session. A prompt
+  queued for an idle session that is not attached runs at once: the drain has the owner attach it again, with what it
+  runs with (`AttachForQueue`); `altacli`, which ends with its command, leaves it for the next prompt of the session.
 - **Moves.** A session given to another machine (`SessionMoveService`) is frozen while it moves and relinquished once
   the move is committed, by a file beside its lease (`<id>.moved`). The checks of the lease (`HoldForWrite`, the claim of
   an attachment) read it once the lease is held, so every writer of the sessions folder, the command line included,
@@ -525,8 +531,8 @@ CPU time, CPU and allocations per streamed item, collections, lock contention, t
 ```sh
 cd src
 dotnet build CodeAlta.Benchmarks -c Release
-dotnet CodeAlta.Benchmarks/bin/Release/net10.0/CodeAlta.Benchmarks.dll --sessions 10 --turns 3
-dotnet CodeAlta.Benchmarks/bin/Release/net10.0/CodeAlta.Benchmarks.dll --sessions 50 --rate 50 --deltas 400
+dotnet CodeAlta.Benchmarks/bin/Release/net11.0/CodeAlta.Benchmarks.dll --sessions 10 --turns 3
+dotnet CodeAlta.Benchmarks/bin/Release/net11.0/CodeAlta.Benchmarks.dll --sessions 50 --rate 50 --deltas 400
 ```
 
 `--help` lists the options. For a CPU profile, run it under `dotnet-trace`.

@@ -401,6 +401,26 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public void AgentInstructionComposer_AddsOnlyManualSkillsNotAlreadyBoundToThePrompt()
+    {
+        using var temp = TestTempDirectory.Create();
+        AgentLoadedSkillState Skill(string name) => new()
+        {
+            Name = name, SkillFilePath = Path.Combine(temp.Path, name, "SKILL.md"), SkillRootPath = Path.Combine(temp.Path, name),
+            SourceKind = "ProjectAlta", SourceId = "local", ActivatedAt = DateTimeOffset.UnixEpoch, ActivationMode = "user",
+            ActivationId = name, Payload = "manual " + name,
+        };
+        var bundle = AgentInstructionComposer.Compose(new AgentSessionCreateOptions
+        {
+            WorkingDirectory = temp.Path, BoundSkillNames = ["page"], DeveloperInstructions = "# Active Skills\n\nbound page",
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        }, [Skill("page"), Skill("notes")]);
+        StringAssert.Contains(bundle.DeveloperInstructions!, "bound page");
+        StringAssert.Contains(bundle.DeveloperInstructions!, "manual notes");
+        Assert.DoesNotContain("manual page", bundle.DeveloperInstructions!);
+    }
+
+    [TestMethod]
     public void AgentInstructionComposer_ComposesActiveSkillsSection()
     {
         var skillFilePath = @"C:\skills\code-review\SKILL.md";
@@ -1209,6 +1229,70 @@ public sealed partial class AgentSessionTests
         Assert.AreEqual("code-review", persistedState.LoadedSkills[0].Name);
         Assert.AreEqual("user", persistedState.LoadedSkills[0].ActivationMode);
         Assert.IsTrue(persistedState.LoadedSkills[0].ActivationId.StartsWith("user-skill:", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task AgentSession_SendAsync_SkillNotesOfAPrompt_ActivateEachSkill_AndTheMessageIsTheTypedText()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("session-prompt-skills") with { WorkingDirectory = temp.Path };
+        var state = CreateState("session-prompt-skills");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+        string Payload(string name, string body)
+        {
+            var root = Path.Combine(temp.Path, ".alta", "skills", name);
+            Directory.CreateDirectory(root);
+            var file = Path.Combine(root, "SKILL.md");
+            File.WriteAllText(file, "# Skill");
+            return CreateSkillPayload(name, file, body);
+        }
+
+        const string typed = "/grilling then /tdd: the parser";
+        var grilling = Payload("grilling", "Ask questions.");
+        var tdd = Payload("tdd", "Write the test first.");
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses, provider, summary, state, [], store,
+            new ScriptedTurnExecutor((request, _, _) =>
+            {
+                var texts = request.Conversation[0].Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value).ToArray();
+                Assert.AreEqual(3, texts.Length);
+                StringAssert.Contains(texts[0], "<skill_content name=\"grilling\"");
+                StringAssert.Contains(texts[1], "<skill_content name=\"tdd\"");
+                Assert.AreEqual(typed, texts[2]);
+                return Task.FromResult(new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("Both are active.")]),
+                    Usage = CreateUsageSnapshot(8, 3),
+                });
+            }),
+            new AgentSessionCreateOptions
+            {
+                ProviderKey = provider.ProviderKey,
+                Model = "gpt-5.4",
+                WorkingDirectory = temp.Path,
+                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            });
+
+        _ = await session.SendAsync(new AgentSendOptions
+        {
+            Input = new AgentInput(
+            [
+                new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, grilling),
+                new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, tdd),
+                new AgentInputItem.Text(typed),
+            ]),
+        }).ConfigureAwait(false);
+
+        var history = await session.GetHistoryAsync().ConfigureAwait(false);
+        Assert.AreEqual(typed, history.OfType<AgentContentCompletedEvent>().Single(static evt => evt.Kind == AgentContentKind.User).Content);
+        Assert.AreEqual(2, history.OfType<AgentRawEvent>().Count(static evt => evt.BackendEventType == "local.skillActivation"));
+        var persistedState = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
+        Assert.IsNotNull(persistedState);
+        CollectionAssert.AreEquivalent(new[] { "grilling", "tdd" }, persistedState.LoadedSkills.Select(static skill => skill.Name).ToArray());
+        Assert.IsTrue(persistedState.LoadedSkills.All(static skill => skill.ActivationMode == "user"));
     }
 
     [TestMethod]
@@ -4598,7 +4682,9 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task AgentSession_SendAsync_OverflowWithoutKnownLimits_ChunksSummaryInputWithinLastReportedInput()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AgentSession_SendAsync_OverflowWithoutKnownLimits_ChunksSummaryInputWithinLastReportedInput(bool rejectFirstChunk)
     {
         const long lastReportedInputTokens = 2_000;
         using var temp = TestTempDirectory.Create();
@@ -4628,6 +4714,7 @@ public sealed partial class AgentSessionTests
             StringAssert.Contains(
                 Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation[0].Parts.Single()).Value,
                 "codealta-compaction-checkpoint");
+            Assert.AreEqual("Final prompt", Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation[^1].Parts.Single()).Value);
             return Task.FromResult(CreateTextResponse("Recovered after overflow."));
         });
 
@@ -4644,6 +4731,11 @@ public sealed partial class AgentSessionTests
                 {
                     var payload = Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation[0].Parts.Single()).Value;
                     summaryRequests.Add((request.MaxOutputTokens, TokenEstimator.Estimate(payload)));
+                    if (rejectFirstChunk && summaryRequests.Count == 1)
+                    {
+                        throw new AgentTurnExecutionException(new AgentTurnFailure("prompt is too long", IsContextOverflow: true));
+                    }
+
                     return Task.FromResult(CreateStructuredSummaryResponse());
                 },
                 [.. steps]),
@@ -4657,9 +4749,21 @@ public sealed partial class AgentSessionTests
         _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Final prompt") }).ConfigureAwait(false);
 
         Assert.AreEqual(1, overflowAttempts);
+        if (rejectFirstChunk)
+        {
+            Assert.IsTrue(summaryRequests[1].PayloadTokens < summaryRequests[0].PayloadTokens, "The rejected chunk must be reduced before retry.");
+        }
+
         var persistedState = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
         Assert.IsNotNull(persistedState);
         Assert.AreEqual("overflow", persistedState.LastCompactionTrigger);
+        var persistedHistory = await store.ReadEventsAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
+        var checkpoint = persistedHistory
+            .OfType<AgentRawEvent>()
+            .Single(static evt => evt.BackendEventType == "local.compactionCheckpoint")
+            .Raw.Deserialize(AgentJsonSerializerContext.Default.AgentCompactionCheckpoint)!;
+        Assert.AreEqual(summaryRequests.Count, checkpoint.SummaryCallCount);
+        Assert.AreEqual(summaryRequests.Sum(static request => request.PayloadTokens), checkpoint.SummaryPromptInputTokens);
         Assert.IsTrue(summaryRequests.Count >= 2, "Summary requests: " + summaryRequests.Count);
         Assert.IsTrue(
             summaryRequests.All(static request => request.PayloadTokens <= lastReportedInputTokens),
@@ -5350,12 +5454,15 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task AgentSession_CompactAsync_SummarizerFailureLeavesStateUntouched()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AgentSession_CompactAsync_SummarizerFailureLeavesStateUntouched(bool contextOverflow)
     {
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
         var provider = CreateProvider();
         var summary = CreateSummary("session-summary-failure");
+        var summaryAttempts = 0;
         var state = CreateState("session-summary-failure");
         await store.UpsertSessionAsync(summary).ConfigureAwait(false);
         await store.UpsertStateAsync(state).ConfigureAwait(false);
@@ -5369,7 +5476,16 @@ public sealed partial class AgentSessionTests
             store,
             new ScriptedTurnExecutor(
                 [new AgentModelInfo("gpt-5.4", "GPT-5.4")],
-                (_, _, _) => throw new InvalidOperationException("summary failed"),
+                (_, _, _) =>
+                {
+                    summaryAttempts++;
+                    if (contextOverflow)
+                    {
+                        throw new AgentTurnExecutionException(new AgentTurnFailure("prompt is too long", IsContextOverflow: true));
+                    }
+
+                    throw new InvalidOperationException("summary failed");
+                },
                 (_, _, _) => Task.FromResult(
                     new AgentTurnResponse
                     {
@@ -5404,8 +5520,187 @@ public sealed partial class AgentSessionTests
         var updates = persistedHistory.OfType<AgentSessionUpdateEvent>().ToList();
         var failure = updates.Last();
         Assert.AreEqual(AgentSessionUpdateKind.Warning, failure.Kind);
-        StringAssert.Contains(failure.Message ?? "", "summary failed");
+        StringAssert.Contains(failure.Message ?? "", contextOverflow ? "larger input window" : "summary failed");
+        Assert.IsTrue(contextOverflow ? summaryAttempts is >= 1 and <= 4 : summaryAttempts == 1);
         Assert.IsTrue(updates.FindIndex(static evt => evt.Kind == AgentSessionUpdateKind.CompactionStarted) < updates.IndexOf(failure));
+    }
+
+    [TestMethod]
+    public async Task AgentSession_CompactAsync_SingleDenseMessageOverflow_SplitsBelowFixedLimit()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("session-single-dense-overflow");
+        var state = CreateState("session-single-dense-overflow");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        // XML-heavy / CJK payload whose raw character length is small relative to its serialized token count.
+        var densePrompt = string.Concat(Enumerable.Repeat("<node attr=\"値&amp;\">漢字</node>", 80));
+        var summaryPayloads = new List<string>();
+        const int maxAcceptedPayloadLength = 3_000;
+
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            new ScriptedTurnExecutor(
+                [new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["inputTokenLimit"] = 100_000L })],
+                (request, _, _) =>
+                {
+                    var payload = Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation[0].Parts.Single()).Value;
+                    summaryPayloads.Add(payload);
+                    if (payload.Length > maxAcceptedPayloadLength)
+                    {
+                        throw new AgentTurnExecutionException(new AgentTurnFailure("prompt is too long", IsContextOverflow: true));
+                    }
+
+                    return Task.FromResult(CreateStructuredSummaryResponse());
+                },
+                (_, _, _) => Task.FromResult(CreateTextResponse("Ack")),
+                (_, _, _) => Task.FromResult(CreateTextResponse("Keep"))),
+            CreateOptions(provider, temp.Path));
+
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text(densePrompt) }).ConfigureAwait(false);
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Latest question") }).ConfigureAwait(false);
+
+        var outcome = await ((IAgentCompactionOutcomeProvider)session).CompactWithOutcomeAsync().ConfigureAwait(false);
+        Assert.IsNotNull(outcome);
+        Assert.IsTrue(outcome.Success, outcome.Message);
+        Assert.IsTrue(summaryPayloads.Count >= 3, "Expected at least one rejected request followed by smaller split requests.");
+        Assert.IsTrue(summaryPayloads[0].Length > maxAcceptedPayloadLength);
+        Assert.IsTrue(summaryPayloads.Skip(1).Any(static payload => payload.Length <= maxAcceptedPayloadLength));
+    }
+
+    [TestMethod]
+    public async Task AgentSession_CompactAsync_MergeOverflow_RetriesWithoutRetainedTailAndPreservesPendingPrompt()
+    {
+        const long lastReportedInputTokens = 2_000;
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("session-merge-overflow");
+        var state = CreateState("session-merge-overflow");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        var summaryPayloads = new List<string>();
+        var mergeRejections = 0;
+        var steps = new List<Func<AgentTurnRequest, Func<AgentTurnDelta, CancellationToken, ValueTask>, CancellationToken, Task<AgentTurnResponse>>>();
+        for (var index = 0; index < 6; index++)
+        {
+            var answer = $"Answer {index} " + new string((char)('a' + index), 2_000);
+            steps.Add((_, _, _) => Task.FromResult(CreateTextResponse(answer) with { Usage = CreateUsageSnapshot(lastReportedInputTokens, 20) }));
+        }
+
+        steps.Add((_, _, _) => throw new AgentTurnExecutionException(new AgentTurnFailure("maximum context length exceeded", IsContextOverflow: true)));
+        IReadOnlyList<AgentConversationMessage>? recoveredConversation = null;
+        steps.Add((request, _, _) =>
+        {
+            recoveredConversation = request.Conversation;
+            return Task.FromResult(CreateTextResponse("Recovered after merge overflow."));
+        });
+
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            new ScriptedTurnExecutor(
+                [new AgentModelInfo("gpt-5.4", "GPT-5.4")],
+                (request, _, _) =>
+                {
+                    var payload = Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation[0].Parts.Single()).Value;
+                    summaryPayloads.Add(payload);
+                    if (payload.Contains("<retained-suffix>", StringComparison.Ordinal) ||
+                        payload.Contains("<retained-prefix>", StringComparison.Ordinal))
+                    {
+                        mergeRejections++;
+                        throw new AgentTurnExecutionException(new AgentTurnFailure("merge prompt is too long", IsContextOverflow: true));
+                    }
+
+                    return Task.FromResult(CreateStructuredSummaryResponse());
+                },
+                [.. steps]),
+            CreateOptions(provider, temp.Path));
+
+        for (var index = 0; index < 6; index++)
+        {
+            _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text($"Prompt {index} " + new string('x', 2_000)) }).ConfigureAwait(false);
+        }
+
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Pending prompt verbatim") }).ConfigureAwait(false);
+
+        Assert.AreEqual(1, mergeRejections, "Expected the chunked merge request carrying retained context to be rejected once.");
+        Assert.IsNotNull(recoveredConversation);
+        var pendingMatches = recoveredConversation
+            .SelectMany(static message => message.Parts.OfType<AgentMessagePart.Text>())
+            .Count(static part => part.Value == "Pending prompt verbatim");
+        Assert.AreEqual(1, pendingMatches, "The pending prompt must survive verbatim exactly once after merge retry.");
+        Assert.AreEqual("Pending prompt verbatim", Assert.IsInstanceOfType<AgentMessagePart.Text>(recoveredConversation[^1].Parts.Single()).Value);
+    }
+
+    [TestMethod]
+    public async Task AgentSession_CompactAsync_OverflowRetry_NeverExposesProtectedReasoning()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("session-protected-reasoning-retry");
+        var state = CreateState("session-protected-reasoning-retry");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        const string secretMarker = "PROTECTED-REASONING-SECRET-TOKEN";
+        var protectedReasoning = secretMarker + " " + new string('r', 2_000);
+        var summaryPayloads = new List<string>();
+
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            new ScriptedTurnExecutor(
+                [new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["inputTokenLimit"] = 100_000L })],
+                (request, _, _) =>
+                {
+                    var payload = Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation[0].Parts.Single()).Value;
+                    summaryPayloads.Add(payload);
+                    if (summaryPayloads.Count == 1)
+                    {
+                        throw new AgentTurnExecutionException(new AgentTurnFailure("prompt is too long", IsContextOverflow: true));
+                    }
+
+                    return Task.FromResult(CreateStructuredSummaryResponse());
+                },
+                (_, _, _) => Task.FromResult(new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Reasoning(protectedReasoning, ProtectedData: "opaque-signature")]),
+                }),
+                (_, _, _) => Task.FromResult(CreateTextResponse("Second visible answer " + new string('b', 1_200)))),
+            CreateOptions(provider, temp.Path));
+
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("First prompt " + new string('x', 1_200)) }).ConfigureAwait(false);
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Second prompt") }).ConfigureAwait(false);
+
+        var outcome = await ((IAgentCompactionOutcomeProvider)session).CompactWithOutcomeAsync().ConfigureAwait(false);
+        Assert.IsNotNull(outcome);
+        Assert.IsTrue(outcome.Success, outcome.Message);
+        Assert.IsTrue(summaryPayloads.Count >= 2, "Expected overflow retry to issue smaller summary requests.");
+        foreach (var payload in summaryPayloads)
+        {
+            Assert.IsFalse(payload.Contains(secretMarker, StringComparison.Ordinal), "Protected reasoning must never appear in any compaction summary payload.");
+        }
     }
 
     [TestMethod]

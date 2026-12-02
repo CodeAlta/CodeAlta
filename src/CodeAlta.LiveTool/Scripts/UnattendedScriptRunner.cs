@@ -61,7 +61,7 @@ public sealed record UnattendedScriptResult(bool Succeeded, string? Value, strin
 /// tools. Nobody is there to approve a call, so what it may do is fixed: the <c>alta</c> commands that change nothing and the
 /// commands of plugins, never one that starts or drives an agent; the built-in tools that read, and, when it may write, those
 /// that edit and run commands; all of them in its sandbox, which a command cannot leave. It has no <c>agent()</c>,
-/// <c>session()</c>, <c>ask()</c> nor MCP tools.
+/// <c>session()</c>, <c>ask()</c> nor MCP tools; <c>notify()</c> tells the user where <see cref="Notifications"/> says.
 /// </summary>
 public sealed class UnattendedScriptRunner
 {
@@ -102,7 +102,17 @@ public sealed class UnattendedScriptRunner
         (_dispatcher, _library, _runtime, _pluginCommands) = (dispatcher, library, runtime, pluginCommands);
     }
 
-    /// <summary>Whether a command of <c>alta</c> is one such a run may call: one that changes nothing, or one of a plugin.</summary>
+    /// <summary>Gets or sets where the notifications of its scripts (<c>notify()</c>) reach the user; null for a host that has nowhere to show them.</summary>
+    public IUserNotifications? Notifications { get; set; }
+
+    // The commands of the MCP plugin start the programs of servers and call their tools: a run without a session has no
+    // sandbox nor guard to run them under, so it gets those that only read.
+    private const string McpRoot = "mcp";
+
+    /// <summary>
+    /// Whether a command of <c>alta</c> is one such a run may call: one that changes nothing, or one of a plugin other than
+    /// those that reach MCP servers.
+    /// </summary>
     /// <param name="command">The command.</param>
     /// <param name="pluginCommands">The paths of the commands of plugins.</param>
     /// <returns>True when it may.</returns>
@@ -112,7 +122,8 @@ public sealed class UnattendedScriptRunner
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(pluginCommands);
         return command.Policy is { IsMutating: false }
-            || pluginCommands.Any(path => string.Equals(command.Path, path, StringComparison.Ordinal) || command.Path.StartsWith(path + " ", StringComparison.Ordinal));
+            || (command.Path != McpRoot && !command.Path.StartsWith(McpRoot + " ", StringComparison.Ordinal)
+                && pluginCommands.Any(path => string.Equals(command.Path, path, StringComparison.Ordinal) || command.Path.StartsWith(path + " ", StringComparison.Ordinal)));
     }
 
     /// <summary>Runs a script to its end.</summary>
@@ -169,15 +180,17 @@ public sealed class UnattendedScriptRunner
             var identity = new AltaCallerIdentity { Kind = CallerKind, SourceProjectId = request.ProjectId, SubSessions = false, ScriptRunId = request.RunId };
             var plugins = _pluginCommands();
             var alta = new AltaScriptBinding([.. _dispatcher.Describe(identity, cwd).Where(command => Allows(command, plugins))]);
-            var bound = new ToolScriptBinding(invoker, ["alta", "exec", "wait"]);
+            var bound = new ToolScriptBinding(invoker, ["alta", "exec"]);
             CodeModeApi? api = null;
-            api = new CodeModeApi([.. alta.Functions, .. bound.Functions, .. CodeModeDiscovery.Functions]);
+            api = new CodeModeApi([.. alta.Functions, .. bound.Functions, .. CodeModeDiscovery.Functions, CodeModeNotifyBinding.Function]);
             var discovery = new CodeModeDiscovery(() => api, () => _library.List(CodeModeScriptLibrary.ProjectRootOf(cwd), request.Spaces));
             var handler = new CodeModeCallRouter(
             [
                 (AltaScriptBinding.Namespace, new AltaScriptCallHandler(_dispatcher, alta, identity, cwd)),
                 (ToolScriptBinding.ToolsNamespace, bound),
                 (ToolScriptBinding.McpNamespace, new CodeModeCallRouter([])),
+                // No session runs it: a click on its notification brings CodeAlta to the front, unless it names a session.
+                (CodeModeNotifyBinding.Path, new CodeModeNotifyBinding(Notifications, null)),
                 (CodeModeDiscovery.Namespace, discovery),
             ]);
             var source = CodeModeSource.Prepare($"return await workflow({JsonSerializer.Serialize(request.Script)}, {json});");

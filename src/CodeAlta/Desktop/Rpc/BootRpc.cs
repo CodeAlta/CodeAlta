@@ -13,7 +13,8 @@ internal sealed class BootService
     private readonly bool _commandReview;
     private readonly bool _userInput;
     private readonly bool _developer;
-    internal BootService() { }
+    /// <summary>Creates the service for the configuration recovery window, before the host exists.</summary>
+    internal BootService(bool developer) { _developer = developer; }
     internal BootService(string epoch) { _epoch = epoch; }
     internal BootService(string epoch, bool commandReview) { _epoch = epoch; _commandReview = commandReview; }
     internal BootService(string epoch, bool commandReview, bool userInput) : this(epoch, commandReview) { _userInput = userInput; }
@@ -24,17 +25,8 @@ internal sealed class BootService
     /// </summary>
     internal Action<DesktopAppearance>? RememberAppearance { get; init; }
 
-    /// <summary>
-    /// True while the window repairs a configuration file that cannot be loaded: there is no host yet, and the
-    /// page shows the <c>startupConfig</c> editor instead of the workspace.
-    /// </summary>
-    internal bool ConfigRecovery { get; init; }
-
     /// <summary>True when the application started without any enabled model provider.</summary>
     internal bool ProviderSetup { get; init; }
-
-    /// <summary>True for the developer instance, for a window that has no host.</summary>
-    internal bool Developer { get; init; }
 
     /// <summary>Whether the host is closing: the page says so, and offers to end the process when the close lasts.</summary>
     internal DesktopClosing? Closing { get; init; }
@@ -97,11 +89,9 @@ internal sealed class BootService
     }
 
     [NeoRpcMethod("status")]
-    public BootStatus Status(BootRequest request) => ConfigRecovery
-        ? new("config-recovery", "CodeAlta", DesktopCommandLine.Version, false) { ConfigRecovery = true, DeveloperMode = Developer || _developer }
-        : _epoch is null
-        ? new("in-development", "CodeAlta", DesktopCommandLine.Version, false)
-        : new("owned-text-only", "CodeAlta", DesktopCommandLine.Version, true) { HostEpoch = _epoch, CommandReviewEnabled = _commandReview, OwnedAsksEnabled = true, OwnedUserInputEnabled = _userInput, DeveloperMode = Developer || _developer, ProviderSetup = ProviderSetup, Closing = Closing?.Snapshot() };
+    public BootStatus Status(BootRequest request) => _epoch is null
+        ? new("config-recovery", "CodeAlta", DesktopCommandLine.Version, false) { ConfigRecovery = true, DeveloperMode = _developer }
+        : new("owned-text-only", "CodeAlta", DesktopCommandLine.Version, true) { HostEpoch = _epoch, CommandReviewEnabled = _commandReview, OwnedAsksEnabled = true, OwnedUserInputEnabled = _userInput, DeveloperMode = _developer, ProviderSetup = ProviderSetup, Closing = Closing?.Snapshot() };
 }
 
 internal sealed record BootRequest;
@@ -178,6 +168,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(DesktopShellExitResponse))]
 [JsonSerializable(typeof(DesktopShellRevealEntryResponse))]
 [JsonSerializable(typeof(DesktopShellPickFolderRequest))]
+[JsonSerializable(typeof(DesktopShellPickFileRequest))]
 [JsonSerializable(typeof(DesktopShellPickFolderResponse))]
 [JsonSerializable(typeof(DesktopShellReadDroppedFileRequest))]
 [JsonSerializable(typeof(DesktopShellDroppedFileResponse))]
@@ -217,6 +208,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SessionProviderResult))]
 [JsonSerializable(typeof(SessionStopBackgroundTaskRequest))]
 [JsonSerializable(typeof(SessionStopBackgroundTaskResult))]
+[JsonSerializable(typeof(SessionWithdrawSteerRequest))]
+[JsonSerializable(typeof(SessionWithdrawSteerResult))]
 [JsonSerializable(typeof(SessionResumeRequest))]
 [JsonSerializable(typeof(SessionResumeActionRequest))]
 [JsonSerializable(typeof(SessionResumeState))]
@@ -382,6 +375,11 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(AgentPromptComposeRequest))]
 [JsonSerializable(typeof(AgentPromptComposeResponse))]
 [JsonSerializable(typeof(SkillsListRequest))]
+[JsonSerializable(typeof(SkillsOfferedResponse))]
+[JsonSerializable(typeof(SkillsMentionsRequest))]
+[JsonSerializable(typeof(SkillsCanBeginRequest))]
+[JsonSerializable(typeof(SkillsCanBeginResponse))]
+[JsonSerializable(typeof(SkillsMentionsResponse))]
 [JsonSerializable(typeof(SkillsDetailRequest))]
 [JsonSerializable(typeof(SkillsDetailResponse))]
 [JsonSerializable(typeof(SkillsListResponse))]
@@ -418,6 +416,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(ModelCatalogProvider))]
 [JsonSerializable(typeof(ModelCatalogProbeRequest))]
 [JsonSerializable(typeof(ModelCatalogProbeResponse))]
+[JsonSerializable(typeof(ModelCatalogRevalidateRequest))]
+[JsonSerializable(typeof(ModelCatalogRevalidateResponse))]
 [JsonSerializable(typeof(ModelCatalogModelsRequest))]
 [JsonSerializable(typeof(ModelCatalogModelsResponse))]
 [JsonSerializable(typeof(ModelCatalogModel))]
@@ -519,6 +519,10 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SecretWriteRequest))]
 [JsonSerializable(typeof(SecretNameRequest))]
 [JsonSerializable(typeof(SecretsActionResult))]
+[JsonSerializable(typeof(SecretProjectsRequest))]
+[JsonSerializable(typeof(ProjectEnvironmentList))]
+[JsonSerializable(typeof(ProjectEnvironmentWriteRequest))]
+[JsonSerializable(typeof(ProjectEnvironmentDeleteRequest))]
 [JsonSerializable(typeof(CredentialActionResult))]
 [JsonSerializable(typeof(CredentialBrowseResult))]
 [JsonSerializable(typeof(CredentialBrowseRpcRequest))]
@@ -605,6 +609,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(MachineSecretWriteRequest))]
 [JsonSerializable(typeof(MachineSecretNameRequest))]
 [JsonSerializable(typeof(MachineAgentsView))]
+[JsonSerializable(typeof(MachineAgentsRequest))]
 [JsonSerializable(typeof(MachineMobileView))]
 [JsonSerializable(typeof(MachineMobileEnableRequest))]
 [JsonSerializable(typeof(MachineMobileInvokeRequest))]
@@ -727,12 +732,15 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(LabelDeleteRequest))]
 [JsonSerializable(typeof(LabelAssignRequest))]
 [JsonSerializable(typeof(LabelChangeResponse))]
+[JsonSerializable(typeof(LabelSessionAssignRequest))]
+[JsonSerializable(typeof(LabelSessionAssignResponse))]
 [JsonSerializable(typeof(SubProjectsRequest))]
 [JsonSerializable(typeof(SubProjectsMapResponse))]
 [JsonSerializable(typeof(SubProjectsInspectResponse))]
 [JsonSerializable(typeof(SubProjectsScanRequest))]
 [JsonSerializable(typeof(SubProjectsScanResponse))]
 [JsonSerializable(typeof(SubProjectsShowRequest))]
+[JsonSerializable(typeof(SubProjectsInstalledRequest))]
 [JsonSerializable(typeof(SubProjectsEntryRequest))]
 [JsonSerializable(typeof(SubProjectsLabelRequest))]
 [JsonSerializable(typeof(SubProjectsChangeResponse))]
@@ -905,6 +913,18 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(CloudStatusResponse))]
 [JsonSerializable(typeof(CloudContinueRequest))]
 [JsonSerializable(typeof(CloudContinueResponse))]
+[JsonSerializable(typeof(BrowserSessionRequest))]
+[JsonSerializable(typeof(ComposerStatusAlternative))]
+[JsonSerializable(typeof(BrowserOpenRequest))]
+[JsonSerializable(typeof(BrowserPageRequest))]
+[JsonSerializable(typeof(BrowserMoveRequest))]
+[JsonSerializable(typeof(BrowserNavigateRequest))]
+[JsonSerializable(typeof(BrowserCommandRequest))]
+[JsonSerializable(typeof(BrowserPlaceRequest))]
+[JsonSerializable(typeof(BrowserShortcutsRequest))]
+[JsonSerializable(typeof(BrowserDialogRequest))]
+[JsonSerializable(typeof(BrowserReply))]
+[JsonSerializable(typeof(BrowserCaptureReply))]
 [JsonSerializable(typeof(TerminalsRequest))]
 [JsonSerializable(typeof(TerminalProfilesResponse))]
 [JsonSerializable(typeof(TerminalCreateRequest))]
@@ -956,6 +976,65 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(McpAppAnswer))]
 [JsonSerializable(typeof(McpAppCloseRequest))]
 [JsonSerializable(typeof(McpAppCloseResponse))]
+[JsonSerializable(typeof(ArtifactViewOpenRequest))]
+[JsonSerializable(typeof(ArtifactViewRequest))]
+[JsonSerializable(typeof(ArtifactViewResponse))]
+[JsonSerializable(typeof(ArtifactViewCloseResponse))]
+[JsonSerializable(typeof(ArtifactWatchRequest))]
+[JsonSerializable(typeof(ArtifactShowEvent))]
+[JsonSerializable(typeof(ArtifactViewStampResponse))]
+[JsonSerializable(typeof(ArtifactTrustRequest))]
+[JsonSerializable(typeof(ArtifactTrustResponse))]
+[JsonSerializable(typeof(ArtifactBrowseResponse))]
+[JsonSerializable(typeof(ArtifactContextRequest))]
+[JsonSerializable(typeof(ArtifactTweaksRequest))]
+[JsonSerializable(typeof(ArtifactOperateRequest))]
+[JsonSerializable(typeof(ArtifactInvokeRequest))]
+[JsonSerializable(typeof(ArtifactInvokeResponse))]
+[JsonSerializable(typeof(ArtifactCaptureRequest))]
+[JsonSerializable(typeof(ArtifactCaptureResponse))]
+[JsonSerializable(typeof(ArtifactBannerCaptureResponse))]
+[JsonSerializable(typeof(ArtifactPictureResponse))]
+[JsonSerializable(typeof(ArtifactDownloadRequest))]
+[JsonSerializable(typeof(ArtifactDownloadResponse))]
+[JsonSerializable(typeof(ArtifactTypesRequest))]
+[JsonSerializable(typeof(ArtifactTypesResponse))]
+[JsonSerializable(typeof(ArtifactOperateResponse))]
+[JsonSerializable(typeof(ArtifactTweaksResponse))]
+[JsonSerializable(typeof(ArtifactFormatsResponse))]
+[JsonSerializable(typeof(ArtifactExportRequest))]
+[JsonSerializable(typeof(ArtifactExportDecision))]
+[JsonSerializable(typeof(ArtifactPushToStoreRequest))]
+[JsonSerializable(typeof(ArtifactRevisionsResponse))]
+[JsonSerializable(typeof(ArtifactExportResponse))]
+[JsonSerializable(typeof(ArtifactCommentsResponse))]
+[JsonSerializable(typeof(ArtifactCommentRequest))]
+[JsonSerializable(typeof(ArtifactCommentReplyRequest))]
+[JsonSerializable(typeof(ArtifactCommentThreadRequest))]
+[JsonSerializable(typeof(ArtifactReviewSendRequest))]
+[JsonSerializable(typeof(ArtifactReviewSendResponse))]
+[JsonSerializable(typeof(ArtifactCreateRpcRequest))]
+[JsonSerializable(typeof(ArtifactCreateResponse))]
+[JsonSerializable(typeof(ArtifactRenameRequest))]
+[JsonSerializable(typeof(ArtifactRenameResponse))]
+[JsonSerializable(typeof(ArtifactDeleteRequest))]
+[JsonSerializable(typeof(ArtifactDeleteResponse))]
+[JsonSerializable(typeof(ArtifactProjectFoldersRequest))]
+[JsonSerializable(typeof(ArtifactProjectFoldersResponse))]
+[JsonSerializable(typeof(ArtifactCardPreviewRequest))]
+[JsonSerializable(typeof(ArtifactCardPreviewResponse))]
+[JsonSerializable(typeof(ArtifactInputsStatusResponse))]
+[JsonSerializable(typeof(ArtifactInputsProvidersRequest))]
+[JsonSerializable(typeof(ArtifactInputsProvidersResponse))]
+[JsonSerializable(typeof(ArtifactInputBindRpcRequest))]
+[JsonSerializable(typeof(ArtifactInputSlotRpcRequest))]
+[JsonSerializable(typeof(ArtifactInputPreviewResponse))]
+[JsonSerializable(typeof(ArtifactInputMutateResponse))]
+[JsonSerializable(typeof(ArtifactDependentsRequest))]
+[JsonSerializable(typeof(ArtifactDependentsResponse))]
+[JsonSerializable(typeof(ArtifactImportAssetRequest))]
+[JsonSerializable(typeof(ArtifactImportAssetResponse))]
+[JsonSerializable(typeof(ArtifactBoardResponse))]
 [JsonSerializable(typeof(McpHostRequest))]
 [JsonSerializable(typeof(McpHostEnableRequest))]
 [JsonSerializable(typeof(McpHostTailnetRequest))]

@@ -1,10 +1,12 @@
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
+using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Tests;
@@ -25,6 +27,18 @@ public sealed class RemoteSessionHostTests
 
     public TestContext TestContext { get; set; } = null!;
 
+    // The answer a node takes carries no words of the user: a denial given with some is not sent without them, where
+    // they would be lost. The window sends them as a prompt instead, as the requests of a node say.
+    [TestMethod]
+    public async Task RemoteHost_SendsNoDenialWhoseWordsItCannotCarry()
+    {
+        var machine = new PairedMachine("node", "device-node", default, [], DateTimeOffset.UnixEpoch, ["view"]);
+        await using var host = new RemoteSessionHost(machine, static _ => throw new AssertFailedException("Nothing is sent to the node."));
+        var handle = new SessionOwnedPermissionHandle(Guid.NewGuid(), Guid.NewGuid(), 1, new SessionPermissionHandle("session", null, "interaction", Guid.NewGuid()));
+
+        Assert.IsFalse(await host.ResolvePermissionAsync(handle, AgentPermissionDecisionKind.Deny, "Use the dry run instead.", TestContext.CancellationToken));
+    }
+
     [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
@@ -44,6 +58,62 @@ public sealed class RemoteSessionHostTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => online.WithinAsync(Patience, token));
         Assert.IsFalse(await more.WithinAsync(Patience, token), "A disposed host ends its display without throwing.");
+    }
+
+    [TestMethod]
+    public async Task RemoteHost_ReadsTheImagesOfAToolResult_FromTheFilesOfTheMachine()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartWithReadsAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        var registry = new SessionHostRegistry(new SessionHostRegistryTests.RecordingSessionHost(null));
+        registry.TakeMembership().Add(host);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        fixture.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Done.")));
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Prompt: "Create the journal", Selection: new FleetModelSelection("scripted", ScriptedFleetProvider.Model)),
+            "images-1", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+
+        // The machine saved the picture in the folder of the session; the record names it by a path of that machine, which is not one of this computer.
+        var store = fixture.Host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        string? folder = null;
+        await WaitForAsync(async () => (folder = await store.GetAttachmentDirectoryAsync(created.SessionId, token)) is not null, "the folder of the session", token);
+        Directory.CreateDirectory(folder!);
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5c8AAAAASUVORK5CYII=");
+        await File.WriteAllBytesAsync(Path.Combine(folder!, "shot.png"), png, token);
+        var details = System.Text.Json.JsonDocument.Parse("""
+            {"toolCallId":"call-1","toolName":"view_image","result":{"success":true,"items":[
+            {"$type":"localImage","path":"/Users/someone/.alta/sessions/shot.png","mediaType":"image/png","displayName":"shot.png"}]}}
+            """).RootElement.Clone();
+        var output = new AgentContentCompletedEvent(new("scripted"), created.SessionId, DateTimeOffset.UnixEpoch, new AgentRunId("run"), AgentContentKind.ToolOutput,
+            "tool-output:" + Guid.NewGuid().ToString("N"), "call-1", "Viewed image shot.png.", details);
+        await store.AppendEventsAsync("test", "scripted", created.SessionId, [output], token);
+        OwnedTimelineTail tail = null!;
+        await WaitForAsync(async () =>
+        {
+            // A live row can name a new offset before this desktop has read the corresponding page.
+            tail = await fixture.Host.WorkspaceReads.ReadTimelineTailAsync(created.SessionId, null, token);
+            return tail.Page!.Entries.Any(entry => entry.Event is AgentContentCompletedEvent content && content.ContentId == output.ContentId);
+        }, "the tool result in the timeline", token);
+        var offset = tail.Page!.Entries.Single(entry => entry.Event is AgentContentCompletedEvent content && content.ContentId == output.ContentId).Offset;
+
+        var read = await host.ReadPromptImageAsync(created.SessionId, offset, 0, token);
+        Assert.AreEqual(PromptImageReadStatus.Ok, read.Status);
+        Assert.AreEqual("image/png", read.MediaType);
+        CollectionAssert.AreEqual(png, read.Bytes);
+        Assert.AreEqual(PromptImageReadStatus.MissingImage, (await host.ReadPromptImageAsync(created.SessionId, offset, 1, token)).Status);
+
+        // The page asks the service, which gives the read to the host of the session: this computer has no such file.
+        const string epoch = "epoch";
+        var served = await new PromptImagesService(registry, epoch).ReadAsync(new PromptImageRequest(epoch, created.SessionId, offset.ToString(System.Globalization.CultureInfo.InvariantCulture), 0), token);
+        Assert.AreEqual("ok", served.Status);
+        CollectionAssert.AreEqual(png, Convert.FromBase64String(served.Base64!));
+
+        File.Delete(Path.Combine(folder!, "shot.png"));
+        Assert.AreEqual(PromptImageReadStatus.MissingFile, (await host.ReadPromptImageAsync(created.SessionId, offset, 0, token)).Status);
     }
 
     [TestMethod]
@@ -391,6 +461,63 @@ public sealed class RemoteSessionHostTests
         var state = await host.ReadRuntimeStateAsync(created.SessionId, token);
 
         Assert.AreEqual((null, null), (state.PromptSuggestion, state.PromptSuggestionRunId), "A host made without the option shows none.");
+    }
+
+    [TestMethod]
+    [DataRow("busy", true)]
+    [DataRow("conflict", true)]
+    [DataRow("expired", false)]
+    [DataRow(FleetErrorCodes.TransportError, false)]
+    [DataRow(FleetErrorCodes.ConnectionClosed, false)]
+    [DataRow(RemoteSessionHost.MachineOfflineCode, false)]
+    public void RemoteHost_OnlyAConfirmedSteerRefusalCanSkipWithdrawalOnTheNode(string code, bool refused)
+    {
+        Assert.AreEqual(refused, RemoteSessionHost.SteerAdmissionRefused(new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Failed, null, code)));
+    }
+
+    [TestMethod]
+    public async Task RemoteHost_TakesBackASteerTheRunOfTheNodeHolds_AndSaysWhenTheAgentHasIt()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartWithReadsAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Steered session"), "create-steered", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        var gate = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        fixture.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(gate.Task, "Working.", started));
+        var send = host.AdmitSend(new OwnedTextSendRequest("send-steered", created.SessionId, "Start working"), token);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await send.Receipt!.Completion.WithinAsync(Patience, token)).Outcome);
+        await started.Task.WithinAsync(Patience, token);
+        var state = await host.ReadRuntimeStateAsync(created.SessionId, token);
+        OwnedTextSteerRequest Steer(string key, string text) => new(key, created.SessionId, state.RuntimeInstanceId, state.Entry!.AttachmentGeneration, state.Entry.ActiveRunId!, text);
+
+        // Taken back at once: the steer still on its way to the node is waited for, so it does not reach the run afterwards.
+        var withdrawn = host.AdmitSteer(Steer("steer-back", "Taken back steer"), token);
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Accepted, withdrawn.Kind);
+        Assert.AreEqual("withdrawn", await host.TryWithdrawSteerAsync(created.SessionId, "steer-back", token).WithinAsync(Patience, token));
+        Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-back", token).WithinAsync(Patience, token), "It was taken back already.");
+        var kept = host.AdmitSteer(Steer("steer-kept", "Kept steer"), token);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await kept.Receipt!.Completion.WithinAsync(Patience, token)).Outcome);
+
+        // Two steers can be drained into the same model request; inspecting only its last user prompt misses the first.
+        var nextRequest = new TaskCompletionSource<AgentTurnRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.Turns.Enqueue((request, _) =>
+        {
+            nextRequest.TrySetResult(request);
+            return Task.FromResult(ScriptedFleetProvider.Answer("Done."));
+        });
+        gate.SetResult();
+        var input = (await nextRequest.Task.WithinAsync(Patience, token)).Conversation.Where(message => message.Role == AgentConversationRole.User)
+            .SelectMany(message => message.Parts.OfType<AgentMessagePart.Text>()).Select(part => part.Value).ToArray();
+        CollectionAssert.Contains(input, "Kept steer");
+        CollectionAssert.DoesNotContain(input, "Taken back steer", "The model never got what was taken back.");
+        await WaitForAsync(async () => (await host.ReadRuntimeStateAsync(created.SessionId, token)).Entry?.ActiveRunId is null, "the run to end", token);
+        Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-kept", token).WithinAsync(Patience, token), "The model has it.");
     }
 
     [TestMethod]

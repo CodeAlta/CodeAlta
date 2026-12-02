@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Sandbox;
 
 namespace CodeAlta.Orchestration.Runtime.Sandbox;
@@ -148,11 +149,21 @@ internal static class SandboxOutsideCommands
     /// <summary>What the agent is told of its sandbox, and the value that says it was told.</summary>
     /// <param name="sandbox">The sandbox of the session, as it applies now.</param>
     /// <param name="scratchpad">The scratchpad folder of the sandboxed session, or null.</param>
+    /// <param name="hasShell">
+    /// Whether the session runs its commands with the <c>shell_command</c> of CodeAlta, which takes the parameter to run
+    /// one outside the sandbox. False for an agent that runs its own shell: it is told of no parameter it does not have.
+    /// </param>
     /// <returns>The text of the note, and a short value that changes with it (<c>off</c> for a session that is not sandboxed).</returns>
-    public static (string Text, string Noted) Note(SessionSandbox sandbox, string? scratchpad) => Note(sandbox, scratchpad, SandboxPlatforms.Current);
+    public static (string Text, string Noted) Note(SessionSandbox sandbox, string? scratchpad, bool hasShell = true)
+        => Note(sandbox, scratchpad, SandboxPlatforms.Current, hasShell: hasShell, windowsPowerShell: hasShell && AgentBuiltInToolFactory.SandboxRunsWindowsPowerShellForStorePwsh());
 
     /// <summary>What the agent is told of its sandbox on the given platform.</summary>
-    internal static (string Text, string Noted) Note(SessionSandbox sandbox, string? scratchpad, SandboxPlatform platform)
+    /// <param name="sandbox">The sandbox of the session, as it applies now.</param>
+    /// <param name="scratchpad">The scratchpad folder of the sandboxed session, or null.</param>
+    /// <param name="platform">The platform.</param>
+    /// <param name="hasShell">Whether commands use the CodeAlta shell.</param>
+    /// <param name="windowsPowerShell">Whether its commands run in Windows PowerShell, the only pwsh of this computer being its Microsoft Store package.</param>
+    internal static (string Text, string Noted) Note(SessionSandbox sandbox, string? scratchpad, SandboxPlatform platform, bool windowsPowerShell = false, bool hasShell = true)
     {
         if (!sandbox.IsSandboxed) return ("<codealta-context>Sandbox: off. Commands and file tools run on this computer, as the permissions of the session allow.</codealta-context>", "off");
         string text;
@@ -169,12 +180,13 @@ internal static class SandboxOutsideCommands
                 _ => profile.Hosts.Count == 0 ? "reach no host"
                     : $"reach {string.Join(", ", profile.Hosts.Take(4))}{(profile.Hosts.Count > 4 ? " and the other hosts of the profile" : string.Empty)}, and no other host",
             };
-            var outside = profile.Outside == SandboxOutside.Ask
+            var outside = profile.Outside == SandboxOutside.Ask && hasShell
                 ? $" A command that needs more can run outside with `{Parameter}: \"<why>\"` on `shell_command`: the user is asked each time."
                 : " No command runs outside it: ask the user for what needs more.";
             var platformNote = platform switch
             {
-                SandboxPlatform.Windows => " Give `dotnet build`, `dotnet test` and `msbuild` the option `-m:1`: MSBuild cannot start its worker nodes in this sandbox.",
+                SandboxPlatform.Windows => (windowsPowerShell ? " Commands run in Windows PowerShell 5.1 here, not pwsh: the only pwsh of this computer is its Microsoft Store package, which no sandbox starts." : string.Empty) +
+                                           " Give `dotnet build`, `dotnet test` and `msbuild` the option `-m:1`: MSBuild cannot start its worker nodes in this sandbox.",
                 // The worker nodes of MSBuild put their pipes in `/tmp`: without `-m:1`, the build waits for them for minutes.
                 SandboxPlatform.MacOS => " Give `dotnet restore`, `dotnet build` and `msbuild` the option `-m:1`, and run with `dotnet run --no-build` after such a build (`dotnet run` gives `-m:1` to the program): MSBuild cannot start its worker nodes in this sandbox, and waits for them for minutes." +
                                          " No process of this sandbox listens on a port, so `dotnet test` does not run here: a test project of Microsoft.Testing.Platform runs as a program (`dotnet run --project <tests> --no-build`).",

@@ -1,7 +1,9 @@
 using CodeAlta.Agent;
+using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -91,7 +93,6 @@ public sealed class DesktopWorkspaceTests
     }
 
     [TestMethod]
-    [DataRow("browser only", true)]
     [DataRow("catalog", true)]
     [DataRow("reordered", true)]
     [DataRow("missing data", false)]
@@ -118,17 +119,21 @@ public sealed class DesktopWorkspaceTests
         var parent = OperatingSystem.IsWindows() ? @"C:\desktop-fixture" : "/desktop-fixture";
         var data = Path.Combine(parent, "browser");
         var catalog = Path.Combine(parent, "copy");
-        string[] args = ["--data-root", data, "--catalog-root", catalog, "--allow-catalog-cache"];
+        var project = Path.Combine(parent, "project");
+        var home = Path.Combine(parent, "home");
+        var builtin = Path.Combine(parent, "builtin");
+        string[] owned = ["--allow-owned-host", "--project-root", project, "--discovery-home", home,
+            "--instruction-root", parent, "--builtin-skill-root", builtin];
+        string[] args = ["--data-root", data, "--catalog-root", catalog, "--allow-catalog-cache", .. owned];
         switch (row)
         {
-            case "browser only": args = ["--data-root", data]; break;
-            case "reordered": args = ["--allow-catalog-cache", "--catalog-root", catalog, "--data-root", data]; break;
-            case "missing data": args = ["--catalog-root", catalog, "--allow-catalog-cache"]; break;
+            case "reordered": args = [.. owned, "--allow-catalog-cache", "--catalog-root", catalog, "--data-root", data]; break;
+            case "missing data": args = ["--catalog-root", catalog, "--allow-catalog-cache", .. owned]; break;
             case "relative data": args[1] = "relative"; break;
             case "alta data": args[1] = Path.Combine(parent, ".ALTA", "browser"); break;
             case "alta before traversal": args[1] = Path.Combine(parent, ".alta", "..", "browser"); break;
-            case "missing consent": args = ["--data-root", data, "--catalog-root", catalog]; break;
-            case "consent only": args = ["--data-root", data, "--allow-catalog-cache"]; break;
+            case "missing consent": args = ["--data-root", data, "--catalog-root", catalog, .. owned]; break;
+            case "consent only": args = ["--data-root", data, "--allow-catalog-cache", .. owned]; break;
             case "relative catalog": args[3] = "relative"; break;
             case "alta catalog": args[3] = Path.Combine(parent, ".alta", "copy"); break;
             case "same roots": args[3] = data; break;
@@ -139,6 +144,7 @@ public sealed class DesktopWorkspaceTests
             case "mixed early flag": args = ["--help", .. args]; break;
         }
         bool DirectoryExists(string path) =>
+            path == project || path == home || path == parent || path == builtin ||
             (path == catalog && row is not "missing catalog" and not "catalog file") ||
             (path == data && row == "existing data directory") || (path == Path.GetPathRoot(parent) && row == "catalog volume root");
         bool FileExists(string path) =>
@@ -149,7 +155,8 @@ public sealed class DesktopWorkspaceTests
         {
             Assert.IsNotNull(options);
             Assert.AreEqual(data, options.DataRoot);
-            Assert.AreEqual(row == "browser only" ? null : catalog, options.CatalogRoot);
+            Assert.AreEqual(catalog, options.CatalogRoot);
+            Assert.AreEqual(new OwnedDesktopRoots(project, home, parent, builtin), options.Owned);
             Assert.IsNull(error);
         }
         else
@@ -459,6 +466,83 @@ public sealed class DesktopWorkspaceTests
         Assert.IsNull(other.ProjectId);
     }
 
+    [TestMethod]
+    public void Projection_AProjectWhoseFolderIsAnArtifact_SaysSo_AndWhetherItCameFromOutside()
+    {
+        var repository = Project("contoso");
+        var declared = Project("report");
+        (declared.ParentId, declared.SubPath, declared.Kind) = ("contoso", "artifacts/report", ProjectKind.Artifact);
+        var installed = Project("deck");
+        (installed.ParentId, installed.SubPath, installed.Kind, installed.Installed) = ("contoso", ".alta/artifacts/deck", ProjectKind.Artifact, true);
+        var billing = Project("billing");
+        (billing.ParentId, billing.SubPath) = ("contoso", "services/billing");
+
+        var snapshot = WorkspaceService.ProjectSnapshot([repository, declared, installed, billing], [], new Dictionary<string, SessionViewJournalHeader>());
+
+        CollectionAssert.AreEquivalent(new[] { ("contoso", (string?)null), ("report", "declared"), ("deck", "installed"), ("billing", null) },
+            snapshot.Projects.Select(static project => (project.Id, project.Artifact)).ToArray());
+    }
+
+    [TestMethod]
+    public void TheRowOfAnArtifact_HasTheIconAndTheColorOfItsCard_ElseThoseOfItsType_AndFollowsItsManifest()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-artifact-cards-").FullName;
+        try
+        {
+            string Folder(string name, string? type, ArtifactCard? card)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+                if (type is not null)
+                {
+                    File.WriteAllBytes(Path.Combine(folder, ArtifactManifest.FileName),
+                        ArtifactManifestFile.Write(new ArtifactManifest { Id = "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", Type = type, Card = card }));
+                }
+
+                return folder;
+            }
+
+            var own = Folder("own", "page", new ArtifactCard { Title = "Own", Icon = "chart-bar", Color = "#8f3f71" });
+            // An icon that is a file of the artifact is not one a row draws: the one of the type is.
+            var drawn = Folder("drawn", "page", new ArtifactCard { Title = "Drawn", Icon = "card/icon.svg" });
+            var unknown = Folder("unknown", "acme.board", new ArtifactCard { Title = "Of a type nobody brings" });
+            var empty = Folder("empty", null, null);
+            var asked = 0;
+            var cards = new WorkspaceArtifactCards(_ =>
+            {
+                asked++;
+                return [new(new ArtifactTypeContribution { Id = "page", DisplayName = "Page", Description = "A page.", Icon = "panel-top", Color = "#2d72d2", Handler = null! }, "artifacts")];
+            });
+
+            Assert.AreEqual(("page", "chart-bar", "#8f3f71"), cards.Of(own));
+            Assert.AreEqual(0, asked, "A card that says both asks nothing of its type.");
+            Assert.AreEqual(("page", "panel-top", "#2d72d2"), cards.Of(drawn));
+            Assert.AreEqual(("acme.board", (string?)null, (string?)null), cards.Of(unknown));
+            Assert.AreEqual(((string?)null, (string?)null, (string?)null), cards.Of(empty));
+            Assert.AreEqual(((string?)null, (string?)null, (string?)null), cards.Of(Path.Combine(root, "gone")));
+
+            // The manifest changes: the row follows. What is not a color is none.
+            File.WriteAllBytes(Path.Combine(own, ArtifactManifest.FileName), ArtifactManifestFile.Write(
+                new ArtifactManifest { Id = "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", Type = "page", Card = new ArtifactCard { Title = "Own", Icon = "kanban", Color = "red" } }));
+            Assert.AreEqual(("page", "kanban", "#2d72d2"), cards.Of(own));
+
+            // In a snapshot: the rows of the artifacts that are shown, and no other.
+            WorkspaceProject Row(string id, string path, string? artifact, bool archived = false) => new(id, id, path, archived) { Artifact = artifact };
+            var snapshot = WorkspaceService.ProjectSnapshot([], [], new Dictionary<string, SessionViewJournalHeader>()) with
+            {
+                Projects = [Row("own", own, "declared"), Row("drawn", drawn, "installed"), Row("unknown", unknown, "declared"), Row("hidden", own, "installed", archived: true), Row("plain", own, null)],
+            };
+            CollectionAssert.AreEqual(
+                new[] { ("own", "page", "kanban", "#2d72d2"), ("drawn", "page", "panel-top", "#2d72d2"), ("unknown", "acme.board", (string?)null, (string?)null), ("hidden", (string?)null, (string?)null, (string?)null), ("plain", (string?)null, (string?)null, (string?)null) },
+                WorkspaceService.WithArtifactCards(snapshot, cards.Of).Projects.Select(static project => (project.Id, project.ArtifactType, project.ArtifactIcon, project.ArtifactColor)).ToArray());
+            var none = snapshot with { Projects = [Row("plain", own, null)] };
+            Assert.AreSame(none, WorkspaceService.WithArtifactCards(none, _ => throw new InvalidOperationException("Nothing is read for a list without an artifact.")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     // A burst of sessions in one project once filled the snapshot, and every other project showed no session at all.
     [TestMethod]
     public void Projection_AProjectWithManyRecentSessions_TakesTheRoomOfItsOwnOlderOnes_NeverTheSessionsOfAnotherProject()
@@ -521,6 +605,212 @@ public sealed class DesktopWorkspaceTests
         Assert.IsTrue(chats >= 4, chats.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Assert.AreEqual(20 - chats, snapshot.OmittedChatSessions ?? 0);
         Assert.IsFalse(listed.Contains("archived"));
+    }
+
+    // The catalog of the tests below: 700 sessions of one project, 8 of another and 3 chats, from the newest.
+    private static (ProjectDescriptor[] Projects, List<AgentSessionMetadata> Sessions, Dictionary<string, SessionViewJournalHeader> Headers) BusyCatalog()
+    {
+        var (sessions, headers) = (new List<AgentSessionMetadata>(), new Dictionary<string, SessionViewJournalHeader>());
+        for (var index = 0; index < 700; index++) Add(sessions, headers, $"busy-{index:D3}", "busy", DateTimeOffset.UnixEpoch.AddDays(30).AddMinutes(-index));
+        for (var index = 0; index < 8; index++) Add(sessions, headers, $"quiet-{index}", "quiet", DateTimeOffset.UnixEpoch.AddDays(2).AddMinutes(-index));
+        for (var index = 0; index < 3; index++) Add(sessions, headers, $"chat-{index}", null, DateTimeOffset.UnixEpoch.AddDays(1).AddMinutes(-index));
+        return ([Project("busy"), Project("quiet")], sessions, headers);
+    }
+
+    private static string[] Ids(WorkspaceSnapshot snapshot, string project)
+        => [.. snapshot.Sessions.Where(session => session.ProjectId == project).Select(static session => session.Id)];
+
+    // An old session was out of reach: no tab, no link and no search of the window could show it (#483).
+    [TestMethod]
+    public void Projection_ASessionTheWindowNames_IsListedWhateverItsAge_WithTheSessionItIsUnder()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        // The oldest session of the busy project is a sub-agent of another old one.
+        sessions[699] = sessions[699] with { ParentSessionId = "busy-650" };
+        var first = WorkspaceService.ProjectSnapshot(projects, sessions, headers);
+        Assert.IsFalse(first.Sessions.Any(static session => session.Id is "busy-699" or "busy-650"));
+
+        var snapshot = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Sessions = ["busy-699", "gone", null!] });
+
+        CollectionAssert.AreEquivalent(first.Sessions.Select(static session => session.Id).Append("busy-699").Append("busy-650").ToArray(),
+            snapshot.Sessions.Select(static session => session.Id).ToArray(), "What every list shows at first is the same.");
+        Assert.AreEqual("busy-650", snapshot.Sessions.Single(static session => session.Id == "busy-699").ParentSessionId);
+        // The rows keep the order the lists show: the newest first.
+        CollectionAssert.AreEqual(snapshot.Sessions.OrderByDescending(static session => session.UpdatedAt).Select(static session => session.Id).ToArray(),
+            snapshot.Sessions.Select(static session => session.Id).ToArray());
+        Assert.IsNull(snapshot.WantedTruncated);
+    }
+
+    [TestMethod]
+    public void Projection_AListTheWindowExtends_HasItsRowsWithTheirSubAgents_AndCountsTheRowsLeftOut()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        // The row 495 has the oldest session as a sub-agent; the session before the oldest is a sub-agent of a row left out.
+        sessions[699] = sessions[699] with { ParentSessionId = "busy-495" };
+        sessions[698] = sessions[698] with { ParentSessionId = "busy-697" };
+        var first = WorkspaceService.ProjectSnapshot(projects, sessions, headers);
+        // 489 rows are listed at first: 211 sessions are left out, two of them sub-agents, which are not rows of the list.
+        Assert.AreEqual(209, first.Projects.Single(static project => project.Id == "busy").OmittedSessions);
+
+        var snapshot = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("busy", 496), new("quiet", 4), new("unknown", 9)] });
+
+        CollectionAssert.AreEqual(Enumerable.Range(0, 496).Select(static index => $"busy-{index:D3}").Append("busy-699").ToArray(), Ids(snapshot, "busy"));
+        Assert.AreEqual(700 - 497 - 1, snapshot.Projects.Single(static project => project.Id == "busy").OmittedSessions);
+        Assert.HasCount(8, Ids(snapshot, "quiet"), "The other lists are as they were.");
+        Assert.AreEqual(3, snapshot.Sessions.Count(static session => session.ScopeKind == "global"));
+    }
+
+    [TestMethod]
+    public void Projection_TheRowsOfAnExtendedList_AreInTheOrderOfWhatWasDoneLastUnderThem()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        // An old session whose sub-agent worked last is the first row of its list, as the window shows it.
+        Add(sessions, headers, "old-row", "busy", DateTimeOffset.UnixEpoch);
+        Add(sessions, headers, "new-child", "busy", DateTimeOffset.UnixEpoch.AddDays(31));
+        sessions[^1] = sessions[^1] with { ParentSessionId = "old-row" };
+        Assert.IsFalse(WorkspaceService.ProjectSnapshot(projects, sessions, headers).Sessions.Any(static session => session.Id == "old-row"));
+
+        var snapshot = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("busy", 1)] });
+
+        Assert.IsTrue(snapshot.Sessions.Any(static session => session.Id == "old-row"));
+        Assert.AreEqual("old-row", snapshot.Sessions.Single(static session => session.Id == "new-child").ParentSessionId);
+    }
+
+    [TestMethod]
+    public void Projection_ASearchOfTheWindow_FindsTheSessionsLeftOut_ByTheirTitleOrTheirId()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        sessions[600] = sessions[600] with { Details = new RawApiSessionMetadataDetails(Title: "Fix the Zebra parser") };
+        sessions[650] = sessions[650] with { Details = new RawApiSessionMetadataDetails(Title: "Zebra crossing") };
+        WorkspaceSnapshot Search(string text, bool scoped = false, string? project = null)
+            => WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Searches = [new(text, scoped, project)] });
+        var first = WorkspaceService.ProjectSnapshot(projects, sessions, headers);
+
+        // Every word, whatever its case and its order.
+        CollectionAssert.AreEqual(new[] { "busy-600" }, Search("  PARSER zebra ").Sessions.Select(static session => session.Id).Except(first.Sessions.Select(static session => session.Id)).ToArray());
+        Assert.HasCount(first.Sessions.Length + 2, Search("zebra").Sessions);
+        Assert.HasCount(first.Sessions.Length + 1, Search("busy-699").Sessions, "A session is found by its identifier.");
+        Assert.HasCount(first.Sessions.Length, Search("nothing has this").Sessions);
+        // A word that names a label finds the sessions that have one whose id starts so, with the other words in their title.
+        sessions[650] = sessions[650] with { ViewState = new AgentSessionViewStateMetadata(Archived: false) { Labels = ["audit-weekly"] } };
+        CollectionAssert.AreEqual(new[] { "busy-650" }, Search("label:audit").Sessions.Select(static session => session.Id).Except(first.Sessions.Select(static session => session.Id)).ToArray());
+        Assert.HasCount(first.Sessions.Length + 1, Search("zebra label:AUDIT").Sessions);
+        Assert.HasCount(first.Sessions.Length, Search("parser label:audit").Sessions);
+        Assert.HasCount(first.Sessions.Length, Search("label:weekly").Sessions);
+        // A search of one list leaves the others alone.
+        Assert.HasCount(first.Sessions.Length, Search("zebra", scoped: true, project: "quiet").Sessions);
+        Assert.HasCount(first.Sessions.Length, Search("zebra", scoped: true).Sessions);
+        Assert.HasCount(first.Sessions.Length + 2, Search("zebra", scoped: true, project: "busy").Sessions);
+        // A text that many sessions have adds the newest of those left out, and no more than a search adds.
+        var many = Search("busy");
+        Assert.HasCount(first.Sessions.Length + WorkspaceService.MaximumFoundSessions, many.Sessions);
+        Assert.IsTrue(many.Sessions.Any(static session => session.Id == "busy-489") && !many.Sessions.Any(static session => session.Id == "busy-699"));
+        // A search of one list finds all of them: the saved sessions of a project show every session found.
+        Assert.HasCount(700, Ids(Search("busy", scoped: true, project: "busy"), "busy"));
+        // The name of the project counts with a word of the title, as in the search of the window; alone, it finds no session.
+        Add(sessions, headers, "odd-one", "quiet", DateTimeOffset.UnixEpoch.AddDays(-1));
+        sessions[^1] = sessions[^1] with { Details = new RawApiSessionMetadataDetails(Title: "Yak shaving") };
+        for (var index = 0; index < 600; index++) Add(sessions, headers, $"filler-{index:D3}", "quiet", DateTimeOffset.UnixEpoch.AddDays(20).AddMinutes(-index));
+        Assert.IsFalse(Search("zebra").Sessions.Any(static session => session.Id == "odd-one"));
+        Assert.IsTrue(Search("QUIET yak").Sessions.Any(static session => session.Id == "odd-one"));
+        Assert.IsFalse(Search("quiet").Sessions.Any(static session => session.Id == "odd-one"));
+    }
+
+    [TestMethod]
+    public void Projection_TheArchivedSessions_AreListedWhenTheWindowShowsThem_OrSearchesThem()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        Add(sessions, headers, "kept-away", "quiet", DateTimeOffset.UnixEpoch.AddDays(40));
+        sessions[^1] = sessions[^1] with { ViewState = new AgentSessionViewStateMetadata(Archived: true), Details = new RawApiSessionMetadataDetails(Title: "Put away") };
+
+        Assert.IsFalse(WorkspaceService.ProjectSnapshot(projects, sessions, headers).Sessions.Any(static session => session.Archived));
+        Assert.AreEqual("kept-away", WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Archived = true }).Sessions.Single(static session => session.Archived).Id);
+        Assert.AreEqual("kept-away", WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Searches = [new("put away", false, null)] }).Sessions.Single(static session => session.Archived).Id);
+    }
+
+    [TestMethod]
+    public void Projection_WhenWhatIsAskedForHasNoRoom_TheSnapshotSaysSo_AndStaysUnderTheWireLimit()
+    {
+        var (projects, sessions, headers) = BusyCatalog();
+        // Titles that take all the room a title can take on the wire.
+        for (var index = 0; index < 700; index++) sessions[index] = sessions[index] with { Details = new RawApiSessionMetadataDetails(Title: new string('é', 5000)) };
+
+        var snapshot = WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: new() { Lists = [new("busy", 600)] });
+
+        Assert.IsTrue(snapshot.WantedTruncated);
+        Assert.IsTrue(snapshot.Sessions.Length is > 10 and < 100, snapshot.Sessions.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.IsTrue(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(snapshot, DesktopJsonContext.Default.WorkspaceSnapshot).Length < 768 * 1024);
+        Assert.IsNull(WorkspaceService.ProjectSnapshot(projects, sessions, headers).WantedTruncated, "Nothing was asked for.");
+    }
+
+    // With several spaces, the chats of another space counted in "Show more" and took the results of a search.
+    [TestMethod]
+    public void Projection_ForAWindowThatShowsOneSpace_TheRowsAskedFor_AndThoseLeftOut_AreTheOnesOfThatSpace()
+    {
+        SpaceDescriptor[] spaces = [SpaceDescriptor.CreateDefault(), new() { Id = "work", Name = "Work" }];
+        ProjectDescriptor[] projects = [Project("shared"), Project("mine")];
+        projects[1].Spaces = ["work"];
+        var (sessions, headers) = (new List<AgentSessionMetadata>(), new Dictionary<string, SessionViewJournalHeader>());
+        void AddIn(string id, string? project, string? space, DateTimeOffset updated)
+        {
+            Add(sessions, headers, id, project, updated);
+            sessions[^1] = sessions[^1] with { SpaceId = space };
+        }
+        // 750 chats of the default space, newer than everything of the space "work": its 30 chats, an old session of a
+        // project of every space that records it, and the sessions of its own project, which record no space.
+        for (var index = 0; index < 750; index++) AddIn($"other-{index:D3}", null, null, DateTimeOffset.UnixEpoch.AddDays(30).AddMinutes(-index));
+        for (var index = 0; index < 30; index++) AddIn($"work-chat-{index:D2}", null, "work", DateTimeOffset.UnixEpoch.AddDays(2).AddMinutes(-index));
+        AddIn("work-in-shared", "shared", "work", DateTimeOffset.UnixEpoch.AddDays(1));
+        AddIn("default-in-shared", "shared", null, DateTimeOffset.UnixEpoch.AddDays(1).AddMinutes(-1));
+        AddIn("work-in-mine", "mine", null, DateTimeOffset.UnixEpoch.AddDays(1).AddMinutes(-2));
+        WorkspaceSnapshot Read(WorkspaceRequest wanted) => WorkspaceService.ProjectSnapshot(projects, sessions, headers, wanted: wanted, spaces: spaces);
+        int Chats(WorkspaceSnapshot snapshot, string prefix) => snapshot.Sessions.Count(session => session.ScopeKind == "global" && session.Id.StartsWith(prefix, StringComparison.Ordinal));
+
+        // Every space: the chats left out are those of both spaces.
+        var all = Read(new());
+        Assert.AreEqual(750 + 30 - Chats(all, "other-") - Chats(all, "work-chat-"), all.OmittedChatSessions);
+
+        // The space "work": only its own chats are counted, and "Show more" brings them, not the newer ones of the default space.
+        var work = Read(new() { Space = "work" });
+        Assert.AreEqual(30 - Chats(work, "work-chat-"), work.OmittedChatSessions ?? 0);
+        var more = Read(new() { Space = "work", Lists = [new(null, 30)] });
+        Assert.AreEqual(30, Chats(more, "work-chat-"));
+        Assert.AreEqual(Chats(work, "other-"), Chats(more, "other-"));
+        Assert.IsNull(more.OmittedChatSessions);
+        // The default space: its chats, never those of "work".
+        var main = Read(new() { Space = "default", Lists = [new(null, 600)] });
+        Assert.AreEqual(600, Chats(main, "other-"));
+        Assert.AreEqual(150, main.OmittedChatSessions);
+
+        // A search finds the sessions of the space shown: 200 more of them, not 200 of another space.
+        Assert.AreEqual(30, Chats(Read(new() { Space = "work", Searches = [new("chat", false, null)] }), "work-chat-"));
+        var found = Read(new() { Space = "work", Searches = [new("other", false, null)] });
+        Assert.HasCount(work.Sessions.Length, found.Sessions, "The chats of the default space are not looked for.");
+
+        // A session is in the space it records, else in the spaces of its project, else in the default space.
+        var scope = new WorkspaceService.SessionScope("project", "shared", null, "work");
+        Assert.IsTrue(WorkspaceService.InSpace(scope, projects[0], "work", spaces));
+        Assert.IsFalse(WorkspaceService.InSpace(scope, projects[0], "default", spaces));
+        Assert.IsTrue(WorkspaceService.InSpace(scope with { RecordedSpace = null }, projects[0], "default", spaces));
+        Assert.IsTrue(WorkspaceService.InSpace(scope with { ProjectId = "mine", RecordedSpace = null }, projects[1], "work", spaces));
+        Assert.IsFalse(WorkspaceService.InSpace(scope with { ProjectId = "mine", RecordedSpace = null }, projects[1], "default", spaces));
+        Assert.IsTrue(WorkspaceService.InSpace(scope with { RecordedSpace = "gone" }, projects[0], "default", spaces), "A space that is gone is the default one.");
+        // A session that records no scope is listed by its folder, which the window looks at: it is never kept out.
+        Assert.IsTrue(WorkspaceService.InSpace(new(null, null, null, null), null, "work", spaces));
+        // A space the catalog does not have shows what every space does.
+        Assert.AreEqual(all.OmittedChatSessions, Read(new() { Space = "unknown" }).OmittedChatSessions);
+    }
+
+    // The room of a row is what its texts take on the wire: plain titles and paths take a sixth of what was reserved for them.
+    [TestMethod]
+    public void Projection_RowsOfPlainText_FitTheSessionLimit_WithLongTitlesAndPaths()
+    {
+        var sessions = Enumerable.Range(0, 600).Select(index => new AgentSessionMetadata($"{Guid.Empty:D}-{index:D4}",
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(index), WorkspacePath: "/home/someone/code/" + new string('p', 80),
+            Details: new RawApiSessionMetadataDetails(Title: new string('t', 200)))).ToArray();
+        var snapshot = WorkspaceService.ProjectSnapshot([], sessions);
+        Assert.HasCount(WorkspaceService.MaximumSessions, snapshot.Sessions);
+        Assert.IsTrue(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(snapshot, DesktopJsonContext.Default.WorkspaceSnapshot).Length < 768 * 1024);
     }
 
     private static void Add(List<AgentSessionMetadata> sessions, Dictionary<string, SessionViewJournalHeader> headers, string id, string? project, DateTimeOffset updated)

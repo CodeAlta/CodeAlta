@@ -93,11 +93,13 @@ public sealed class FleetNodeReadTests
 
         Assert.IsTrue(Records(await alta.InvokeAsync(["provider", "list", "--detailed"], cancellationToken: token)).Any(static record => record.GetRawText().Contains("scripted", StringComparison.Ordinal)));
 
-        // A queued prompt is taken back, the session archived and restored: small actions, by sessions.act.
+        // The first reply can be visible before its turn is idle. Queue the setup prompt if needed, then wait
+        // for its provider to start before checking how a busy session queues and withdraws the next prompt.
         var gate = new TaskCompletionSource();
         var started = new TaskCompletionSource();
         fixture.Provider.Turns.Enqueue(ScriptedNodeProvider.WaitThenReply(gate.Task, "Done.", started));
-        Assert.AreEqual(0, (await alta.InvokeAsync(["session", "send", sessionId, "--stdin", "--no-wait"], "Work", cancellationToken: token)).ExitCode);
+        var work = await alta.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy", "--no-wait"], "Work", cancellationToken: token);
+        Assert.AreEqual(0, work.ExitCode, work.Error);
         await started.Task.WithinAsync(Patience, token);
         var queued = await alta.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy", "--no-wait"], "Later", cancellationToken: token);
         var item = Records(queued).Single(static record => Text(record, "type") == "alta.session.queued").GetProperty("queueItemId").GetString()!;

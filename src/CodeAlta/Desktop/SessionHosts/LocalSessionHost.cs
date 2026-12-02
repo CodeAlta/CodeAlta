@@ -92,6 +92,10 @@ internal sealed class LocalSessionHost : ISessionHost
         => Reads.ReadHistoryRecordAsync(sessionId, offset, cancellationToken);
 
     /// <inheritdoc />
+    public Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken)
+        => Reads.ReadPromptImageAsync(sessionId, offset, index, cancellationToken);
+
+    /// <inheritdoc />
     public Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken)
         => Reads.ReadSystemPromptAsync(sessionId, offset, cancellationToken);
 
@@ -125,6 +129,10 @@ internal sealed class LocalSessionHost : ISessionHost
     public OwnedSessionCommandAdmission AdmitSteer(OwnedTextSteerRequest request, CancellationToken cancellationToken) => Commands.AdmitSteer(request, cancellationToken);
 
     /// <inheritdoc />
+    public Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken)
+        => Commands.TryWithdrawSteerAsync(sessionId, clientRequestId, cancellationToken);
+
+    /// <inheritdoc />
     public OwnedSessionCommandAdmission AdmitCompact(OwnedCompactRequest request, CancellationToken cancellationToken) => Commands.AdmitCompact(request, cancellationToken);
 
     /// <inheritdoc />
@@ -150,8 +158,8 @@ internal sealed class LocalSessionHost : ISessionHost
         => Runtime.Permissions.ListOwnedCommandsAsync(sessionId, cancellationToken);
 
     /// <inheritdoc />
-    public ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, CancellationToken cancellationToken)
-        => Runtime.Permissions.ResolveOwnedCommandAsync(handle, decision, cancellationToken);
+    public ValueTask<bool> ResolvePermissionAsync(SessionOwnedPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback, CancellationToken cancellationToken)
+        => Runtime.Permissions.ResolveOwnedCommandAsync(handle, decision, userFeedback, cancellationToken);
 
     /// <inheritdoc />
     public ValueTask<SessionOwnedUserInputPage> ListUserInputsAsync(string sessionId, CancellationToken cancellationToken)
@@ -185,10 +193,19 @@ internal sealed class LocalSessionHost : ISessionHost
         => Commands.GetDraftPromptsAsync(scope, spaceId, cancellationToken);
 
     /// <inheritdoc />
-    public async Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+    public Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, string? sessionKind, CancellationToken cancellationToken)
+        => Commands.GetDraftPromptsAsync(scope, spaceId, sessionKind, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
         string? spaceId, string? permissionMode, AgentSessionOptions? options)
+        => CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options, agentPromptId: null);
+
+    /// <summary>Creates a session on the local host with an optional dedicated agent prompt.</summary>
+    public async Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId, string? sessionKind = null)
     {
-        var session = await Commands.CreateDraftSessionAsync(project, provider, title, null, worktreeDirectory, spaceId, permissionMode, null, null, options)
+        var session = await Commands.CreateDraftSessionAsync(project, provider, title, null, worktreeDirectory, spaceId, permissionMode, null, null, options, agentPromptId, sessionKind)
             .ConfigureAwait(false);
         ImmutableInterlocked.Update(ref _createdSinceList, static (set, id) => set.Add(id), session.SessionId);
         ImmutableInterlocked.Update(ref _owned, static (set, id) => set.Add(id), session.SessionId);

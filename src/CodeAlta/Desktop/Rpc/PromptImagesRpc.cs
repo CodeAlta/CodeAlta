@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Orchestration.Runtime;
 using NeoAstra.Rpc;
 
@@ -12,7 +13,8 @@ namespace CodeAlta.Desktop.Rpc;
 /// (<see cref="HistoryImage.Index"/>). The path is taken from the journal record, never from the request, and
 /// the file is served only from the session's prompt-image folder, as a PNG, JPEG, GIF, WebP or BMP image of
 /// at most <see cref="PromptImageHistory.MaximumImageBytes"/>. Reading is not tied to a project: the images
-/// of an archived project's sessions are served like any other.
+/// of an archived project's sessions are served like any other. The host of the session reads the file: the
+/// images of a session of another machine come from that machine.
 /// </remarks>
 [NeoRpcService("promptImages", Version = 1)]
 internal sealed class PromptImagesService
@@ -26,13 +28,14 @@ internal sealed class PromptImagesService
     }
 
     /// <summary>Creates the service for an owned host.</summary>
-    /// <param name="reads">The host's admitted workspace reads.</param>
+    /// <param name="hosts">The hosts of the sessions: an image is read from the files of the machine that owns its session.</param>
     /// <param name="epoch">The host epoch that requests must name.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="reads"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="hosts"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
-    internal PromptImagesService(OwnedSessionWorkspace reads, string epoch)
-        : this((reads ?? throw new ArgumentNullException(nameof(reads))).ReadPromptImageAsync, epoch)
+    internal PromptImagesService(SessionHostRegistry hosts, string epoch)
+        : this((sessionId, offset, index, token) => hosts.Resolve(sessionId).ReadPromptImageAsync(sessionId, offset, index, token), epoch)
     {
+        ArgumentNullException.ThrowIfNull(hosts);
     }
 
     /// <summary>Creates the service over a literal image read.</summary>

@@ -5,7 +5,7 @@ import type { MessageKey } from "./localization";
  * keyboard dispatcher. Shared commands follow the names, labels and key gestures of the terminal UI.
  */
 export type CommandId =
-  | "help" | "palette" | "openProject" | "editFile" | "projectEditor" | "externalEditor" | "fileExplorer" | "newTerminal" | "automations" | "workflows" | "workItems" | "reviews" | "issues" | "canvases" | "worktrees" | "documentation" | "bookmarks" | "about" | "skills" | "plugins" | "settings" | "prompts" | "nextPrompt"
+  | "help" | "palette" | "openProject" | "editFile" | "projectEditor" | "externalEditor" | "fileExplorer" | "builtInBrowser" | "newTerminal" | "automations" | "workflows" | "workItems" | "reviews" | "issues" | "canvases" | "worktrees" | "documentation" | "bookmarks" | "about" | "skills" | "plugins" | "settings" | "prompts" | "nextPrompt"
   | "providers" | "models" | "logs" | "mcp" | "config" | "focusSidebar" | "toggleNavigator" | "focusPrompt" | "focusAskFile" | "modelSelector"
   | "usage" | "sessionInfo" | "reminders" | "messagePrevious" | "messageNext" | "messageFirst" | "messageLatest" | "bookmarkPrevious" | "bookmarkNext" | "bookmarkSession"
   | "attachFiles" | "attachFolder" | "attachIssues"
@@ -14,7 +14,7 @@ export type CommandId =
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
   | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "reviewChanges"
   | "openInVsCode" | "copyResumeCommand" | "runInTerminal"
-  | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi";
+  | "newWorktreeSession" | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi";
 export type CommandCategory = "General" | "Prompt" | "Session" | "Navigation" | "Inspection";
 export type CommandDefinition = Readonly<{
   id: CommandId;
@@ -51,6 +51,7 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   { id: "projectEditor", name: "editor", label: "Project Editor", description: "Open the code editor of the project with its files.", category: "General", hints: ["Ctrl+E Ctrl+E"], search: "code editor files explorer tree folders project_editor" },
   { id: "externalEditor", name: "external_editor", label: "External Editor", description: "Open the folder of the session or of the project in the external editor chosen in Settings.", category: "General", search: "vscode visual studio code cursor windsurf zed sublime open_in" },
   { id: "fileExplorer", name: "file_explorer", label: "File Manager", description: "Show the folder of the session or of the project in the file manager of the system.", category: "General", search: "explorer finder folder reveal show_in_folder files" },
+  { id: "builtInBrowser", name: "browser", label: "Browser", description: "Open the built-in browser of the session beside it, in a tab of its own.", category: "General", search: "web page localhost preview built-in browser site app" },
   { id: "newTerminal", name: "terminal", label: "New Terminal", description: "Open a terminal in the folder of the session or of the project.", category: "General", keys: ["Ctrl+G Ctrl+J", "Ctrl+`"], search: "shell console command line powershell bash new_terminal" },
   { id: "automations", name: "automations", label: "Automations", description: "Open the automations: prompts that start a session by themselves.", category: "General", keys: ["Ctrl+G Ctrl+M"], search: "schedule cron trigger daily hourly weekly task routine recurring" },
   { id: "workflows", name: "workflows", label: "Workflows", description: "Open the workflows: the scripts of the library and their runs.", category: "General", search: "code mode scripts script library workflow runs run steps exec" },
@@ -64,6 +65,8 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   { id: "spaces", name: "spaces", label: "Spaces", description: "Create the spaces and choose the projects of each.", category: "General", search: "space group projects organize workspaces" },
   { id: "newSpace", name: "new_space", label: "New Space", description: "Create a space: a group of projects shown together.", category: "General", search: "space create group projects workspace" },
   { id: "newSession", name: "new_session", label: "New Session", description: "Start a new session in the selected project.", category: "General", search: "create session draft" },
+  { id: "newWorktreeSession", name: "new_worktree_session", label: "New Worktree Session", description: "Start a session of the selected project in a git worktree: the one of this session, a new one or another one.", category: "General",
+    search: "worktree existing same branch checkout beside side chat parallel new_session_with_worktree new_session_in_worktree" },
   { id: "newCloudSession", name: "new_cloud_session", label: "New Cloud Session", description: "Start a session of the selected project that Claude Code runs in the cloud.", category: "General",
     search: "cloud remote anthropic claude code web claude.ai phone background run away sleep" },
   { id: "bringCloudSession", name: "bring_cloud_session", label: "Bring a Cloud Session Here", description: "Continue on this computer a cloud session started on claude.ai or in the Claude app.", category: "General",
@@ -199,6 +202,15 @@ function keymap(mac: boolean) {
   return { single, chords };
 }
 const keymaps = Object.freeze({ other: keymap(false), mac: keymap(true) });
+
+/**
+ * The single-stroke gestures of the commands of a platform that apply in a text field too, and the prefix of the two-stroke
+ * ones, as gestures are compared: what the window takes wherever the keyboard is, such as in a page of the built-in browser.
+ */
+export function commandGestures(mac = isMacPlatform()): string[] {
+  const single = [...(mac ? keymaps.mac : keymaps.other).single].filter(([pressed, command]) => appliesAt(command, pressed, "text"));
+  return [...single.map(([pressed]) => pressed), chordPrefix];
+}
 // Whether a pressed gesture of a command applies where the keyboard is.
 const appliesAt = (command: CommandDefinition, pressed: string, focus: CommandFocus) => !command.outsideText || focus === "none" || !!command.textKeys?.some(gesture => normalize(gesture) === pressed);
 

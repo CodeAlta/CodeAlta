@@ -112,6 +112,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
         glyph:visible('.background-tasks-glyph'),
         top:Math.round(box(surface.querySelector('.prompt-surface-top')).height),bottom:Math.round(box(surface.querySelector('.composer-toolbar')).height),
         overflow:surface.scrollWidth>surface.clientWidth+1||document.documentElement.scrollWidth>document.documentElement.clientWidth+1,
+        chipPartOverflow:[...surface.querySelectorAll('.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser')].some(el=>el.getBoundingClientRect().width>0&&el.scrollWidth>el.clientWidth+1),
         tokens:visible('.context-usage-tokens')?surface.querySelector('.context-usage-tokens').textContent:null,
         cache:visible('.prompt-cache-countdown')?surface.querySelector('.prompt-cache-countdown').textContent:null,
         signIn:visible('.sign-in-end')?visible('.sign-in-end > span')?surface.querySelector('.sign-in-end').textContent:'icon':null,
@@ -191,6 +192,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
           const where = `${width}px ${name} ${running ? "running" : "idle"}: ${JSON.stringify(seen)}`;
           assert.ok(seen.top <= 34 && seen.bottom <= 38, `one row above and one below the editor at ${where}`);
           assert.equal(seen.overflow, false, `nothing overflows at ${where}`);
+          assert.equal(seen.chipPartOverflow, false, `no workspace chip action or diff count overflows its segment at ${where}`);
           assert.equal(seen.apart, true, `the Agent chip does not cover the meters at ${where}`);
           assert.equal(seen.tokens, "563k/1M", `the tokens of the context are always shown at ${where}`);
           assert.equal(seen.cache, "37m", `the prompt cache countdown is shown at ${where}`);
@@ -348,11 +350,33 @@ test("the prompt surface keeps one row above and one below the editor at every w
     // It opens the choice of 1.8: Work in, then for a worktree what it starts from and where it is created.
     await evaluate("document.querySelector('.workspace-chip-work-place').click()");
     assert.equal(await wait("!!document.querySelector('.work-place-form')"), true);
-    await evaluate("[...document.querySelectorAll('.work-place-form button')].find(button=>button.textContent.trim()==='New worktree').click()");
+    await evaluate("[...document.querySelectorAll('.work-place-form button')].find(button=>button.textContent.trim()==='Worktree').click()");
     assert.equal(await wait("document.querySelector('.workspace-chip-work-place')?.dataset.worktree==='true' && document.querySelector('.work-place-folder code')?.textContent==='C:\\\\Users\\\\alexa\\\\.alta\\\\worktrees\\\\codealta'"), true);
     const form = await evaluate("document.querySelector('.work-place-form').textContent");
     for (const fact of ["Work in", "Start from", "Current commit (alta/mellow-chisel-pz93)", "Created in"]) assert.ok(form.includes(fact), `the choice says ${fact}: ${form}`);
     await picture("work-place-1600-dark");
+    // The worktree is a new one unless one that exists is chosen: every checkout whose folder is there, but the one of the project.
+    const worktreeSelect = "document.querySelector(\".work-place-form select[id$='-worktree']\")";
+    assert.deepEqual(await evaluate(`[...${worktreeSelect}.options].map(option=>option.textContent)`), ["New worktree", "CodeAlta4 — Pair two machines over the fleet"]);
+    await evaluate(`(()=>{const select=${worktreeSelect};select.value='C:\\\\code\\\\CodeAlta4';select.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    assert.equal(await wait("document.querySelector('.workspace-chip-work-place .workspace-chip-name')?.textContent==='Worktree CodeAlta4'"), true);
+    const joined = await evaluate("document.querySelector('.work-place-form').textContent");
+    for (const fact of ["Session", "Pair two machines over the fleet", "Branch", "feature/fleet", "Folder", "C:\\code\\CodeAlta4"])
+      assert.ok(joined.includes(fact), `the choice of a worktree that exists says ${fact}: ${joined}`);
+    // The session stays inside the choice, however long its title.
+    assert.equal(await evaluate("(()=>{const form=document.querySelector('.work-place-form').getBoundingClientRect();const link=document.querySelector('button.work-place-session').getBoundingClientRect();return link.width>0&&link.left>=form.left&&link.right<=form.right})()"), true);
+    for (const fact of ["Start from", "Created in"]) assert.ok(!joined.includes(fact), `a worktree that exists is not made: ${joined}`);
+    assert.deepEqual(await evaluate(place), { text: "Worktree CodeAlta4", label: "Where to work: Worktree CodeAlta4", title: "The next session works in the worktree CodeAlta4\nC:\\code\\CodeAlta4",
+      worktree: "true", tinted: true, order: ["workspace-chip-project", "workspace-chip-work-place", "workspace-chip-place", "workspace-chip-changes"] });
+    await picture("work-place-existing-1600-dark");
+    // The session the worktree was made for is one press away: the choice closes, and the place stays chosen.
+    await evaluate("document.querySelector('button.work-place-session').click()");
+    assert.equal(await wait("!document.querySelector('.work-place-form')"), true);
+    assert.deepEqual(await evaluate("fixture.sessionsOpened()"), ["fleet-session"]);
+    await evaluate("document.querySelector('.workspace-chip-work-place').click()");
+    assert.equal(await wait("!!document.querySelector(\".work-place-form select[id$='-worktree']\")"), true);
+    await evaluate(`(()=>{const select=${worktreeSelect};select.value='';select.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    assert.equal(await wait("document.querySelector('.workspace-chip-work-place .workspace-chip-name')?.textContent==='New worktree'"), true);
     await evaluate("document.querySelector('.workspace-chip-work-place').click()");
     assert.equal(await wait("!document.querySelector('.work-place-form')"), true);
     assert.deepEqual(await evaluate(place), { text: "New worktree", label: "Where to work: New worktree", title: "The next session works in a new git worktree",

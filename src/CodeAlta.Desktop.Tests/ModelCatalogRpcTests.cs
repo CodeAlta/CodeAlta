@@ -27,6 +27,64 @@ public sealed class ModelCatalogRpcTests
     }
 
     [TestMethod]
+    public async Task RevalidateReadsTheModelsAgainOnlyWhenOlderThanAsked()
+    {
+        await using var registry = new ModelProviderRegistry();
+        var probes = 0;
+        string[] listed = ["glm-exl3"];
+        var descriptor = new ModelProviderDescriptor(new("endpoint"), "Endpoint");
+        registry.RegisterOrReplace(descriptor, () => new LiteralRuntime(descriptor, () => { probes++; return [.. listed.Select(static id => new AgentModelInfo(id))]; }));
+        var service = new ModelCatalogService(registry, new ModelProviderInitializationService(registry), "epoch");
+        await service.Models(new("epoch", "endpoint"), CancellationToken.None);
+        Assert.AreEqual(1, probes);
+
+        Assert.AreEqual("stale_epoch", (await service.Revalidate(new("other", "endpoint", 0), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid_request", (await service.Revalidate(new("epoch", "endpoint", -1), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid_request", (await service.Revalidate(new("epoch", "endpoint", ModelCatalogService.MaximumRevalidateAgeSeconds + 1), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.Revalidate(new("epoch", "missing", 0), CancellationToken.None)).Status);
+
+        var fresh = await service.Revalidate(new("epoch", "endpoint", 3600), CancellationToken.None);
+        Assert.AreEqual("ok", fresh.Status);
+        Assert.IsTrue(fresh.Current, "read a moment ago");
+        Assert.AreEqual(1, probes, "models read a moment ago are not read again");
+
+        listed = ["glm"];
+        var read = await service.Revalidate(new("epoch", "endpoint", 0), CancellationToken.None);
+        Assert.AreEqual("ok", read.Status);
+        Assert.AreEqual("Ready", read.Availability);
+        Assert.IsTrue(read.Current);
+        Assert.AreEqual(2, probes);
+        CollectionAssert.AreEqual(new[] { "glm" }, (await service.Models(new("epoch", "endpoint"), CancellationToken.None)).Models.Select(static model => model.Id).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ShutdownJoinsARevalidationThePageStoppedWaitingFor()
+    {
+        await using var registry = new ModelProviderRegistry();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var count = 0;
+        var descriptor = new ModelProviderDescriptor(new("held"), "Held");
+        registry.RegisterOrReplace(descriptor, () => new GatedRuntime(descriptor, entered, release, () => Interlocked.Increment(ref count)));
+        var service = new ModelCatalogService(registry, new ModelProviderInitializationService(registry), "epoch");
+        using var page = new CancellationTokenSource();
+
+        try
+        {
+            var asked = service.Revalidate(new("epoch", "held", 0), page.Token);
+            await entered.Task.WithinAsync(TestTime.Seconds(5));
+            await page.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await asked);
+            var draining = service.DrainAsync();
+            Assert.IsFalse(draining.IsCompleted, "the read the page stopped waiting for still runs");
+            release.TrySetResult();
+            await draining.WithinAsync(TestTime.Seconds(5));
+            Assert.AreEqual("closed", (await service.Revalidate(new("epoch", "held", 0), CancellationToken.None)).Status);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [TestMethod]
     [DataRow(null)]
     [DataRow(true)]
     [DataRow(false)]
@@ -300,14 +358,18 @@ public sealed class ModelCatalogRpcTests
     }
 
     [TestMethod]
-    public async Task FailedProbeNamesAKnownReasonWithoutItsMessage()
+    [DataRow("claude-code-signed-out")]
+    [DataRow("copilot-sdk-signed-out")]
+    [DataRow("copilot-sdk-not-found")]
+    [DataRow("copilot-sdk-unavailable")]
+    public async Task FailedProbeNamesAKnownReasonWithoutItsMessage(string category)
     {
         await using var registry = new ModelProviderRegistry();
         var signedOut = new ModelProviderDescriptor(new("signed-out"), "Signed out");
         registry.RegisterOrReplace(signedOut, () => new ResultRuntime(signedOut, new ModelProviderProbeResult
         {
             ProviderId = signedOut.ProviderId, Availability = ModelProviderAvailability.Failed,
-            StatusMessage = "private provider diagnostic", ErrorCategory = "claude-code-signed-out",
+            StatusMessage = "private provider diagnostic", ErrorCategory = category,
         }));
         var other = new ModelProviderDescriptor(new("other"), "Other");
         registry.RegisterOrReplace(other, () => new ResultRuntime(other, new ModelProviderProbeResult
@@ -318,13 +380,13 @@ public sealed class ModelCatalogRpcTests
         var ready = new ModelProviderDescriptor(new("ready"), "Ready");
         registry.RegisterOrReplace(ready, () => new ResultRuntime(ready, new ModelProviderProbeResult
         {
-            ProviderId = ready.ProviderId, Availability = ModelProviderAvailability.Ready, ErrorCategory = "claude-code-signed-out",
+            ProviderId = ready.ProviderId, Availability = ModelProviderAvailability.Ready, ErrorCategory = category,
         }));
         var service = new ModelCatalogService(registry, new ModelProviderInitializationService(registry), "epoch");
 
         var result = await service.Probe(new("epoch", "signed-out"), default);
         Assert.AreEqual("Failed", result.Availability);
-        Assert.AreEqual("claude-code-signed-out", result.Reason);
+        Assert.AreEqual(category, result.Reason);
         Assert.IsFalse(JsonSerializer.Serialize(result).Contains("private", StringComparison.Ordinal));
 
         var unknown = await service.Probe(new("epoch", "other"), default);
@@ -335,11 +397,11 @@ public sealed class ModelCatalogRpcTests
 
         // The list of the providers and the models of one say it too: a signed-out provider is shown as such, not as failed.
         var listed = service.Providers(new("epoch")).Providers.ToDictionary(static provider => provider.Id, static provider => provider.Reason);
-        Assert.AreEqual("claude-code-signed-out", listed["signed-out"]);
+        Assert.AreEqual(category, listed["signed-out"]);
         Assert.IsNull(listed["other"]);
         Assert.IsNull(listed["ready"]);
         var models = await service.Models(new("epoch", "signed-out"), default);
-        Assert.AreEqual(("unavailable", "claude-code-signed-out"), (models.Status, models.Reason));
+        Assert.AreEqual(("unavailable", category), (models.Status, models.Reason));
         Assert.IsFalse(JsonSerializer.Serialize(service.Providers(new("epoch"))).Contains("private", StringComparison.Ordinal));
     }
 

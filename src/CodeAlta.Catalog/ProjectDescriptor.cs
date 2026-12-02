@@ -140,6 +140,19 @@ public sealed class ProjectDescriptor
     [JsonPropertyName("write_scope")]
     public ProjectWriteScope WriteScope { get; set; }
 
+    /// <summary>Gets or sets what the folder of a sub-project is, as the map of its repository says: a project, or an artifact. Computed, never written.</summary>
+    [JsonPropertyName("project_kind")]
+    public ProjectKind Kind { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the sub-project is an artifact that came from outside, installed under <c>.alta/artifacts</c>
+    /// of its project: no map declares it (<see cref="DeclaredKey"/> is null), and a session attached to it writes its
+    /// folder but neither its code nor the note of where it came from (<see cref="ProjectResourceRoots.Protected"/>).
+    /// Computed, never written.
+    /// </summary>
+    [JsonPropertyName("installed")]
+    public bool Installed { get; set; }
+
     /// <summary>
     /// Gets or sets the folders a sub-project inherits its setup from, the nearest first: the declared sub-projects
     /// whose folder holds its own, then the folder of its repository. Empty for a project that is no sub-project.
@@ -147,6 +160,9 @@ public sealed class ProjectDescriptor
     /// </summary>
     [JsonPropertyName("inherited_roots")]
     public List<string> InheritedRoots { get; set; } = [];
+
+    // Catalog IDs of the projects occupying the inherited roots. Only a catalog load establishes that relationship.
+    internal IReadOnlyList<string> InheritedProjectIds { get; set; } = [];
 
     /// <summary>
     /// Gets or sets the sandbox the repository project chose, which a sub-project without a choice of its own uses
@@ -257,8 +273,11 @@ public sealed class ProjectDescriptor
         DeclaredKey = DeclaredKey,
         DeclaredLabels = [.. DeclaredLabels],
         DeclaredOptional = DeclaredOptional,
+        Kind = Kind,
+        Installed = Installed,
         WriteScope = WriteScope,
         InheritedRoots = [.. InheritedRoots],
+        InheritedProjectIds = [.. InheritedProjectIds],
         InheritedSandbox = InheritedSandbox,
         InheritedSkillFolders = [.. InheritedSkillFolders],
         RepositoryName = RepositoryName,

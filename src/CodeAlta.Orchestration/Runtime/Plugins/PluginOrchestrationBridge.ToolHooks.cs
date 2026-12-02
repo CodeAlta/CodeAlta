@@ -66,8 +66,9 @@ public sealed partial class PluginOrchestrationBridge
             {
                 boundary = plugin.GetProviderBoundary(context);
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
+            catch (Exception exception) when (exception is not (OutOfMemoryException or AgentProviderBoundaryException))
             {
+                // A plugin that failed. What a plugin refuses itself is not caught: its message tells the user why and what to do.
                 throw new AgentProviderBoundaryException($"The plugin {active.Descriptor.DisplayName ?? active.Descriptor.TypeName} could not prepare the pseudonymization of this session: nothing was sent.", exception);
             }
 
@@ -103,7 +104,7 @@ public sealed partial class PluginOrchestrationBridge
                 ShellCommand = call.ShellCommand is { } shell ? new PluginShellCommand(shell.Command, shell.WorkingDirectory) : null,
                 ModifiedFiles = call.ModifiedFiles,
                 ParentToolCallId = call.Invocation.ParentToolCallId,
-                Capabilities = (PluginToolHookCapabilities)(int)call.Capabilities,
+                Capabilities = CapabilitiesOf(call),
             };
             var result = await bridge._adapter.RunToolCallHooksAsync(activePlugins, template, OptionsOf(call), cancellationToken).ConfigureAwait(false);
             if (result.BlockMessage is { } blocked) return AgentToolCallDecision.Block(blocked);
@@ -132,10 +133,14 @@ public sealed partial class PluginOrchestrationBridge
                 ShellCommand = call.ShellCommand is { } shell ? new PluginShellCommand(shell.Command, shell.WorkingDirectory) : null,
                 ModifiedFiles = call.ModifiedFiles,
                 ParentToolCallId = call.Invocation.ParentToolCallId,
-                Capabilities = (PluginToolHookCapabilities)(int)call.Capabilities,
+                Capabilities = CapabilitiesOf(call),
             };
             return (await bridge._adapter.RunToolResultHooksAsync(activePlugins, template, OptionsOf(call), cancellationToken).ConfigureAwait(false)).Result;
         }
+
+        // Plugins answer no permission prompt: only the guard of an automation approves a call in place of the user.
+        private static PluginToolHookCapabilities CapabilitiesOf(AgentToolHookCall call)
+            => (PluginToolHookCapabilities)(int)(call.Capabilities & AgentToolHookCapabilities.All);
 
         private (PluginToolKind Kind, string? Plugin) KindOf(AgentToolHookCall call)
         {

@@ -1,6 +1,7 @@
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
+using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Scripts;
 
 namespace CodeAlta.LiveTool.Scripts;
@@ -108,7 +109,8 @@ public sealed class CodeModeSessionTools
             Values = new CodeModeValueStore(CodeModeValueStore.RootOf(catalog)),
             Runs = runs,
             Cache = new CodeModeScriptCache(),
-            SourceFolder = scratchpadRoot is { Length: > 0 } scratchpad ? sessionId => Path.Combine(scratchpad, "codemode", sessionId) : null,
+            OfSessions = true,
+            SourceFolder = scratchpadRoot is { Length: > 0 } scratchpad ? (sessionId, _) => ValueTask.FromResult<string?>(Path.Combine(scratchpad, "codemode", sessionId)) : null,
         };
         return new CodeModeSessionTools(options, (providerKey, modelId) => ResolveMode(store, providerKey, modelId));
     }
@@ -133,7 +135,7 @@ public sealed class CodeModeSessionTools
     }
 
     /// <summary>
-    /// Returns the tools of a session on a provider and a model, with <c>exec</c> and <c>wait</c> after them while Code
+    /// Returns the tools of a session on a provider and a model, with <c>exec</c> after them while Code
     /// Mode is on for them; in <c>only</c>, <c>exec</c> takes over the others, which the model then calls through scripts.
     /// </summary>
     /// <param name="dispatcher">The dispatcher of <c>alta</c>.</param>
@@ -168,8 +170,31 @@ public sealed class CodeModeSessionTools
         return new CodeModeSessionTools(_options with { SpaceOf = spaceOf }, _mode);
     }
 
+    /// <summary>
+    /// Returns a copy whose runs keep their source where a runtime keeps it for its sessions
+    /// (<see cref="SessionRuntimeService.GetScriptSourcesAsync"/>): in its scratchpad, and nowhere for a sandboxed session.
+    /// </summary>
+    /// <param name="runtime">The runtime of the sessions.</param>
+    /// <returns>The tools of Code Mode that keep the source of their runs there.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="runtime"/> is null.</exception>
+    public CodeModeSessionTools WithSourcesOf(SessionRuntimeService runtime)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        return new CodeModeSessionTools(_options with { SourceFolder = runtime.GetScriptSourcesAsync }, _mode);
+    }
+
+    /// <summary>Gives the scripts of these tools where their notifications (<c>notify()</c>) reach the user.</summary>
+    /// <param name="notifications">Where they reach the user.</param>
+    /// <returns>The tools, whose scripts notify there.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="notifications"/> is null.</exception>
+    public CodeModeSessionTools WithNotifications(IUserNotifications notifications)
+    {
+        ArgumentNullException.ThrowIfNull(notifications);
+        return new CodeModeSessionTools(_options with { Notifications = notifications }, _mode);
+    }
+
     // The scripts of the library offered as tools, under a name no other tool of the session has.
     private IEnumerable<AgentToolDefinition> ScriptTools(AltaCommandDispatcher dispatcher, AltaSessionToolOptions caller, IReadOnlyList<AgentToolDefinition> tools)
-        => CodeModeToolFactory.CreateScriptTools(dispatcher, caller, _options).Where(tool => tool.Spec.Name is not (CodeModeToolFactory.ExecToolName or CodeModeToolFactory.WaitToolName)
+        => CodeModeToolFactory.CreateScriptTools(dispatcher, caller, _options).Where(tool => tool.Spec.Name != CodeModeToolFactory.ExecToolName
             && !tools.Any(other => string.Equals(other.Spec.Name, tool.Spec.Name, StringComparison.Ordinal)));
 }

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.Terminals;
 using CodeAlta.Desktop.Terminals;
 using NeoAstra.Rpc;
@@ -76,7 +77,8 @@ internal sealed class TerminalsService
 
     /// <summary>
     /// Creates a terminal and starts its interpreter: in the folder a session works in when the request names
-    /// one, in the folder of the project otherwise, or in the home folder of the user without either.
+    /// one, in the folder of the project in the checkout the request names (where the next session of the project
+    /// works), in the folder of the project otherwise, or in the home folder of the user without either.
     /// </summary>
     [NeoRpcMethod("create")]
     public async Task<TerminalCreateResponse> CreateAsync(TerminalCreateRequest request, CancellationToken cancellationToken)
@@ -90,6 +92,13 @@ internal sealed class TerminalsService
             var project = await SettingsProjectScope.ResolveAsync(_projects!, request.ProjectId, allowArchived: false, cancellationToken).ConfigureAwait(false);
             if (project.Status != "ok") return new(project.Status, null);
             folder = project.Root;
+            // A checkout of the repository of the project, as a session is started in one: the folder of the project there.
+            if (request.Checkout is not null && request.SessionId is null && folder is not null)
+            {
+                var (resolved, place) = GitWorktreeService.ResolveSessionCheckout(folder, request.Checkout);
+                if (resolved != GitWorktreeService.Ok) return new(resolved == "invalid" ? "invalid" : "no_folder", null);
+                folder = place ?? folder;
+            }
         }
         if (request.SessionId is not null)
         {
@@ -288,7 +297,11 @@ internal sealed record TerminalProfilesResponse(string Status, TerminalProfileOp
 /// <param name="Columns">The width of the screen, when the page knows it.</param>
 /// <param name="Rows">The height of the screen, when the page knows it.</param>
 /// <param name="Integration">Whether the shell is started with the script that makes it report its prompts and commands; null for yes.</param>
-internal sealed record TerminalCreateRequest(string? ExpectedEpoch, string? ProjectId, string? SessionId, string? Profile, int? Columns, int? Rows, bool? Integration = null);
+/// <param name="Checkout">
+/// Without a session, a folder of a checkout of the repository of the project, where the next session of the project
+/// works: the terminal starts in the folder of the project in that checkout. Null for the folder of the project.
+/// </param>
+internal sealed record TerminalCreateRequest(string? ExpectedEpoch, string? ProjectId, string? SessionId, string? Profile, int? Columns, int? Rows, bool? Integration = null, string? Checkout = null);
 
 /// <summary>The terminal that was created.</summary>
 /// <param name="Status">

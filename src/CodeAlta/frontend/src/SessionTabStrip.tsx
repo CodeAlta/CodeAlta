@@ -8,18 +8,20 @@ import type { TerminalItem, WorkspaceSnapshot } from "#neoastra";
 import { isPreviewTab, resolveSessionTab, type DraftTab, type SessionTab } from "./sessionTabs";
 import { SessionTabActivity, type RuntimeObservationControls } from "./RuntimeObservation";
 import { SessionWaitingBadge } from "./WaitingBadge";
+import { UnreadMark } from "./UnreadMark";
 import { ElsewhereBadge } from "./sessionLeases/ElsewhereBadge";
 import type { ElsewhereKind } from "./sessionLeases/sessionLeases";
 import { createSessionTabModel, draftNodeId, draftTabAction, fileTabAction, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, shownDraftNodeId, tabMiddleClickAction,
-  type SessionTabView as Tabs } from "./sessionTabLayout";
+  type BrowserPlace, type SessionTabView as Tabs } from "./sessionTabLayout";
 import { FileTabIcon, fileTabLook } from "./fileTabLook";
-import { emptyFileTabs, fileNodeId, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs } from "./fileTabs";
+import { emptyFileTabs, fileNodeId, isArtifactTab, isAutomationsTab, isWorkflowsTab, isWorkflowRunTab, isClaudeCodeTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, isChangesTab, isIssuesTab, isPluginTab, isSkillTab, isTerminalTab, isWorkItemsTab, sameFileTab, type FileTab, type FileTabs, isBrowserTab } from "./fileTabs";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { terminalTabLabel } from "./terminal/terminals";
 import { useSessionTabDrag } from "./useSessionTabDrag";
 import { keepMiddleButtonFromTab } from "./tabMiddleButton";
 import { plainTitle } from "./sessionTitle";
 import { useDraftIndicator, type DraftIndicators } from "./SessionDraftBadge";
+import { createKeptPanes, leaveHiddenPane, type KeptPanes } from "./keptPanes";
 import { dockTab, dockTabs, tabsToClose, type DockTab, type DockTabs, type TabCloseCommand } from "./sessionTabClosing";
 import { isSessionContextKey } from "./sessionRowActions";
 import { takeKeyContextMenu } from "./keyContextMenu";
@@ -98,6 +100,11 @@ export function FileTabLabel({ tab, project, dirty, terminal, status }: {
   status?: string;
 }) {
   const { t } = useShellLanguage();
+  if (isBrowserTab(tab)) {
+    // The browser of a session is named after its session: `project` is the title of that session here.
+    const label = `${t("Browser")} · ${project}`;
+    return <span className="session-tab-title"><span className="session-tab-label" title={label}>{label}</span></span>;
+  }
   if (isTerminalTab(tab)) {
     // The title a terminal was given, or the folder it is in; a mark when it has ended or asks for attention.
     const label = terminal ? terminalTabLabel(terminal, t("Terminal")) : t("Terminal");
@@ -109,6 +116,8 @@ export function FileTabLabel({ tab, project, dirty, terminal, status }: {
   if (isWorkflowsTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Workflows")}>{t("Workflows")}</span></span>;
   if (isWorkflowRunTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={`${tab.name ?? tab.key ?? ""}
 ${tab.key ?? ""}`}>{tab.name ?? tab.key}</span></span>;
+  if (isArtifactTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={`${tab.name ?? t("Artifact")}
+${tab.key ?? ""}`}>{tab.name ?? t("Artifact")}</span></span>;
   if (isWorkItemsTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Work items")}>{t("Work items")}</span></span>;
   if (isIssuesTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Issues")}>{t("Issues")}</span></span>;
   if (isCanvasesTab(tab)) return <span className="session-tab-title"><span className="session-tab-label" title={t("Canvases")}>{t("Canvases")}</span></span>;
@@ -137,7 +146,7 @@ const noFiles = emptyFileTabs();
 
 // Each pane retains its own live factory payload. App owns session authority and drafts.
 // The code editors and the changes of projects are tabs of the same dock; App owns which are open and which one is active.
-export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen, observations, waiting, waitingBelow, elsewhere, capture, children, renderSession, newSessionLabel,
+export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen, observations, waiting, waitingBelow, unread, elsewhere, capture, children, renderSession, newSessionLabel,
   files = noFiles, renderFile, selectFile, closeFile, fileDirty, fileStatus, terminal, onSessionTabClick, layout, layoutChanged,
   keep, draftLabel, selectDraft, closeDraft, keepDraft, closePrompt, closeTabs, background, windowEntries, dragOut, externalDrag, arrival, onArrived }: {
   state: Tabs; snapshot?: WorkspaceSnapshot;
@@ -161,6 +170,8 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   waiting?: ReadonlySet<string>;
   /** How many sessions under each session wait for the user. */
   waitingBelow?: ReadonlyMap<string, readonly unknown[]>;
+  /** The sessions whose turn ended while the user looked elsewhere: their tab says so while another tab is in front of its pane. */
+  unread?: ReadonlySet<string>;
   /** The sessions another process holds, with its kind: their tab says so. */
   elsewhere?: ReadonlyMap<string, Readonly<{ kind: ElsewhereKind }>>;
   capture: () => () => boolean; children: ReactNode;
@@ -208,6 +219,16 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   const alive = useRef(true);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; at?: Readonly<{ x: number; y: number }>; title?: string; items: SessionMenuEntry[]; current: () => boolean } | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // The panes of the sessions looked at last stay laid out while hidden: going back to one costs a frame (keptPanes.ts).
+  const [keptPanes] = useState(() => createKeptPanes());
+  useEffect(() => () => keptPanes.dispose(), [keptPanes]);
+  // The Tab key pressed last: the keyboard that goes into a hidden pane just after it goes on past the pane.
+  const tabKey = useRef<{ at: number; backward: boolean } | null>(null);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === "Tab") tabKey.current = { at: event.timeStamp, backward: event.shiftKey }; };
+    document.addEventListener("keydown", key, true);
+    return () => document.removeEventListener("keydown", key, true);
+  }, []);
   // The tab bars along the top edge of the dock are the window's title bar: their empty space moves the
   // window, and the first and last one leave room for the application mark and the window controls.
   const markTitleBar = useRef(() => { });
@@ -235,12 +256,16 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   const label = (tab: SessionTab | null) => tab ? `${plainTitle(snapshot && resolveSessionTab(snapshot, tab)?.title || t("Unavailable session"))} - ${
     tab.projectId === null ? t("Chat") : snapshot?.projects.find(project => project.id === tab.projectId)?.name ?? t("Unavailable project")}` : newSessionLabel ?? t("New session");
   // The name of a canvas tab is its title: the project is the one of the catalog.
-  const projectName = (file: FileTab) => (isCanvasTab(file) ? undefined : file.name) ?? snapshot?.projects.find(project => project.id === file.projectId)?.name ?? t("Unavailable project");
+  const projectName = (file: FileTab) => isBrowserTab(file)
+    ? plainTitle(snapshot?.sessions.find(session => session.id === file.sessionId)?.title || file.name || t("Unavailable session"))
+    : (isCanvasTab(file) ? undefined : file.name) ?? snapshot?.projects.find(project => project.id === file.projectId)?.name ?? t("Unavailable project");
   const shownTerminal = (file: FileTab) => isTerminalTab(file) && file.terminalId ? terminal?.(file.terminalId) : undefined;
   const fileLabel = (file: FileTab) => {
+    if (isBrowserTab(file)) return `${t("Browser")} · ${projectName(file)}`;
     if (isAutomationsTab(file)) return t("Automations");
     if (isWorkflowsTab(file)) return t("Workflows");
     if (isWorkflowRunTab(file)) return `${file.name ?? file.key ?? ""} · ${t("Workflows")}`;
+    if (isArtifactTab(file)) return `${file.name ?? t("Artifact")} · ${t("Artifact")}`;
     if (isWorkItemsTab(file)) return t("Work items");
     if (isIssuesTab(file)) return t("Issues");
     if (isCanvasesTab(file)) return t("Canvases");
@@ -264,7 +289,9 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     model.addChangeListener(save);
     return () => model.removeChangeListener(save);
   }, [model]);
-  useLayoutEffect(() => { reconcileSessionTabModel(model, state, label, files, fileLabel, promptLabel); });
+  // The browsers of sessions that left this window, waiting for their session to come back.
+  const [parkedBrowsers] = useState(() => new Map<string, BrowserPlace>());
+  useLayoutEffect(() => { reconcileSessionTabModel(model, state, label, files, fileLabel, promptLabel, parkedBrowsers); });
   useLayoutEffect(() => { if (menu && !menu.current()) setMenu(null); });
   function guard() {
     const current = capture();
@@ -426,6 +453,10 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     setMenu({ anchor, at, title: node.getName(), current, items });
   }
   return <div className="session-tabs workspace-layout" ref={root} data-dragging={!!drag.preview}
+    onFocusCapture={event => {
+      const tabbed = tabKey.current && event.timeStamp - tabKey.current.at < 100 ? tabKey.current : null;
+      leaveHiddenPane(event.target, event.relatedTarget, !!tabbed, tabbed?.backward);
+    }}
     onPointerDownCapture={event => {
       // A press on a tab is the dock's, which may drag it: no mouse press follows for an open menu to close on.
       if (menu && !(event.target as HTMLElement).closest(".session-tab-popup")) setMenu(null);
@@ -519,7 +550,11 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
         else if (tab?.sessionId && elsewhere?.has(tab.sessionId)) values.leading = <ElsewhereBadge kind={elsewhere.get(tab.sessionId)!.kind} />;
         // So does one whose sub-sessions wait: its work waits for theirs.
         else if (tab?.sessionId && waitingBelow?.get(tab.sessionId)?.length) values.leading = <SessionWaitingBadge waiting={false} below={waitingBelow.get(tab.sessionId)!.length} />;
-        else if (tab && observations) values.leading = <SessionTabActivity controls={observations} tab={tab} />;
+        else if (tab) {
+          // A session whose turn ended while the user looked elsewhere says so where its activity goes, when it has none.
+          const mark = <UnreadMark unread={!node.isSelected() && !!unread?.has(tab.sessionId)} />;
+          values.leading = observations ? <SessionTabActivity controls={observations} tab={tab} idle={mark} /> : mark;
+        }
       }}
       onRenderTabSet={(node, values) => values.buttons.push(<Button key="more" ref={markMountedTitleBar} variant="minimal" size="small" className="session-tab-more"
         icon={<AppIcon name="ellipsis" size={16} />} aria-label={t("Open sessions")} aria-haspopup="menu"
@@ -546,7 +581,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
         const file = files.open.find(value => fileNodeId(value) === node.getId());
         if (file) return renderFile ? <SessionTabContent node={node}>{visible => renderFile(file, visible)}</SessionTabContent> : null;
         const tab = state.open.find(tab => sessionNodeId(tab) === node.getId());
-        return tab && renderSession ? <SessionTabContent node={node} retained={!state.active || sessionNodeId(state.active) !== node.getId()}>{visible => renderSession(tab, visible)}</SessionTabContent> : null;
+        return tab && renderSession ? <SessionTabContent node={node} kept={keptPanes} retained={!state.active || sessionNodeId(state.active) !== node.getId()}>{visible => renderSession(tab, visible)}</SessionTabContent> : null;
       }} /></div>
     {renderSession && !!background?.length && <div className="session-background-panes" hidden>
       {background.map(tab => <div key={sessionNodeId(tab)} className="session-tab-content">{renderSession(tab, false)}</div>)}</div>}
@@ -560,8 +595,10 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   </div>;
 }
 
-function SessionTabContent({ node, children, retained = false }: {
+function SessionTabContent({ node, children, retained = false, kept }: {
   node: TabNode; children: (visible: boolean) => ReactNode;
+  /** The panes that stay laid out while hidden, for the tab of a session: showing it again does not lay it out again. */
+  kept?: KeptPanes;
   /**
    * A hidden tab keeps what it rendered when it was hidden, until it is shown again. The window is rendered
    * for many reasons that change nothing of a session nobody sees, and each hidden pane took its share of
@@ -585,5 +622,12 @@ function SessionTabContent({ node, children, retained = false }: {
     update();
     return () => node.removeEventListener("visibility");
   }, [node]);
-  return <div className="session-tab-content">{hidden.current ?? children(visible)}</div>;
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!kept || !content.current) return;
+    if (visible) kept.shown(node.getId(), content.current);
+    else kept.hidden(node.getId(), content.current);
+  }, [kept, node, visible]);
+  useLayoutEffect(() => () => kept?.gone(node.getId()), [kept, node]);
+  return <div className="session-tab-content" ref={content}>{hidden.current ?? children(visible)}</div>;
 }

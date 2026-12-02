@@ -59,6 +59,7 @@ import { sessionLeasesMessages } from "./sessionLeases/messages";
 import { claudeCodeImportMessages } from "./claudeCodeImport/messages";
 import { claudeCodeOpenMessages } from "./claudeCodeOpen/messages";
 import { mcpAppMessages } from "./mcpApps/messages";
+import { artifactMessages } from "./artifacts/messages";
 import { mobileCanvasMessages } from "./mobile/canvas/messages";
 import { labelMessages } from "./labels/messages";
 import { subProjectMessages } from "./subprojects/messages";
@@ -82,6 +83,7 @@ import { addMachineMessages } from "./machines/addMachineMessages";
 import { createServerMessages } from "./fleet/createServerMessages";
 import { secretMessages } from "./secrets/messages";
 import { credentialMessages } from "./secrets/credentialMessages";
+import { environmentMessages } from "./secrets/environmentMessages";
 import { fleetMessages } from "./fleet/messages";
 import { fleetSecretMessages } from "./fleet/secretsMessages";
 import { fleetBudgetMessages } from "./fleet/budgetsMessages";
@@ -145,7 +147,10 @@ export const messages = dictionary({
   "Try again": ["Reintentar", "Réessayer", "Erneut versuchen", "再試行", "重试"],
   "Delete steering prompt": ["Eliminar prompt de orientación", "Supprimer le prompt de guidage", "Steuerungs-Prompt löschen", "誘導プロンプトを削除", "删除引导提示词"],
   "Delete queued prompt": ["Eliminar prompt en cola", "Supprimer le prompt en file", "Eingereihten Prompt löschen", "キューのプロンプトを削除", "删除排队的提示词"],
-  "Remove from this list (the agent may already have it)": ["Quitar de esta lista (el agente puede haberlo recibido ya)", "Retirer de cette liste (l’agent l’a peut-être déjà reçu)", "Aus dieser Liste entfernen (der Agent hat ihn möglicherweise schon)", "この一覧から削除（エージェントが既に受け取っている可能性があります）", "从此列表移除（代理可能已收到）"],
+  "Take back from the agent": ["Retirar del agente", "Reprendre à l’agent", "Vom Agenten zurücknehmen", "エージェントから取り消す", "从代理收回"],
+  "Taking back…": ["Retirando…", "Reprise…", "Wird zurückgenommen…", "取り消し中…", "正在收回…"],
+  "No matching pending prompt": ["No hay ningún prompt pendiente que coincida", "Aucun prompt correspondant en attente", "Kein passender ausstehender Prompt", "該当する保留中のプロンプトはありません", "没有匹配的待处理提示词"],
+  "Remove from this list": ["Quitar de esta lista", "Retirer de cette liste", "Aus dieser Liste entfernen", "この一覧から削除", "从此列表移除"],
   "Decrease repeat count": ["Reducir repeticiones", "Diminuer les répétitions", "Wiederholungen verringern", "繰り返し回数を減らす", "减少重复次数"],
   "Increase repeat count": ["Aumentar repeticiones", "Augmenter les répétitions", "Wiederholungen erhöhen", "繰り返し回数を増やす", "增加重复次数"],
   "Times this prompt is sent": ["Veces que se envía este prompt", "Nombre d’envois de ce prompt", "So oft wird dieser Prompt gesendet", "このプロンプトを送信する回数", "此提示词的发送次数"],
@@ -694,6 +699,19 @@ export const messages = dictionary({
   "A turn of this session has not ended. Wait until it ends, then change the provider.": ["Un turno de esta sesión no ha terminado. Espera a que termine y luego cambia el proveedor.", "Un tour de cette session n’est pas terminé. Attendez qu’il se termine, puis changez de fournisseur.", "Ein Durchgang dieser Sitzung ist nicht beendet. Warten Sie, bis er endet, und wechseln Sie dann den Anbieter.", "このセッションのターンが終了していません。終了するまで待ってから、プロバイダーを変更してください。", "此会话的一轮尚未结束。请等待其结束，然后再更换提供商。"],
   "Saved selection; not verified by this host's observed model catalog.": ["Selección guardada; no verificada por el catálogo observado de este host.", "Sélection enregistrée ; non vérifiée par le catalogue observé de cet hôte.", "Gespeicherte Auswahl; nicht im beobachteten Modellkatalog dieses Hosts verifiziert.", "保存済みの選択です。このホストで観測されたモデル一覧では未確認です。", "已保存的选择；尚未经此主机观测到的模型目录验证。"],
   "Unverified": ["Sin verificar", "Non vérifié", "Unbestätigt", "未確認", "未验证"],
+  "Not offered": ["No ofrecido", "Non proposé", "Nicht angeboten", "提供されていません", "未提供"],
+  "Read the models again": ["Volver a leer los modelos", "Relire les modèles", "Modelle neu einlesen", "モデルを読み込み直す", "重新读取模型"],
+  "The provider does not offer this model now. Choose another one.": ["El proveedor ya no ofrece este modelo. Elige otro.", "Le fournisseur ne propose plus ce modèle. Choisissez-en un autre.",
+    "Der Anbieter bietet dieses Modell derzeit nicht an. Wählen Sie ein anderes.", "プロバイダーは現在このモデルを提供していません。別のモデルを選んでください。", "提供方目前不提供此模型。请选择另一个。"],
+  "{model} is not offered by {provider} now: choose another model.": ["{provider} ya no ofrece {model}: elige otro modelo.", "{provider} ne propose plus {model} : choisissez un autre modèle.",
+    "{provider} bietet {model} derzeit nicht an: Wählen Sie ein anderes Modell.", "{provider} は現在 {model} を提供していません。別のモデルを選んでください。", "{provider} 目前不提供 {model}：请选择另一个模型。"],
+  "The choices of this session changed: check them, then send again.": ["Las opciones de esta sesión cambiaron: revísalas y vuelve a enviar.", "Les choix de cette session ont changé : vérifiez-les, puis envoyez à nouveau.",
+    "Die Auswahl dieser Sitzung hat sich geändert: Prüfen Sie sie und senden Sie erneut.", "このセッションの選択が変わりました。確認してから送信し直してください。", "此会话的选择已更改：请检查后再次发送。"],
+  "the provider": ["el proveedor", "le fournisseur", "der Anbieter", "プロバイダー", "提供方"],
+  "Checking the models of {provider}…": ["Comprobando los modelos de {provider}…", "Vérification des modèles de {provider}…", "Modelle von {provider} werden geprüft…", "{provider} のモデルを確認中…", "正在检查 {provider} 的模型…"],
+  "The models of {provider} could not be read: send again, or choose another model.": ["No se pudieron leer los modelos de {provider}: vuelve a enviar o elige otro modelo.",
+    "Les modèles de {provider} n’ont pas pu être lus : envoyez à nouveau ou choisissez un autre modèle.", "Die Modelle von {provider} konnten nicht gelesen werden: Senden Sie erneut oder wählen Sie ein anderes Modell.",
+    "{provider} のモデルを読み込めませんでした。もう一度送信するか、別のモデルを選んでください。", "无法读取 {provider} 的模型：请再次发送，或选择其他模型。"],
   "1 background task": ["1 tarea en segundo plano", "1 tâche en arrière-plan", "1 Hintergrundaufgabe", "バックグラウンドタスク 1 件", "1 个后台任务"],
   "{count} background tasks": ["{count} tareas en segundo plano", "{count} tâches en arrière-plan", "{count} Hintergrundaufgaben", "バックグラウンドタスク {count} 件", "{count} 个后台任务"],
   "Background tasks": ["Tareas en segundo plano", "Tâches en arrière-plan", "Hintergrundaufgaben", "バックグラウンドタスク", "后台任务"],
@@ -1220,6 +1238,7 @@ export const messages = dictionary({
   "Saved": ["Guardado", "Enregistré", "Gespeichert", "保存済み", "已保存"],
   "Modified": ["Modificado", "Modifié", "Geändert", "変更あり", "已修改"],
   "Read-only": ["Solo lectura", "Lecture seule", "Schreibgeschützt", "読み取り専用", "只读"],
+  "Disabled by repository": ["Desactivado por el repositorio", "Désactivé par le dépôt", "Vom Repository deaktiviert", "リポジトリで無効", "已由仓库禁用"],
   "Unavailable": ["No disponible", "Indisponible", "Nicht verfügbar", "利用不可", "不可用"],
   "Changed on disk": ["Cambiado en disco", "Modifié sur le disque", "Auf Datenträger geändert", "ディスク上で変更", "磁盘上已更改"],
   "Ln {line}, Col {column}": ["Lín. {line}, col. {column}", "Li {line}, col {column}", "Zeile {line}, Spalte {column}", "{line} 行、{column} 列", "行 {line}，列 {column}"],
@@ -1382,7 +1401,7 @@ export const messages = dictionary({
   "Update and restart": ["Actualizar y reiniciar", "Mettre à jour et redémarrer", "Aktualisieren und neu starten", "更新して再起動", "更新并重新启动"],
   "CodeAlta was updated to {version}.": ["CodeAlta se actualizó a {version}.", "CodeAlta a été mis à jour vers {version}.", "CodeAlta wurde auf {version} aktualisiert.", "CodeAlta を {version} に更新しました。", "CodeAlta 已更新到 {version}。"],
   "The update did not complete. Run the command in a terminal.": ["La actualización no se completó. Ejecuta el comando en un terminal.", "La mise à jour n’a pas abouti. Exécutez la commande dans un terminal.", "Das Update wurde nicht abgeschlossen. Führen Sie den Befehl in einem Terminal aus.", "更新は完了しませんでした。ターミナルでコマンドを実行してください。", "更新未完成。请在终端中运行该命令。"],
-  "CodeAlta runs on .NET {version}, which can make it crash. Update .NET 10 to {minimum} or later.": ["CodeAlta se ejecuta en .NET {version}, que puede hacer que se cierre inesperadamente. Actualiza .NET 10 a {minimum} o posterior.", "CodeAlta s’exécute sur .NET {version}, qui peut le faire planter. Mettez à jour .NET 10 vers {minimum} ou une version ultérieure.", "CodeAlta läuft auf .NET {version}, wodurch es abstürzen kann. Aktualisieren Sie .NET 10 auf {minimum} oder neuer.", "CodeAlta は .NET {version} で動作しており、クラッシュする可能性があります。.NET 10 を {minimum} 以降に更新してください。", "CodeAlta 运行在 .NET {version} 上，可能会因此崩溃。请将 .NET 10 更新到 {minimum} 或更高版本。"],
+  "CodeAlta runs on .NET {version}, which can make it crash. Update .NET to {minimum} or later.": ["CodeAlta se ejecuta en .NET {version}, que puede hacer que se cierre inesperadamente. Actualiza .NET a {minimum} o posterior.", "CodeAlta s’exécute sur .NET {version}, qui peut le faire planter. Mettez à jour .NET vers {minimum} ou une version ultérieure.", "CodeAlta läuft auf .NET {version}, wodurch es abstürzen kann. Aktualisieren Sie .NET auf {minimum} oder neuer.", "CodeAlta は .NET {version} で動作しており、クラッシュする可能性があります。.NET を {minimum} 以降に更新してください。", "CodeAlta 运行在 .NET {version} 上，可能会因此崩溃。请将 .NET 更新到 {minimum} 或更高版本。"],
   "Download .NET": ["Descargar .NET", "Télécharger .NET", ".NET herunterladen", ".NET をダウンロード", "下载 .NET"],
   // A project file of the catalog that cannot be read: its project is left out of the lists.
   "The project file {file} cannot be read, so its project is not listed.": ["No se puede leer el archivo de proyecto {file}, así que su proyecto no aparece.", "Le fichier de projet {file} ne peut pas être lu, et son projet n’est pas listé.", "Die Projektdatei {file} kann nicht gelesen werden, daher wird ihr Projekt nicht aufgeführt.", "プロジェクト ファイル {file} を読み取れないため、そのプロジェクトは表示されません。", "无法读取项目文件 {file}，因此未列出其项目。"],
@@ -1847,6 +1866,7 @@ export const messages = dictionary({
   "Search sessions": ["Buscar sesiones", "Rechercher des sessions", "Sitzungen suchen", "セッションを検索", "搜索会话"],
   "Show more…": ["Mostrar más…", "Afficher plus…", "Mehr anzeigen…", "さらに表示…", "显示更多…"],
   "Show fewer": ["Mostrar menos", "Afficher moins", "Weniger anzeigen", "表示を減らす", "收起"],
+  "Browse all…": ["Explorar todas…", "Tout parcourir…", "Alle durchsuchen…", "すべて参照…", "浏览全部…"],
   "Older sessions not listed: {count}": ["Sesiones anteriores no mostradas: {count}", "Sessions plus anciennes non listées : {count}", "Nicht aufgeführte ältere Sitzungen: {count}", "一覧にない古いセッション: {count}", "未列出的较早会话：{count}"],
   "Close": ["Cerrar", "Fermer", "Schließen", "閉じる", "关闭"],
   "Send": ["Enviar", "Envoyer", "Senden", "送信", "发送"],
@@ -1922,6 +1942,13 @@ export const messages = dictionary({
     "CLI がセッションを開始するモード。モードが自分で決めないことはここで確認されます。",
     "CLI 启动会话时使用的模式。模式自身无法决定的内容会在此询问。"],
   "Accept edits": ["Aceptar ediciones", "Accepter les modifications", "Änderungen annehmen", "編集を許可", "接受编辑"],
+  "Assisted Permissions": ["Permisos asistidos", "Autorisations assistées", "Assistierte Berechtigungen", "アシスト付き権限", "辅助权限"],
+  "Copilot reviews actions; asks when unsure.": [
+    "Copilot revisa las acciones y pregunta en caso de duda.",
+    "Copilot examine les actions et demande en cas de doute.",
+    "Copilot prüft Aktionen und fragt im Zweifel nach.",
+    "Copilot が操作を確認し、判断できない場合に尋ねます。",
+    "Copilot 审查操作，不确定时会询问。"],
   "Don't ask": ["No preguntar", "Ne pas demander", "Nicht fragen", "確認しない", "不询问"],
   "Bypass permissions": ["Omitir permisos", "Contourner les permissions", "Berechtigungen umgehen", "権限をバイパス", "绕过权限"],
   "Always ask before making changes.": [
@@ -1989,7 +2016,6 @@ export const messages = dictionary({
   " (archived, read-only)": [" (archivado, solo lectura)", " (archivé, lecture seule)", " (archiviert, schreibgeschützt)", "（アーカイブ済み、読み取り専用）", "（已归档，只读）"],
   "Title or ID": ["Título o ID", "Titre ou ID", "Titel oder ID", "タイトルまたは ID", "标题或 ID"],
   "Find saved sessions": ["Buscar sesiones guardadas", "Rechercher des sessions enregistrées", "Gespeicherte Sitzungen suchen", "保存済みセッションを検索", "查找已保存会话"],
-  "{count} matches omitted by the 200-row display limit.": ["{count} coincidencias omitidas por el límite de 200 filas.", "{count} résultats omis par la limite d’affichage de 200 lignes.", "{count} Treffer durch die Anzeigegrenze von 200 Zeilen ausgelassen.", "200 行の表示上限により {count} 件の一致を省略。", "因 200 行显示上限而省略 {count} 个匹配项。"],
   "Catalog, host or selection changed, or identity is ambiguous. Close and reopen the browser; nothing was opened.": ["Cambió el catálogo, el host o la selección, o la identidad es ambigua. Cierra y vuelve a abrir el explorador; no se abrió nada.", "Le catalogue, l’hôte ou la sélection a changé, ou l’identité est ambiguë. Fermez et rouvrez le navigateur ; rien n’a été ouvert.", "Katalog, Host oder Auswahl geändert oder Identität mehrdeutig. Suche schließen und erneut öffnen; nichts wurde geöffnet.", "カタログ、ホスト、選択が変更されたか、識別情報が不明確です。一覧を閉じて開き直してください。何も開いていません。", "目录、主机或选择已更改，或身份不明确。请关闭并重新打开浏览器；未打开任何会话。"],
   "Saved sessions": ["Sesiones guardadas", "Sessions enregistrées", "Gespeicherte Sitzungen", "保存済みセッション", "已保存会话"],
   "Untitled session": ["Sesión sin título", "Session sans titre", "Unbenannte Sitzung", "無題のセッション", "未命名会话"],
@@ -3094,6 +3120,7 @@ export const messages = dictionary({
   ...createServerMessages,
   ...secretMessages,
   ...credentialMessages,
+  ...environmentMessages,
   ...fleetMessages,
   ...fleetSecretMessages,
   ...fleetBudgetMessages,
@@ -3159,6 +3186,7 @@ export const messages = dictionary({
   ...claudeCodeImportMessages,
   ...claudeCodeOpenMessages,
   ...mcpAppMessages,
+  ...artifactMessages,
   ...mobileCanvasMessages,
   ...labelMessages,
   ...subProjectMessages,
@@ -3167,6 +3195,33 @@ export const messages = dictionary({
   ...sideQuestionMessages,
   ...shellCommandMessages,
   ...releaseNotesMessages,
+  // The built-in browser of a session.
+  "Browser": ["Navegador", "Navigateur", "Browser", "ブラウザー", "浏览器"],
+  "Browser tabs": ["Pestañas del navegador", "Onglets du navigateur", "Browser-Tabs", "ブラウザーのタブ", "浏览器标签页"],
+  "New tab": ["Nueva pestaña", "Nouvel onglet", "Neuer Tab", "新しいタブ", "新标签页"],
+  "Forward": ["Adelante", "Suivant", "Vorwärts", "進む", "前进"],
+  "More ways to open {name}": ["Más formas de abrir {name}", "Autres façons d’ouvrir {name}", "Weitere Wege, {name} zu öffnen", "{name} を開くほかの方法", "打开 {name} 的其他方式"],
+  "Open the built-in browser beside this session": ["Abrir el navegador integrado junto a esta sesión", "Ouvrir le navigateur intégré à côté de cette session", "Integrierten Browser neben dieser Sitzung öffnen", "このセッションの横に内蔵ブラウザーを開く", "在此会话旁打开内置浏览器"],
+  "Open in the built-in browser": ["Abrir en el navegador integrado", "Ouvrir dans le navigateur intégré", "Im integrierten Browser öffnen", "内蔵ブラウザーで開く", "在内置浏览器中打开"],
+  "Show the session “{title}”": ["Mostrar la sesión «{title}»", "Afficher la session « {title} »", "Sitzung „{title}“ anzeigen", "セッション「{title}」を表示", "显示会话“{title}”"],
+  "Show the session of this browser": ["Mostrar la sesión de este navegador", "Afficher la session de ce navigateur", "Sitzung dieses Browsers anzeigen", "このブラウザーのセッションを表示", "显示此浏览器的会话"],
+  "Built-in browser": ["Navegador integrado", "Navigateur intégré", "Eingebauter Browser", "内蔵ブラウザー", "内置浏览器"],
+  "{origin} says": ["{origin} dice", "{origin} indique", "{origin} meldet", "{origin} の表示", "{origin} 显示"],
+  "This page says": ["Esta página dice", "Cette page indique", "Diese Seite meldet", "このページの表示", "此页面显示"],
+  "Leave this page? Changes you made may not be saved.": ["¿Salir de esta página? Es posible que no se guarden los cambios que hiciste.", "Quitter cette page ? Les modifications que vous avez apportées ne seront peut-être pas enregistrées.", "Diese Seite verlassen? Ihre Änderungen werden möglicherweise nicht gespeichert.", "このページを離れますか？行った変更は保存されない可能性があります。", "要离开此页面吗？你所做的更改可能不会保存。"],
+  "Answer for the page": ["Respuesta para la página", "Réponse pour la page", "Antwort für die Seite", "ページへの回答", "对页面的回答"],
+  "Stay": ["Quedarse", "Rester", "Bleiben", "留まる", "留下"],
+  "Leave": ["Salir", "Quitter", "Verlassen", "離れる", "离开"],
+  "This page waits for an answer.": ["Esta página espera una respuesta.", "Cette page attend une réponse.", "Diese Seite wartet auf eine Antwort.", "このページは回答を待っています。", "此页面正在等待回答。"],
+  "Open the built-in browser of the session beside it, in a tab of its own.": ["Abre el navegador integrado de la sesión a su lado, en una pestaña propia.", "Ouvre le navigateur intégré de la session à côté d’elle, dans un onglet à part.", "Öffnet den eingebauten Browser der Session daneben, in einem eigenen Tab.", "セッションの内蔵ブラウザーを、その横の専用タブで開きます。", "在会话旁边的独立标签页中打开该会话的内置浏览器。"],
+  "Type an address, such as localhost:5173": ["Escribe una dirección, como localhost:5173", "Saisissez une adresse, comme localhost:5173", "Adresse eingeben, z. B. localhost:5173", "アドレスを入力（例: localhost:5173）", "输入地址，例如 localhost:5173"],
+  "Type an address above, such as the one of your application on localhost.": ["Escribe arriba una dirección, como la de tu aplicación en localhost.", "Saisissez une adresse ci-dessus, comme celle de votre application sur localhost.", "Gib oben eine Adresse ein, etwa die deiner Anwendung auf localhost.", "上にアドレスを入力してください（localhost 上のアプリケーションのアドレスなど）。", "在上方输入地址，例如你在 localhost 上的应用的地址。"],
+  "The page could not be shown. Try again.": ["No se pudo mostrar la página. Inténtalo de nuevo.", "La page n’a pas pu être affichée. Réessayez.", "Die Seite konnte nicht angezeigt werden. Versuche es noch einmal.", "ページを表示できませんでした。もう一度お試しください。", "无法显示该页面。请重试。"],
+  "This browser has too many tabs. Close one to open another.": ["Este navegador tiene demasiadas pestañas. Cierra una para abrir otra.", "Ce navigateur a trop d’onglets. Fermez-en un pour en ouvrir un autre.", "Dieser Browser hat zu viele Tabs. Schließe einen, um einen neuen zu öffnen.", "このブラウザーのタブが多すぎます。別のタブを開くには、どれかを閉じてください。", "此浏览器的标签页过多。请关闭一个再打开新的。"],
+  "This address cannot be opened. The browser opens http and https addresses.": ["No se puede abrir esta dirección. El navegador abre direcciones http y https.", "Cette adresse ne peut pas être ouverte. Le navigateur ouvre les adresses http et https.", "Diese Adresse kann nicht geöffnet werden. Der Browser öffnet http- und https-Adressen.", "このアドレスは開けません。ブラウザーは http と https のアドレスを開きます。", "无法打开此地址。浏览器只打开 http 和 https 地址。"],
+  "A sandboxed session cannot use the built-in browser. Use Chrome, Edge or Firefox.": ["Una sesión en entorno aislado no puede usar el navegador integrado. Usa Chrome, Edge o Firefox.", "Une session en bac à sable ne peut pas utiliser le navigateur intégré. Utilisez Chrome, Edge ou Firefox.", "Eine Sitzung in einer Sandbox kann den eingebauten Browser nicht nutzen. Nutze Chrome, Edge oder Firefox.", "サンドボックス内のセッションでは内蔵ブラウザーを使えません。Chrome、Edge、Firefox を使ってください。", "沙盒中的会话无法使用内置浏览器。请使用 Chrome、Edge 或 Firefox。"],
+  "This system cannot show a browser inside the window.": ["Este sistema no puede mostrar un navegador dentro de la ventana.", "Ce système ne peut pas afficher de navigateur dans la fenêtre.", "Dieses System kann keinen Browser im Fenster anzeigen.", "このシステムではウィンドウ内にブラウザーを表示できません。", "此系统无法在窗口内显示浏览器。"],
+  "The browser is not available right now.": ["El navegador no está disponible ahora mismo.", "Le navigateur n’est pas disponible pour le moment.", "Der Browser ist gerade nicht verfügbar.", "現在ブラウザーは利用できません。", "浏览器暂时不可用。"],
   ...applicationLogMessages,
   ...mcpSessionMessages,
   ...cloudSessionMessages,

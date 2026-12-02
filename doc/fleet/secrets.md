@@ -42,12 +42,12 @@ never by the server.
 - **On every host**, a local store under the root of the profile (`~/.alta/secrets`, shared by its developer instance
   as the configuration that names the secrets is): names and metadata in a file, values encrypted per value by DPAPI on
   Windows, or with a key the OS protected store keeps (the Keychain on macOS, libsecret on Linux, a file only its user
-  can read where none is available). It is what the desktop's **Settings > Secrets** page, `altanode secrets` and
+  can read where none is available). It is what the desktop's **Secrets and environment** settings, `altanode secrets` and
   `alta secret` manage, on that machine and on a paired machine its owner manages from the desktop (the node API's
   `control.secrets.*`: the owner's local control, and a device the node trusts by its own pairing with the `manage`
   permission; never a device trusted only through an organization's device list). Resolution asks a
-  chain of sources, the narrowest scope first: the machine's store is the last of them, and the only one until the
-  fleet distributes values.
+  chain of sources, with the machine's store first for the work of the owner. A machine secret's [project restriction](../credentials.md#the-model)
+  is a check on that local source, independent of fleet scopes.
 - **In a fleet**, values are sealed end to end: the desktop of the person who sets a secret encrypts it to the keys of
   the machines allowed to use it (taken from the signed device list, as metadata keys are) and to the devices of the
   people who manage it. The server stores and relays only these sealed copies and their metadata: a server, or a
@@ -119,7 +119,7 @@ are providers whose key is a secret of the organization.
 
 ## In the desktop
 
-**Settings > Secrets** for this machine and the machines its owner manages; with a server, the **Providers and
+**Settings > Secrets and environment** for this machine and the machines its owner manages; with a server, the **Providers and
 secrets** canvas for the secrets, variables and environments of each scope, with who may use them, the machines that
 hold them, the approvals that wait, and **Rotate**. Each row says where its value comes from (this machine, a space, the
 organization) and what uses it.

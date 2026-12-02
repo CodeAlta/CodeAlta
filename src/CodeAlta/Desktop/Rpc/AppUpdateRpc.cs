@@ -76,14 +76,12 @@ internal sealed class AppUpdateService : IAsyncDisposable
     internal string? Installed { get; init; }
 
     /// <summary>
-    /// The oldest .NET runtime that runs the desktop safely on macOS. Before it, a signal another process sends can
-    /// crash the application, hours after its start, once it restarted itself in the login shell
-    /// (dotnet/runtime#132581, CodeAlta#179).
+    /// The oldest .NET runtime that runs the desktop safely on macOS.
     /// </summary>
-    internal static readonly Version MacMinimumRuntime = new(10, 0, 13);
+    internal static readonly Version MacMinimumRuntime = new(11, 0, 0);
 
     /// <summary>Where the .NET runtime is downloaded.</summary>
-    internal const string RuntimeDownload = "https://dotnet.microsoft.com/en-us/download/dotnet/10.0";
+    internal const string RuntimeDownload = "https://dotnet.microsoft.com/en-us/download/dotnet/11.0";
 
     /// <summary>The version of the .NET runtime the application runs on; its tests choose it.</summary>
     internal Version Runtime { get; init; } = Environment.Version;

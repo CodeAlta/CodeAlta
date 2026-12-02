@@ -48,7 +48,7 @@ An automation an agent creates is disabled, and an agent enables none: what runs
 
 Turn on **Run without a model** for a script that only does something on its own: write a line in a file, call a command of a plugin that sends a mail. No session starts and no model is called: the script runs alone, and what it returns is the answer of the run.
 
-- It calls the `alta` commands that change nothing, and the commands of [plugins](plugins/readme.md). The commands that start, steer or create a session are not there, nor `agent()`, `ask()` or the tools of MCP servers.
+- It calls the `alta` commands that change nothing, and the commands of [plugins](plugins/readme.md). The commands that start, steer or create a session are not there, nor `agent()`, `ask()` or the tools of MCP servers. `notify()` is: it tells you what you need to know, with a [notification](sessions/code-mode.md#what-a-script-can-call) of CodeAlta.
 - Its `tools.*` read files and search. Turn on **It may edit files and run commands** to let it write and run commands too, in the [sandbox](sessions/sandbox.md) chosen in **Runs with**.
 - Without a sandbox, a script that writes runs only from **My configuration**: one in the configuration of a project, which others can change, needs a sandbox.
 
@@ -139,7 +139,7 @@ triggers = [
 
 These triggers read another tool with an account of yours: no project is needed.
 
-- Keep their tokens in [Settings > Secrets](secrets/readme.md) and type the name of the secret in the trigger: the configuration holds `${secret:NAME}`, never the token. A token written in the file is refused.
+- Keep their tokens in [Settings > Secrets and environment](secrets/readme.md) and type the name of the secret in the trigger: the configuration holds `${secret:NAME}`, never the token. A token written in the file is refused.
 - **Set up** under the trigger says what to create in the tool. **Test the connection** checks the tokens; **Show a sample event** reads the latest event and shows the prompt the session would get; **Try it on this event** runs the saved automation once on it.
 - Turn on **Write the answer back where the event came from** to post the last answer of the session as a comment on the Jira issue, a reply in the Slack thread or an item on the incident's timeline. A try keeps the answer on its run instead.
 - Jira is looked at every five minutes, with the API token of an account (`id.atlassian.com`). Slack is reached over Socket Mode: the app needs an app-level token and a bot token, and nothing connects to your computer. Slack spreads the events of an app among the machines connected with it, so an app listens on one machine at a time: give each machine that runs Slack triggers its own app; a machine that finds its app connected elsewhere says so under the trigger and waits. A Slack trigger on every message leaves alone what people write in a thread it answered; turn on **Also start on people's replies in the threads it answered** to follow them too. incident.io and webhooks push their events to a [hook of a server](fleet/operations.md#receive-events-of-other-tools), for a machine of that server.
@@ -181,7 +181,7 @@ A [plugin](plugins/readme.md) can add its own triggers, which **Add a trigger** 
 
 An automation runs unattended. Turn on **Autonomy** in the editor to decide what its runs do without a person; the machine that runs them enforces it, whatever the prompt says.
 
-- Its runs read freely. A command or an edit follows the permission mode of its sessions, which must be one that asks: one that allows everything is refused. Any other tool, such as one of an MCP server or a plugin, waits for your approval unless it is listed in **Tools it calls by itself**.
+- Its runs read freely. A command or an edit follows the permission mode of its sessions, which must be one that asks: one that allows everything is refused. Any other tool, such as one of an MCP server or a plugin, waits for your approval unless it is listed in **Tools it calls by itself**. A listed tool of an MCP server Claude Code runs itself, such as its claude.ai connectors (`mcp__claude_ai_Slack__slack_read_channel`), is called by itself too, however many calls it makes at once; one that is not listed is asked as Claude Code asks, which its own settings may already allow. The tools an ACP agent runs itself are asked as that agent asks, whatever the list says: the agent names them, not CodeAlta.
 - Its sessions hand prompts, reminders and jobs only to the sessions of the same run, and start or move no session on another machine: none of these would be checked.
 - **Calls in an hour, at most** stops those tools after that many calls, all runs together: the next call waits for you.
 - A run that waits for you says **Waits for you** in its list of runs, and in its session you answer as for any session. **Minutes an approval waits** stops the run once that time is over, or keeps it waiting. Leave it empty to wait as long as it takes.
@@ -212,7 +212,10 @@ The approvals go to the owner of the automation: you, or on a [server](fleet/ses
 </figure>
 
 - A session started by an automation has a bolt in the sidebar. Its first card, **Automation**, is the prompt the automation sent: it names the automation, which you open with a click, and what started the run.
-- In the **Automations** tab, select an automation to see its runs. Click a run to open its session. A run started by another tool says what was done with its answer.
+- Every session of a run gets the [label](labels.md#labels-of-sessions) of the automation: by default a label of its name, made at its first run, or the one you write in **Label of its runs**, under **More options** (its name or its id). With **Group sessions by labels** in the menu of the project, the runs of each automation fold into one group of the Explorer, apart from the work done by hand. In the file it is `label = "pr-review"`, and `alta automation create` takes `--label`.
+- An [archive policy](sessions/readme.md#archive-policies) archives the older runs by itself, such as `automations = ["Nightly review"]` with `keep_last = 10`.
+- Turn on **Notify me when a run ends** in an automation that runs on this computer, for **Every run** or **Failures only**, to be told without watching: the name of the automation, how the run ended and how long it took, then the start of its answer or why it failed. Click it to open the session of the run; a run that failed before its session started brings CodeAlta to the front. It comes as a [notification of the system](workspace/readme.md#done-or-waiting) while you are in another application, and as a notice in the window otherwise, also for a script [without a model](#without-a-model). In the file it is `notify = "always"` or `notify = "failures"`, and `alta automation create` takes `--notify`.
+- In the **Automations** tab, select an automation to see its runs. Click a run to open its session. A run started by another tool says what was done with its answer. When the history runs out of space, the oldest finished run loses its recorded tool calls first, then its entry if more space is needed.
 - The switch of an automation turns its triggers off. The **Running** switch at the top turns off the triggers of all of them. **Run now** always works.
 
 ## Good to know

@@ -70,7 +70,10 @@ internal sealed class CodeAltaFrontendComposition
         IModelProviderRegistry? modelProviderRegistry = null,
         IModelProviderInitializationService? modelProviderInitializationService = null,
         CodeAlta.Orchestration.Runtime.Scripts.CodeModeRunRegistry? codeModeRuns = null,
-        CodeAlta.Orchestration.Runtime.Scripts.ICodeModeAgents? codeModeAgents = null)
+        CodeAlta.Orchestration.Runtime.Scripts.ICodeModeAgents? codeModeAgents = null,
+        CodeAlta.Artifacts.ArtifactService? artifacts = null,
+        CodeAlta.Artifacts.ArtifactCatalogIndex? artifactCatalog = null,
+        CodeAlta.Artifacts.ArtifactBrowserServer? artifactBrowser = null)
     {
         ArgumentNullException.ThrowIfNull(projectCatalog);
         ArgumentNullException.ThrowIfNull(sessionCatalog);
@@ -160,9 +163,15 @@ internal sealed class CodeAltaFrontendComposition
             altaServices.Add(codeModeRuns);
             var library = new CodeAlta.Orchestration.Runtime.Scripts.CodeModeScriptLibrary(catalogOptions, CodeAlta.Orchestration.Runtime.Scripts.CodeModeScriptLibrary.ShippedRoot);
             altaServices.Add(library);
-            altaServices.Add(CodeAlta.LiveTool.Scripts.CodeModeSessionTools.FromSettings(codeModeRuns, catalogOptions, runtimeService.ScratchpadRoot, codeModeAgents, library)
+            altaServices.Add(CodeAlta.LiveTool.Scripts.CodeModeSessionTools.FromSettings(codeModeRuns, catalogOptions, scratchpadRoot: null, codeModeAgents, library)
+                .WithSourcesOf(runtimeService)
                 .WithSpaces(async (sessionId, token) => await runtimeService.GetSessionSpaceFilterAsync(sessionId, token).ConfigureAwait(false)));
         }
+        // The artifacts, for `alta artifact`. The desktop application shows them.
+        if (artifacts is not null) altaServices.Add(artifacts);
+        if (artifactCatalog is not null) altaServices.Add(artifactCatalog);
+        // No tab shows an artifact here: `alta artifact open` shows it in the web browser, served for as long as CodeAlta runs.
+        if (artifactBrowser is not null) altaServices.Add(artifactBrowser);
         if (pluginHostBridge?.Runtime is { } pluginRuntime)
         {
             altaServices.Add<IAltaPluginCatalog>(new RuntimeAltaPluginCatalog(pluginRuntime));

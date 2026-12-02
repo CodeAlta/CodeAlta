@@ -68,8 +68,10 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleRemoteSessionCreateAsync(AltaCommandContext context, SessionCreateOptions options)
     {
         const string CommandPath = "alta session create";
-        if (options.Worktree || options.NoWorktree || options.WorktreeBase is not null)
-            return UsageError(context, "usage.machineWorktree", "Where a session of another machine works is that machine's: leave out --worktree, --no-worktree and --base with --machine.", CommandPath);
+        if (options.Worktree || options.NoWorktree || options.WorktreeBase is not null || options.WorktreePath is not null)
+            return UsageError(context, "usage.machineWorktree", "Where a session of another machine works is that machine's: leave out --worktree, --worktree-path, --no-worktree and --base with --machine.", CommandPath);
+        if (options.Labels.Count > 0)
+            return UsageError(context, "usage.machineLabel", "The labels of this computer mean nothing on another machine: leave out --label with --machine.", CommandPath);
         if (options.NoParent)
             return UsageError(context, "usage.machineParent", "A session of another machine is the child of the calling session: leave out --no-parent.", CommandPath);
         if (options.Global && !string.IsNullOrWhiteSpace(options.Project))
@@ -196,11 +198,11 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             PromptDispatchKind.Steer => "steer",
             PromptDispatchKind.Queue => "queue",
-            _ when options.QueueIfBusy => "queue",
             _ => "send",
         };
+        // As on one machine, --queue-if-busy queues only while a turn of the session runs: the machine says whether one does.
         var result = await remote.SendAsync(new RemoteMessageRequest(sender, sessionId, prompt, remoteKind)
-            { SpaceId = space.SpaceId ?? parent?.SpaceId ?? "default", Floor = floor }, context.CancellationToken).ConfigureAwait(false);
+            { SpaceId = space.SpaceId ?? parent?.SpaceId ?? "default", Floor = floor, QueueIfBusy = options.QueueIfBusy }, context.CancellationToken).ConfigureAwait(false);
         if (result.Status == "refused") return MachineRefusal(context, result.Code, result.Message, result.MachineName);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
@@ -211,9 +213,58 @@ internal sealed partial class BuiltInAltaCommandContributor
             machine = result.MachineName,
             status = result.Status,
             runId = result.RunId,
+            queueItemId = result.QueueItemId,
+            withdrawalId = result.WithdrawalId,
             note = "The session runs on another machine. If it is your child, its final answer comes back to you: do not poll it.",
         });
         return AltaExitCodes.Success;
+    }
+
+    // A completed move leaves a read-only journal here. It is not the owner, even though it remains recoverable.
+    private static async Task<IRemoteChildSessions?> RemoteSessionsOfAsync(AltaCommandContext context, SessionRuntimeService runtime, string sessionId)
+    {
+        if (runtime.RemoteChildren is not { } remote) return null;
+        if (runtime.Relinquishments.Read(sessionId) is { IsRelinquished: true }) return remote;
+        return remote.FindMachineOf(sessionId) is not null && await runtime.TryGetRecoverableSessionAsync(sessionId, context.CancellationToken).ConfigureAwait(false) is null
+            ? remote : null;
+    }
+
+    // A read of a session another machine lists, or a small action on it, run by that machine as the same command: its
+    // records come as it writes them, with the machine named. The calling session reaches that session as it would send it a
+    // prompt: not when its sandbox forbids the fleet, or keeps it to the sessions it started; not in another space.
+    private static async ValueTask<int> HandleRemoteSessionReadAsync(AltaCommandContext context, SessionRuntimeService runtime, IRemoteChildSessions remote,
+        RemoteSessionReadRequest request)
+    {
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } callerId)
+        {
+            var floor = await runtime.GetFleetFloorAsync(callerId, context.CancellationToken).ConfigureAwait(false);
+            if (floor.Refusal is { } fleetRefusal) return PermissionDenied(context, "sandbox.fleetDenied", fleetRefusal);
+            if (await RefuseRemoteSessionToSandboxAsync(context, remote, request.SessionId, callerId, floor).ConfigureAwait(false) is { } notOwn) return notOwn;
+            if ((await runtime.GetSessionOptionsAsync(callerId, context.CancellationToken).ConfigureAwait(false)).Private)
+                return PermissionDenied(context, "session.privateMachine", "This session is Private: nothing of it reaches another machine.");
+            var spaceId = await runtime.GetSessionSpaceIdAsync(callerId, context.CancellationToken).ConfigureAwait(false);
+            request = request with { AgentScope = new RemoteSessionReadScope(spaceId, floor) };
+        }
+
+        var result = await remote.ReadAsync(request, context.CancellationToken).ConfigureAwait(false);
+        if (result.Status == "refused") return MachineRefusal(context, result.Code, result.Message, result.MachineName);
+        foreach (var record in result.Records)
+        {
+            // The correlation is this command's; the machine is named, as in the other records of a session elsewhere.
+            var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
+            if (record.ValueKind == System.Text.Json.JsonValueKind.Object)
+                foreach (var property in record.EnumerateObject()) properties[property.Name] = property.Value;
+            properties["correlationId"] = context.CorrelationId;
+            properties["machine"] = result.MachineName;
+            AltaJsonlWriter.WriteRecord(context.Stdout, properties);
+        }
+
+        if (result.Truncated)
+            AltaJsonlWriter.WriteWarning(context.Stderr, context.CorrelationId, "machine.truncated", $"{result.MachineName} cut the output: the last records are missing.");
+        if (result.ExitCode == AltaExitCodes.Success) return AltaExitCodes.Success;
+        AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "machine.commandFailed", result.ExitCode,
+            $"On {result.MachineName}: {result.Message ?? "the command failed."}");
+        return result.ExitCode;
     }
 
     // `provider:model@effort`, any part may be missing.

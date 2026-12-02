@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Catalog.Skills;
@@ -51,7 +52,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
         bool enableOwnedUserInput,
         IStartupScratchpadCleanup? startupScratchpadCleanup,
         SessionRetentionProtection retentionProtection,
-        bool followExternalSessions)
+        bool followExternalSessions,
+        CodeAlta.Credentials.IUserPresenceVerifier? userPresence,
+        bool runsQueuesOfDetachedSessions)
     {
         CatalogOptions = catalogOptions;
         StartupScratchpadCleanup = startupScratchpadCleanup;
@@ -68,11 +71,56 @@ public sealed class CodeAltaHost : IAsyncDisposable
         RuntimeService = runtimeService;
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
+        ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
+        ArtifactPlaces = new ArtifactPlaces(projectCatalog, catalogOptions);
+        ArtifactBrowser = new ArtifactBrowserServer(ArtifactLibraries.ShippedFolder());
+        ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
+        Artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Exporters = () => [.. pluginRuntime.GetArtifactExporters().Select(static exporter => new ArtifactExporterRegistration(exporter.Contribution, exporter.PluginId, exporter.ScopeProjectPath))],
+            // The stores the plugins bring, beside the two of this computer, whose folders the user connected.
+            Stores = () => [.. pluginRuntime.GetArtifactStores().Select(static store => new ArtifactStoreRegistration(store.Contribution, store.PluginId, store.ScopeProjectPath))],
+            Connections = new ArtifactStoreConnections(ArtifactStoreConnections.PathOf(catalogOptions.GlobalRoot)),
+            Trust = ArtifactTrust,
+            Code = ArtifactCode,
+            Analyst = new ArtifactAnalyst(runtimeService),
+            // What a person decides about an artifact is confirmed by the verification of the user of this system.
+            Confirmer = new ArtifactPresenceConfirmer(userPresence),
+            // The secrets of this computer, looked for in an artifact before it leaves.
+            KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
+            SecretsOfWhatLeaves = () =>
+            {
+                try
+                {
+                    return new LocalSecretStore(catalogOptions.GlobalRoot).ReadSecretValues();
+                }
+                catch (SecretStoreUnavailableException exception)
+                {
+                    // A secret that cannot be read is one that cannot be looked for: nothing leaves meanwhile.
+                    throw new IOException("The secrets of this computer cannot be read now, so they cannot be looked for in what leaves it: nothing was written. "
+                        + "Unlock the key store of the system, or set the secret again, and run it again.", exception);
+                }
+            },
+            Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath) { PluginKey = type.RuntimeKey })],
+            // A plugin of the user brings its types, its stores and its formats to the spaces it is assigned to.
+            OfferedInSpace = (pluginId, spaceId) => pluginRuntime.Adapter.IsAvailableInSpace(pluginId, PluginScope.Global, spaceId),
+            ApplicationVersion = ApplicationVersion(),
+            Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),
+        });
+        // The command of a type of artifact is another name of its skill in a prompt: `/page` calls the skill that writes a page.
+        runtimeService.PromptSkillAliases = (projectPath, spaceId) =>
+        [
+            .. Artifacts.InSpace(spaceId).GetTypes(projectPath).Select(static type => type.Contribution)
+                .Where(static type => type.SkillName is { Length: > 0 } skill && !string.Equals(type.Command, skill, StringComparison.OrdinalIgnoreCase))
+                .Select(static type => new Runtime.PromptSkillAlias(type.Command, type.SkillName!, type.DisplayName, type.Description)),
+        ];
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;
         ApplicationDatabase = applicationDatabase;
+        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog) { GlobalArtifactsRoot = Path.Combine(catalogOptions.GlobalRoot, "artifacts") };
         CurrentProject = currentProject;
-        Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput)
+        Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput,
+            runsQueuesOfDetachedSessions)
         {
             SelectionModels = async (provider, token) =>
             {
@@ -93,8 +141,20 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 .FirstOrDefault(state => state.ProviderId == provider && state.Descriptor.IsEnabled
                     && state.Availability == ModelProviderAvailability.Ready)?.Models ?? [],
             ModelOptions = modelProviderInitializationService.SetModelOptionAsync,
+            DefaultPromptOf = (project, spaceId) =>
+            {
+                if (project.Kind != ProjectKind.Artifact) return null;
+                var typeId = ArtifactService.ReadManifest(project.ProjectPath).Manifest?.Type;
+                if (string.IsNullOrEmpty(typeId)) return null;
+                return Artifacts.InSpace(spaceId).GetTypes(project.ProjectPath)
+                    .FirstOrDefault(candidate => string.Equals(candidate.Contribution.Id, typeId, StringComparison.Ordinal))
+                    ?.Contribution.AgentPromptName;
+            },
         };
         Commands.Fallback.ProviderStates = () => modelProviderInitializationService.CurrentStates;
+        // A run that failed because its provider no longer has the model: the models of that provider are read again, so that
+        // the lists offer what it has now. At most once every ten seconds per provider, whatever the number of sessions that fail.
+        runtimeService.ModelUnavailable = provider => _ = RevalidateQuietlyAsync(modelProviderInitializationService, provider);
         // Every tool call of a session goes through the tool hooks of the plugins, whatever runs the session, then through the
         // guard the host gave that session (the autonomy of an automation's run), looked up at each call.
         var toolHooks = Commands.Plugins;
@@ -155,6 +215,30 @@ public sealed class CodeAltaHost : IAsyncDisposable
     }
 
     // Whether the provider of a run defers tools for its model: a provider that cannot be created defers none.
+    // Reads the models of a provider again after a run said it has no longer the model: what fails (a provider removed,
+    // the host shutting down) only leaves the list as it was.
+    // The version of the application that runs, without its build metadata: what an artifact says created it.
+    private static string? ApplicationVersion()
+    {
+        var version = System.Reflection.Assembly.GetEntryAssembly()?.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(version)) return null;
+        var plus = version.IndexOf('+', StringComparison.Ordinal);
+        return plus > 0 ? version[..plus] : version;
+    }
+
+    private static async Task RevalidateQuietlyAsync(ModelProviderInitializationService service, string provider)
+    {
+        try
+        {
+            await service.RevalidateProviderAsync(new ModelProviderId(provider), TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or ObjectDisposedException or InvalidOperationException
+            or ArgumentException or AgentDependencyRetentionException)
+        {
+        }
+    }
+
     private static async ValueTask<bool> DefersToolsAsync(ModelProviderRegistry registry, string providerId, string? model, CancellationToken cancellationToken)
     {
         try
@@ -367,6 +451,36 @@ public sealed class CodeAltaHost : IAsyncDisposable
     public PluginRuntimeManager PluginRuntime { get; }
 
     /// <summary>
+    /// Gets the service of artifacts: what creates and changes them, with the types the running plugins bring. The
+    /// one service of the host, so that every change of one artifact is ordered.
+    /// </summary>
+    public ArtifactService Artifacts { get; }
+
+    /// <summary>
+    /// Gets what builds and runs the code an artifact carries, once the service of artifacts found that it may run. It
+    /// is stopped with the host.
+    /// </summary>
+    public ArtifactPluginHost ArtifactCode { get; }
+
+    /// <summary>
+    /// Gets the record of the artifacts a person trusted. Whoever records a trust in it has first had a person confirm
+    /// it, in a way no agent answers.
+    /// </summary>
+    public ArtifactTrustStore ArtifactTrust { get; }
+
+    /// <summary>Gets what shows an artifact in a web browser of this computer; it listens from the first artifact it is asked to show.</summary>
+    public ArtifactBrowserServer ArtifactBrowser { get; }
+
+    /// <summary>Gets what says where a copy of an artifact is, and whether it is a folder of a project.</summary>
+    public ArtifactPlaces ArtifactPlaces { get; }
+
+    /// <summary>
+    /// Gets the index of the artifacts the project maps declare, in the application database: what a search of them
+    /// reads. It is brought up to date with the files when it is asked.
+    /// </summary>
+    public ArtifactCatalogIndex ArtifactCatalog { get; }
+
+    /// <summary>
     /// Gets the SQLite database of this instance, shared by the list of sessions and the plugins. It is a borrowed view:
     /// the host disposes it when it opened it.
     /// </summary>
@@ -577,12 +691,18 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 builtInSkillRootProvider,
                 new PluginSkillRootProvider(() => pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)),
             ]);
+            Func<IReadOnlyList<string>> pluginPromptRoots = () => [.. pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)
+                .Where(static resource => resource.Kind == PluginResourceKind.AgentDefinitionRoot && !string.IsNullOrWhiteSpace(resource.Path))
+                .Select(static resource => resource.Path)];
             var instructionTemplateProvider = new AgentInstructionTemplateProvider(skillCatalog, catalogOptions, contentLocator: null, configStore: null, discoveryScope: options.DiscoveryScope)
             {
+                PluginPromptRoots = pluginPromptRoots,
                 AppliesSpaceIdentities = options.AppliesSpaceIdentities,
                 SkillPromptCatalog = options.SkillPromptCatalog,
                 PreferredSkills = options.PreferredSkills,
-                ScratchpadRoot = options.ScratchpadRoot is { } scratchpad ? Path.GetFullPath(scratchpad) : null,
+                // Resolved here for the instructions and the runtime, so that the folder the instructions name is the one
+                // the sandbox, the file tools and the scripts of the sessions use.
+                ScratchpadRoot = Path.GetFullPath(options.ScratchpadRoot ?? Path.Combine(catalogOptions.StateRoot, "scratchpad")),
                 ListsSkills = options.ListsSkills,
                 ReadsUserHome = options.ReadsUserHome,
                 DisabledPromptFeatures = options.DisabledPromptFeatures is { } features
@@ -677,6 +797,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 : options.ReviewOwnedPermissionsPolicy is { } live
                     ? () => !live()
                     : () => options.AutoApproveOwnedPermissions && !options.ReviewOwnedCommandPermissions;
+            var promptCatalog = new Runtime.SystemPrompts.AgentPromptCatalog(contentLocator: null, pluginPromptRoots: pluginPromptRoots);
             runtimeService = new SessionRuntimeService(
                 agentHub,
                 agentSessionCatalog,
@@ -687,6 +808,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 skillCatalog,
                 autoApproveOwnedPermissions)
             {
+                PromptCatalog = promptCatalog,
                 FileSearchCache = projectFileSnapshotCache,
                 PluginEventObserver = eventObserver,
                 PluginEventCurrentProjectId = currentProject.Id,
@@ -694,21 +816,21 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 SessionPermissionModes = options.SessionPermissionModes || options.FullTrust,
                 FullTrust = options.FullTrust,
                 Headless = options.HeadlessInstructions,
+                HasInteractiveUser = options.HasInteractiveUi && !options.IsHeadless,
                 WithoutReviews = options.WithoutReviews,
                 InheritPermissionMode = options.InheritPermissionModePolicy,
                 ShowsPromptSuggestions = options.ShowsPromptSuggestions,
                 Identities = options.AppliesSpaceIdentities
-                    // The CLI profiles read their ${secret:NAME} and ${var:NAME} from the store of this machine: its own values,
+                    // The CLI profiles and project environment read ${secret:NAME} and ${var:NAME} from the store of this machine: its own values,
                     // then those the fleet gave it for the environment, the project and the space of the session, never a
                     // host-only one; each use of a value of the fleet is recorded for the session.
                     ? new SessionIdentityResolver(new SpaceCatalog(projectCatalog),
                         // Each secret is masked from the moment it is given, before the processes of the session take it.
                         // One resolution of an identity is one use of each secret, whatever the number of variables that name it and the
                         // number of times its environment is built while it waits for confirmations.
-                        (identity, scope) => SpaceIdentityEnvironment.Create(identity, SecretReferenceResolver.ForScope(catalogOptions.GlobalRoot, scope, shell: true,
-                                scope.RunId is { } run ? used => secretUses.Record(used, run) : null, secretMasker.Retain, shellConfirmations.SecretsOf(scope), ShellUseOf(scope)).Read,
-                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), OperatingSystem.IsWindows()),
-                        new CodeAltaConfigStore(catalogOptions).LoadProjectCliProfiles,
+                        scope => SecretReferenceResolver.ForScope(catalogOptions.GlobalRoot, scope, shell: true,
+                            scope.RunId is { } run ? used => secretUses.Record(used, run) : null, secretMasker.Retain, shellConfirmations.SecretsOf(scope), ShellUseOf(scope)),
+                        new CodeAltaConfigStore(catalogOptions),
                         // An admission to an environment is kept across a restart of the host, bound to the rules and the approval that admitted it.
                         new SessionSecretEnvironments(readOnlyGlobalState ? null : Path.Combine(catalogOptions.FleetRoot, "environment-admissions.json")))
                     {
@@ -717,7 +839,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                     : SessionIdentityResolver.None,
                 AskWhenConversationHeld = options.AskWhenConversationHeld,
                 SandboxBackend = options.SandboxBackend,
-                ReservedLocalPorts = options.ReservedLocalPorts,
+                ReservedLocalPorts = ReservedPortsOf(options),
                 SandboxWithheldValues = shellSecrets.Given,
                 // The variables a sandbox profile sets read their references as the shell of the session does, masked as they are
                 // given. A secret that asks before use is asked for as the session attaches, with those of its identity; a read at
@@ -758,7 +880,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 options.EnableOwnedUserInput,
                 startupScratchpadCleanup,
                 retentionProtection,
-                options.FollowExternalSessions);
+                options.FollowExternalSessions,
+                options.UserPresenceVerifier,
+                options.RunsQueuesOfDetachedSessions);
             // The markers written while no instance ran are read at once, beside the start of the frontend.
             host.ExternalSessions?.Start();
             // The policies of the organization kept from the last start apply before the first session attaches.
@@ -818,6 +942,30 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
             throw;
         }
+    }
+
+    // The ports no sandbox of a host reaches, beside the fixed ones of the runtime: those the MCP servers of the Desktop
+    // instances of this user recorded, read as they are at each start of a sandbox, and the listeners of the host itself.
+    // Every host keeps away from the recorded ones: a host that had to ask for them (the terminal UI, a node) did not.
+    private static Func<IReadOnlyCollection<int>>? ReservedPortsOf(CodeAltaHostOptions options)
+    {
+        var recorded = options.McpPorts;
+        if (recorded is null)
+        {
+            // A host that reads nothing of the user outside its own roots reads no record of the user either: it is given one.
+            if (options.DiscoveryScope is not null) return options.ReservedLocalPorts;
+            try
+            {
+                recorded = new CodeAlta.Core.IO.McpPortRecord(CodeAlta.Core.IO.McpPortRecord.DefaultFolder());
+            }
+            catch (InvalidOperationException)
+            {
+                // A computer without a folder of the user records no port: the fixed ones and those of the host stay.
+                return options.ReservedLocalPorts;
+            }
+        }
+
+        return options.ReservedLocalPorts is { } own ? () => [.. recorded.Current(), .. own()] : recorded.Current;
     }
 
     private static async Task<ProjectDescriptor> ResolveCurrentProjectAsync(
@@ -913,6 +1061,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
     {
         await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
         await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
+        // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
+        await ArtifactCode.DisposeAsync().ConfigureAwait(false);
+        await ArtifactBrowser.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Closes owned read/command admission and starts their independent shutdown controls without joining them.</summary>
@@ -1308,6 +1459,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         private readonly Lock _gate = new();
         private readonly Dictionary<(string Name, string? Use), BoundSecretRead> _reads = [];
         private readonly Dictionary<(string Name, string? Use), string?> _authorizations = [];
+        private readonly Dictionary<string, string> _projectRefusals = new(StringComparer.OrdinalIgnoreCase);
         // What each secret that asks before use ended with, by its name in upper case, in the order they were read.
         private readonly Dictionary<string, Answer> _answers = new(StringComparer.Ordinal);
         private readonly List<Answer> _order = [];
@@ -1369,6 +1521,16 @@ public sealed class CodeAltaHost : IAsyncDisposable
             }
         }
 
+        /// <inheritdoc />
+        public void RecordProjectRefusal(string name, string? use, string problem)
+        {
+            lock (_gate)
+            {
+                if (_projectRefusals.TryAdd(name, problem))
+                    (_asks ? _asked : _unasked).RecordProjectRefusal(name, use, problem);
+            }
+        }
+
         /// <summary>Gets the secrets whose use this resolution asked the user for, and that wait for the answer.</summary>
         /// <returns>The names.</returns>
         public IReadOnlyList<string> Waiting()
@@ -1420,7 +1582,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
                 outcome = new SessionSecretOutcome(
                     System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(_order, static answer => answer.Name, static answer => answer.State == AnswerState.Given, StringComparer.OrdinalIgnoreCase),
-                    [.. _order.Where(static answer => answer.State != AnswerState.Given && answer.Problem is not null).Select(static answer => answer.Problem!)]);
+                    [.. _order.Where(static answer => answer.State != AnswerState.Given && answer.Problem is not null).Select(static answer => answer.Problem!), .. _projectRefusals.Values]);
             }
 
             foreach (var name in expired) _broker.Expire(name, use);
@@ -1536,6 +1698,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
         /// <inheritdoc />
         public string? AuthorizeUse(string name, string? use) => _inner.AuthorizeUse(name, use);
+
+        /// <inheritdoc />
+        public void RecordProjectRefusal(string name, string? use, string problem) => _inner.RecordProjectRefusal(name, use, problem);
 
         private sealed class Values(System.Collections.Concurrent.ConcurrentDictionary<string, byte> values) : IReadOnlyCollection<string>
         {

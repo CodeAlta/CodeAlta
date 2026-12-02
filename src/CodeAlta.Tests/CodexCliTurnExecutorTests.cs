@@ -50,7 +50,9 @@ public sealed class CodexCliTurnExecutorTests
         Assert.AreEqual("turn-1", state.Turns.Single().Id);
         var config = File.ReadAllText(Path.Combine(fixture.Home, "config.toml"));
         StringAssert.Contains(config, "sandbox_mode = \"danger-full-access\"");
-        StringAssert.Contains(config, "multi_agent = false");
+        StringAssert.Contains(config, "agents = { enabled = false }");
+        StringAssert.Contains(config, "multi_agent_v2 = false");
+        Assert.IsFalse(config.Contains("multi_agent = ", StringComparison.Ordinal), "Codex 0.170 warns that the key is deprecated.");
         Assert.IsFalse(config.Contains("image_generation", StringComparison.Ordinal), "Codex generates images, as it does by default.");
         // PowerShell without the profile of the user, as the shell of CodeAlta; a login shell elsewhere, for its PATH.
         Assert.AreEqual(OperatingSystem.IsWindows(), config.Contains("allow_login_shell = false", StringComparison.Ordinal));
@@ -173,6 +175,7 @@ public sealed class CodexCliTurnExecutorTests
         var usage = updates.Last(static update => update.Kind == AgentSessionUpdateKind.UsageUpdated).Usage!;
         Assert.AreEqual(150, usage.Window!.CurrentTokens);
         Assert.AreEqual(400000, usage.Window.TokenLimit);
+        Assert.IsNull(usage.LastOperation, "Live context notifications are window-only so turn statistics do not double-count the completed response.");
         Assert.AreEqual(3, CodexCliProviderState.Read(fixture.State)!.Assistants, "each message up to a tool call is one");
     }
 

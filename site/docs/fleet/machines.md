@@ -53,20 +53,21 @@ The link works once and expires after 10 minutes. Each computer is then listed a
 - **While CodeAlta runs.** A desktop is reached while CodeAlta Desktop runs there; once you quit it, the other computers see it **Offline**. A computer that must stay reachable runs [CodeAlta Node](#install-codealta-node-by-hand).
 - **Away from home.** On a computer of a [Tailscale](https://tailscale.com) network, the link names it on the tailnet first, so your laptop reaches it from anywhere. **This computer** shows that name. Without Tailscale, the link names its addresses on your local network.
 - **What each computer may do.** **Computers paired with this one** lists them, with a switch per permission: **View**, **Drive**, **Start** and **Models** (use its [model servers](model-servers.md)) are on after pairing, both ways. Turn on **Move** to let a computer move its sessions here (see [Move a session](sessions.md#move-a-session)). **Revoke** refuses a computer at once, in that direction only; pairing again trusts it again.
+- **Agents of other machines.** Only the owner on the desktop itself can allow agents to start sessions or send prompts here. Set it under **This computer** in **Settings** > **Fleet** > **Machines** ([Let agents start sessions on it](sessions.md#let-agents-start-sessions-on-it)). Other computers cannot manage a desktop.
 - **Off by default.** Until you turn it on, this computer listens on no network and makes no key. It listens on port 2587 of its networks (2585 and 2586 stay free for a node and a server of the same computer); the first time, Windows or macOS may ask whether CodeAlta may accept connections: allow it. Turning it off stops listening; the paired computers stay listed, and reach it again once you turn it back on.
 
 ### Over SSH
 
 1. Type the computer as you would after `ssh`: `user@host`, `user@host:port`, or a host of your SSH configuration. **Name** is optional: the machine's own name by default. Tick **Manage it from this computer** to change its devices, projects, secrets and updates from here. Tick **Always on** to have the node start with the machine, with nobody logged in (see [Always on](#always-on)).
 2. Click **Add the machine**. CodeAlta signs in with your SSH keys and agent (the OpenSSH client of your system, without asking for a password), then shows each step as it goes:
-   - **Connect over SSH**, and **Check the system and .NET**: Linux or macOS, x64 or Arm64, .NET 10 and its ASP.NET Core runtime there (the .NET SDK has both), and `sudo` with **Always on**;
+   - **Connect over SSH**, and **Check the system and .NET**: Linux or macOS, x64 or Arm64, .NET 11 and its ASP.NET Core runtime there (the .NET SDK has both), and `sudo` with **Always on**;
    - **Install CodeAlta Node**: the .NET tool in `~/.dotnet/tools`, or the package of its system where only the .NET runtime is;
    - **Start it as a service**: `altanode install --listen-all`, a `systemd --user` unit (with lingering) on Linux, a LaunchAgent on macOS; with **Always on**, a service that starts at boot;
    - **Pair it with this computer**: the node makes a pairing link for this computer, which pairs at once (and manages the machine, when you ticked it). The six words of its key are shown.
    - **Join your server**, when this computer is connected to a [CodeAlta Server](server.md): the node joins it from itself (`altanode join`), and this computer approves the key it just paired with. Your other computers of that server then list the machine too. When this step fails, the machine stays paired: join it later from its page.
 3. Click **Open its page** to give it projects and look at its providers (see [Manage a machine from CodeAlta Desktop](#manage-a-machine-from-codealta-desktop)). On Ubuntu 24.04 and later, its sessions need the sandbox set up once with `sudo` (see [Set up the sandbox on Linux](#set-up-the-sandbox-on-linux)): **Permissions** on that page says so.
 
-When a step fails, it says why and what to do: add your key to the SSH agent (`ssh-add`) or copy it to the machine (`ssh-copy-id`), install .NET 10 and its ASP.NET Core runtime there, open the port of the node in its firewall. On a Mac, macOS asks once to let CodeAlta reach your local network, and keeps it from your machines until you allow it (**System Settings** > **Privacy & Security** > **Local Network**). **Start over** runs every step again from the first and changes only what is missing. A computer whose SSH key this one does not know yet shows the fingerprint of that key (`SHA256:…`): compare it with the one of the machine, then click **Trust it and start over**.
+When a step fails, it says why and what to do: add your key to the SSH agent (`ssh-add`) or copy it to the machine (`ssh-copy-id`), install .NET 11 and its ASP.NET Core runtime there, open the port of the node in its firewall. On a Mac, macOS asks once to let CodeAlta reach your local network, and keeps it from your machines until you allow it (**System Settings** > **Privacy & Security** > **Local Network**). **Start over** runs every step again from the first and changes only what is missing. A computer whose SSH key this one does not know yet shows the fingerprint of that key (`SHA256:…`): compare it with the one of the machine, then click **Trust it and start over**.
 
 Where CodeAlta Desktop runs on the machine too, the node gets a profile of its own, `~/.alta-node`. **Advanced** sets the port of the node (2585), its profile, the folder it is installed in, and a folder of this computer to install the packages from.
 
@@ -83,7 +84,7 @@ Without **Always on**, on a Mac nobody is logged in to, the setup writes the Lau
 
 ## Install CodeAlta Node by hand
 
-On the machine that will run the sessions, install [.NET 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) with its ASP.NET Core runtime (the .NET SDK and the installers of that page have both; on Ubuntu, `dotnet-sdk-10.0`, or `aspnetcore-runtime-10.0` where no SDK is wanted), then the node:
+On the machine that will run the sessions, install [.NET 11](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) with its ASP.NET Core runtime (the .NET SDK and the installers of that page have both; on Ubuntu, `dotnet-sdk-11.0`, or `aspnetcore-runtime-11.0` where no SDK is wanted), then the node:
 
 ```sh
 dotnet tool install -g CodeAlta.Node
@@ -164,7 +165,7 @@ The service runs as you, with your sign-ins. Run `altanode install` again to cha
 altanode update
 ```
 
-The node downloads its latest version from NuGet and switches to it as soon as no session is working: meanwhile it takes no new work, for ten minutes at most, then waits for the next quiet moment. It restarts by itself as the new version, whether it runs as a service or in a terminal: nothing else to do on the machine, and no .NET SDK needed, only the .NET runtime with its ASP.NET Core runtime (a self-contained copy is updated by copying a new one). A node installed with the .NET runtime alone keeps the version it runs: install the ASP.NET Core runtime there (`aspnetcore-runtime-10.0`), then update again.
+The node downloads its latest version from NuGet and switches to it as soon as no session is working: meanwhile it takes no new work, for ten minutes at most, then waits for the next quiet moment. It restarts by itself as the new version, whether it runs as a service or in a terminal: nothing else to do on the machine, and no .NET SDK needed, only the .NET runtime with its ASP.NET Core runtime (a self-contained copy is updated by copying a new one). A node installed with the .NET runtime alone keeps the version it runs: install the ASP.NET Core runtime there (`aspnetcore-runtime-11.0`), then update again.
 
 | Option | What it does |
 | --- | --- |
@@ -267,7 +268,7 @@ A paired computer may see the sessions of the machine, drive them and start new 
 
 ## Manage a machine from CodeAlta Desktop
 
-In **Settings** > **Fleet** > **Machines**, click the name of a machine to open its page. A computer that manages the machine changes everything there, without a terminal on the machine:
+In **Settings** > **Fleet** > **Machines**, click the name of a CodeAlta Node machine to open its page. A computer that manages the node changes its settings there, without a terminal on the machine:
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-fleet-machine-page.webp" alt="The page of the machine Workstation in Settings > Fleet > Machines, managed from this computer: its devices with a switch per permission, its permissions, the agents of other machines, its people and the start of its machine tags" loading="lazy">

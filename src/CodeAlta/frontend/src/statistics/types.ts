@@ -162,12 +162,12 @@ export type NameCount = Readonly<{ name: string; count: number; share: number }>
 /** A list of counted names. */
 export type DetailsResult = Readonly<{ query: QueryHeader; list: string; rows: readonly NameCount[]; total: number; totalRows: number; truncated: boolean }>;
 
-/** One skill of a period: its uses by agents, attached to prompts and read as `SKILL.md`. */
+/** One skill of a period: its uses by agents, attached to prompts, read as `SKILL.md` and bound by agent prompts. */
 export type SkillRow = Readonly<{
   name: string;
   /** Where it comes from: `project`, `user`, `builtin`, `plugin`, `claude-code`, `mcp:<server>` for a skill of an MCP server; absent when the journal did not say. */
   source?: string;
-  uses: number; activated: number; attached: number; read: number; sessions: number;
+  uses: number; activated: number; attached: number; read: number; bound: number; sessions: number;
   /** The names of the projects that used it, the most first; `(no project)` for the chats. */
   projects: readonly string[];
   /** The ids of the spaces that used it, the most first. */

@@ -31,7 +31,12 @@ button.project-context-branch > span { max-width: 28ch; overflow: hidden; text-o
 .work-place-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: min(420px, calc(100vw - 32px)); padding: 12px 14px; }
 .work-place-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 28px; font-size: 13px; }
 .work-place-row > span:first-child, .work-place-row > label { flex: none; color: var(--muted); }
-.work-place-row .bp6-html-select { min-width: 0; max-width: 260px; }
+.work-place-row .bp6-html-select { min-width: 0; max-width: 290px; }
+.work-place-session { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 290px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; }
+.work-place-session > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-place-session > svg { flex: none; color: var(--muted); }
+button.work-place-session { cursor: pointer; color: var(--accent, #4c90f0); }
+button.work-place-session:is(:hover, :focus-visible) > span { text-decoration: underline; }
 .work-place-folder { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .work-place-folder code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; color: var(--text); font-size: 12px; }
 
@@ -95,9 +100,9 @@ button.changes-branch:hover, button.changes-branch:focus-visible, button.changes
 /* The window of the worktrees of a project: every checkout git lists, what protects it, when it was last used. */
 .worktree-manager-project { margin-left: 10px; color: var(--muted); font-weight: 400; }
 /* The window fills its surface: the list scrolls inside it, and the buttons stay at its foot. */
-dialog.worktree-manager-dialog:has(> .app-window) > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
-dialog.worktree-manager-dialog:has(> .app-window) > .app-window > .app-window-body > .worktree-manager { flex: 1 1 auto; }
-dialog.worktree-manager-dialog:has(> .app-window) .app-window-body :is(.worktree-review, .worktree-results) h3 { margin: 0 16px; color: var(--text); font-size: 15px; font-weight: 600;
+dialog.worktree-manager-dialog[open] > .app-window > .app-window-body { gap: 0; padding: 0; overflow: hidden; }
+dialog.worktree-manager-dialog[open] > .app-window > .app-window-body > .worktree-manager { flex: 1 1 auto; }
+dialog.worktree-manager-dialog > .app-window .app-window-body :is(.worktree-review, .worktree-results) h3 { margin: 0 16px; color: var(--text); font-size: 15px; font-weight: 600;
   letter-spacing: 0; text-transform: none; }
 .worktree-manager { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 .worktree-manager-bar { display: flex; align-items: center; flex: none; gap: 8px; min-height: 36px; padding: 4px 10px 4px 16px; border-bottom: 1px solid var(--line); }
@@ -162,7 +167,7 @@ dialog.worktree-manager-dialog:has(> .app-window) .app-window-body :is(.worktree
 .worktree-review-rows li:last-child, .worktree-results-rows li:last-child { border-bottom: 0; }
 .worktree-review-rows .worktree-checkout, .worktree-results-rows .worktree-checkout { flex: 1 1 50%; }
 .worktree-review-use { flex: none; color: var(--muted); font-size: 12px; }
-dialog.worktree-manager-dialog:has(> .app-window) .app-window-body .worktree-review[data-discard] h3 { color: var(--red); }
+dialog.worktree-manager-dialog > .app-window .app-window-body .worktree-review[data-discard] h3 { color: var(--red); }
 .worktree-result-mark { display: inline-flex; flex: none; color: var(--muted); }
 .worktree-results-rows li[data-status="ok"] .worktree-result-mark { color: var(--green); }
 .worktree-results-rows li[data-status="dirty"] .worktree-result-mark { color: var(--worktree-missing); }

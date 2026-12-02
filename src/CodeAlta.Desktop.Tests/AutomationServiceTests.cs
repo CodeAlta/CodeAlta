@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using CodeAlta.Automations;
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Git;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -323,6 +324,73 @@ public sealed class AutomationServiceTests
 
         File.WriteAllText(path, "{ not json");
         Assert.IsTrue(new AutomationStateStore(path, pausedByDefault: true).Paused, "A file that cannot be read starts an empty state.");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void State_StaysReadableByTrimmingTheOldestCompletedRun_CallsFirst(bool hasCalls)
+    {
+        const int limit = 8 * 1024 * 1024;
+        using var root = new AutomationTempRoot();
+        var path = Path.Combine(root.Path, "automations.json");
+        var store = new AutomationStateStore(path, pausedByDefault: true);
+        store.Paused = false;
+        store.Alive(Noon);
+        store.Allow(First, "allowed-definition");
+        store.SetWatermark(First, "issue:opened:trusted", new() { Since = Noon, Seen = ["issue/1"] });
+        store.Add(new AutomationRun("active", First, Noon, "manual"));
+        var payload = new string('a', limit - 2048);
+        store.Add(new AutomationRun("oldest", Second, Noon.AddMinutes(1), "manual")
+        {
+            Status = AutomationRun.Completed, Calls = hasCalls ? [payload] : null, Output = hasCalls ? null : payload,
+        });
+        store.Add(new AutomationRun("recent", First, Noon.AddMinutes(2), "manual") { Status = AutomationRun.Completed, Calls = ["kept"] });
+        var before = new FileInfo(path).Length;
+        Assert.IsTrue(before > limit - 2048 && before <= limit, $"The starting state is just under the limit: {before} bytes.");
+
+        // The calls take more bytes than characters after JSON escaping.
+        var newestCall = new string('\u00e9', 400);
+        store.Add(new AutomationRun("newest", First, Noon.AddMinutes(3), "manual") { Status = AutomationRun.Completed, Calls = [newestCall] });
+
+        var reopened = new AutomationStateStore(path, pausedByDefault: true);
+        Assert.IsFalse(reopened.Paused, "Writing a new run must not make the next start lose the pause choice.");
+        Assert.IsTrue(new FileInfo(path).Length <= limit);
+        Assert.IsTrue(reopened.IsAllowed(First, "allowed-definition"));
+        Assert.AreEqual("issue/1", reopened.Watermark(First, "issue:opened:trusted")?.Seen.Single());
+        Assert.AreEqual(AutomationRun.Running, store.Run("active")?.Status);
+        Assert.AreEqual(AutomationRun.Interrupted, reopened.Run("active")?.Status);
+        Assert.AreEqual("newest", reopened.Runs(null, 1).Single().Id);
+        Assert.AreEqual(hasCalls ? 4 : 3, reopened.Runs(null, 10).Count);
+        Assert.AreEqual(newestCall, reopened.Run("newest")?.Calls?.Single());
+        Assert.AreEqual("kept", reopened.Run("recent")?.Calls?.Single());
+        Assert.AreEqual(hasCalls, reopened.Run("oldest") is not null, "Keep an old run if dropping its calls is enough.");
+        Assert.IsNull(reopened.Run("oldest")?.Calls);
+    }
+
+    [TestMethod]
+    public void State_LeavesTheLastReadableFileWhenAProtectedRunAloneExceedsTheLimit()
+    {
+        using var root = new AutomationTempRoot();
+        var path = Path.Combine(root.Path, "automations.json");
+        var store = new AutomationStateStore(path, pausedByDefault: false);
+        store.Add(new AutomationRun("active", First, Noon, "manual"));
+        var before = File.ReadAllBytes(path);
+        var payload = new string('a', 8 * 1024 * 1024);
+
+        store.Update("active", run => run with { Calls = [payload] });
+
+        Assert.AreEqual(payload, store.Run("active")?.Calls?.Single(), "The active run still has its calls in memory.");
+        Assert.AreEqual(before.Length, new FileInfo(path).Length, "An oversize save must not replace the last readable file.");
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+        var ended = store.Update("active", run => run with { Status = AutomationRun.Completed });
+        Assert.AreEqual(AutomationRun.Completed, ended?.Status);
+        var reopened = new AutomationStateStore(path, pausedByDefault: true);
+        Assert.IsFalse(reopened.Paused);
+        var savedRun = reopened.Run("active");
+        Assert.IsNotNull(savedRun);
+        Assert.AreEqual(AutomationRun.Completed, savedRun.Status);
+        Assert.IsNull(savedRun.Calls);
     }
 
     [TestMethod]
@@ -1286,6 +1354,110 @@ public sealed class AutomationServiceTests
         Assert.AreEqual(new DateTimeOffset(2026, 10, 7, 9, 0, 0, TimeSpan.Zero), fixture.Service.NextDue(Second), "without one, the zone of the machine");
         var (_, faults) = AutomationConfig.Read($"[automations.{First}]\nname = \"n\"\nprompt = \"p\"\ntime_zone = \"Nowhere/Atlantis\"\n", new AutomationSource("config.toml", null, null));
         StringAssert.Contains(faults.Single().Message, "time zone");
+    }
+
+    [TestMethod]
+    public async Task ARunThatEnds_TellsTheUser_AsItsAutomationAsks()
+    {
+        await using var fixture = new Fixture();
+        var notifications = new RecordedNotifications();
+        fixture.Service.Notifications = notifications;
+        fixture.WriteGlobal($$"""
+            [automations.{{First}}]
+            name = "Nightly review"
+            prompt = "review"
+            notify = "always"
+
+            [automations.{{Second}}]
+            name = "Failures only"
+            prompt = "deploy"
+            notify = "failures"
+
+            [automations.{{Third}}]
+            name = "Silent"
+            prompt = "quiet"
+            """);
+        await fixture.Service.RefreshAsync();
+
+        // Every run that ends tells the user: the name of its automation, how it ended and how long it took, the start of its
+        // answer, and a click opens its session.
+        var manual = fixture.Service.RunAsync(First, CancellationToken.None);
+        var start = await fixture.Runner.NextAsync();
+        await manual;
+        fixture.Clock.Now = Noon.AddMinutes(3).AddSeconds(12);
+        start.Complete(new(AutomationRun.Completed) { Answer = "## Findings\n\nTwo pull requests   need a review." });
+        await fixture.UntilAsync(() => notifications.Shown.Count == 1);
+        var told = notifications.Shown.Single();
+        Assert.AreEqual(("Nightly review", "Completed in 3 min 12 s.\n## Findings Two pull requests need a review.", PluginNotificationTone.Success, "session-1"),
+            (told.Title, told.Body, told.Tone, told.SessionId));
+
+        // Failures only: a run that completes says nothing, one that fails says why.
+        foreach (var (outcome, expected) in new[] { (new AutomationOutcome(AutomationRun.Completed) { Answer = "done" }, 1), (new AutomationOutcome(AutomationRun.Failed, "The provider refused the model."), 2) })
+        {
+            var run = fixture.Service.RunAsync(Second, CancellationToken.None);
+            var started = await fixture.Runner.NextAsync();
+            await run;
+            started.Complete(outcome);
+            // The run stops running before its notification goes: wait for both.
+            await fixture.UntilAsync(() => !fixture.Service.IsRunning(Second) && notifications.Shown.Count == expected);
+        }
+
+        var failed = notifications.Shown[1];
+        Assert.AreEqual(("Failures only", PluginNotificationTone.Danger), (failed.Title, failed.Tone));
+        StringAssert.EndsWith(failed.Body, "\nThe provider refused the model.");
+
+        // A run that could not start fails before any session: it tells too, with nothing to open.
+        fixture.Runner.Refuse = "No provider is set up.";
+        await fixture.Service.RunAsync(Second, CancellationToken.None);
+        await fixture.Runner.NextAsync();
+        await fixture.UntilAsync(() => notifications.Shown.Count == 3);
+        Assert.AreEqual(((string?)null, "Failed in 0 s.\nNo provider is set up."), (notifications.Shown[2].SessionId, notifications.Shown[2].Body));
+        fixture.Runner.Refuse = null;
+
+        // An automation that asks for nothing, and a try, which its user watches, tell nothing.
+        var silent = fixture.Service.RunAsync(Third, CancellationToken.None);
+        (await fixture.Runner.NextAsync()).Complete(new(AutomationRun.Completed));
+        await silent;
+        await fixture.UntilAsync(() => !fixture.Service.IsRunning(Third));
+        var tried = fixture.Service.RunAsync(First, null, dryRun: true, CancellationToken.None);
+        (await fixture.Runner.NextAsync()).Complete(new(AutomationRun.Completed));
+        await tried;
+        await fixture.UntilAsync(() => !fixture.Service.IsRunning(First));
+        // A run that tells comes after them: had they told anything, it would be before it.
+        var again = fixture.Service.RunAsync(First, CancellationToken.None);
+        (await fixture.Runner.NextAsync()).Complete(new(AutomationRun.Completed));
+        await again;
+        await fixture.UntilAsync(() => notifications.Shown.Count >= 4);
+        Assert.AreEqual(4, notifications.Shown.Count);
+        Assert.AreEqual("Nightly review", notifications.Shown[3].Title);
+    }
+
+    [TestMethod]
+    public void TheNotificationOfARun_SaysHowItEnded_AndHowLongItTook()
+    {
+        var run = new AutomationRun("run", First, Noon, "manual") { Name = "Deploy", Status = AutomationRun.Cancelled, EndedAt = Noon.AddHours(1).AddMinutes(5), SessionId = "s1" };
+        var told = AutomationRunNotice.Of(run, null);
+        Assert.AreEqual(("Deploy", "Cancelled in 1 h 05 min.", PluginNotificationTone.Warning, "s1"), (told.Title, told.Body, told.Tone, told.SessionId));
+        // A long answer is cut to what every system shows; a run without a name is named by its automation.
+        var cut = AutomationRunNotice.Of(run with { Name = null, Status = AutomationRun.Completed, EndedAt = Noon.AddSeconds(45) }, new string('a', 1000));
+        Assert.AreEqual(First, cut.Title);
+        Assert.IsLessThanOrEqualTo(PluginNotification.MaximumBodyLength, cut.Body!.Length);
+        StringAssert.StartsWith(cut.Body, "Completed in 45 s.\naaa");
+        StringAssert.EndsWith(cut.Body, "…");
+    }
+
+    // What the user was told, in order.
+    private sealed class RecordedNotifications : CodeAlta.Orchestration.Runtime.IUserNotifications
+    {
+        internal ConcurrentQueue<PluginNotification> Queue { get; } = new();
+
+        internal IReadOnlyList<PluginNotification> Shown => [.. Queue];
+
+        public ValueTask<bool> NotifyAsync(PluginNotification notification, CancellationToken cancellationToken)
+        {
+            Queue.Enqueue(notification);
+            return ValueTask.FromResult(true);
+        }
     }
 
     private sealed class Fixture : IAsyncDisposable

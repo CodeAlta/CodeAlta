@@ -130,6 +130,30 @@ public sealed class TerminalsRpcTests
     }
 
     [TestMethod]
+    public async Task ATerminalBeforeASession_StartsInTheCheckoutTheSessionWillWorkIn_AndInNoOtherFolder()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        // The project is a main checkout and has a linked worktree, laid out as git lays them out, without git.
+        Directory.CreateDirectory(Path.Combine(fixture.Project.ProjectPath, ".git"));
+        var linked = Directory.CreateDirectory(Path.Combine(fixture.Project.ProjectPath, ".git", "worktrees", "tree")).FullName;
+        File.WriteAllText(Path.Combine(linked, "commondir"), "../..");
+        var tree = fixture.Folder("tree");
+        File.WriteAllText(Path.Combine(tree, ".git"), $"gitdir: {linked}");
+
+        var inTree = await fixture.Service.CreateAsync(new(Epoch, fixture.Project.Id, null, null, null, null, Checkout: tree), default);
+        Assert.AreEqual(("ok", Path.GetFullPath(tree), fixture.Project.Id, null), (inTree.Status, fixture.Starts[^1].WorkingDirectory, inTree.Terminal!.ProjectId, inTree.Terminal.SessionId));
+        // The checkout of the project itself is its folder.
+        Assert.AreEqual("ok", (await fixture.Service.CreateAsync(new(Epoch, fixture.Project.Id, null, null, null, null, Checkout: fixture.Project.ProjectPath), default)).Status);
+        Assert.AreEqual(Path.GetFullPath(fixture.Project.ProjectPath), fixture.Starts[^1].WorkingDirectory);
+
+        // A folder that is no checkout of the repository of the project is not one a terminal starts in.
+        var starts = fixture.Starts.Count;
+        Assert.AreEqual("no_folder", (await fixture.Service.CreateAsync(new(Epoch, fixture.Project.Id, null, null, null, null, Checkout: fixture.Folder("elsewhere")), default)).Status);
+        Assert.AreEqual("invalid", (await fixture.Service.CreateAsync(new(Epoch, fixture.Project.Id, null, null, null, null, Checkout: "relative"), default)).Status);
+        Assert.AreEqual(starts, fixture.Starts.Count);
+    }
+
+    [TestMethod]
     public async Task ThePage_TypesSizesNamesAndClosesATerminal()
     {
         await using var fixture = await Fixture.CreateAsync();

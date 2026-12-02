@@ -57,7 +57,7 @@ export function installedNotice(update: Pick<AppUpdateResponse, "installed" | "c
 export function runtimeNotification(runtime: Pick<AppRuntimeResponse, "status" | "version" | "minimumVersion"> | null | undefined, locale: Locale, onDownload: () => void): ToastProps | null {
   if (runtime?.status !== "outdated") return null;
   return { intent: "warning", icon: "warning-sign", timeout: 0,
-    message: translate(locale, "CodeAlta runs on .NET {version}, which can make it crash. Update .NET 10 to {minimum} or later.", { version: runtime.version, minimum: runtime.minimumVersion }),
+    message: translate(locale, "CodeAlta runs on .NET {version}, which can make it crash. Update .NET to {minimum} or later.", { version: runtime.version, minimum: runtime.minimumVersion }),
     action: { text: translate(locale, "Download .NET"), onClick: onDownload } };
 }
 

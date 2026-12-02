@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodeAlta.Catalog.Secrets;
 
 namespace CodeAlta.Fleet.NodeApi;
 
@@ -33,13 +34,19 @@ public static class FleetNodeMethods
     /// <summary>A small action on a session that starts no work (take a queued prompt back, change the provider, archive, stop a job), of the same list.</summary>
     public const string SessionsAct = "sessions.act";
 
+    /// <summary>A session read restricted to the scope of the calling agent.</summary>
+    public const string SessionsAgentRead = "sessions.agentRead";
+
+    /// <summary>A small session action restricted to the scope of the calling agent.</summary>
+    public const string SessionsAgentAct = "sessions.agentAct";
+
     /// <summary>Creates a session, and sends its first prompt when one is given.</summary>
     public const string SessionsCreate = "sessions.create";
 
     /// <summary>Sends a prompt that starts a turn (the idempotency key is the retry key of the owned command).</summary>
     public const string SessionsSend = "sessions.send";
 
-    /// <summary>Queues a prompt for after the running turn.</summary>
+    /// <summary>Queues a prompt: it is sent once the session has no turn at work, at once for a session that is idle.</summary>
     public const string SessionsQueue = "sessions.queue";
 
     /// <summary>Steers the running turn of a session, bound to its exact run.</summary>
@@ -742,7 +749,7 @@ public sealed record FleetCreateSessionParams(string? ProjectId = null, string? 
 
     /// <summary>
     /// Gets the signed request of the agent that starts the session as the child of its own, on behalf of the person of
-    /// the calling device (<see cref="Protocol.FleetAgentRequestKinds.Start"/>); null for a session a person starts.
+    /// the calling device (<see cref="Protocol.FleetAgentRequestKinds.Start"/> or <see cref="Protocol.FleetAgentRequestKinds.StartScript"/>); null for a session a person starts.
     /// </summary>
     public Protocol.FleetSignedAgentRequest? Agent { get; init; }
 
@@ -758,6 +765,9 @@ public sealed record FleetCreateSessionParams(string? ProjectId = null, string? 
     /// </summary>
     public string? Sandbox { get; init; }
 
+    /// <summary>Gets whether this is a signed <see cref="Protocol.FleetAgentRequestKinds.StartScript"/> rather than an ordinary creation.</summary>
+    public bool ForScript { get; init; }
+
     /// <summary>Gets whether the session can start sessions of its own; null for yes. A session an agent starts takes it from its request.</summary>
     public bool? SubSessions { get; init; }
 }
@@ -768,6 +778,9 @@ public sealed record FleetCreateSessionParams(string? ProjectId = null, string? 
 /// <param name="Send">The admission of its first prompt; null without one.</param>
 public sealed record FleetCreateSessionResult(string SessionId, string ProviderKey, FleetCommandResult? Send)
 {
+    /// <summary>Gets the operation that stops this script child's work, even while queued or between its turns; null for an ordinary child.</summary>
+    public Guid? ScriptOperationId { get; init; }
+
     /// <summary>Gets the permission mode a session an agent started runs in, as the node decided it; null for another session.</summary>
     public string? PermissionMode { get; init; }
 
@@ -787,7 +800,7 @@ public sealed record FleetSendParams(string SessionId, string Text, FleetModelSe
 
 /// <summary>The parameters of <c>sessions.queue</c>.</summary>
 /// <param name="SessionId">The session.</param>
-/// <param name="Text">The prompt to send after the running turn.</param>
+/// <param name="Text">The prompt to send once the session has no turn at work.</param>
 public sealed record FleetQueueParams(string SessionId, string Text)
 {
     /// <summary>Gets the next prompt's model, effort and agent prompt; null keeps the session's selection.</summary>
@@ -809,15 +822,19 @@ public sealed record FleetSteerParams(string SessionId, string Text, Guid Runtim
 }
 
 /// <summary>
-/// The parameters of <c>sessions.abort</c>: either the send to stop (<see cref="OperationId"/>), or the exact run of the
-/// session (<see cref="RuntimeInstanceId"/>, <see cref="AttachmentGeneration"/> and <see cref="RunId"/>).
+/// The parameters of <c>sessions.abort</c>: a script child (<see cref="ScriptOperationId"/>), a send (<see cref="OperationId"/>),
+/// or an exact run (<see cref="RuntimeInstanceId"/>, <see cref="AttachmentGeneration"/> and <see cref="RunId"/>).
 /// </summary>
 /// <param name="SessionId">The session.</param>
 /// <param name="OperationId">The operation of a send this caller was given.</param>
 /// <param name="RuntimeInstanceId">The runtime the caller saw.</param>
 /// <param name="AttachmentGeneration">The attachment the caller saw.</param>
 /// <param name="RunId">The run the caller saw.</param>
-public sealed record FleetAbortParams(string SessionId, Guid? OperationId = null, Guid? RuntimeInstanceId = null, long? AttachmentGeneration = null, string? RunId = null);
+public sealed record FleetAbortParams(string SessionId, Guid? OperationId = null, Guid? RuntimeInstanceId = null, long? AttachmentGeneration = null, string? RunId = null)
+{
+    /// <summary>Gets the operation from the receipt of a script child's creation. Only the device that started it can stop it this way.</summary>
+    public Guid? ScriptOperationId { get; init; }
+}
 
 /// <summary>
 /// The admission of an owned command: <c>accepted</c>, <c>replay</c> (a retry of the same key: the first receipt),
@@ -906,6 +923,9 @@ public sealed record FleetAskQuestion(string? Title, string? Question, string? D
 
     /// <summary>Gets what the empty free answer shows, when the question gives one.</summary>
     public string? FreeformPlaceholder { get; init; }
+
+    /// <summary>Gets whether the user may select more than one choice.</summary>
+    public bool AllowMultiSelect { get; init; }
 }
 
 /// <summary>The question of a session that waits for a person.</summary>
@@ -1044,7 +1064,14 @@ public sealed record FleetDeviceInfo(string DeviceId, string Name, string Finger
 /// <param name="SetBy">Who set its current value.</param>
 /// <param name="SetAt">When its current value was set.</param>
 /// <param name="Value">The value of a variable; null for a secret.</param>
-public sealed record FleetSecretInfo(string Name, int Version, string SetBy, DateTimeOffset SetAt, string? Value);
+public sealed record FleetSecretInfo(string Name, int Version, string SetBy, DateTimeOffset SetAt, string? Value)
+{
+    /// <summary>Gets the projects allowed to use a secret, or an empty list for all projects.</summary>
+    public IReadOnlyList<SecretProject> Projects { get; init; } = [];
+
+    /// <summary>Gets the credential provider that holds a bound secret, or null for a value on the machine.</summary>
+    public string? Provider { get; init; }
+}
 
 /// <summary>The result of <c>control.secrets.list</c>.</summary>
 /// <param name="Secrets">The secrets, by name, without their values.</param>

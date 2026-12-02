@@ -164,7 +164,9 @@ public sealed class CodeModeRunStoreTests
         var from = CodeModeResume.Prompt("run-1a", "merge#1", all: false);
         var all = CodeModeResume.Prompt("run-1a", null, all: true);
 
-        StringAssert.Contains(resume, "// @exec: {\"resume\": \"run-1a\", \"yield_ms\": 600000}");
+        StringAssert.Contains(resume, "// @exec: {\"resume\": \"run-1a\"}");
+        StringAssert.Contains(resume, "end the turn");
+        StringAssert.Contains(resume, "as a prompt");
         StringAssert.Contains(resume, "ask the user");
         StringAssert.Contains(from, "\"from\": \"merge#1\"");
         StringAssert.Contains(from, "`merge` (2nd occurrence)");
@@ -206,7 +208,7 @@ public sealed class CodeModeRunStoreTests
         await using (var before = new CodeModeRunRegistry(null))
         {
             await before.UseStoreAsync(new CodeModeRunStore(folder.Path));
-            var run = before.TryStart("session-1", "Poll", 1000, "call-3", new CodeModeRunStart(Code), (observer, token) =>
+            var run = before.TryStart("session-1", "Poll", 1000, "call-3", new CodeModeRunStart(Code) { IsIdempotent = path => path == "codemode.sleep" }, (observer, token) =>
                 new CodeModeHost(CodeModeApi.Empty, new CodeModeScriptCache()).RunAsync(CodeModeSource.Prepare(Code), new NoCalls(), null, observer, token), out var refusal);
             Assert.IsNotNull(run, refusal);
             runId = run.Id;
@@ -214,7 +216,7 @@ public sealed class CodeModeRunStoreTests
         }
 
         // The hour passed while CodeAlta was closed, but for a moment: the last wake time a sleep records is the one it keeps.
-        File.AppendAllLines(Path.Combine(folder.Path, runId, "sleeps.jsonl"), [$$"""{"key":"sleep#0","wakeAt":"{{DateTimeOffset.UtcNow.AddMilliseconds(500):O}}"}"""]);
+        File.AppendAllLines(Path.Combine(folder.Path, runId, "sleeps.jsonl"), [$$"""{"key":"sleep#0","wakeAt":"{{DateTimeOffset.UtcNow.AddMilliseconds(500):O}}"}"""]); // not a limit
 
         // CodeAlta closed while the script slept: the run is not over, and the next start schedules its resume.
         var kept = new CodeModeRunStore(folder.Path).TryLoad(runId)!;
@@ -270,6 +272,36 @@ public sealed class CodeModeRunStoreTests
         Assert.IsTrue(store.MarkAutoResumed("run-ok"));
         Assert.IsFalse(store.MarkAutoResumed("run-ok"), "once");
         Assert.IsNull(CodeModeResume.AutoResumeTime(store, store.TryLoad("run-ok")!, out _));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void InterruptedSleep_RepeatsACompletedMutationOnlyWithConsentOrAReplayedCheckpoint(bool checkpointed)
+    {
+        using var folder = new TemporaryFolder();
+        var wakeAt = DateTimeOffset.UtcNow.AddHours(1);
+        WriteRun(folder.Path, "run-mutate", endedAt: DateTimeOffset.UtcNow, status: "interrupted",
+            source: checkpointed ? """await step("write", () => alta.run(["change"])); await sleep("1h");""" : """await alta.run(["change"]); await sleep("1h");""",
+            calls: [checkpointed
+                ? """{"event":"started","call":"0:0","path":"alta.run","stepKey":"write#0","args":"change"}"""
+                : """{"event":"started","call":"0:0","path":"alta.run","args":"change"}""",
+                """{"event":"ended","call":"0:0","status":"succeeded"}"""],
+            steps: checkpointed ? [Step(0, "write#0", "1")] : [],
+            sleeps: [$$"""{"key":"sleep#0","wakeAt":"{{wakeAt:O}}"}"""]);
+        var store = new CodeModeRunStore(folder.Path);
+        var run = store.TryLoad("run-mutate")!;
+        var wake = CodeModeResume.AutoResumeTime(store, run, out var reason);
+        if (checkpointed)
+        {
+            Assert.AreEqual(wakeAt, wake, reason);
+        }
+        else
+        {
+            Assert.IsNull(wake, "the call completed, but a resume would execute it again");
+            StringAssert.Contains(reason, "`alta.run` outside any step");
+            Assert.IsNotNull(CodeModeResume.TryPlan(store, run.SessionId, Resume(run.Id), Options(run.Id) with { RerunInFlight = true }, out _));
+        }
     }
 
     [TestMethod]

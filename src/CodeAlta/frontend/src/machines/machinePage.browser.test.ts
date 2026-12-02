@@ -3,7 +3,7 @@ import test from "node:test";
 import { edge, withCanvas } from "../statistics/browserHarness";
 import { testLimit } from "../testTime";
 
-const options = { entry: "../machines/machinePage.mount.tsx", fixture: "machineFixture", rpcFixture: "../demo-api.ts", styles: ["../machines/machines.css", "../secrets/secrets.css", "../mobile/canvas/canvas.css", "../mobile/settings/settings.css"],
+const options = { entry: "../machines/machinePage.mount.tsx", fixture: "machineFixture", rpcFixture: "../demo-api.ts", styles: ["../machines/machines.css", "../fleet/console/fleetConsole.css", "../secrets/secrets.css", "../mobile/canvas/canvas.css", "../mobile/settings/settings.css"],
   width: 1100, height: 900, reducedMotion: true } as const;
 const type = (selector: string, value: string) => `(() => { const input = document.querySelector(${JSON.stringify(selector)});
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
@@ -242,22 +242,23 @@ test("the computer that manages a machine sets, rotates and deletes its secrets 
       assert.equal(await page.evaluate(`document.querySelector('${section} .secrets-empty').textContent`), "No secret on this machine.");
       assert.equal(await page.evaluate(`document.querySelector('${section} [data-variable=GRAFANA_URL] input').value`), "https://grafana.example");
 
-      // Add a secret…: its name and its value, sent to the machine; the row shows its name, its reference and its version only.
+      // Add a secret…: its name and its value in a popover, sent to the machine; the row shows its name, the copy of its reference and its version only.
       await page.clickText(`${section} .bp6-button`, "Add a secret…");
-      await page.until(`document.querySelector('${section} .secret-new[data-kind=secret]')`, "the form");
-      await page.evaluate(type(`${section} .secret-new[data-kind=secret] input[aria-label="Name of the secret"]`, "GRAFANA_TOKEN"));
-      await page.evaluate(type(`${section} .secret-new[data-kind=secret] input[aria-label="Value of the secret"]`, "glsa_value_1"));
-      await page.clickText(`${section} .secret-new[data-kind=secret] .bp6-button`, "Add");
-      await page.until(`document.querySelector('${section} [data-secret=GRAFANA_TOKEN]')?.textContent.includes('Version 1')`, "the secret listed");
-      assert.equal(await page.evaluate(`document.querySelector('${section} [data-secret=GRAFANA_TOKEN] .secret-reference').textContent`), "${secret:GRAFANA_TOKEN}");
+      await page.until(`document.querySelector('.secret-new-popover .secret-new[data-kind=secret]')`, "the form");
+      await page.evaluate(type(`.secret-new-popover input[aria-label="Name of the secret"]`, "GRAFANA_TOKEN"));
+      await page.evaluate(type(`.secret-new-popover input[aria-label="Value of the secret"]`, "glsa_value_1"));
+      await page.clickText(`.secret-new-popover .bp6-button`, "Add");
+      await page.until(`document.querySelector('${section} [data-secret=GRAFANA_TOKEN]')?.textContent.includes('This computer · v1')`, "the secret listed");
+      assert.equal(await page.evaluate(`document.querySelector('${section} [data-secret=GRAFANA_TOKEN] .secret-reference-copy').getAttribute('aria-label')`), "Copy ${secret:GRAFANA_TOKEN}");
+      assert.equal(await page.evaluate(`!!document.querySelector('${section} [data-secret=GRAFANA_TOKEN] td[data-column=projects]')`), false, "a machine that limits no secret has no column for it");
       await page.shot("machine-page-secrets");
 
       // Rotate: a new value in a popover beside the row, a new version.
-      await page.clickText(`${section} [data-secret=GRAFANA_TOKEN] .bp6-button`, "Rotate");
+      await page.evaluate(`document.querySelector('${section} button[aria-label="Rotate GRAFANA_TOKEN"]').click()`);
       await page.until(`document.querySelector('.secret-rotate input')`, "the new value");
       await page.evaluate(type(".secret-rotate input", "glsa_value_2"));
       await page.clickText(".secret-rotate .bp6-button", "Rotate");
-      await page.until(`document.querySelector('${section} [data-secret=GRAFANA_TOKEN]')?.textContent.includes('Version 2')`, "rotated");
+      await page.until(`document.querySelector('${section} [data-secret=GRAFANA_TOKEN]')?.textContent.includes('This computer · v2')`, "rotated");
 
       // A variable is edited in place.
       await page.evaluate(type(`${section} [data-variable=GRAFANA_URL] input`, "https://grafana.example/v2"));
@@ -347,6 +348,34 @@ test("the computer that manages a machine lets agents of other machines in, spac
       assert.deepEqual(page.problems, []);
     }, options);
   });
+
+test("This computer lets its owner set the agent policy without turning on pairing", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.evaluate(`window.machineFixture.show('this-computer')`);
+    const section = ".this-computer .machine-agents";
+    const work = `${section} .machine-agent-spaces label:nth-child(2) input`;
+    const bypass = `${section} input[aria-label="Bypass permissions"]`;
+    await page.until(`document.querySelector('${work}')`, "the agent policy of This computer");
+    const tag = `${section} .machine-section-head .bp6-tag`;
+    assert.equal(await page.evaluate(`document.querySelector('${tag}').textContent`), "Off");
+    assert.equal(await page.evaluate(`document.querySelector('.this-computer > .bp6-switch input').checked`), false);
+    assert.ok(await page.evaluate(`(() => { const section = document.querySelector('${section}'); return section.scrollWidth <= section.clientWidth; })()`));
+
+    await page.evaluate(`document.querySelector('${work}').click()`);
+    await page.until(`document.querySelector('${tag}')?.textContent === 'On'`, "the local space allowed");
+    await page.evaluate(choose(`${section} select`, "strict"));
+    await page.until(`document.querySelector('${section} select')?.value === 'strict' && !document.querySelector('${section} select').disabled`, "the local sandbox set");
+    await page.evaluate(`document.querySelector('${bypass}').click()`);
+    await page.until(`document.querySelector('.machine-bypass-confirm')`, "the local bypass confirmation");
+    assert.equal(await page.evaluate(`document.querySelector('${bypass}').checked`), false);
+    const changes = [{ agentSpace: ["work", true], machineId: null }, { agentSandbox: "strict", machineId: null }];
+    assert.deepEqual(await calls(page), changes);
+    await page.clickText(".machine-bypass-confirm .bp6-button", "Allow");
+    await page.until(`document.querySelector('${bypass}')?.checked === true`, "local bypass allowed");
+    assert.deepEqual(await calls(page), [...changes, { agentBypass: true, machineId: null }]);
+    assert.deepEqual(page.problems, []);
+  }, { ...options, width: 430 });
+});
 
 test("giving up managing a machine asks first, and a machine this computer does not manage says how to be given it", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
@@ -479,6 +508,10 @@ test("a machine that lets other people in cannot serve the phone page, and a com
     await page.until(`document.querySelector("${mobileSection} input[type=checkbox]")`, "the switch");
     await page.evaluate(`document.querySelector("${mobileSection} input[type=checkbox]").click()`);
     await page.until(`document.querySelector("${mobileSection} [role=alert]")?.textContent.includes('This machine lets other people in.')`, "the refusal");
+    // The state of the machine is read again right after the refusal: the reason stays once that read is done.
+    await page.until(`!document.querySelector("${mobileSection} input[type=checkbox]").disabled`, "the state read again");
+    await page.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
+    assert.match(await page.evaluate(`document.querySelector("${mobileSection} [role=alert]")?.textContent ?? ""`) as string, /This machine lets other people in\./, "the refusal outlives the read of the state");
     assert.equal(await page.evaluate(`document.querySelector("${mobileSection} input[type=checkbox]").checked`), false);
     assert.equal(await page.evaluate(`document.querySelector("${mobileSection} .mobile-canvas")`), null);
 

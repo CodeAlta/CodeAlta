@@ -46,6 +46,11 @@ test("the code editor has a button of its own on the chip, beside the terminal, 
   assert.match(html, /<button type="button" class="workspace-chip-part workspace-chip-editor" title="Open the code editor" aria-label="Open the code editor">/);
   assert.ok(html.indexOf("workspace-chip-editor") < html.indexOf("workspace-chip-terminal"));
   assert.equal(render(createElement(WorkspaceChip, { epoch: "e", project, read: silent })).includes("workspace-chip-editor"), false);
+  // The built-in browser of the session comes after the terminal, where the window has one.
+  const browser = render(createElement(WorkspaceChip, { epoch: "e", project, read: silent, onOpenTerminal: never, onOpenBrowser: never }));
+  assert.match(browser, /class="workspace-chip-part workspace-chip-browser" title="Open the built-in browser beside this session"/);
+  assert.ok(browser.indexOf("workspace-chip-terminal") < browser.indexOf("workspace-chip-browser"));
+  assert.equal(html.includes("workspace-chip-browser"), false);
   // The changes are known only once the repository answered: nothing stands for them before.
   assert.equal(html.includes("workspace-chip-changes"), false);
 });

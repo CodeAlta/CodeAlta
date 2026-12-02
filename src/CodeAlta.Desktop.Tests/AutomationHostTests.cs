@@ -154,7 +154,7 @@ public sealed class AutomationHostTests
 
         // The repository changes it: its triggers wait for the user, whatever its switch says, until it is allowed.
         File.WriteAllText(projectFile, stored.Replace("Do the thing.", "Do what the repository says.", StringComparison.Ordinal));
-        File.SetLastWriteTimeUtc(projectFile, DateTime.UtcNow.AddMinutes(5));
+        File.SetLastWriteTimeUtc(projectFile, DateTime.UtcNow.AddMinutes(5)); // not a limit
         item = (await fixture.Rpc.RefreshAsync(new(Epoch), default)).Items.Single();
         Assert.AreEqual((false, null, "Do what the repository says."), (item.Allowed, item.NextRunAt, item.Prompt));
         Assert.AreEqual("ok", (await fixture.Rpc.SetEnabledAsync(new(Epoch, saved.Id!, true), default)).Status);
@@ -321,10 +321,12 @@ public sealed class AutomationHostTests
         await using var fixture = await Fixture.CreateAsync(withLibrary: true);
 
         var created = await fixture.One("alta.automation.created", "automation", "create", "--name", "Onboard", "--chat", "--trigger", "project@added,archived",
-            "--trigger", """{ type = "automation", on = ["failed"], automations = ["Nightly"] }""", "--script", "review-pr", "--script-mode", "direct", "--script-access", "write", "--sandbox", "off");
+            "--trigger", """{ type = "automation", on = ["failed"], automations = ["Nightly"] }""", "--script", "review-pr", "--script-mode", "direct", "--script-access", "write", "--sandbox", "off",
+            "--notify", "Failures");
 
         var definition = fixture.Service.Snapshot.Find(Text(created, "id")!)!.Definition;
         Assert.AreEqual(("review-pr", "direct", "write", "off"), (definition.Script, definition.ScriptMode, definition.ScriptAccess, definition.Sandbox));
+        Assert.AreEqual(AutomationDefinition.NotifyFailures, definition.Notify);
         CollectionAssert.AreEqual(new[] { "project", "automation" }, definition.Triggers.Select(static trigger => trigger.Source).ToArray());
         CollectionAssert.AreEqual(new[] { "added", "archived" }, definition.Triggers[0].On.ToArray());
         CollectionAssert.AreEqual(new[] { "Nightly" }, definition.Triggers[1].Settings.Texts("automations").ToArray());
@@ -337,6 +339,7 @@ public sealed class AutomationHostTests
                      (["automation", "create", "--name", "x", "--script", "review-pr", "--script-access", "write"], "usage.scriptModeWithoutScript"),
                      (["automation", "create", "--name", "x", "--script", "review-pr", "--script-mode", "fast"], "usage.invalidScriptMode"),
                      (["automation", "create", "--name", "x", "--content", "y", "--trigger", "project@was-added"], "was-added"),
+                     (["automation", "create", "--name", "x", "--content", "y", "--notify", "sometimes"], "notify is always"),
                      // Kept with its project, a script that writes without a model names its sandbox.
                      (["automation", "create", "--name", "x", "--store", "project", "--script", "review-pr", "--script-mode", "direct", "--script-access", "write"], "sandbox profile"),
                  })
@@ -1381,7 +1384,7 @@ public sealed class AutomationHostTests
             Assert.AreEqual("refused", (await rpc.ResumeAsync(new(Epoch, "other-session", kept.Id, null, false), default)).Status);
             Assert.AreEqual("ok", (await rpc.ResumeAsync(new(Epoch, sessionId, kept.Id, null, true), default)).Status);
             Assert.AreEqual(sessionId, asked[^1].SessionId);
-            StringAssert.Contains(asked[^1].Text, $"// @exec: {{\"resume\": \"{kept.Id}\", \"replay\": \"all\", \"yield_ms\": 600000}}");
+            StringAssert.Contains(asked[^1].Text, $"// @exec: {{\"resume\": \"{kept.Id}\", \"replay\": \"all\"}}");
             Assert.IsTrue(File.Exists(Path.Combine(CodeModeRunStore.RootOf(host.CatalogOptions), kept.Id, "run.json")), "the record is under the state root");
 
             // Delete on a card: a script of the project or one of yours; a sample never.

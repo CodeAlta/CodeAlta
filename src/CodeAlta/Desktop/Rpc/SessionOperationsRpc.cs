@@ -28,6 +28,7 @@ internal sealed class SessionOperationsService
     private bool _closed;
     private readonly Func<string, CancellationToken, Task<OwnedSelectionChoices?>>? _choices;
     private readonly Func<string, string, CancellationToken, Task<string>>? _stopBackgroundTask;
+    private readonly Func<string, string, CancellationToken, Task<string>>? _withdrawSteer;
     private readonly OwnedSessionCommandService? _commands;
     private readonly Func<string, Task<OwnedSharedConversationResult>>? _describeShared;
     private readonly Func<string, Task<OwnedSharedConversationResult>>? _releaseShared;
@@ -51,6 +52,7 @@ internal sealed class SessionOperationsService
         _abortRun = commands.AdmitAbortRun;
         _choices = commands.GetObservedSelectionChoicesAsync;
         _stopBackgroundTask = commands.StopBackgroundTaskAsync;
+        _withdrawSteer = commands.TryWithdrawSteerAsync;
         _describeShared = commands.GetSharedConversationAsync;
         _releaseShared = commands.ReleaseSharedConversationAsync;
     }
@@ -74,6 +76,7 @@ internal sealed class SessionOperationsService
         _compact = (request, token) => hosts.Resolve(request.SessionId).AdmitCompact(request, token);
         _abortRun = (request, token) => hosts.Resolve(request.SessionId).AdmitAbortRun(request, token);
         _stopBackgroundTask = (sessionId, taskId, token) => hosts.Resolve(sessionId).StopBackgroundTaskAsync(sessionId, taskId, token);
+        _withdrawSteer = (sessionId, clientRequestId, token) => hosts.Resolve(sessionId).TryWithdrawSteerAsync(sessionId, clientRequestId, token);
         // The composer of a session of a paired machine offers what its machine listed; the space checks of this catalog
         // do not apply to it.
         _remote = sessionId => hosts.Resolve(sessionId) is Fleet.RemoteSessionHost;
@@ -96,6 +99,7 @@ internal sealed class SessionOperationsService
         _capacity = hosts.Local.ReceiptCapacity;
         _send = (request, token) => hosts.Resolve(request.SessionId).AdmitSend(request, token);
         _steer = (request, token) => hosts.Resolve(request.SessionId).AdmitSteer(request, token);
+        _withdrawSteer = (sessionId, clientRequestId, token) => hosts.Resolve(sessionId).TryWithdrawSteerAsync(sessionId, clientRequestId, token);
         _compact = (request, token) => hosts.Resolve(request.SessionId).AdmitCompact(request, token);
         _abortRun = (request, token) => hosts.Resolve(request.SessionId).AdmitAbortRun(request, token);
         _routes = hosts.Routes;
@@ -173,6 +177,7 @@ internal sealed class SessionOperationsService
             {
                 Images = request.Images?.Select(image => new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray(),
                 References = request.References is { } scope ? new(scope.ProjectId, scope.ProjectPath) : null,
+                Skills = request.Skills == true,
                 // The mode is checked against the provider by the host: null keeps the session's, "provider" leaves it to the provider.
                 Selection = request.Selection is { } value ? new(value.ProviderKey, value.AgentPromptId, value.ModelId,
                     value.ReasoningEffort is null ? null : Enum.Parse<AgentReasoningEffort>(value.ReasoningEffort)) { PermissionMode = value.PermissionMode } : null,
@@ -695,11 +700,27 @@ internal sealed class SessionOperationsService
                 return new("invalid_request", _epoch, null);
             if (Misrouted(request.SessionId, request.MachineId) is { } refused) return new(refused, _epoch, null);
             cancellationToken.ThrowIfCancellationRequested();
-            try { return Retain(_steer!(new(request.ClientRequestId, request.SessionId, runtime, attachment, request.ExpectedRunId, request.Text), cancellationToken)); }
+            try { return Retain(_steer!(new(request.ClientRequestId, request.SessionId, runtime, attachment, request.ExpectedRunId, request.Text) { Skills = request.Skills == true }, cancellationToken)); }
             catch (ArgumentException) { return new("invalid_request", _epoch, null); }
             catch (OperationCanceledException) { throw; }
             catch (Exception) { return new("admission_failed", _epoch, null); }
         }
+    }
+
+    // Takes back a steering message the run has not given to the model yet, named by the client request id of its steer.
+    // It leaves no receipt: the answer says whether the message was taken back or the model has it.
+    [NeoRpcMethod("withdrawSteer")]
+    public async Task<SessionWithdrawSteerResult> WithdrawSteerAsync(SessionWithdrawSteerRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        lock (_gate)
+        {
+            var denied = CheckEpoch(request.ExpectedEpoch);
+            if (denied is not null) return new(denied, _epoch, request.SessionId);
+            if (!Identity(request.SessionId, 256) || !Identity(request.ClientRequestId, 256)) return new("invalid_request", _epoch, request.SessionId);
+            if (_withdrawSteer is null) return new("unavailable", _epoch, request.SessionId);
+        }
+        return new(await _withdrawSteer(request.SessionId, request.ClientRequestId, cancellationToken).ConfigureAwait(false), _epoch, request.SessionId);
     }
 
     [NeoRpcMethod("compact")]
@@ -894,6 +915,8 @@ internal sealed record SessionSendRequest(string ExpectedEpoch, string ClientReq
     public string? MachineId { get; init; }
     public IReadOnlyList<SessionPromptImage>? Images { get; init; }
     public SessionReferenceScope? References { get; init; }
+    // True for a prompt of the composer (typed, queued, or sent through it by a plugin): each skill its text names as `/name` is given to the model.
+    public bool? Skills { get; init; }
     public SessionSelection? Selection { get; init; }
 }
 internal sealed record SessionReferenceScope(string ProjectId, string ProjectPath);
@@ -1022,7 +1045,14 @@ internal sealed record SessionSteerRequest(string ExpectedEpoch, string ClientRe
     // The machine of the session as the page shows it; null for this computer, or when the page does not say.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? MachineId { get; init; }
+    // True for a prompt of the composer (typed, queued, or sent through it by a plugin): each skill its text names as `/name` is given to the model.
+    public bool? Skills { get; init; }
 }
+// The steering message to take back, by the client request id of its steer.
+internal sealed record SessionWithdrawSteerRequest(string ExpectedEpoch, string SessionId, string ClientRequestId);
+// withdrawn: it never reaches the model; taken: the model has it or will have it; unavailable: the host of the session cannot
+// take it back; machine_offline: the machine of the session could not be asked; closed, stale_epoch, invalid_request, unconfigured.
+internal sealed record SessionWithdrawSteerResult(string Status, string? Epoch, string SessionId);
 internal sealed record SessionCompactRequest(string ExpectedEpoch, string ClientRequestId, string SessionId,
     string ExpectedRuntimeInstanceId, string ExpectedAttachmentGeneration)
 {

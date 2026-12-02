@@ -584,7 +584,7 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
             Cwd = connection.WorkingDirectory,
             Model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId,
             Effort = CodexCliModels.FromEffort(request.ReasoningEffort) is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
-            Summary = request.OmitReasoningSummaries ? new ReasoningSummary.None() : null,
+            Summary = request.OmitReasoningSummaries ? ReasoningSummary.None : null,
         };
         connection.CurrentModel = parameters.Model ?? connection.CurrentModel;
         connection.BeginTurn(null);
@@ -663,7 +663,7 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
                             {
                                 Kind = AgentSessionUpdateKind.UsageUpdated,
                                 Message = "Context usage updated.",
-                                Usage = CreateUsage(connection, _conversationCount),
+                                Usage = CreateUsage(connection, _conversationCount, includeOperation: false),
                             },
                             cancellationToken)
                         .ConfigureAwait(false);
@@ -730,7 +730,7 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
         };
     }
 
-    private static AgentSessionUsage? CreateUsage(Connection connection, int messageCount)
+    private static AgentSessionUsage? CreateUsage(Connection connection, int messageCount, bool includeOperation = true)
     {
         if (connection.LastUsage is not { } usage)
         {
@@ -740,15 +740,17 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
         var last = usage.Last;
         return new AgentSessionUsage(
             Window: new AgentWindowUsageSnapshot(last.TotalTokens, usage.ModelContextWindow, messageCount, Label: "Active context window", TotalContextEnvelope: usage.ModelContextWindow),
-            LastOperation: new AgentOperationUsageSnapshot(
-                Model: connection.CurrentModel,
-                InputTokens: last.InputTokens,
-                OutputTokens: last.OutputTokens,
-                CacheReadTokens: last.CachedInputTokens,
-                CacheWriteTokens: last.CacheWriteInputTokens,
-                CachedInputTokens: last.CachedInputTokens,
-                ReasoningTokens: last.ReasoningOutputTokens,
-                Cost: null),
+            LastOperation: includeOperation
+                ? new AgentOperationUsageSnapshot(
+                    Model: connection.CurrentModel,
+                    InputTokens: last.InputTokens,
+                    OutputTokens: last.OutputTokens,
+                    CacheReadTokens: last.CachedInputTokens,
+                    CacheWriteTokens: last.CacheWriteInputTokens,
+                    CachedInputTokens: last.CachedInputTokens,
+                    ReasoningTokens: last.ReasoningOutputTokens,
+                    Cost: null)
+                : null,
             Scope: AgentUsageScope.CurrentWindow,
             Source: AgentUsageSource.ProviderUsage,
             UpdatedAt: DateTimeOffset.UtcNow);

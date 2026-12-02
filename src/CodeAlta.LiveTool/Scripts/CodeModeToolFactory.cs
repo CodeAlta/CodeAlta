@@ -3,6 +3,7 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
+using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Scripts;
 
 namespace CodeAlta.LiveTool.Scripts;
@@ -22,8 +23,19 @@ public sealed record CodeModeToolOptions
     /// <summary>Gets how long <c>exec</c> waits for a run before it goes on in the background, when the script does not say.</summary>
     public TimeSpan DefaultYield { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Gets the folder where the runs of a session keep their source, by session id, or null to keep none.</summary>
-    public Func<string, string?>? SourceFolder { get; init; }
+    /// <summary>
+    /// Gets the folder where the runs of a session keep their source, by session id, or null to keep none. It is asked at
+    /// each run, and answers null for a session whose source is not kept: a sandboxed session, which reads no folder
+    /// CodeAlta writes for it.
+    /// </summary>
+    public Func<string, CancellationToken, ValueTask<string?>>? SourceFolder { get; init; }
+
+    /// <summary>
+    /// Gets whether the tools are those of sessions: a call of <c>exec</c> then comes with the tools of its session
+    /// (<see cref="AgentToolInvocation.Tools"/>), which its script calls and whose hooks check its calls, and a call that
+    /// comes without them (one a provider makes outside a turn of the session) is refused instead of running unchecked.
+    /// </summary>
+    public bool OfSessions { get; init; }
 
     /// <summary>Gets whether <c>exec</c> takes over the other tools (the <c>only</c> mode): the model calls them through scripts.</summary>
     public bool TakesOver { get; init; }
@@ -33,6 +45,9 @@ public sealed record CodeModeToolOptions
 
     /// <summary>Gets where the questions of scripts (<c>ask()</c>) reach the user, or null for a host where nobody can be asked.</summary>
     public ICodeModeQuestions? Questions { get; init; }
+
+    /// <summary>Gets where the notifications of scripts (<c>notify()</c>) reach the user, or null for a host that has nowhere to show them.</summary>
+    public IUserNotifications? Notifications { get; init; }
 
     /// <summary>Gets the library of scripts that <c>workflow("name")</c> runs, or null for none.</summary>
     public CodeModeScriptLibrary? Library { get; init; }
@@ -52,28 +67,21 @@ public sealed record CodeModeToolOptions
 }
 
 /// <summary>
-/// Creates the tools of Code Mode: <c>exec</c>, which runs a script with every tool of the session as a function, and
-/// <c>wait</c>, which waits for a script that went on in the background. Their names, descriptions and schemas never
-/// change, so the prompt cache holds; what a script can call is found inside it (<c>codemode.help()</c>).
+/// Creates the tools of Code Mode: <c>exec</c> runs a script with the tools of the session as functions. Its description
+/// and schema stay the same for the prompt cache; the script discovers its functions with <c>codemode.help()</c>.
 /// </summary>
 public static class CodeModeToolFactory
 {
     /// <summary>The name of the tool that runs a script.</summary>
     public const string ExecToolName = "exec";
 
-    /// <summary>The name of the tool that waits for a script.</summary>
-    public const string WaitToolName = "wait";
-
     /// <summary>Gets the name of the tool a library script with <c>meta.tool: true</c> is offered as: its name with underscores, such as <c>review_pr</c>.</summary>
     /// <param name="scriptName">The name of the script.</param>
     /// <returns>The name of the tool.</returns>
     public static string ScriptToolName(string scriptName) => scriptName.Replace('-', '_');
 
-    private const int MaxWaitMilliseconds = 600_000;
-
-    // A wait shorter than this is a poll that costs a whole request of the model: wait lasts at least this long, unless it
-    // stops the script.
-    private const int MinWaitMilliseconds = 10_000;
+    // The longest a turn is held for a script: past it the script goes on in the background.
+    private const int MaxYieldMilliseconds = 600_000;
 
     // How often exec looks again at a run whose yield has not passed: its clock stops while the run waits for the user.
     private static readonly TimeSpan YieldCheck = TimeSpan.FromMilliseconds(200);
@@ -81,12 +89,12 @@ public static class CodeModeToolFactory
     // The description of exec: the same text for every session that can start sessions of its own, so that prompt caches hold.
     private static readonly string ExecDescription = ExecDescriptionStart + """
 
-        - `agent(prompt, { tier, model, title, schema })` starts a sub-agent, a child session of its own for a part of the work, and resolves with its final answer once it ended (`alta.session.send` does not wait for one), or with the JSON value it answered when `schema` (a JSON Schema) is given; `worktree: true` has it work in a new git worktree of the project, on a branch of its own, so that sessions that change files in parallel do not collide; `subSessions: false` creates it without sessions of its own, for a part it must do itself. `parallel(thunks, { limit })` runs functions at once and turns a failure into `null`; `pipeline(items, ...stages)` takes each item through the stages on its own; `phase(title)` marks a part of the work. `session({ tier, title, worktree })` keeps a session for several prompts: `const s = await session(); await s.run("..."); await s.close();`, and `s.worktree` gives `{ folder, branch }` of its worktree.
+        - `agent(prompt, { tier, model, title, schema })` starts a sub-agent, a child session of its own for a part of the work, and resolves with its final answer once it ended (`alta.session.send` does not wait for one), or with the JSON value it answered when `schema` (a JSON Schema) is given; `worktree: true` has it work in a new git worktree of the project, on a branch of its own, so that sessions that change files in parallel do not collide; `subSessions: false` creates it without sessions of its own, for a part it must do itself. It runs on your model and reasoning effort unless you name a `tier`, a `model` (`provider:model` or `provider:model@effort`) or a `reasoning` (`low` to `max`); `agent` names its agent prompt, and `codemode.describe({ path: "agent" })` gives every option. `parallel(thunks, { limit })` runs functions at once and turns a failure into `null`; `pipeline(items, ...stages)` takes each item through the stages on its own; `phase(title)` marks a part of the work. `session({ tier, title, worktree })` keeps a session for several prompts: `const s = await session(); await s.run("..."); await s.close();`, and `s.worktree` gives `{ folder, branch }` of its worktree.
 
         """ + ExecDescriptionLibrary + $$"""
 
 
-        Options go on an optional first line: `// @exec: {"title": "…", "yield_ms": 30000, "timeout_ms": 600000, "budget_tokens": 500000}` (`budget_tokens` caps the tokens of the sessions the script starts; `max_output_tokens` is {{CodeModeResultFormatter.DefaultMaxOutputTokens}} by default). `exec` waits `yield_ms` (30 s by default) for the script. A script still running then goes on in the background: call `wait` with its run id, or end your turn, and its result comes back to this session as a prompt.
+        Options go on an optional first line: `// @exec: {"title": "…", "yield_ms": 30000, "timeout_ms": 600000, "budget_tokens": 500000}` (`budget_tokens` caps the tokens of the sessions the script starts; `max_output_tokens` is {{CodeModeResultFormatter.DefaultMaxOutputTokens}} by default). `exec` waits `yield_ms` (30 s by default) for the script. A script still running then goes on in the background, and its result comes back to this session as a prompt when it ends: go on with other work, or end your turn. Do not wait for it: while a tool call waits, the user cannot reach you.
         """ + ExecDescriptionEnd;
 
     // The description of exec for a session without sub-sessions: no agent() nor session(), which it does not have.
@@ -97,17 +105,17 @@ public static class CodeModeToolFactory
         """ + ExecDescriptionLibrary + $$"""
 
 
-        Options go on an optional first line: `// @exec: {"title": "…", "yield_ms": 30000, "timeout_ms": 600000}` (`max_output_tokens` is {{CodeModeResultFormatter.DefaultMaxOutputTokens}} by default). `exec` waits `yield_ms` (30 s by default) for the script. A script still running then goes on in the background: call `wait` with its run id, or end your turn, and its result comes back to this session as a prompt.
+        Options go on an optional first line: `// @exec: {"title": "…", "yield_ms": 30000, "timeout_ms": 600000}` (`max_output_tokens` is {{CodeModeResultFormatter.DefaultMaxOutputTokens}} by default). `exec` waits `yield_ms` (30 s by default) for the script. A script still running then goes on in the background, and its result comes back to this session as a prompt when it ends: go on with other work, or end your turn. Do not wait for it: while a tool call waits, the user cannot reach you.
         """ + ExecDescriptionEnd;
 
     private const string ExecDescriptionStart = """
-        Run JavaScript in CodeAlta to compose tool calls: independent calls run together, and only what the script returns comes back to you. Use it to batch independent reads and searches, or edits you have decided, into one step; for a single call, call the tool directly.
+        Run JavaScript in CodeAlta to compose tool calls: independent calls run together, and only what the script returns comes back to you. Use it to batch independent reads and searches, or edits you have decided, into one step; for a single call, call the tool directly when it is in your tool list.
 
         The script is the body of an async function: use `await` and `return`. It is plain JavaScript in strict mode, not Node.js: no TypeScript syntax, no `import` or `require`. It has no file, network or timer access of its own: every effect is a call of a function below, with this session's permissions.
 
         Functions (each takes one object and returns a promise of a value, not of text):
         - `tools.<name>(args)`: the tools of this session, such as `tools.read_file({ path })` (resolves to `{ content, startLine, endLine, more }`), `tools.list_dir({ path })` (resolves to text: one `[file] name` or `[dir] name` per line), `tools.grep({ pattern, path })`, `tools.shell_command({ command })` (resolves to `{ exitCode, stdout, stderr }`, also when the exit code is not 0).
-        - `alta.<group>.<command>(args)`: the commands of `alta` as functions, not a shell, such as `alta.session.list({ limit: 20 })`. Positional arguments and options go by name in camelCase, and `stdin` holds what `--stdin` reads. Resolves to the record the command writes, or to the list of its records; a failure throws an `AltaError` with a `code`.
+        - `alta.<group>.<command>(args)`: the commands of `alta` as functions, not a shell, such as `alta.session.list({ limit: 20 })`. Positional arguments and options go by name in camelCase, and `stdin` holds what `--stdin` reads: `alta session send <id> --queue-if-busy --stdin` is `alta.session.send({ sessionId, queueIfBusy: true, stdin })`. Resolves to the record the command writes, to the list of its records, or to `null` when it writes none; a failure throws an `AltaError` with a `code`. Every command and every group has `help()`, the text `--help` writes: `alta.session.send.help()`, `alta.session.help()`, `alta.help()`. `alta.run({ args: ["session", "list", "--limit=5"] })` runs a command line as it is and resolves to `{ exitCode, output, records }`: for a syntax a function does not have.
         - `mcp.<server>.<tool>(args)`: the tools of the MCP servers active in this session. A server that `alta.mcp.activate({ id: ["<server>"] })` activates is in `mcp` from the next `exec`, not in the script that activates it.
         - `codemode.help({ path })`, `codemode.search({ query })`, `codemode.describe({ path })`: find functions and read their TypeScript declarations, results included. Never guess a function or a field of a result: describe it first.
         """;
@@ -115,6 +123,7 @@ public static class CodeModeToolFactory
     private const string ExecDescriptionLibrary = """
         - `workflow("name", args)` runs a script of the library (the project's `.alta/scripts`, the user's, the samples) and resolves with what it returns: `codemode.search` finds them as `workflow:<name>`, and `codemode.describe({ path: "workflow:<name>" })` gives their arguments. `workflow({ scriptPath }, args)` runs a script file.
         - `ask(question, { choices, default })` asks the user and resolves with the answer; it throws an `AskError` (code `cancelled` or `unavailable`, as in an automation).
+        - `notify({ title, body, tone, session })` tells the user with a notification of CodeAlta (one of the system while CodeAlta is in the background), whose click opens this session: for the end of a long run nobody watches.
         - `sleep(duration)` waits (milliseconds, or "30s", "5m", "2h", "1d"; 7 days at most): a run CodeAlta ended during goes on by itself when it wakes.
         - `step(id, fn)` groups the calls of one part of the work; `log(...)`, `console.log(...)` and `text(...)` write output; `args` holds the arguments of the run.
         - `present(markdown)` shows Markdown to the user on the card of the run, at once; call it again to add a part. Use it when the user waits on a long run (progress, intermediate findings) or for a report the script writes for them; the result tells you what was presented, so do not repeat it. A quick script needs none: your answer presents its result. `image(path, { title })` attaches a picture to the result: the user sees it, and you too.
@@ -162,26 +171,11 @@ public static class CodeModeToolFactory
         }
         """;
 
-    private const string WaitDescription = "Wait for a script that `exec` left running in the background: returns its result, or what it wrote so far when `yield_ms` passes (30000 by default, at most 600000). Prefer one long wait, or other work, to repeated short ones. `terminate: true` stops the script.";
-
-    private const string WaitSchema = """
-        {
-          "type": "object",
-          "properties": {
-            "run": { "type": "string", "description": "The id of the run, such as run-7f3c2a." },
-            "yield_ms": { "type": "integer", "minimum": 1, "description": "How long to wait, in milliseconds; 30000 by default, at least 10000 unless it terminates, at most 600000." },
-            "terminate": { "type": "boolean", "description": "Stop the script instead of waiting for it." }
-          },
-          "required": ["run"],
-          "additionalProperties": false
-        }
-        """;
-
-    /// <summary>Creates the <c>exec</c> and <c>wait</c> tools of a session.</summary>
+    /// <summary>Creates the <c>exec</c> tool of a session.</summary>
     /// <param name="dispatcher">The dispatcher of <c>alta</c>.</param>
     /// <param name="caller">Who the session is, as for its <c>alta</c> tool.</param>
     /// <param name="options">The options of the host.</param>
-    /// <returns>The two tools.</returns>
+    /// <returns>The tool.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public static IReadOnlyList<AgentToolDefinition> Create(AltaCommandDispatcher dispatcher, AltaSessionToolOptions caller, CodeModeToolOptions options)
     {
@@ -201,9 +195,6 @@ public static class CodeModeToolFactory
                     },
                 },
                 (invocation, cancellationToken) => ExecAsync(dispatcher, caller, options, invocation, cancellationToken)),
-            new AgentToolDefinition(
-                new AgentToolSpec(WaitToolName, WaitDescription, Parse(WaitSchema)) { Exposure = AgentToolExposure.Model },
-                (invocation, cancellationToken) => WaitAsync(options, invocation, cancellationToken)),
         ];
     }
 
@@ -284,6 +275,11 @@ public static class CodeModeToolFactory
             return Failure("exec needs `code`: the JavaScript to run.");
         }
 
+        if (options.OfSessions && invocation.Tools is null)
+        {
+            return Failure("This call of `exec` reached CodeAlta outside a turn of its session: its script would run without the tools of the session and without the checks of its calls. Call `exec` again.");
+        }
+
         var code = codeElement.GetString() ?? string.Empty;
         var source = CodeModeSource.Prepare(code);
         if (source.Error is not null)
@@ -315,7 +311,7 @@ public static class CodeModeToolFactory
                 execOptions = kept.Options with
                 {
                     Title = execOptions.Title ?? kept.Options.Title,
-                    YieldMilliseconds = execOptions.YieldMilliseconds ?? kept.Options.YieldMilliseconds,
+                    YieldMilliseconds = execOptions.YieldMilliseconds,
                     MaxOutputTokens = execOptions.MaxOutputTokens ?? kept.Options.MaxOutputTokens,
                     TimeoutMilliseconds = execOptions.TimeoutMilliseconds ?? kept.Options.TimeoutMilliseconds,
                     BudgetTokens = execOptions.BudgetTokens ?? kept.Options.BudgetTokens,
@@ -339,11 +335,14 @@ public static class CodeModeToolFactory
 
         // A session without sub-sessions has no agent() nor session(): not in the API its scripts see, so a call is refused.
         var agentHost = caller.SessionOptions.SubSessions ? options.Agents : null;
-        var alta = new AltaScriptBinding(dispatcher.Describe(identity, cwd));
-        var tools = invocation.Tools is { } invoker ? new ToolScriptBinding(invoker, ["alta", ExecToolName, WaitToolName]) : null;
+        // The scripts of a session have the `alta` its model has: none when its tools leave `alta` out (a tool turned off
+        // for the session), every command line of its tree otherwise.
+        var hasAlta = invocation.Tools is not { } offered || offered.ListTools().Any(static spec => spec.Name == AltaSessionToolFactory.ToolName);
+        var alta = new AltaScriptBinding(hasAlta ? dispatcher.Describe(identity, cwd) : [], runsCommandLines: true);
+        var tools = invocation.Tools is { } invoker ? new ToolScriptBinding(invoker, ["alta", ExecToolName]) : null;
         CodeModeApi? api = null;
         api = new CodeModeApi([.. alta.Functions, .. tools?.Functions ?? [], .. CodeModeDiscovery.Functions,
-            .. agentHost is null ? [] : CodeModeAgentBinding.Functions, CodeModeAskBinding.Function, .. CodeModeValueBinding.Functions]);
+            .. agentHost is null ? [] : CodeModeAgentBinding.Functions, CodeModeAskBinding.Function, CodeModeNotifyBinding.Function, .. CodeModeValueBinding.Functions]);
         // The scripts of the library the run sees: those of its project, and of yours and the samples those its space has.
         var spaces = options.Library is null ? null
             : caller.Spaces ?? (options.SpaceOf is { } spaceOf ? await spaceOf(sessionId, cancellationToken).ConfigureAwait(false) : null);
@@ -359,13 +358,23 @@ public static class CodeModeToolFactory
             ResumesRunId = plan?.Run.Id,
             // The run a launcher of the library asked the session for: its value is for the user, not for an agent to work from.
             ForUser = options.Runs.RequiresCodeMode(sessionId) && CodeModeScriptRunPrompt.IsRunOfScript(plan?.Source ?? code),
+            // Of the functions of scripts, only agents change something: a resume may show a notification (notify()) again, but
+            // does not stop on it.
             IsIdempotent = path => path.StartsWith(AltaScriptBinding.Namespace + ".", StringComparison.Ordinal) ? alta.IsReadOnly(path)
                 : path.StartsWith(CodeModeDiscovery.Namespace + ".", StringComparison.Ordinal) ? !CodeModeAgentBinding.Paths.Contains(path) || path == CodeModeAgentBinding.ClosePath
                 : tools?.IsIdempotent(path) == true,
         };
 
+        // Asked before the run starts: nothing is awaited between its start and what stops it with the turn.
+        var sourceFolder = await SourceFolderOfAsync(options, sessionId, cancellationToken).ConfigureAwait(false);
         var run = options.Runs.TryStart(sessionId, execOptions.Title, maxOutputTokens, invocation.ToolCallId, start, (observer, runCancellation) =>
             {
+                // The pictures of the result are read as the session reads a picture: through its own tool, in its sandbox.
+                if (invocation.Tools is { } sessionTools)
+                {
+                    ((CodeModeRunHandle)observer).OpenImage = image => OpenImageAsync(sessionTools, image);
+                }
+
                 // The observer of a run is its handle: the sessions it starts know its id.
                 var agents = agentHost is { } sessions ? new CodeModeAgentBinding(sessions, sessionId, () => ((CodeModeRunHandle)observer).Id, execOptions.BudgetTokens) : null;
                 var values = new CodeModeValueBinding(options.Values, sessionId);
@@ -373,8 +382,9 @@ public static class CodeModeToolFactory
                 [
                     .. agents is null ? [] : CodeModeAgentBinding.Paths.Select(path => (path, (ICodeModeCallHandler)agents)),
                     (CodeModeAskBinding.Path, new CodeModeAskBinding(options.Questions, sessionId, () => ((CodeModeRunHandle)observer).Id)),
+                    (CodeModeNotifyBinding.Path, new CodeModeNotifyBinding(options.Notifications, sessionId)),
                     .. CodeModeValueBinding.Paths.Select(path => (path, (ICodeModeCallHandler)values)),
-                    (AltaScriptBinding.Namespace, new AltaScriptCallHandler(dispatcher, alta, identity with { ScriptRunId = ((CodeModeRunHandle)observer).Id }, cwd)),
+                    (AltaScriptBinding.Namespace, new AltaScriptCallHandler(dispatcher, alta, identity with { ScriptRunId = ((CodeModeRunHandle)observer).Id }, cwd, invocation.Tools)),
                     (ToolScriptBinding.ToolsNamespace, (ICodeModeCallHandler?)tools ?? new CodeModeCallRouter([])),
                     (ToolScriptBinding.McpNamespace, (ICodeModeCallHandler?)tools ?? new CodeModeCallRouter([])),
                     (CodeModeDiscovery.Namespace, discovery),
@@ -394,10 +404,10 @@ public static class CodeModeToolFactory
             return Failure(refusal!);
         }
 
-        var sourcePath = KeepSource(options, sessionId, run.Id, source);
+        var sourcePath = KeepSource(sourceFolder, run.Id, source);
 
         // While the turn waits for the run, stopping the turn stops it; once it goes on in the background, it no longer does.
-        var yieldTime = execOptions.YieldMilliseconds is { } yieldMs ? TimeSpan.FromMilliseconds(yieldMs) : options.DefaultYield;
+        var yieldTime = execOptions.YieldMilliseconds is { } yieldMs ? TimeSpan.FromMilliseconds(Math.Min(yieldMs, MaxYieldMilliseconds)) : options.DefaultYield;
         using (cancellationToken.Register(static state => ((CodeModeRunHandle)state!).Stop(), run))
         {
             try
@@ -408,6 +418,13 @@ public static class CodeModeToolFactory
                 {
                     var left = yieldTime - run.TimeNotWaitingForUser;
                     if (left <= TimeSpan.Zero && !run.WaitingForUser)
+                    {
+                        break;
+                    }
+
+                    // A longer yield is for a computation the turn needs: a script that waits for sessions of its own or
+                    // sleeps has the usual one, then leaves the turn free.
+                    if (yieldTime > options.DefaultYield && run.TimeNotWaitingForUser >= options.DefaultYield && WaitsLongFor(run) is not null)
                     {
                         break;
                     }
@@ -435,43 +452,73 @@ public static class CodeModeToolFactory
         }
 
         return new AgentToolResult(true, [new AgentToolResultItem.Text(
-            CodeModeResultFormatter.FormatRunning(run.Id, run.Elapsed, run.Calls, run.RecentOutput()) + SourceLine(sourcePath))]);
+            CodeModeResultFormatter.FormatRunning(run.Id, run.Elapsed, run.Calls, run.RecentOutput(), WaitsLongFor(run)) + SourceLine(sourcePath))]);
     }
 
-    private static async Task<AgentToolResult> WaitAsync(CodeModeToolOptions options, AgentToolInvocation invocation, CancellationToken cancellationToken)
+    private const string ViewImageToolName = "view_image";
+
+    // The content of a picture a script attached, as the tool of the session that looks at pictures gives it: a session
+    // that has no such tool, or whose sandbox or permissions refuse the file, attaches no picture.
+    private static async Task<(byte[]? Bytes, string? Why)> OpenImageAsync(IAgentRunToolInvoker tools, CodeModeImage image)
     {
-        var arguments = invocation.Arguments;
-        if (arguments.ValueKind != JsonValueKind.Object || !arguments.TryGetProperty("run", out var runElement) || runElement.ValueKind != JsonValueKind.String)
+        if (!tools.ListTools().Any(static spec => spec.Name == ViewImageToolName))
         {
-            return Failure("wait needs `run`: the id `exec` gave, such as run-7f3c2a.");
+            return (null, $"this session has no `{ViewImageToolName}` tool, so its scripts attach no picture.");
         }
 
-        var run = options.Runs.Find(invocation.SessionId, runElement.GetString()!);
-        if (run is null)
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
         {
-            var known = options.Runs.List(invocation.SessionId).Select(static info => info.Id).ToArray();
-            return Failure($"No run `{runElement.GetString()}` of this session.{(known.Length == 0 ? string.Empty : " Its runs: " + string.Join(", ", known) + ".")}");
+            writer.WriteStartObject();
+            writer.WriteString("path", image.Path);
+            writer.WriteEndObject();
         }
 
-        var terminates = arguments.TryGetProperty("terminate", out var terminate) && terminate.ValueKind == JsonValueKind.True;
-        if (terminates)
+        using var arguments = JsonDocument.Parse(stream.ToArray());
+        AgentToolResult result;
+        try
         {
-            run.Stop();
+            result = await tools.InvokeAsync(new AgentNestedToolCall(ViewImageToolName, arguments.RootElement.Clone()), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return (null, "the read was cancelled.");
         }
 
-        var yieldTime = arguments.TryGetProperty("yield_ms", out var yieldElement) && yieldElement.TryGetInt32(out var yieldMs) && yieldMs > 0
-            ? TimeSpan.FromMilliseconds(Math.Clamp(yieldMs, terminates ? 1 : MinWaitMilliseconds, MaxWaitMilliseconds))
-            : options.DefaultYield;
-        var (ended, result) = await options.Runs.WaitAsync(run, yieldTime, cancellationToken).ConfigureAwait(false);
-        if (ended)
+        if (!result.Success)
         {
-            return result is null
-                ? new AgentToolResult(true, [new AgentToolResultItem.Text($"Script {run.Id} ended; its result was already given to this session.")])
-                : new AgentToolResult(result.Status == CodeModeRunStatus.Completed, await WithImagesAsync(options.Runs, run, result, await options.Runs.FormatResultAsync(run, result).ConfigureAwait(false)).ConfigureAwait(false));
+            return (null, result.Error ?? string.Join(' ', result.Items.OfType<AgentToolResultItem.Text>().Select(static text => text.Value)));
         }
 
-        return new AgentToolResult(true, [new AgentToolResultItem.Text(CodeModeResultFormatter.FormatRunning(run.Id, run.Elapsed, run.Calls, run.RecentOutput()))]);
+        foreach (var item in result.Items)
+        {
+            switch (item)
+            {
+                case AgentToolResultItem.Image picture:
+                    return (Convert.FromBase64String(picture.Base64Data), null);
+                case AgentToolResultItem.LocalImage local:
+                    try
+                    {
+                        return (await File.ReadAllBytesAsync(local.Path).ConfigureAwait(false), null);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        return (null, $"cannot be read: {exception.Message}");
+                    }
+            }
+        }
+
+        return (null, $"`{ViewImageToolName}` gave no picture.");
     }
+
+    private static readonly System.Collections.Frozen.FrozenSet<string> SessionCalls = System.Collections.Frozen.FrozenSet.Create(StringComparer.Ordinal, CodeModeAgentBinding.Path, CodeModeAgentBinding.AskPath);
+
+    // What a run waits for that takes minutes, as its session is told; null when it computes or calls tools. A turn
+    // is never held for these: the sub-sessions of a session answer it by themselves, and so does a script that waits for them.
+    private static string? WaitsLongFor(CodeModeRunHandle run)
+        => !run.Running ? null
+            : run.PendingCalls(SessionCalls) is > 0 and var sessions ? (sessions == 1 ? "a sub-agent session" : $"{sessions.ToString(CultureInfo.InvariantCulture)} sub-agent sessions")
+            : run.Sleeping ? "a sleep" : null;
 
     // workflow({ scriptPath }) reads the file with the session's own read_file, so its sandbox and its tools apply.
     // workflow("name") runs a script of the library, the project's before the user's; the run records which (Statistics counts
@@ -555,9 +602,9 @@ public static class CodeModeToolFactory
     private static string SourceLine(string? sourcePath) => sourcePath is null ? string.Empty : $"Source: {sourcePath}\n";
 
     // The source of each run is kept as a file, so that the model fixes a long script with its file tools.
-    private static string? KeepSource(CodeModeToolOptions options, string sessionId, string runId, CodeModeSource source)
+    private static string? KeepSource(string? folder, string runId, CodeModeSource source)
     {
-        if (options.SourceFolder?.Invoke(sessionId) is not { } folder)
+        if (folder is null)
         {
             return null;
         }
@@ -570,6 +617,25 @@ public static class CodeModeToolFactory
             return path;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // Where the source of a run of the session is kept, or null for none. A folder that cannot be told keeps none: the
+    // script is in the call that starts it.
+    private static async ValueTask<string?> SourceFolderOfAsync(CodeModeToolOptions options, string sessionId, CancellationToken cancellationToken)
+    {
+        if (options.SourceFolder is not { } folderOf)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await folderOf(sessionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return null;
         }

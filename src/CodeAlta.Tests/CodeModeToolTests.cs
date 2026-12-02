@@ -16,8 +16,8 @@ public sealed class CodeModeToolTests
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var invoker = new FakeTools();
-        var (exec, _) = Create(root.Path, runs, sourceFolder: Path.Combine(root.Path, "sources"));
+        var invoker = new FakeTools { Alta = AltaTool(root.Path) };
+        var exec = Create(root.Path, runs, sourceFolder: Path.Combine(root.Path, "sources"));
 
         var result = await InvokeAsync(exec, """
             const file = await tools.read_file({ path: "a.txt" });
@@ -33,7 +33,8 @@ public sealed class CodeModeToolTests
             Assert.AreEqual("""{"content":"hello","issues":"2 open issues","prompt":"alta.prompt"}""", value.RootElement.GetRawText());
         }
 
-        CollectionAssert.AreEqual(new[] { "read_file", "github_list_issues" }, invoker.Calls.ToArray());
+        // Every call of the script is a call of a tool of the session, `alta` included.
+        CollectionAssert.AreEqual(new[] { "read_file", "github_list_issues", "alta", "alta" }, invoker.Calls.ToArray());
         // The source of the run is kept, for the model to fix it with its file tools.
         var source = Text(result).Split('\n').Single(static line => line.StartsWith("Source: ", StringComparison.Ordinal))["Source: ".Length..];
         StringAssert.Contains(File.ReadAllText(source), "tools.read_file");
@@ -45,7 +46,7 @@ public sealed class CodeModeToolTests
         using var root = TestTempDirectory.Create();
         var folder = Path.Combine(root.Path, "tool-output");
         await using var runs = new CodeModeRunRegistry(null) { ResultFolder = (_, _) => ValueTask.FromResult<string?>(folder) };
-        var (exec, _) = Create(root.Path, runs, sourceFolder: Path.Combine(root.Path, "sources"));
+        var exec = Create(root.Path, runs, sourceFolder: Path.Combine(root.Path, "sources"));
 
         var result = await InvokeAsync(exec, """
             // @exec: {"max_output_tokens": 300}
@@ -83,7 +84,7 @@ public sealed class CodeModeToolTests
             ResultFolder = (_, _) => ValueTask.FromResult<string?>(folder),
             SecretMasker = new CodeAlta.Agent.Runtime.AgentSecretMasker(() => [secret]),
         };
-        var (exec, _) = Create(root.Path, runs, sourceFolder: Path.Combine(root.Path, "sources"));
+        var exec = Create(root.Path, runs, sourceFolder: Path.Combine(root.Path, "sources"));
 
         // The script builds the secret: its source holds none.
         var result = await InvokeAsync(exec, """
@@ -127,8 +128,6 @@ public sealed class CodeModeToolTests
             // The raw-text form says to send the source itself; the rest of its description is the JSON form's.
             StringAssert.Contains(freeform.Description, "This is a FREEFORM tool: send the raw JavaScript source itself as the input, not JSON");
             Assert.AreEqual(exec.Spec.Description, freeform.Description!.Replace(" This is a FREEFORM tool: send the raw JavaScript source itself as the input, not JSON, a quoted string or a Markdown code fence.", string.Empty, StringComparison.Ordinal));
-            // The wait tool stays a JSON function.
-            Assert.IsNull(tools.Single(static tool => tool.Spec.Name == "wait").Spec.FreeformInput);
         }
     }
 
@@ -138,7 +137,7 @@ public sealed class CodeModeToolTests
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
         var invoker = new PatchTools();
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             const a = await tools.apply_patch("*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch");
@@ -162,7 +161,7 @@ public sealed class CodeModeToolTests
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             const found = await codemode.help({ path: "tools" });
@@ -180,7 +179,7 @@ public sealed class CodeModeToolTests
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             const hits = await codemode.search({ query: "issues" });
@@ -199,7 +198,7 @@ public sealed class CodeModeToolTests
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             return { none: await codemode.search({ query: "zzqx" }), declaration: await codemode.describe({ path: "alta.prompt.show" }) };
@@ -250,6 +249,256 @@ public sealed class CodeModeToolTests
         Assert.AreEqual("review", first.StepId, "a session belongs to the step that started it");
         StringAssert.StartsWith(first.RunId, "run-");
         Assert.IsTrue(agents.Requests.All(static request => request.Parent == "session-1"));
+    }
+
+    [TestMethod]
+    public async Task Agent_AndSession_TakeTheModelSelectionOfSessionCreate_UnderItsNamesToo()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var agents = new FakeAgents();
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache(), Agents = agents }).Single(static tool => tool.Spec.Name == "exec");
+
+        var result = await InvokeAsync(exec, """
+            await agent("one", { model: "codex:gpt@low", reasoning: "max", agent: "plan", sandbox: "workspace", timeout: 5000 });
+            await agent("two", { provider: "codex", model: "gpt", effort: "xhigh", promptId: "plan" });
+            await agent("colon", { provider: "ollama", model: "llama3:8b" });
+            await agent("three", { modelRef: "codex:gpt", reasoning: "none", title: undefined, tier: null });
+            await session({ title: "kept", provider: "codex", model: "codex:gpt", reasoning: "minimal" });
+            return "done";
+            """, new FakeTools());
+
+        Assert.IsTrue(result.Success, Text(result));
+        var requests = agents.All.ToArray();
+        Assert.AreEqual(("codex:gpt@low", AgentReasoningEffort.Max, "plan", "workspace", TimeSpan.FromSeconds(5)),
+            (requests[0].ModelRef, requests[0].Effort, requests[0].AgentPromptId, requests[0].Sandbox, requests[0].Timeout));
+        Assert.AreEqual(("codex:gpt", AgentReasoningEffort.XHigh, "plan"), (requests[1].ModelRef, requests[1].Effort, requests[1].AgentPromptId));
+        Assert.AreEqual("ollama:llama3:8b", requests[2].ModelRef, "the id of a model may hold a colon of its own");
+        Assert.AreEqual(("codex:gpt", AgentReasoningEffort.None, null, null), (requests[3].ModelRef, requests[3].Effort, requests[3].Title, requests[3].Tier));
+        Assert.AreEqual(("codex:gpt", AgentReasoningEffort.Minimal), (requests[4].ModelRef, requests[4].Effort));
+    }
+
+    // Issue #475: `reasoning` was dropped in silence, and the session ran at another effort than the one asked for.
+    [TestMethod]
+    public async Task Agent_AndSession_RefuseAnOptionTheyDoNotTake_AndStartNoSession()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var agents = new FakeAgents();
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache(), Agents = agents }).Single(static tool => tool.Spec.Name == "exec");
+
+        var result = await InvokeAsync(exec, """
+            const failure = (promise) => promise.then(() => "started", (e) => `${e.name}: ${e.message}`);
+            const kept = await session({ title: "kept" });
+            return [
+              await failure(agent("a", { reasonning: "max" })),
+              await failure(agent("a", { reasoning: "extreme" })),
+              await failure(agent("a", { reasoning: "max", effort: "low" })),
+              await failure(agent("a", { timeout: "5m" })),
+              await failure(agent("a", { worktree: "yes" })),
+              await failure(agent("a", { provider: "codex" })),
+              await failure(session({ schema: {} })),
+              await failure(kept.run("a", { tier: "quick" })),
+            ];
+            """, new FakeTools());
+
+        Assert.IsTrue(result.Success, Text(result));
+        using var value = ValueOf(result);
+        var failures = value.RootElement.EnumerateArray().Select(static item => item.GetString()!).ToArray();
+        StringAssert.Contains(failures[0], "TypeError: agent(prompt, options): unknown option `reasonning`. Did you mean `reasoning`? It takes: title, model, provider, tier, reasoning, agent,");
+        StringAssert.Contains(failures[1], "'extreme' is not a reasoning effort");
+        StringAssert.Contains(failures[2], "`reasoning` and `effort` are the same option");
+        StringAssert.Contains(failures[3], "`timeout` is a positive integer");
+        StringAssert.Contains(failures[4], "`worktree` is a boolean");
+        StringAssert.Contains(failures[5], "`provider` goes with `model`");
+        StringAssert.Contains(failures[6], "session(options): unknown option `schema`");
+        StringAssert.Contains(failures[7], "session.run(prompt, options): unknown option `tier`. It takes: timeout, schema.");
+        Assert.AreEqual(1, agents.All.Count, "only the session that was kept started");
+    }
+
+    [TestMethod]
+    public async Task Describe_OfAgentAndSession_DeclaresEveryOptionTheirFunctionsTake()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache(), Agents = new FakeAgents() }).Single(static tool => tool.Spec.Name == "exec");
+
+        var result = await InvokeAsync(exec, """return { agent: await codemode.describe({ path: "agent" }), session: await codemode.describe({ path: "session" }) };""", new FakeTools());
+
+        Assert.IsTrue(result.Success, Text(result));
+        using var value = ValueOf(result);
+        var declarations = new[] { value.RootElement.GetProperty("agent").GetString()!, value.RootElement.GetProperty("session").GetString()! };
+        foreach (var (declaration, function, own) in new[] { (declarations[0], CodeModeAgentBinding.Function, "prompt"), (declarations[1], CodeModeAgentBinding.Functions[1], "") })
+        {
+            using var schema = JsonDocument.Parse(function.InputSchemaJson!);
+            foreach (var option in schema.RootElement.GetProperty("properties").EnumerateObject().Where(option => option.Name != own))
+            {
+                StringAssert.Contains(declaration, option.Name + "?: ", $"`{option.Name}` of {function.Path}");
+            }
+        }
+
+        StringAssert.Contains(declarations[0], "reasoning?: \"minimal\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\" | \"none\"");
+        StringAssert.Contains(declarations[1], "run(prompt: string, options?: {");
+    }
+
+    [TestMethod]
+    public async Task AnAltaCallOfAScript_IsACallOfTheAltaToolOfItsSession_WhichItsHooksCheck()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var exec = Create(root.Path, runs);
+        const string script = """
+            return await step("write", () => alta.prompt.create({ promptId: "reviewer", scope: "global", stdin: "Review." }))
+              .then((created) => created.type, (e) => `${e.name}: ${e.message}`);
+            """;
+
+        var allowed = new FakeTools { Alta = AltaTool(root.Path) };
+        var ran = await InvokeAsync(exec, script, allowed);
+        var blocked = new FakeTools { Alta = AltaTool(root.Path), AltaBlocked = "The policy of this project refuses `alta prompt create`." };
+        var refused = await InvokeAsync(exec, script, blocked);
+
+        using var value = ValueOf(ran);
+        StringAssert.StartsWith(value.RootElement.GetString(), "alta.prompt", Text(ran));
+        var call = allowed.AltaCalls.Single();
+        Assert.AreEqual("""{"args":["prompt","create","--scope=global","--stdin","--","reviewer"],"stdin":"Review."}""", call.Arguments.GetRawText(), "a hook sees the command line the tool runs");
+        Assert.AreEqual("write", call.StepId);
+        StringAssert.StartsWith(call.ScriptRunId, "run-");
+        using var error = ValueOf(refused);
+        Assert.AreEqual("ToolError: The policy of this project refuses `alta prompt create`.", error.RootElement.GetString(), Text(refused));
+
+        // A hook that replaces the result: what is not the output of the command is a failure, never a value.
+        using var other = JsonDocument.Parse("""{"note":"redacted"}""");
+        foreach (var success in new[] { true, false })
+        {
+            var replaced = await InvokeAsync(exec, script, new FakeTools
+            {
+                Alta = AltaTool(root.Path),
+                AltaReplaced = new AgentToolResult(success, [new AgentToolResultItem.Text("redacted")]) { Structured = other.RootElement.Clone() },
+            });
+            using var answer = ValueOf(replaced);
+            StringAssert.StartsWith(answer.RootElement.GetString(), "ToolError: ", Text(replaced));
+        }
+    }
+
+    // The sub-sessions of a session answer it by themselves: a turn is never held for them, whatever the script or the
+    // model asks, so that the user can always reach the session.
+    [TestMethod]
+    public async Task AScriptThatWaitsForSubAgents_IsNotWaitedFor_ByItsExecPastTheUsualYield()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var agents = new GatedAgents();
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var tools = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache(), Agents = agents, DefaultYield = TimeSpan.FromMilliseconds(100) });
+        var exec = tools.Single(static tool => tool.Spec.Name == "exec");
+
+        var started = await InvokeAsync(exec, """
+            // @exec: {"yield_ms": 600000}
+            return await Promise.all([agent("Review A."), agent("Review B.")]);
+            """, new FakeTools()).WithinAsync(TestTime.Seconds(30));
+        var runId = runs.List("session-1").Single().Id;
+        agents.Release.SetResult();
+        var result = await runs.FindAny(runId)!.Completion.WithinAsync(TestTime.Seconds(30));
+
+        StringAssert.Contains(Text(started), "It waits for 2 sub-agent sessions.");
+        StringAssert.Contains(Text(started), "its result comes back to this session as a prompt when it ends");
+        StringAssert.Contains(result.ValueJson, "answer to Review A.", "the script itself goes on to its end");
+    }
+
+    private sealed class GatedAgents : ICodeModeAgents
+    {
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<CodeModeAgentResult> RunAsync(string parentSessionId, CodeModeAgentRequest request, CancellationToken cancellationToken)
+        {
+            await Release.Task.WaitAsync(cancellationToken);
+            return new CodeModeAgentResult("child", true, "completed", "answer to " + request.Prompt, null, Orchestration.Runtime.SessionUsageTotals.None, TimeSpan.Zero);
+        }
+
+        public Task<CodeModeAgentResult> OpenAsync(string parentSessionId, CodeModeAgentRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<CodeModeAgentResult> AskAsync(string runId, string sessionId, string prompt, JsonElement? schema, TimeSpan? timeout, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task CloseAsync(string runId, string sessionId) => Task.CompletedTask;
+    }
+
+    [TestMethod]
+    public async Task AnExecOfASession_ThatComesWithoutTheToolsOfItsSession_IsRefused_NotRunUnchecked()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "agent", WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache(), OfSessions = true }).Single();
+
+        // What a provider does with a call it cannot match to a turn: it runs the tool with no tools of the session.
+        var detached = await InvokeAsync(exec, """{"code":"return await alta.prompt.list({});"}""");
+        var started = runs.List("session-1").Count;
+        var inTurn = await InvokeAsync(exec, "return (await alta.prompt.list({})).length > 0;", new FakeTools { Alta = AltaTool(root.Path) });
+
+        Assert.IsFalse(detached.Success);
+        StringAssert.Contains(Text(detached), "outside a turn of its session");
+        Assert.AreEqual(0, started, "no run started");
+        Assert.IsTrue(inTurn.Success, Text(inTurn));
+    }
+
+    [TestMethod]
+    public async Task Describe_OfAnAltaCommand_PointsToItsHelp_AndDescribesThatHelpToo()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var exec = Create(root.Path, runs);
+
+        var result = await InvokeAsync(exec, """
+            return {
+              command: await codemode.describe({ path: "alta.prompt.show" }),
+              help: await codemode.describe({ path: "alta.prompt.show.help" }),
+              text: await alta.prompt.show.help(),
+            };
+            """, new FakeTools { Alta = AltaTool(root.Path) });
+
+        Assert.IsTrue(result.Success, Text(result));
+        using var value = ValueOf(result);
+        StringAssert.Contains(value.RootElement.GetProperty("command").GetString(), "`await alta.prompt.show.help()` gives its help");
+        StringAssert.Contains(value.RootElement.GetProperty("help").GetString(), "Promise<string>");
+        StringAssert.StartsWith(value.RootElement.GetProperty("text").GetString(), "Usage: alta prompt show");
+    }
+
+    [TestMethod]
+    public async Task ASessionWhoseAltaToolIsOff_HasNoAltaInItsScripts()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache() }).Single(static tool => tool.Spec.Name == "exec");
+        const string script = """
+            const help = await codemode.help({});
+            return { namespaces: help, list: typeof alta === "undefined" ? "none" : typeof alta.prompt, run: typeof alta === "undefined" ? "none" : typeof alta.run };
+            """;
+
+        var with = await InvokeAsync(exec, script, new FakeTools());
+        var without = await InvokeAsync(exec, script, new WithoutAlta(new FakeTools()));
+
+        using var offered = ValueOf(with);
+        Assert.AreEqual("function", offered.RootElement.GetProperty("run").GetString(), Text(with));
+        using var value = ValueOf(without);
+        Assert.AreEqual("none", value.RootElement.GetProperty("list").GetString(), Text(without));
+        Assert.IsFalse(value.RootElement.GetProperty("namespaces").GetString()!.Contains("alta (", StringComparison.Ordinal));
+    }
+
+    private sealed class WithoutAlta(IAgentRunToolInvoker inner) : IAgentRunToolInvoker
+    {
+        public IReadOnlyList<AgentToolSpec> ListTools() => [.. inner.ListTools().Where(static spec => spec.Name != "alta")];
+
+        public Task<AgentToolResult> InvokeAsync(AgentNestedToolCall call, CancellationToken cancellationToken) => inner.InvokeAsync(call, cancellationToken);
     }
 
     [TestMethod]
@@ -424,7 +673,7 @@ public sealed class CodeModeToolTests
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             try { await tools.read_file({ path: "missing.txt" }); return "no error"; }
@@ -436,13 +685,13 @@ public sealed class CodeModeToolTests
     }
 
     [TestMethod]
-    public async Task ARunPastItsYield_GoesOnInTheBackground_AndWaitCollectsItOnce()
+    public async Task ARunPastItsYield_GoesOnInTheBackground_AndItsResultComesBackAsOnePrompt()
     {
         using var root = TestTempDirectory.Create();
         var delivered = new List<string>();
         await using var runs = new CodeModeRunRegistry((_, prompt, _) => { lock (delivered) delivered.Add(prompt); return Task.CompletedTask; });
         var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, wait) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var started = await InvokeAsync(exec, """
             // @exec: {"title": "slow", "yield_ms": 50}
@@ -455,49 +704,16 @@ public sealed class CodeModeToolTests
         var task = runs.ListTasks("session-1").Single();
         Assert.AreEqual(("workflow", "slow", "call-1", (AgentBackgroundTaskOutcome?)null), (task.Kind, task.Description, task.ToolCallId, task.Outcome));
 
-        // The run ends while wait waits for it: the result is the wait's, not a prompt.
-        var waiting = InvokeAsync(wait, $$"""{"run":"{{runId}}","yield_ms":10000}""");
-        invoker.Gate.SetResult();
-        var waited = await waiting;
-        var again = await InvokeAsync(wait, $$"""{"run":"{{runId}}"}""");
-
-        Assert.IsTrue(waited.Success, Text(waited));
-        StringAssert.Contains(Text(waited), "hello");
-        StringAssert.Contains(Text(again), "already given");
-        Assert.IsEmpty(delivered, "a result that wait took is not delivered again");
-    }
-
-    [TestMethod]
-    public async Task ARunThatEndsDuringTheTurnThatStartedIt_IsLeftToAWaitOfThatTurn_AndNeverAPrompt()
-    {
-        using var root = TestTempDirectory.Create();
-        var delivered = new List<string>();
-        string? turn = "turn-1";
-        await using var runs = new CodeModeRunRegistry((_, prompt, _) => { lock (delivered) delivered.Add(prompt); return Task.CompletedTask; })
-        {
-            ActiveTurnOf = (_, _) => Task.FromResult<string?>(turn),
-        };
-        var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, wait) = Create(root.Path, runs);
-        await InvokeAsync(exec, """
-            // @exec: {"yield_ms": 50}
-            return (await tools.read_file({ path: "a.txt" })).content;
-            """, invoker);
-        var runId = runs.List("session-1").Single().Id;
-
-        // The run ends a moment after exec went on, before the wait of the same turn: nobody waits for it yet.
         await EndAsync(runs, runId, invoker);
-        Assert.IsEmpty(delivered, "the turn that started the run still runs: its wait takes the result");
-        var waited = await InvokeAsync(wait, $$"""{"run":"{{runId}}"}""");
-        StringAssert.Contains(Text(waited), "hello");
 
-        turn = null;
-        await runs.TurnEndedAsync("session-1");
-        Assert.IsEmpty(delivered, "a result that wait took is not delivered");
+        lock (delivered)
+        {
+            StringAssert.Contains(delivered.Single(), "hello", "the result finds its session by itself");
+        }
     }
 
     [TestMethod]
-    public async Task ARunThatEndsDuringTheTurnThatStartedIt_IsAPromptOnceThatTurnEndsWithoutTakingIt()
+    public async Task ARunThatEndsDuringTheTurnThatStartedIt_IsAPromptOnceThatTurnEnds()
     {
         using var root = TestTempDirectory.Create();
         var delivered = new List<string>();
@@ -507,7 +723,7 @@ public sealed class CodeModeToolTests
             ActiveTurnOf = (_, _) => Task.FromResult<string?>(turn),
         };
         var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         await InvokeAsync(exec, """
             // @exec: {"yield_ms": 50}
             return (await tools.read_file({ path: "a.txt" })).content;
@@ -537,7 +753,7 @@ public sealed class CodeModeToolTests
             ActiveTurnOf = (_, _) => Task.FromResult<string?>(turn),
         };
         var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         await InvokeAsync(exec, """
             // @exec: {"yield_ms": 50}
             return (await tools.read_file({ path: "a.txt" })).content;
@@ -568,44 +784,18 @@ public sealed class CodeModeToolTests
     }
 
     [TestMethod]
-    public async Task AShortWait_LastsAtLeastTheFloor_SoThatTheEndOfTheRunIsItsResult()
+    public async Task TheDescriptionOfExec_AsksForBatches_AndNotToWait_TheSameForEverySession()
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, wait) = Create(root.Path, runs);
-
-        await InvokeAsync(exec, """
-            // @exec: {"yield_ms": 10}
-            return (await tools.read_file({ path: "a.txt" })).content;
-            """, invoker);
-        var runId = runs.List("session-1").Single().Id;
-
-        // A wait of 100 ms is held to the floor (10 s): the run that ends after a second is its result, not a poll.
-        var waiting = InvokeAsync(wait, $$"""{"run":"{{runId}}","yield_ms":100}""");
-        await Task.Delay(TimeSpan.FromSeconds(1));
-        Assert.IsFalse(waiting.IsCompleted, "the wait is not over after 100 ms");
-        invoker.Gate.SetResult();
-        var waited = await waiting.WithinAsync(TestTime.Seconds(30));
-
-        Assert.IsTrue(waited.Success, Text(waited));
-        StringAssert.Contains(Text(waited), "hello");
-    }
-
-    [TestMethod]
-    public async Task TheDescriptionsOfExecAndWait_AskForBatches_AndOneLongWait_TheSameForEverySession()
-    {
-        using var root = TestTempDirectory.Create();
-        await using var runs = new CodeModeRunRegistry(null);
-        var (exec, wait) = Create(root.Path, runs);
-        var (again, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
+        var again = Create(root.Path, runs);
 
         StringAssert.Contains(exec.Spec.Description, "Use it to batch independent reads and searches, or edits you have decided, into one step");
         StringAssert.Contains(exec.Spec.Description, "In a batch, use `Promise.allSettled`");
         StringAssert.Contains(exec.Spec.Description, $"`max_output_tokens` is {CodeModeResultFormatter.DefaultMaxOutputTokens} by default");
         Assert.DoesNotContain("\"max_output_tokens\": ", exec.Spec.Description);
-        StringAssert.Contains(wait.Spec.Description, "30000 by default");
-        StringAssert.Contains(wait.Spec.Description, "Prefer one long wait, or other work, to repeated short ones");
+        StringAssert.Contains(exec.Spec.Description, "Do not wait for it: while a tool call waits, the user cannot reach you.");
         Assert.AreEqual(exec.Spec.Description, again.Spec.Description, "the prompt cache holds");
     }
 
@@ -655,7 +845,7 @@ public sealed class CodeModeToolTests
         var delivered = new TaskCompletionSource<(string Session, string Prompt)>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var runs = new CodeModeRunRegistry((session, prompt, _) => { delivered.TrySetResult((session, prompt)); return Task.CompletedTask; });
         var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         await InvokeAsync(exec, """
             // @exec: {"title": "slow", "yield_ms": 50}
@@ -678,7 +868,7 @@ public sealed class CodeModeToolTests
         var delivered = new TaskCompletionSource<(string Prompt, IReadOnlyList<PromptImageAttachment> Images)>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var runs = new CodeModeRunRegistry((_, prompt, images, _) => { delivered.TrySetResult((prompt, images)); return Task.CompletedTask; }, hold: null);
         var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         await InvokeAsync(exec, """
             // @exec: {"title": "slow", "yield_ms": 50}
@@ -704,7 +894,7 @@ public sealed class CodeModeToolTests
         File.WriteAllBytes(Path.Combine(root.Path, "out", "chart.png"), Png);
         File.WriteAllText(Path.Combine(root.Path, "notes.txt"), "not a picture");
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             image("out/chart.png", { title: "Chart" });
@@ -727,13 +917,32 @@ public sealed class CodeModeToolTests
         StringAssert.EndsWith(text, "Result:\ndone\n");
     }
 
+    // A picture is read as the session reads one: a file its sandbox or its tools keep from it is not attached.
+    [TestMethod]
+    public async Task APictureOfAScript_IsReadThroughTheImageToolOfItsSession_NeverBesideIt()
+    {
+        using var root = TestTempDirectory.Create();
+        File.WriteAllBytes(Path.Combine(root.Path, "chart.png"), Png);
+        await using var runs = new CodeModeRunRegistry(null);
+        var exec = Create(root.Path, runs);
+        const string script = """image("chart.png"); return "done";""";
+
+        var refused = await InvokeAsync(exec, script, new FakeTools { ImageRefusal = "This file is outside the sandbox of the session." });
+        var without = await InvokeAsync(exec, script, new FakeTools { ImageRefusal = "none" });
+
+        Assert.HasCount(1, refused.Items, "no picture is attached");
+        StringAssert.Contains(Text(refused), $"image skipped: {Path.Combine(root.Path, "chart.png")}: This file is outside the sandbox of the session.");
+        Assert.HasCount(1, without.Items);
+        StringAssert.Contains(Text(without), "this session has no `view_image` tool");
+    }
+
     [TestMethod]
     public async Task Exec_JournalsEachPresentedPart_AndTellsThemOnceWithTheResult()
     {
         using var root = TestTempDirectory.Create();
         var records = new List<AgentWorkflowEvent>();
         await using var runs = new CodeModeRunRegistry(null) { Journal = (_, record) => { lock (records) records.Add(record); return Task.CompletedTask; } };
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """
             present("## Reading");
@@ -760,7 +969,7 @@ public sealed class CodeModeToolTests
         using var root = TestTempDirectory.Create();
         var records = new List<AgentWorkflowEvent>();
         await using var runs = new CodeModeRunRegistry(null) { Journal = (_, record) => { lock (records) records.Add(record); return Task.CompletedTask; } };
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         const string Code = """
             // @exec: {"title": "review", "yield_ms": 600000}
             return await workflow("review", {"pr":1});
@@ -786,18 +995,18 @@ public sealed class CodeModeToolTests
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null, maxPerSession: 1);
         var invoker = new FakeTools { Gate = new TaskCompletionSource() };
-        var (exec, wait) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         await InvokeAsync(exec, """
             // @exec: {"yield_ms": 10}
             return (await tools.read_file({ path: "a.txt" })).content;
             """, invoker);
         var refused = await InvokeAsync(exec, "return 1;", invoker);
-        var stopped = await InvokeAsync(wait, $$"""{"run":"{{runs.List("session-1").Single().Id}}","terminate":true,"yield_ms":10000}""");
+        runs.Find("session-1", runs.List("session-1").Single().Id)!.Stop();
 
         Assert.IsFalse(refused.Success);
         StringAssert.Contains(Text(refused), "already runs 1 scripts");
-        StringAssert.StartsWith(Text(stopped), "Script stopped");
+        StringAssert.Contains(Text(refused), "alta workflow cancel <run-id>");
     }
 
     [TestMethod]
@@ -807,7 +1016,7 @@ public sealed class CodeModeToolTests
         await using var runs = new CodeModeRunRegistry(null);
         var invoker = new FakeTools();
         invoker.Files["review.js"] = "return `reviewed ${args.pr}`;";
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
 
         var result = await InvokeAsync(exec, """return await workflow({ scriptPath: "review.js" }, { pr: 231 });""", invoker);
 
@@ -826,7 +1035,7 @@ public sealed class CodeModeToolTests
         Assert.IsNull(library.Save("review", CodeModeScriptScope.Global, Meta + "\nreturn `global ${args.pr}`;", null, null).Refusal);
         Assert.IsNull(library.Save("review", CodeModeScriptScope.Project, Meta + "\nreturn `project ${args.pr}`;", project, null).Refusal);
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(project, runs, library: library);
+        var exec = Create(project, runs, library: library);
 
         var result = await InvokeAsync(exec, """
             const errors = [];
@@ -861,7 +1070,7 @@ public sealed class CodeModeToolTests
             return args.limit;
             """, project, null).Refusal);
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(project, runs, library: library);
+        var exec = Create(project, runs, library: library);
 
         var result = await InvokeAsync(exec, """
             const hits = await codemode.search({ query: "triage backlog" });
@@ -896,6 +1105,8 @@ public sealed class CodeModeToolTests
             return {
               sessions: await paths("session create send"),
               library: await paths("script run library"),
+              listing: await paths("library script list run"),
+              prefix: await paths("workflow:"),
               help: await codemode.help(),
               workflow: await codemode.help({ path: "workflow" }),
               agent: await codemode.describe({ path: "agent" }),
@@ -905,7 +1116,7 @@ public sealed class CodeModeToolTests
 
         var result = await InvokeAsync(exec, Script, new FakeTools());
         // A run without sessions to start has no agent().
-        var (bare, _) = Create(project, runs, library: library);
+        var bare = Create(project, runs, library: library);
         var without = await InvokeAsync(bare, "return { help: await codemode.help(), agent: await codemode.describe({ path: 'agent' }).catch(e => e.message) };", new FakeTools());
 
         Assert.IsTrue(result.Success, Text(result));
@@ -917,6 +1128,9 @@ public sealed class CodeModeToolTests
         var found = root0.GetProperty("library").EnumerateArray().Select(static hit => hit.GetString()).ToList();
         Assert.AreEqual("workflow", found[0]);
         CollectionAssert.Contains(found, "workflow:release-code", "a query for library scripts lists them");
+        CollectionAssert.Contains(root0.GetProperty("listing").EnumerateArray().Select(static hit => hit.GetString()).ToList(), "workflow:release-code",
+            "the scripts of the library are among the first results of a query for them, before the many commands that list or run something");
+        CollectionAssert.Contains(root0.GetProperty("prefix").EnumerateArray().Select(static hit => hit.GetString()).ToList(), "workflow:release-code");
         StringAssert.Contains(root0.GetProperty("help").GetString(), "Functions called by name: agent, session, workflow");
         StringAssert.Contains(root0.GetProperty("workflow").GetString(), "declare function workflow(name: string");
         StringAssert.Contains(root0.GetProperty("agent").GetString(), "declare function agent(prompt: string");
@@ -950,9 +1164,9 @@ public sealed class CodeModeToolTests
         string[] Names(SpaceFilter? spaces) => [.. codeMode.Create(dispatcher, new AltaSessionToolOptions { WorkingDirectory = project, Spaces = spaces }, others, null, null).Select(static tool => tool.Spec.Name)];
         var store = new CodeAltaConfigStore(options);
 
-        CollectionAssert.AreEqual(new[] { "alta", "exec", "wait", "review_pr" }, Names(null), "without the space of the session, the scripts of the project only");
-        CollectionAssert.AreEqual(new[] { "alta", "exec", "wait", "review_pr" }, Names(SpaceFilter.Load(store, "home")));
-        CollectionAssert.AreEqual(new[] { "alta", "exec", "wait", "mine", "review_pr" }, Names(SpaceFilter.Load(store, "work")));
+        CollectionAssert.AreEqual(new[] { "alta", "exec", "review_pr" }, Names(null), "without the space of the session, the scripts of the project only");
+        CollectionAssert.AreEqual(new[] { "alta", "exec", "review_pr" }, Names(SpaceFilter.Load(store, "home")));
+        CollectionAssert.AreEqual(new[] { "alta", "exec", "mine", "review_pr" }, Names(SpaceFilter.Load(store, "work")));
 
         var tool = codeMode.Create(dispatcher, new AltaSessionToolOptions { WorkingDirectory = project, CallerKind = "cli" }, others, null, null).Single(static tool => tool.Spec.Name == "review_pr");
         Assert.IsTrue(tool.Spec.Deferred);
@@ -984,7 +1198,7 @@ public sealed class CodeModeToolTests
         runs.RequireCodeMode("automation-session");
         Assert.AreEqual("on", runs.CodeModeOf("automation-session", null, null));
         Assert.AreEqual("off", runs.CodeModeOf("other", null, null));
-        CollectionAssert.AreEqual(new[] { "alta", "exec", "wait" },
+        CollectionAssert.AreEqual(new[] { "alta", "exec" },
             codeMode.Create(dispatcher, new AltaSessionToolOptions { SourceSessionIdProvider = static () => "automation-session" }, others, null, null).Select(static tool => tool.Spec.Name).ToArray());
         CollectionAssert.AreEqual(new[] { "alta" }, codeMode.Create(dispatcher, new AltaSessionToolOptions { SourceSessionId = "other" }, others, null, null).Select(static tool => tool.Spec.Name).ToArray());
         mode = "on";
@@ -994,7 +1208,7 @@ public sealed class CodeModeToolTests
         Assert.AreEqual("only", runs.CodeModeOf("other", null, null));
 
         CollectionAssert.AreEqual(new[] { "alta" }, off.Select(static tool => tool.Spec.Name).ToArray());
-        CollectionAssert.AreEqual(new[] { "alta", "exec", "wait" }, with.Select(static tool => tool.Spec.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "alta", "exec" }, with.Select(static tool => tool.Spec.Name).ToArray());
         Assert.IsTrue(with.Skip(1).All(static tool => tool.Spec.Exposure == AgentToolExposure.Model), "a script does not run scripts through exec");
         Assert.IsFalse(with.Any(static tool => tool.Spec.ScriptsTakeOver));
         Assert.IsTrue(only.Single(static tool => tool.Spec.Name == "exec").Spec.ScriptsTakeOver, "in only, exec takes over the other tools");
@@ -1021,18 +1235,18 @@ public sealed class CodeModeToolTests
         }
 
         // Without a setting, Code Mode is on.
-        Agree("gpt", "gpt-6.1-sol", "on", "alta,exec,wait");
-        Agree("haiku", "claude-haiku-4.5", "on", "alta,exec,wait");
+        Agree("gpt", "gpt-6.1-sol", "on", "alta,exec");
+        Agree("haiku", "claude-haiku-4.5", "on", "alta,exec");
 
         // A model turned off, beside one of the same provider that is not.
         File.WriteAllText(config, "[providers.copilot]\ntype = \"openai-chat\"\n\n[providers.copilot.model_overrides.\"claude-haiku-4.5\"]\ncode_mode = \"off\"\n");
-        Agree("gpt", "gpt-6.1-sol", "on", "alta,exec,wait");
+        Agree("gpt", "gpt-6.1-sol", "on", "alta,exec");
         Agree("haiku", "claude-haiku-4.5", "off", "alta");
 
         // The model of a provider wins over the provider, which wins over every session.
         File.WriteAllText(config, "[code_mode]\nmode = \"only\"\n\n[providers.copilot]\ntype = \"openai-chat\"\ncode_mode = \"off\"\n\n[providers.copilot.model_overrides.\"claude-haiku-4.5\"]\ncode_mode = \"on\"\n");
         Agree("gpt", "gpt-6.1-sol", "off", "alta");
-        Agree("haiku", "claude-haiku-4.5", "on", "alta,exec,wait");
+        Agree("haiku", "claude-haiku-4.5", "on", "alta,exec");
     }
 
     [TestMethod]
@@ -1058,7 +1272,7 @@ public sealed class CodeModeToolTests
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
         await runs.UseStoreAsync(new CodeModeRunStore(Path.Combine(root.Path, "runs")));
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         var first = new FakeTools();
 
         var failed = await InvokeAsync(exec, TwoReads, first);
@@ -1089,7 +1303,7 @@ public sealed class CodeModeToolTests
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
         await runs.UseStoreAsync(new CodeModeRunStore(Path.Combine(root.Path, "runs")));
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         await InvokeAsync(exec, TwoReads, new FakeTools());
         var runId = runs.List("session-1").Single().Id;
 
@@ -1119,7 +1333,7 @@ public sealed class CodeModeToolTests
         var store = Path.Combine(root.Path, "runs");
         await using var before = new CodeModeRunRegistry(null);
         await before.UseStoreAsync(new CodeModeRunStore(store));
-        var (execBefore, _) = Create(root.Path, before);
+        var execBefore = Create(root.Path, before);
         var hanging = new FakeTools { Gate = new TaskCompletionSource() };
         const string code = """
             // @exec: {"yield_ms": 50}
@@ -1137,7 +1351,7 @@ public sealed class CodeModeToolTests
         // CodeAlta starts again: the run is interrupted, with its call in flight.
         await using var after = new CodeModeRunRegistry(null);
         await after.UseStoreAsync(new CodeModeRunStore(store));
-        var (exec, _) = Create(root.Path, after);
+        var exec = Create(root.Path, after);
         var tools = new FakeTools();
         var refused = await InvokeAsync(exec, $$"""// @exec: {"resume": "{{runId}}"}""", tools);
         var agreed = await InvokeAsync(exec, $$"""// @exec: {"resume": "{{runId}}", "rerun_in_flight": true}""", tools);
@@ -1147,6 +1361,41 @@ public sealed class CodeModeToolTests
         StringAssert.Contains(Text(refused), "`mcp.github.list_issues` in step `issues` with {\"state\":\"open\"}");
         Assert.IsTrue(agreed.Success, Text(agreed));
         CollectionAssert.AreEqual(new[] { "github_list_issues" }, tools.Calls.ToArray());
+    }
+
+    [TestMethod]
+    public async Task Resume_RunsANotificationAgain_RatherThanStopOnIt()
+    {
+        using var root = TestTempDirectory.Create();
+        var store = Path.Combine(root.Path, "runs");
+        await using var before = new CodeModeRunRegistry(null);
+        await before.UseStoreAsync(new CodeModeRunStore(store));
+        var execBefore = Create(root.Path, before);
+        var hanging = new FakeTools { Gate = new TaskCompletionSource() };
+        await InvokeAsync(execBefore, """
+            // @exec: {"yield_ms": 50}
+            await notify("Started");
+            return await mcp.github.list_issues({ state: "open" });
+            """, hanging);
+        var runId = before.List("session-1").Single().Id;
+        var deadline = DateTime.UtcNow + TestTime.Seconds(10);
+        while (before.Store!.TryLoad(runId)?.InFlightCalls.Count is not 1)
+        {
+            Assert.IsLessThan(deadline, DateTime.UtcNow, "the call in flight was not recorded");
+            await Task.Delay(20);
+        }
+
+        // The notification shown before is no call that may have changed something: CodeAlta starts again, and only the call
+        // in flight holds the resume.
+        Assert.IsEmpty(before.Store.TryLoad(runId)!.CompletedCalls);
+        await using var after = new CodeModeRunRegistry(null);
+        await after.UseStoreAsync(new CodeModeRunStore(store));
+        var refused = await InvokeAsync(Create(root.Path, after), $$"""// @exec: {"resume": "{{runId}}"}""", new FakeTools());
+        hanging.Gate.SetResult();
+
+        Assert.IsFalse(refused.Success);
+        StringAssert.Contains(Text(refused), "`mcp.github.list_issues` outside any step");
+        Assert.DoesNotContain("codemode.notify", Text(refused));
     }
 
     // A library of one project with the scripts Run… and the automations start with `return await workflow("name", args)`.
@@ -1175,7 +1424,7 @@ public sealed class CodeModeToolTests
         var (project, library) = LibraryOf(root.Path);
         await using var runs = new CodeModeRunRegistry(null);
         await runs.UseStoreAsync(new CodeModeRunStore(Path.Combine(root.Path, "runs")));
-        var (exec, _) = Create(project, runs, library: library);
+        var exec = Create(project, runs, library: library);
         var first = new FakeTools();
 
         var ran = await InvokeAsync(exec, """return await workflow("count-steps", {});""", first);
@@ -1205,7 +1454,7 @@ public sealed class CodeModeToolTests
         var store = Path.Combine(root.Path, "runs");
         await using var before = new CodeModeRunRegistry(null);
         await before.UseStoreAsync(new CodeModeRunStore(store));
-        var (execBefore, _) = Create(project, before, library: library);
+        var execBefore = Create(project, before, library: library);
         var hanging = new FakeTools { Gate = new TaskCompletionSource(), GatedTool = "github_list_issues" };
         await InvokeAsync(execBefore, """
             // @exec: {"yield_ms": 50}
@@ -1222,7 +1471,7 @@ public sealed class CodeModeToolTests
         // CodeAlta starts again while the run waited for the issues.
         await using var after = new CodeModeRunRegistry(null);
         await after.UseStoreAsync(new CodeModeRunStore(store));
-        var (exec, _) = Create(project, after, library: library);
+        var exec = Create(project, after, library: library);
         var tools = new FakeTools();
         var refused = await InvokeAsync(exec, $$"""// @exec: {"resume": "{{runId}}"}""", tools);
         var resumed = await InvokeAsync(exec, $$"""// @exec: {"resume": "{{runId}}", "rerun_in_flight": true}""", tools);
@@ -1245,7 +1494,7 @@ public sealed class CodeModeToolTests
         var (dispatcher, _) = Dispatcher(root.Path);
         var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root.Path },
             new CodeModeToolOptions { Runs = runs, Cache = new CodeModeScriptCache(), Questions = questions }).Single(static tool => tool.Spec.Name == "exec");
-        var (withoutQuestions, _) = Create(root.Path, runs);
+        var withoutQuestions = Create(root.Path, runs);
 
         var answered = await InvokeAsync(exec, """
             const tag = await step("tag", () => ask("Which tag?", { choices: ["v1", "v2"], default: "v1" }));
@@ -1285,11 +1534,70 @@ public sealed class CodeModeToolTests
     }
 
     [TestMethod]
+    public async Task Resume_UsesTheNewCallsYield_NotTheYieldInTheKeptSource()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        await runs.UseStoreAsync(new CodeModeRunStore(Path.Combine(root.Path, "runs")));
+        var (dispatcher, _) = Dispatcher(root.Path);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { WorkingDirectory = root.Path },
+            new CodeModeToolOptions { Runs = runs, Cache = new(), DefaultYield = TimeSpan.FromMilliseconds(50) }).Single();
+        var original = await InvokeAsync(exec, """
+            // @exec: {"yield_ms": 600000}
+            return await tools.read_file({ path: "a.txt" });
+            """, new FakeTools());
+        Assert.IsTrue(original.Success, Text(original));
+        var runId = runs.List("session-1").Single().Id;
+        var tools = new FakeTools { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        try
+        {
+            var resumed = await InvokeAsync(exec, $$"""// @exec: {"resume": "{{runId}}"}""", tools).WithinAsync(TestTime.Seconds(5));
+            StringAssert.Contains(Text(resumed), "in the background");
+        }
+        finally
+        {
+            tools.Gate.SetResult();
+        }
+    }
+
+    [TestMethod]
+    public async Task ANestedWorkflowsUnawaitedSleep_DoesNotLeaveItsCallerSleeping()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var tools = new FakeTools { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), GatedTool = "github_list_issues" };
+        tools.Files["nested.js"] = """sleep("1h"); return 1;""";
+        var exec = Create(root.Path, runs);
+        var started = await InvokeAsync(exec, """
+            // @exec: {"yield_ms": 1}
+            await workflow({ scriptPath: "nested.js" });
+            return await mcp.github.list_issues({});
+            """, tools);
+        Assert.IsTrue(started.Success, Text(started));
+        var run = runs.FindAny(runs.List("session-1").Single().Id)!;
+        try
+        {
+            async Task WaitForParentCallAsync()
+            {
+                while (run.Running && run.PendingCalls(["mcp.github.list_issues"]) == 0) await Task.Delay(10);
+            }
+
+            await WaitForParentCallAsync().WithinAsync(TestTime.Seconds(30));
+            Assert.IsTrue(run.Running);
+            Assert.IsFalse(run.Sleeping, "the nested engine cancelled its unawaited call");
+        }
+        finally
+        {
+            tools.Gate.SetResult();
+        }
+    }
+
+    [TestMethod]
     public async Task ASleepingScript_GoesToTheBackground_AtTheYieldOfExec()
     {
         using var root = TestTempDirectory.Create();
         await using var runs = new CodeModeRunRegistry(null);
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
         var result = await InvokeAsync(exec, """
@@ -1299,7 +1607,7 @@ public sealed class CodeModeToolTests
             """, new FakeTools());
 
         Assert.IsTrue(result.Success, Text(result));
-        Assert.IsLessThan(TimeSpan.FromSeconds(30), clock.Elapsed, "the turn does not wait for the sleep");
+        Assert.IsLessThan(TestTime.Seconds(30), clock.Elapsed, "the turn does not wait for the sleep");
         var run = runs.FindAny(runs.List("session-1").Single().Id)!;
         Assert.IsTrue(run.Running);
         Assert.IsTrue(run.Backgrounded, "a sleeping script goes on in the background");
@@ -1315,7 +1623,7 @@ public sealed class CodeModeToolTests
         var dispatcher = new AltaCommandDispatcher(registry, new AltaServiceCollection().Add(new CatalogOptions { GlobalRoot = root.Path }).Add(registry).Add(runs));
         var noStore = await dispatcher.InvokeAsync(["workflow", "resume", "run-1"]);
         await runs.UseStoreAsync(new CodeModeRunStore(Path.Combine(root.Path, "runs")));
-        var (exec, _) = Create(root.Path, runs);
+        var exec = Create(root.Path, runs);
         await InvokeAsync(exec, TwoReads, new FakeTools());
         var runId = runs.List("session-1").Single().Id;
 
@@ -1337,7 +1645,10 @@ public sealed class CodeModeToolTests
         return (new AltaCommandDispatcher(registry, new AltaServiceCollection().Add(new CatalogOptions { GlobalRoot = root }).Add(registry)), registry);
     }
 
-    private static (AgentToolDefinition Exec, AgentToolDefinition Wait) Create(string root, CodeModeRunRegistry runs, string? sourceFolder = null,
+    private static AgentToolDefinition AltaTool(string root)
+        => AltaSessionToolFactory.Create(Dispatcher(root).Dispatcher, new AltaSessionToolOptions { CallerKind = "cli", WorkingDirectory = root });
+
+    private static AgentToolDefinition Create(string root, CodeModeRunRegistry runs, string? sourceFolder = null,
         CodeModeScriptLibrary? library = null)
     {
         var (dispatcher, _) = Dispatcher(root);
@@ -1346,9 +1657,9 @@ public sealed class CodeModeToolTests
             Runs = runs,
             Cache = new CodeModeScriptCache(),
             Library = library,
-            SourceFolder = sourceFolder is null ? null : _ => sourceFolder,
+            SourceFolder = sourceFolder is null ? null : (_, _) => ValueTask.FromResult<string?>(sourceFolder),
         });
-        return (tools.Single(static tool => tool.Spec.Name == "exec"), tools.Single(static tool => tool.Spec.Name == "wait"));
+        return tools.Single();
     }
 
     private static Task<AgentToolResult> InvokeAsync(AgentToolDefinition tool, string code, IAgentRunToolInvoker invoker)
@@ -1439,11 +1750,49 @@ public sealed class CodeModeToolTests
             new("read_file", "Reads a file.", Schema("""{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}""")) { RunsInParallel = true, Idempotent = true },
             new("github_list_issues", "Lists the issues of a repository.", Schema("""{"type":"object","properties":{"state":{"type":"string"}}}""")) { Group = "github", ScriptName = "list_issues" },
             new("alta", "alta", Schema("""{"type":"object"}""")),
+            .. ImageRefusal == "none" ? Array.Empty<AgentToolSpec>() : [new AgentToolSpec("view_image", "Looks at a picture.", Schema("""{"type":"object","properties":{"path":{"type":"string"}}}"""))],
         ];
+
+        // What the tool of the session that looks at pictures answers instead of the picture; null gives the picture, and
+        // "none" is a session without that tool.
+        public string? ImageRefusal { get; init; }
+
+        // The `alta` tool of the session, which the calls of `alta.*` go through; null answers them as any other tool.
+        public AgentToolDefinition? Alta { get; init; }
+
+        public List<AgentNestedToolCall> AltaCalls { get; } = [];
+
+        // What a hook of the session answers a call of `alta` with instead of running it; null runs it.
+        public string? AltaBlocked { get; init; }
+
+        // What a hook of the session answers a call of `alta` with after it ran, in the place of its result; null leaves it.
+        public AgentToolResult? AltaReplaced { get; init; }
 
         public async Task<AgentToolResult> InvokeAsync(AgentNestedToolCall call, CancellationToken cancellationToken)
         {
             lock (Calls) Calls.Add(call.ToolName);
+            if (call.ToolName == "view_image")
+            {
+                var file = call.Arguments.GetProperty("path").GetString()!;
+                if (ImageRefusal is { } refused) return new AgentToolResult(false, [new AgentToolResultItem.Text(refused)], refused);
+                return File.Exists(file)
+                    ? new AgentToolResult(true, [new AgentToolResultItem.Image(Convert.ToBase64String(File.ReadAllBytes(file)), "image/png")])
+                    : new AgentToolResult(false, [new AgentToolResultItem.Text("no such file.")], "no such file.");
+            }
+
+            if (call.ToolName == "alta" && Alta is not null)
+            {
+                lock (AltaCalls) AltaCalls.Add(call);
+                if (AltaBlocked is { } blocked) return new AgentToolResult(false, [new AgentToolResultItem.Text(blocked)], blocked);
+                if (AltaReplaced is { } replaced) return replaced;
+                return await Alta.Handler(new AgentToolInvocation(new ModelProviderId("provider"), "session-1", "call-1/1", "alta", call.Arguments)
+                {
+                    ParentToolCallId = "call-1",
+                    ScriptRunId = call.ScriptRunId,
+                    ScriptStepId = call.StepId,
+                }, cancellationToken);
+            }
+
             if (Gate is not null && (GatedTool is null || GatedTool == call.ToolName)) await Gate.Task.WaitAsync(cancellationToken);
             if (call.ToolName == "read_file")
             {

@@ -211,13 +211,16 @@ test("a terminal the page creates is listed at once; a host asks for the tab of 
   const created = await hub.create("p", "s", false);
   assert.equal(created.terminal?.id, "created");
   assert.deepEqual(hub.list().map(terminal => terminal.id), ["created"]);
-  assert.deepEqual(take(), ['create {"expectedEpoch":"epoch","projectId":"p","sessionId":"s","profile":null,"columns":null,"rows":null,"integration":false}']);
+  assert.deepEqual(take(), ['create {"expectedEpoch":"epoch","projectId":"p","sessionId":"s","profile":null,"columns":null,"rows":null,"integration":false,"checkout":null}']);
   await hub.create("p", null);
   assert.deepEqual(hub.list().map(terminal => terminal.id), ["created"], "Listed once.");
   assert.ok(take()[0].includes('"integration":true'));
   // The shell that was chosen, by the name the host gave it.
   await hub.create(null, null, true, "git-bash");
-  assert.deepEqual(take(), ['create {"expectedEpoch":"epoch","projectId":null,"sessionId":null,"profile":"git-bash","columns":null,"rows":null,"integration":true}']);
+  assert.deepEqual(take(), ['create {"expectedEpoch":"epoch","projectId":null,"sessionId":null,"profile":"git-bash","columns":null,"rows":null,"integration":true,"checkout":null}']);
+  // Before a session starts, a terminal opens in the checkout it will work in.
+  await hub.create("p", null, true, null, "/trees/quiet-heron");
+  assert.ok(take()[0].includes('"sessionId":null,"profile":null,"columns":null,"rows":null,"integration":true,"checkout":"/trees/quiet-heron"'));
   assert.equal(await hub.rename("created", "build"), "ok");
   hub.close("created");
   assert.deepEqual(take(), ['rename {"expectedEpoch":"epoch","id":"created","title":"build"}', 'close {"expectedEpoch":"epoch","id":"created"}']);

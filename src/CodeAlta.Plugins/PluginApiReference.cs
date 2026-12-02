@@ -40,8 +40,8 @@ public sealed record PluginApiMember(string Name, string Signature, string? Summ
 
 /// <summary>
 /// The API a source plugin is written against, read from the assemblies the running application has: the types
-/// of <c>CodeAlta.Plugins.Abstractions</c> and <c>CodeAlta.Plugins.Tui</c>, and the types of <c>CodeAlta.Agent</c>
-/// that their members name (tools, events). It is what an author looks a type or a member up in, in place of the
+/// of <c>CodeAlta.Plugins.Abstractions</c>, <c>CodeAlta.Plugins.Tui</c> and <c>CodeAlta.Artifacts.Format</c>, and the
+/// types of <c>CodeAlta.Agent</c> that their members name (tools, events). It is what an author looks a type or a member up in, in place of the
 /// source of CodeAlta.
 /// </summary>
 /// <remarks>
@@ -66,6 +66,8 @@ public sealed partial class PluginApiReference
         var abstractions = typeof(PluginBase).Assembly;
         var assemblies = new List<Assembly> { abstractions };
         if (TryLoad("CodeAlta.Plugins.Tui") is { } terminal) assemblies.Add(terminal);
+        // The format of artifacts, which the contracts of artifacts are written with and a plugin is compiled against.
+        assemblies.Add(typeof(CodeAlta.Artifacts.ArtifactManifest).Assembly);
         var agent = typeof(CodeAlta.Agent.AgentToolDefinition).Assembly;
         foreach (var assembly in assemblies.Append(agent)) ReadDocumentation(documentationDirectory ?? AppContext.BaseDirectory, assembly);
 
@@ -361,11 +363,12 @@ public sealed partial class PluginApiReference
     /// <summary>
     /// Returns the names of the types that are close to a name no type and no member has: the types that have
     /// the last word of the name (<c>PluginUiContext</c> gives the types named <c>...Context</c>), or else
-    /// those that have a word before it.
+    /// those that have a word before it. Among them, the types that share the most words of the name come first, then
+    /// those whose name starts as the name starts: when more types have the word than are returned, the nearest are kept.
     /// </summary>
     /// <param name="query">The name that was not found.</param>
     /// <param name="maximum">The most names to return.</param>
-    /// <returns>The names, in the order of the reference; empty when no word of the name is in a type name.</returns>
+    /// <returns>The names, the nearest first, each group in the order of the reference; empty when no word of the name is in a type name.</returns>
     /// <exception cref="ArgumentException"><paramref name="query"/> is blank.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maximum"/> is negative.</exception>
     public IReadOnlyList<string> Suggest(string query, int maximum = 32)
@@ -373,10 +376,19 @@ public sealed partial class PluginApiReference
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfNegative(maximum);
         // The words of a name, the last one first; "Plugin" is in most names and says nothing.
-        foreach (var word in NameWord().Matches(query).Select(static match => match.Value).Reverse())
+        string[] words = [.. NameWord().Matches(query).Select(static match => match.Value)];
+        // What the name starts with, without the letter an interface starts with.
+        var family = words.FirstOrDefault(static word => word.Length > 1) ?? query;
+        // The words that say something: "Plugin" is in most names, and a word of one or two letters in too many.
+        string[] meaningful = [.. words.Where(static word => word.Length >= 3 && !string.Equals(word, "Plugin", StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase)];
+        foreach (var word in words.Reverse())
         {
             if (word.Length < 3 || string.Equals(word, "Plugin", StringComparison.OrdinalIgnoreCase)) continue;
-            string[] near = [.. Types.Where(type => type.Name.Contains(word, StringComparison.OrdinalIgnoreCase)).Select(static type => type.Name).Take(maximum)];
+            // The names that share the most words of the name first, then those that start as it starts; the sort keeps
+            // the order of the reference within each group.
+            string[] near = [.. Types.Where(type => type.Name.Contains(word, StringComparison.OrdinalIgnoreCase)).Select(static type => type.Name)
+                .OrderByDescending(name => meaningful.Count(other => name.Contains(other, StringComparison.OrdinalIgnoreCase)))
+                .ThenByDescending(name => name.StartsWith(family, StringComparison.OrdinalIgnoreCase)).Take(maximum)];
             if (near.Length > 0) return near;
         }
 

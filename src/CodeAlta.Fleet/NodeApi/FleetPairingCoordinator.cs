@@ -173,8 +173,9 @@ public sealed class FleetPairingCoordinator
         TaskCompletionSource<FleetPairingOutcome>? outcome;
         lock (_gate)
         {
+            // Keep _outcome until the next CreateOffer replaces it (as expiry does) so a WaitPairing call that arrives
+            // just after redemption still observes the "redeemed" outcome instead of "No pairing code is open.".
             outcome = _outcome;
-            _outcome = null;
             _expiry?.Dispose();
             _expiry = null;
         }

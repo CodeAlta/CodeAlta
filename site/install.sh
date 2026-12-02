@@ -4,13 +4,13 @@
 #   curl -fsSL https://codealta.io/install.sh | sh
 #
 # It installs what CodeAlta needs and CodeAlta itself, for the current user:
-#   1. the .NET 10 SDK, when no suitable one is found: in ~/.dotnet with Microsoft's dotnet-install script, without
+#   1. the .NET 11 SDK, when no suitable one is found: in ~/.dotnet with Microsoft's dotnet-install script, without
 #      administrator rights. A .NET of the system that is too old is updated where it is, which asks for them;
 #   2. on Linux, what the window of the desktop app needs: GTK 4 and WebKitGTK 6.0, with the package manager of the
 #      system, and on Ubuntu 24.04 or later an AppArmor profile, as the browsers have. Both ask for administrator rights;
 #   3. CodeAlta, a .NET tool of nuget.org (dotnet tool update -g CodeAlta);
 #   4. ~/.dotnet/tools on the PATH of your shell, when it is not there yet.
-# A .NET 10 that is already there, of the system or of the user, is used as it is. Run the script again to update CodeAlta.
+# A .NET 11 that is already there, of the system or of the user, is used as it is. Run the script again to update CodeAlta.
 #
 # Options, after `sh -s --`:
 #   --desktop       CodeAlta Desktop (alta): the default where a desktop session is found
@@ -32,10 +32,8 @@ set -u
 # The only place CodeAlta is taken from, whatever feeds the user has: CODEALTA_NUGET_SOURCE names a mirror of nuget.org.
 NUGET_SOURCE="${CODEALTA_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
 DOTNET_INSTALL_URL="https://dot.net/v1/dotnet-install.sh"
-DOTNET_DOWNLOAD_PAGE="https://dotnet.microsoft.com/download/dotnet/10.0"
-DOTNET_CHANNEL="10.0"
-# CodeAlta Desktop crashes after hours on an older .NET 10 on macOS.
-MAC_MINIMUM_PATCH=13
+DOTNET_DOWNLOAD_PAGE="https://dotnet.microsoft.com/download/dotnet/11.0"
+DOTNET_CHANNEL="11.0"
 GUIDE="https://codealta.io/docs/getting-started/"
 TROUBLESHOOTING="https://codealta.io/docs/troubleshooting/"
 
@@ -316,22 +314,22 @@ pm_install() {
 
 # --- .NET ---------------------------------------------------------------------------------------------------------------
 
-# Whether the dotnet at $1 has what CodeAlta needs: an SDK 10 or later (dotnet tool is part of the SDK) and the released
-# .NET 10 runtimes its apps run on, .NET and ASP.NET Core, .NET recent enough on macOS. Sets $SDK_VERSION to its newest SDK.
+# Whether the dotnet at $1 has what CodeAlta needs: a released .NET 11 SDK (dotnet tool is part of the SDK, and
+# source plugins pin to released .NET 11) and the released .NET 11 runtimes its apps run on, .NET and ASP.NET Core.
+# Sets $SDK_VERSION to its newest released .NET 11 SDK.
 dotnet_ok() {
-    local sdks runtimes minimum
+    local sdks runtimes
     sdks=$("$1" --list-sdks 2> /dev/null) || return 1
     runtimes=$("$1" --list-runtimes 2> /dev/null) || return 1
-    SDK_VERSION=$(printf '%s\n' "$sdks" | awk '{ split($1, v, "."); if (v[1] + 0 >= 10) print $1 }' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+    # A preview SDK (11.0.100-rc.1) or another major (12.0.100) is rejected by plugin global.json.
+    SDK_VERSION=$(printf '%s\n' "$sdks" | awk '$1 !~ /-/ { split($1, v, "."); if (v[1] + 0 == 11) print $1 }' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
     [ -n "$SDK_VERSION" ] || return 1
-    minimum=0
-    [ "$OS" != macos ] || minimum=$MAC_MINIMUM_PATCH
-    # A preview runtime (10.0.0-rc.1) does not run a released application.
-    printf '%s\n' "$runtimes" | awk -v minimum="$minimum" '
+    # A preview runtime (11.0.0-rc.1) does not run a released application.
+    printf '%s\n' "$runtimes" | awk '
         $2 !~ /-/ {
             split($2, v, ".")
-            if (v[1] != 10) next
-            if ($1 == "Microsoft.NETCore.App" && (v[2] > 0 || v[3] + 0 >= minimum)) core = 1
+            if (v[1] != 11) next
+            if ($1 == "Microsoft.NETCore.App") core = 1
             if ($1 == "Microsoft.AspNetCore.App") web = 1
         }
         END { exit !(core && web) }'
@@ -452,7 +450,7 @@ install_dotnet_system() {
     case "$PM" in
         apt-get | dnf | zypper) packages="dotnet-sdk-$DOTNET_CHANNEL" ;;
         pacman) packages="dotnet-sdk" ;;
-        apk) packages="dotnet10-sdk" ;;
+        apk) packages="dotnet11-sdk" ;;
         *) packages="" ;;
     esac
     LAST_COMMAND=""

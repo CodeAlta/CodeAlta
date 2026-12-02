@@ -17,9 +17,11 @@ In a sandboxed session:
 - **Skill folders are read-only**: your own (`~/.alta/skills`, `~/.agents/skills`, `~/.copilot/skills`) and the [folders you added](../workspace/settings.md#skill-folders), so that an agent reads the files of a skill it uses. One inside the folder the session works in stays as it is; a folder of secrets, your home folder or a whole disk is never opened this way.
 - **Files that run programs later stay read-only**, even inside the project: `.git/config`, git hooks, the `.alta` settings and plugins, the settings of editors and of other coding agents. On Windows, CodeAlta holds them open while the sandbox runs, so that nothing replaces, deletes or moves them: in that time, git cannot change the configuration of the repository either (`git config`, `git push -u`, a new branch that tracks a remote, a worktree created in a repository with submodules), nor a `git checkout` or `git pull` in the same folder change one of those files. CodeAlta's own settings are saved as usual.
 - **The network** is what the profile says: the package registries only, nothing, or the internet. This computer and its local network are never reached.
-- **The environment** has no secret of yours, unless the profile names it or sets it.
+- **The environment** has no secret of yours, unless the profile names it or sets it, or you limited it to the project of the session (see [Secrets of a project](#secrets-of-a-project)).
 
 It does not protect against what you allow: a command you let run outside the sandbox runs with your rights. The model provider still receives what the session sends it.
+
+On Windows, a sandbox that is running can read a file or a folder created after it started beside the folders it reads, such as a new file in the folder above your project or a note another session writes in its scratchpad. What was there when it started stays out of reach.
 
 ## Turn it on
 
@@ -106,9 +108,23 @@ The programs of a sandbox start with an environment of their own: the variables 
 
 A profile that extends another gets its variables too, and an entry of the same name replaces the one of its base. While a secret a profile names is not set, or its vault is closed, the sandbox runs no command and says which one is missing.
 
-The secrets and variables a profile names are those of this computer, the same for every session of the profile, not those of a space, a project or an [environment](../secrets/readme.md). A session reads them when it starts and keeps them while it runs: a secret that [asks before use](../secrets/vaults.md) is asked for then, with those of the identity of its space. For a profile chosen while the session runs, nobody is asked: such a secret is given only if its use is still confirmed.
+The secrets and variables a profile names are those of this computer, the same for every session of the profile, not those of a space, a project or an [environment](../secrets/readme.md): a secret [limited to projects](../secrets/readme.md#limit-a-secret-to-projects) is refused there. A session reads them when it starts and keeps them while it runs: a secret that [asks before use](../secrets/vaults.md) is asked for then, with those of the identity of its space. For a profile chosen while the session runs, nobody is asked: such a secret is given only if its use is still confirmed.
 
 The folders of the sandbox (`HOME`, `TEMP`, the caches of the package managers) stay its own, whatever a profile sets.
+
+### Secrets of a project
+
+A sandboxed session also gets the secrets you limited to its project: a variable of the [environment of its project](../secrets/readme.md#project-environment), or of a [command line tool](../spaces.md#command-line-tools) of its space or project, whose value comes from secrets that are all [limited to projects](../secrets/readme.md#limit-a-secret-to-projects) or [given by the fleet for the project](../secrets/machines.md#secrets-of-your-machines-with-a-server). Its name can say a secret, such as `GH_TOKEN`, and its value can be kept in a vault:
+
+```toml
+# .alta/config.toml of acme-web; ACME_GH_TOKEN is limited to acme-web on this computer
+[env]
+GH_TOKEN = "${secret:ACME_GH_TOKEN}"
+```
+
+- **Each repository keeps its own token.** Such a session runs in a home folder and caches of its project, apart from those the other sessions of the profile share: a session of another project cannot leave there a startup file or a package that would read the token later. The caches of the package managers start empty for that project.
+- **A secret every project may use stays out**, whatever the name of the variable a repository gives it: no repository brings one of your secrets into a sandbox by naming it. So does a value that also holds a variable of your environment (`${env:NAME}`). Name such a secret in the **Environment** of the profile instead.
+- **An agent that runs its own tools** writes its own files outside that home folder: Claude Code its account folder and Codex CLI its Codex folder, which its sessions of every project share. A token a command prints can be read there by a later session of another project.
 
 ## Run a command outside
 
@@ -155,7 +171,7 @@ A session moved to another machine keeps its sandbox and its permission mode the
 
 A [machine of the fleet](../fleet/readme.md) runs its sessions in the sandbox by default, where it can run, with the profile `node`: `workspace` and the hosts of GitHub, GitLab, Bitbucket and Azure DevOps. Its agents fetch, push and open pull requests without leaving the sandbox, and the machine needs nobody to allow them.
 
-- Git reaches these hosts over HTTPS: a remote over SSH (`git@github.com:…`) does not go through the sandbox. To push, give the sessions a token: a variable of the environment of the node, such as `GH_TOKEN`, that the profile names in `env`:
+- Git reaches these hosts over HTTPS: a remote over SSH (`git@github.com:…`) does not go through the sandbox. To push, give the sessions a token. For one token per repository, limit a secret to each project and name it in the `[env]` of the repository (see [Secrets of a project](#secrets-of-a-project)). For one token for every session of the machine, name a variable of the environment of the node, such as `GH_TOKEN`, in the `env` of the profile:
 
   ```toml
   [sandbox.profiles.node]
@@ -170,21 +186,22 @@ A [machine of the fleet](../fleet/readme.md) runs its sessions in the sandbox by
 
 ## Providers
 
-A sandboxed session runs on the providers whose model CodeAlta drives with its own tools (the API providers, Codex, GitHub Copilot), on [Claude Code](claude-code.md), on [Codex CLI](../model-providers/setup.md#codex-cli) and on the ACP agents:
+A sandboxed session runs on the providers whose model CodeAlta drives with its own tools (the API providers, Codex, GitHub Copilot), on Copilot SDK, on [Claude Code](claude-code.md), on [Codex CLI](../model-providers/setup.md#codex-cli) and on the ACP agents:
 
 - **Claude Code** runs in the sandbox of the session. It writes in its account folder (its sign-in and its transcripts), so the agent can read its own sign-in, never the ones of CodeAlta. It reaches the hosts of Anthropic, even with a profile without network. On Windows its commands run with the shell of CodeAlta, in the same sandbox.
 - **On macOS**, Claude Code keeps its sign-in in the Keychain, outside the sandbox: give it a token of its own: make one with `claude setup-token` in a terminal, and add `CLAUDE_CODE_OAUTH_TOKEN=<token>` to the **Environment** of the provider (Settings > Providers). Its variables reach the sandbox with their values.
 - **Codex CLI** runs in the sandbox of the session, with its own sandbox off. It writes in the Codex folder of its provider (its sign-in and its threads), not in its settings, and reaches the hosts of OpenAI, even with a profile without network. It is signed in there as outside.
-- **The ACP agents** (Copilot CLI, Cursor, Grok Build and the others) run in the sandbox of the session, in a home folder of their own that each provider keeps between sessions. They are not signed in there at first: give the provider a token or an API key in its **Environment** (Settings > Providers), such as `COPILOT_GITHUB_TOKEN`, `CURSOR_API_KEY` or `XAI_API_KEY`. Its variables reach the sandbox with their values.
+- **Copilot SDK** applies the session's folder and network rules through Copilot's native sandbox. A host allowlist also permits GitHub and its Copilot API. Local port exceptions are not granted to native tools.
+- **The ACP agents** (Copilot CLI, Cursor, Grok Build and the others) run in the sandbox of the session, in a home folder of their own that each provider keeps between sessions, one per project for the sessions that get [secrets of their project](#secrets-of-a-project). They are not signed in there at first: give the provider a token or an API key in its **Environment** (Settings > Providers), such as `COPILOT_GITHUB_TOKEN`, `CURSOR_API_KEY` or `XAI_API_KEY`. Its variables reach the sandbox with their values.
 - **An ACP agent CodeAlta does not know** reaches the hosts its provider lists in **Hosts in a sandbox**, besides those of the profile.
 
 A [fallback](../model-providers/readme.md) never moves a sandboxed session to a provider it cannot run on.
 
 ## Platforms
 
-The sandbox is built on [MXC](https://github.com/microsoft/mxc), Microsoft's policy-driven isolation and containment of processes, with the native sandbox of each system: the process container of Windows, Seatbelt on macOS and Bubblewrap on Linux. CodeAlta never falls back to a weaker sandbox of its own.
+The sandbox is built on [MXC](https://github.com/microsoft/mxc), Microsoft's policy-driven isolation and containment of processes, with the native sandbox of each system: the process container of Windows, Seatbelt on macOS and Bubblewrap on Linux. CodeAlta never falls back to a weaker sandbox of its own. On Windows, MXC collects [diagnostic data of its own](https://codealta.io/privacy/) when a sandboxed session runs.
 
-- **Windows 11**: built in, nothing to install. PowerShell 7 must be the installation of its MSI, not its Microsoft Store package, which no sandbox can start: winget installs that package by default, so install it with `winget install --id Microsoft.PowerShell --exact --installer-type wix` (see [troubleshooting](../troubleshooting.md#a-sandboxed-session-runs-nothing)). MSBuild builds there with one node (`-m:1`). `dotnet test` does not run a test project of Microsoft.Testing.Platform: the test program cannot open the named pipe of `dotnet test`. It runs as a program: `dotnet build <tests> -m:1`, then `dotnet run --project <tests> --no-build`. The tests of VSTest do not run with a profile that reaches hosts, such as `workspace` (see [troubleshooting](../troubleshooting.md#a-sandboxed-session-runs-nothing)). A Windows that can only let a sandbox list the root of a disk keeps it from creating folders there; on one that cannot, such as 25H2 at build 26200.9457, a sandbox can create a folder at the root of a disk and write in it (`C:\.git`), and programs that look in the parent folders of a project may read that folder. The files and folders already on the disk stay out of its reach.
+- **Windows 11**: built in, nothing to install. Commands run in PowerShell 7 when it is the installation of its MSI. Its Microsoft Store package, which winget installs by default, cannot start in a sandbox: commands then run in Windows PowerShell 5.1. Install PowerShell 7 with `winget install --id Microsoft.PowerShell --exact --installer-type wix` (see [troubleshooting](../troubleshooting.md#a-sandboxed-session-runs-nothing)). MSBuild builds there with one node (`-m:1`). `dotnet test` does not run a test project of Microsoft.Testing.Platform: the test program cannot open the named pipe of `dotnet test`. It runs as a program: `dotnet build <tests> -m:1`, then `dotnet run --project <tests> --no-build`. The tests of VSTest do not run with a profile that reaches hosts, such as `workspace` (see [troubleshooting](../troubleshooting.md#a-sandboxed-session-runs-nothing)). A Windows that can only let a sandbox list the root of a disk keeps it from creating folders there; on one that cannot, such as 25H2 at build 26200.9457, a sandbox can create a folder at the root of a disk and write in it (`C:\.git`), and programs that look in the parent folders of a project may read that folder. The files and folders already on the disk stay out of its reach.
 - **macOS**: built in, on Apple silicon. The files that run programs later cannot be replaced, but a sandboxed command can still move a folder that holds them, such as `.git`, and change them there. The commands of Xcode or of its Command Line Tools (`git`, `python3`) and of Homebrew run there. MSBuild builds with one node (`-m:1`), and `dotnet test` does not run: no process of a sandbox listens on a port. A test project of Microsoft.Testing.Platform runs as a program: `dotnet build <tests> -m:1`, then `dotnet run --project <tests> --no-build` (see [troubleshooting](../troubleshooting.md#a-sandboxed-session-runs-nothing)).
 - **Linux**: install `bubblewrap`, and `slirp4netns` for a network. On Ubuntu 24.04 and later, `bwrap` and `unshare` also need an AppArmor profile that allows user namespaces (see [troubleshooting](../troubleshooting.md#a-sandboxed-session-runs-nothing)).
 

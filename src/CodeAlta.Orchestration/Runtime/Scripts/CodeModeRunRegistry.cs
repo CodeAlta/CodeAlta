@@ -38,8 +38,7 @@ public sealed record CodeModeRunDetail(CodeModeRunInfo Info, string? Source, str
 
 /// <summary>
 /// The runs of the scripts of a host. <c>exec</c> waits for a run up to its yield; a run still going then goes on in the
-/// background, and its result comes back to its session as a prompt (provenance <c>workflow</c>) unless a <c>wait</c>
-/// collected it first. The limits count runs: a run over a limit is refused with the limit's name, never queued.
+/// background, and its result comes back to its session as a prompt (provenance <c>workflow</c>). The limits count runs: a run over a limit is refused with the limit's name, never queued.
 /// </summary>
 public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
 {
@@ -53,8 +52,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
 
     /// <summary>
     /// Gets or sets what reads the turn a session runs now (the id of its run), or null when it runs none: a run that goes
-    /// on in the background notes the turn of its <c>exec</c>, and its result is left to a <c>wait</c> of that turn while
-    /// it runs. Null for a host without turns: a result is then given as a prompt as soon as the run ends.
+    /// on in the background notes the turn of its <c>exec</c>, and its result is kept while that turn runs. Null for a host without turns: a result is then given as a prompt as soon as the run ends.
     /// </summary>
     public Func<string, CancellationToken, Task<string?>>? ActiveTurnOf { get; set; }
 
@@ -116,7 +114,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(result);
-        return result.Images.Count == 0 ? Task.FromResult(CodeModeResultImages.None) : run.ReadImagesAsync(() => CodeModeResultImages.Read(result.Images));
+        return result.Images.Count == 0 ? Task.FromResult(CodeModeResultImages.None) : run.ReadImagesAsync(() => CodeModeResultImages.ReadAsync(result.Images, run.OpenImage));
     }
 
     // Writes the whole result in a file: what reads the text reads the rest there. A result that cannot be written keeps
@@ -504,7 +502,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
             var running = _runs.Values.Where(static run => run.Running).ToArray();
             if (running.Count(run => run.SessionId == sessionId) >= _maxPerSession)
             {
-                refusal = $"This session already runs {_maxPerSession} scripts, the most at the same time. Wait for one, or stop one with `wait` and `terminate: true`.";
+                refusal = $"This session already runs {_maxPerSession} scripts, the most at the same time. Wait for one to end, or stop one with `alta workflow cancel <run-id>`.";
                 return null;
             }
 
@@ -514,7 +512,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
                 return null;
             }
 
-            handle = new CodeModeRunHandle(NewId(), sessionId, title, maxOutputTokens) { CallId = callId, Journal = Journal };
+            handle = new CodeModeRunHandle(NewId(), sessionId, title, maxOutputTokens, OnEndedAsync) { CallId = callId, Journal = Journal };
             if (_hold is not null)
             {
                 // The session is held until the result is given: a headless run waits for it, and the session is not retired.
@@ -527,10 +525,16 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
                 handle.Hold = held;
             }
 
-            _runs[handle.Id] = handle;
-            if (start is not null && Store is { } store)
+            try
             {
-                handle.Writer = store.Begin(handle.Id, sessionId, title, callId, start);
+                if (start is not null && Store is { } store)
+                    handle.Writer = store.Begin(handle.Id, sessionId, title, callId, start);
+                _runs[handle.Id] = handle;
+            }
+            catch
+            {
+                handle.Hold?.Dispose();
+                throw;
             }
         }
 
@@ -538,7 +542,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         {
             Title = title, ResumesRunId = start?.ResumesRunId, RecordsScripts = true, ForUser = start is { ForUser: true } ? true : null,
         });
-        handle.Start(run, OnEndedAsync);
+        handle.Start(run);
         refusal = null;
         return handle;
     }
@@ -664,47 +668,8 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         => _runs.TryGetValue(runId, out var run) && run.SessionId == sessionId ? run : null;
 
     /// <summary>
-    /// Waits for a run, for a <c>wait</c> of its session: while it waits, the result of a run that ends is its own, not
-    /// a prompt; a wait that is cancelled after the run ended leaves the result to the prompt.
-    /// </summary>
-    /// <param name="run">The run.</param>
-    /// <param name="timeout">How long to wait.</param>
-    /// <param name="cancellationToken">Cancels the wait, not the run.</param>
-    /// <returns>Whether the run ended, and its result when this wait took it; null when the session was already given it.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="run"/> is null.</exception>
-    /// <exception cref="OperationCanceledException">The wait was cancelled.</exception>
-    public async Task<(bool Ended, CodeModeRunResult? Result)> WaitAsync(CodeModeRunHandle run, TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(run);
-        run.AddWaiter(1);
-        try
-        {
-            await run.Completion.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-        }
-        finally
-        {
-            run.AddWaiter(-1);
-            if (cancellationToken.IsCancellationRequested && run.Completion.IsCompleted)
-            {
-                // The run ended while this wait stopped: its delivery may have left it to this wait.
-                _ = DeliverAsync(run, await run.Completion.ConfigureAwait(false));
-            }
-        }
-
-        if (!run.Completion.IsCompleted)
-        {
-            return (false, null);
-        }
-
-        return run.TryCollect() ? (true, await run.Completion.ConfigureAwait(false)) : (true, null);
-    }
-
-    /// <summary>
     /// Lets a run go on in the background after its <c>exec</c>, noting the turn that runs it (<see cref="ActiveTurnOf"/>):
-    /// a result that comes during that turn is left to its <c>wait</c>, and comes back as a prompt only once it ended.
+    /// a result that comes during that turn comes back as a prompt only once it ended.
     /// </summary>
     /// <param name="run">The run.</param>
     /// <returns>A task that completes when the run is in the background.</returns>
@@ -748,17 +713,16 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         }
     }
 
-    // Whether the turn of the exec of a run still runs: a wait of that turn can still take the result.
+    // Whether the turn of the exec of a run still runs.
     private async Task<bool> InStartingTurnAsync(CodeModeRunHandle run)
         => run.StartedInTurn is { } turn && string.Equals(await ReadTurnAsync(run.SessionId).ConfigureAwait(false), turn, StringComparison.Ordinal);
 
-    // A run that ended in the background: its result goes to its session, unless a wait takes it. While the turn that
-    // started it runs, it is left to a wait of that turn, and goes once that turn ended (TurnEndedAsync): a prompt in the
-    // middle of that turn would reach the agent as a message, and the timeline as a card, for a result its wait takes. The
+    // A run that ended in the background: its result goes to its session as a prompt. While the turn that started it
+    // runs, it is kept, and goes once that turn ended (TurnEndedAsync): a prompt in the middle of that turn would reach
+    // the agent as a message between two of its steps. The
     // session is held until then: what waits for it to settle sees the result arrive before it settles.
     private async Task OnEndedAsync(CodeModeRunHandle run, CodeModeRunResult result)
     {
-        ForgetLater(run);
         var held = false;
         try
         {
@@ -783,9 +747,9 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
             });
             // What reads the journal after the result sees the whole run.
             await run.JournalWritten.ConfigureAwait(false);
-            if (run.Backgrounded && run.Waiters == 0 && !run.Silenced)
+            if (run.Backgrounded && !run.Silenced && !Volatile.Read(ref _disposed))
             {
-                if (await InStartingTurnAsync(run).ConfigureAwait(false) && !Volatile.Read(ref _disposed))
+                if (await InStartingTurnAsync(run).ConfigureAwait(false))
                 {
                     _heldForTurn[run.Id] = run;
                     held = true;
@@ -801,6 +765,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         finally
         {
             if (!held) run.Hold?.Dispose();
+            ForgetLater(run);
             RunEnded?.Invoke(run.Id);
         }
     }
@@ -833,7 +798,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         }
     }
 
-    // An ended run stays known a little while, so that a `wait` that arrives late still finds it.
+    // An ended run stays known a little while, for what reads it just after its end.
     private void ForgetLater(CodeModeRunHandle run)
         => _ = Task.Delay(TimeSpan.FromMinutes(10)).ContinueWith(_ => _runs.TryRemove(run.Id, out var _), TaskScheduler.Default);
 
@@ -857,14 +822,18 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
             run.Stop();
         }
 
-        await Task.WhenAll(runs.Select(static run => run.Completion.ContinueWith(static _ => { }, TaskScheduler.Default))).ConfigureAwait(false);
-        // What the stopped runs wrote last (the end of a call they were in) is on disk before CodeAlta goes: the next start reads
-        // it to tell a run it resumes by itself from one stopped in a call that may not run twice.
-        await Task.WhenAll(runs.Select(static run => run.Writer?.FlushAsync() ?? Task.CompletedTask)).ConfigureAwait(false);
-        // A result held for a turn has nowhere to go any more.
-        foreach (var run in _heldForTurn.Values)
+        try
         {
-            if (_heldForTurn.TryRemove(run.Id, out _)) run.Hold?.Dispose();
+            // A script can already have returned its result while the finalizer is still writing or transferring its hold.
+            await Task.WhenAll(runs.Select(static run => run.Finalized)).ConfigureAwait(false);
+            await Task.WhenAll(runs.Select(static run => run.Writer?.FlushAsync() ?? Task.CompletedTask)).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var run in _heldForTurn.Values)
+            {
+                if (_heldForTurn.TryRemove(run.Id, out _)) run.Hold?.Dispose();
+            }
         }
     }
 }
@@ -914,24 +883,29 @@ public sealed class CodeModeUserTurn : IDisposable
     }
 }
 
-/// <summary>One run of a script, as the registry, <c>exec</c> and <c>wait</c> see it.</summary>
+/// <summary>One run of a script, as the registry and <c>exec</c> see it.</summary>
 public sealed class CodeModeRunHandle : ICodeModeRunObserver
 {
     private const int RecentLines = 20;
     private readonly CancellationTokenSource _cancellation = new();
+    private readonly TaskCompletionSource<CodeModeRunResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<string> _recent = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private int _calls;
+    private int _sleeping;
+    private readonly ConcurrentDictionary<(int Scope, int Index), string> _pendingCalls = new();
     private int _collected;
     private int _backgrounded;
-    private int _waiters;
 
-    internal CodeModeRunHandle(string id, string sessionId, string? title, int maxOutputTokens)
+    internal CodeModeRunHandle(string id, string sessionId, string? title, int maxOutputTokens, Func<CodeModeRunHandle, CodeModeRunResult, Task> ended)
     {
         Id = id;
         SessionId = sessionId;
         Title = title;
         MaxOutputTokens = maxOutputTokens;
+        Finalized = FinalizeAsync();
+
+        async Task FinalizeAsync() => await ended(this, await Completion.ConfigureAwait(false)).ConfigureAwait(false);
     }
 
     /// <summary>Gets the id of the run.</summary>
@@ -947,7 +921,9 @@ public sealed class CodeModeRunHandle : ICodeModeRunObserver
     public int MaxOutputTokens { get; }
 
     /// <summary>Gets the run itself: it completes with the result, never with an exception.</summary>
-    public Task<CodeModeRunResult> Completion { get; private set; } = Task.FromResult(new CodeModeRunResult(CodeModeRunStatus.Cancelled, TimeSpan.Zero));
+    public Task<CodeModeRunResult> Completion => _completion.Task;
+
+    internal Task Finalized { get; }
 
     /// <summary>Gets whether it still runs.</summary>
     public bool Running => !Completion.IsCompleted;
@@ -958,31 +934,51 @@ public sealed class CodeModeRunHandle : ICodeModeRunObserver
     /// <summary>Gets how many calls it made so far.</summary>
     public int Calls => Volatile.Read(ref _calls);
 
+    /// <summary>Gets whether the script sleeps.</summary>
+    public bool Sleeping => Volatile.Read(ref _sleeping) > 0;
+
+    /// <summary>Counts the calls of some functions that the script made and that have not ended.</summary>
+    /// <param name="paths">The paths of the functions, such as <c>codemode.agent</c>.</param>
+    /// <returns>How many of them are pending.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="paths"/> is null.</exception>
+    public int PendingCalls(IReadOnlyCollection<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        return _pendingCalls.Values.Count(paths.Contains);
+    }
+
     /// <summary>Gets how long it has run.</summary>
     public TimeSpan Elapsed => _clock.Elapsed;
 
-    internal int Waiters => Volatile.Read(ref _waiters);
 
     private Task<string?>? _keptResult;
     private Task<CodeModeResultImages>? _images;
 
     // The pictures of the result, read by the first that gives the result: exec, wait, the prompt, the store.
-    internal Task<CodeModeResultImages> ReadImagesAsync(Func<CodeModeResultImages> read)
+    internal Task<CodeModeResultImages> ReadImagesAsync(Func<Task<CodeModeResultImages>> read)
     {
         if (Volatile.Read(ref _images) is { } images)
         {
             return images;
         }
 
-        var reading = new Task<CodeModeResultImages>(read);
-        if (Interlocked.CompareExchange(ref _images, reading, null) is { } first)
+        var reading = new Task<Task<CodeModeResultImages>>(read);
+        var unwrapped = reading.Unwrap();
+        if (Interlocked.CompareExchange(ref _images, unwrapped, null) is { } first)
         {
             return first;
         }
 
         reading.Start(TaskScheduler.Default);
-        return reading;
+        return unwrapped;
     }
+
+    /// <summary>
+    /// Gets or sets what gives the content of a picture the script attached, as the session of the run reads it (its
+    /// sandbox, the tools it has), or why it does not; null for a run without a session, whose pictures are read from
+    /// their files.
+    /// </summary>
+    public Func<CodeModeImage, Task<(byte[]? Bytes, string? Why)>>? OpenImage { get; set; }
 
     // The file of the whole result, written by the first that formats the result: exec, wait, the prompt, the store.
     internal Task<string?> KeepResultAsync(Func<Task<string?>> keep)
@@ -1128,33 +1124,34 @@ public sealed class CodeModeRunHandle : ICodeModeRunObserver
         }
     }
 
-    internal void AddWaiter(int delta) => Interlocked.Add(ref _waiters, delta);
 
-    internal void Start(Func<ICodeModeRunObserver, CancellationToken, Task<CodeModeRunResult>> run, Func<CodeModeRunHandle, CodeModeRunResult, Task> ended)
+    internal void Start(Func<ICodeModeRunObserver, CancellationToken, Task<CodeModeRunResult>> run)
     {
-        Completion = Task.Run(async () =>
+        _ = Task.Run(async () =>
         {
+            CodeModeRunResult result;
             try
             {
-                return WhoStopped(await run(this, _cancellation.Token).ConfigureAwait(false));
+                result = WhoStopped(await run(this, _cancellation.Token).ConfigureAwait(false));
             }
             catch (OperationCanceledException)
             {
-                return WhoStopped(new CodeModeRunResult(CodeModeRunStatus.Cancelled, _clock.Elapsed));
+                result = WhoStopped(new CodeModeRunResult(CodeModeRunStatus.Cancelled, _clock.Elapsed));
             }
             catch (Exception exception)
             {
-                return new CodeModeRunResult(CodeModeRunStatus.Failed, _clock.Elapsed) { Error = new CodeModeRunError(CodeModeErrorKind.Script, "Error", exception.Message) };
+                result = new CodeModeRunResult(CodeModeRunStatus.Failed, _clock.Elapsed) { Error = new CodeModeRunError(CodeModeErrorKind.Script, "Error", exception.Message) };
             }
+
+            _completion.SetResult(result);
         });
-        _ = Completion.ContinueWith(task => ended(this, task.Result), TaskScheduler.Default).Unwrap();
     }
 
     /// <summary>Takes the result for the caller that reports it: true once, for the first caller.</summary>
     /// <returns>True for the first caller.</returns>
     public bool TryCollect() => Interlocked.Exchange(ref _collected, 1) == 0;
 
-    /// <summary>Marks the run as going on in the background: its result then comes back as a prompt, unless a wait takes it.</summary>
+    /// <summary>Marks the run as going on in the background: its result then comes back as a prompt.</summary>
     public void Background() => Volatile.Write(ref _backgrounded, 1);
 
     /// <summary>Stops the run.</summary>
@@ -1207,10 +1204,15 @@ public sealed class CodeModeRunHandle : ICodeModeRunObserver
     void ICodeModeRunObserver.CallStarted(CodeModeCall call)
     {
         Interlocked.Increment(ref _calls);
+        _pendingCalls[(call.Scope, call.Index)] = call.Path;
         Writer?.CallStarted(call);
     }
 
-    void ICodeModeRunObserver.CallEnded(CodeModeCallRecord record) => Writer?.CallEnded(record);
+    void ICodeModeRunObserver.CallEnded(CodeModeCallRecord record)
+    {
+        _pendingCalls.TryRemove((record.Scope, record.Index), out _);
+        Writer?.CallEnded(record);
+    }
 
     void ICodeModeRunObserver.StepStarted(string stepId) => Record(AgentWorkflowEventKind.StepStarted, record => record with { StepId = stepId });
 
@@ -1242,13 +1244,17 @@ public sealed class CodeModeRunHandle : ICodeModeRunObserver
 
     void ICodeModeRunObserver.SleepStarted(CodeModeSleep sleep)
     {
+        Interlocked.Increment(ref _sleeping);
         Writer?.SleepStarted(sleep);
         Record(AgentWorkflowEventKind.WaitStarted, record => record with { Status = "sleep", StepId = sleep.StepId, WakeAt = sleep.WakeAt });
     }
 
     void ICodeModeRunObserver.SleepEnded(CodeModeSleep sleep)
     {
-        Writer?.SleepEnded(sleep);
+        Interlocked.Decrement(ref _sleeping);
+        // A timer abandoned by a nested script is over. If the whole run was stopped in its sleep, keep its wake time
+        // open on disk: after shutdown the interrupted script resumes when it would have woken.
+        if (!sleep.Cancelled || !_cancellation.IsCancellationRequested) Writer?.SleepEnded(sleep);
         Record(AgentWorkflowEventKind.WaitEnded, record => record with { Status = "sleep", StepId = sleep.StepId });
     }
 

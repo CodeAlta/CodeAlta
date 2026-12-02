@@ -144,7 +144,7 @@ public sealed class RelayTests
         // A switch of versions does not wait for the shutdown timeout of the host (30 s) to cut the session channels.
         var stopping = System.Diagnostics.Stopwatch.StartNew();
         await rig.Server.Server.DisposeAsync().AsTask().WithinAsync(Waits.Hang);
-        Assert.IsLessThan(TimeSpan.FromSeconds(15), stopping.Elapsed, $"The stop took {stopping.Elapsed}.");
+        Assert.IsLessThan(TimeSpan.FromSeconds(15), stopping.Elapsed, $"The stop took {stopping.Elapsed}."); // not a limit: under the 30 s of the host
         Assert.IsTrue(await EndsAsync(viewer));
         Assert.IsTrue(await EndsAsync(target));
     }
@@ -248,16 +248,26 @@ public sealed class RelayTests
             => Viewer.SendRequestAsync(FleetServerMethods.RelayOpen, new FleetRelayOpen(target), FleetServerJsonContext.Default.FleetRelayOpen,
                 FleetServerJsonContext.Default.FleetRelayTicket, null, CancellationToken.None);
 
-        public async Task<FleetRelayIncoming> ReadIncomingAsync()
+        public async Task<FleetRelayIncoming> ReadIncomingAsync(CancellationToken cancellationToken = default)
         {
-            using var timeout = new CancellationTokenSource(Waits.Hang);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(Waits.Hang);
             return await _incoming.Reader.ReadAsync(timeout.Token);
         }
 
         public async Task<(FleetRelayTicket Viewer, FleetRelayTicket Target)> OpenAcceptedAsync()
         {
             var open = OpenAsync(Mac.DeviceId);
-            var incoming = await ReadIncomingAsync();
+            using var readCts = new CancellationTokenSource();
+            var incomingTask = ReadIncomingAsync(readCts.Token);
+            if (await Task.WhenAny(incomingTask, open) == open)
+            {
+                readCts.Cancel();
+                try { await incomingTask; } catch (OperationCanceledException) { }
+                await open;
+            }
+
+            var incoming = await incomingTask;
             var target = await Target.SendRequestAsync(FleetServerMethods.RelayAccept, new FleetRelayRef(incoming.RelayId), FleetServerJsonContext.Default.FleetRelayRef,
                 FleetServerJsonContext.Default.FleetRelayTicket, null, CancellationToken.None);
             var viewer = await open;

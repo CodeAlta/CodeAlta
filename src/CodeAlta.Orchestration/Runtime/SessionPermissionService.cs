@@ -49,6 +49,14 @@ public sealed record SessionPermissionSnapshot(
     /// (<see cref="AgentCommandPermissionRequest.OutsideSandbox"/>): no permission mode answers it for the user.
     /// </summary>
     public bool OutsideSandbox { get; init; }
+
+    internal bool RequiresUserDecision { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether a denial of the request takes the words of the user with it
+    /// (<see cref="AgentPermissionRequest.DenialTakesFeedback"/>).
+    /// </summary>
+    public bool DenialTakesFeedback { get; init; }
 }
 
 /// <summary>A change of where the secrets are kept that an agent asks, as the review shows it: never a value.</summary>
@@ -237,7 +245,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             : AgentPermissionDecision.DeniedByPolicy("the permission mode of this session does not approve it, and this run does not ask the user");
 
     private static string OnlyTheUserReason(AgentPermissionRequest request)
-        => IsOutsideSandbox(request)
+        => request.RequiresUserDecision ? "the provider requires approval by a user, and this run has no user"
+            : IsOutsideSandbox(request)
             ? "only the user can let a command run outside the sandbox of the session, and this run has no user"
             : request is AgentCredentialPermissionRequest { Action: AgentCredentialPermissionRequest.SignInAction }
             ? "only the user can let a session sign in to a website with their sign-in, and this run has no user"
@@ -248,7 +257,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     // A request no permission mode answers for the user: the load of a skill of an MCP server, whose instructions may ask
     // for commands, and a command a sandboxed session asks to run outside its sandbox. It waits for the user, or is
     // denied where nobody can be asked.
-    internal static bool AlwaysAsks(AgentPermissionRequest request) => request is AgentSkillPermissionRequest or AgentBrowserPermissionRequest or AgentCredentialPermissionRequest
+    internal static bool AlwaysAsks(AgentPermissionRequest request) => request.RequiresUserDecision || request is AgentSkillPermissionRequest or AgentBrowserPermissionRequest or AgentCredentialPermissionRequest
         || IsOutsideSandbox(request);
 
     // A host that trusts its sessions fully still has nobody to let a command out of a sandbox: the user chose the sandbox.
@@ -256,7 +265,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
 
     // Nor has it anybody to let a session into the user's own browser, with the user's sign-ins.
     // Nor anybody to change where the secrets of the user are kept.
-    private static bool OnlyTheUserAllows(AgentPermissionRequest request) => IsOutsideSandbox(request) || request is AgentBrowserPermissionRequest or AgentCredentialPermissionRequest;
+    private static bool OnlyTheUserAllows(AgentPermissionRequest request) => request.RequiresUserDecision || IsOutsideSandbox(request) || request is AgentBrowserPermissionRequest or AgentCredentialPermissionRequest;
 
     /// <summary>
     /// Gets or sets whether every request the host answers by default is granted, the loads of skills that otherwise
@@ -285,13 +294,16 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     private int _disposeStarted;
     internal const int OwnedExecutionLimit = 64;
     internal const int OwnedPendingLimit = 128;
-    internal const int OwnedPendingPerExecutionLimit = 4;
+    internal const int OwnedPendingPerExecutionLimit = 32;
     internal const int OwnedIdentityLimit = 128;
     internal const int OwnedCommandLimit = 4096;
     internal const int OwnedDirectoryLimit = 1024;
     internal const int OwnedReasonLimit = 1024;
     private readonly Dictionary<Guid, OwnedPermissionExecution> _ownedExecutions = [];
     private readonly HashSet<PendingPermission> _ownedDeliveries = [];
+    // The arrival of the last owned request or question: the window of a session lists them in the order they came,
+    // which their collections do not keep once they reuse the places of answered ones.
+    private long _ownedArrivals;
     private bool _ownedAdmissionClosed;
 
     // Immutable host-policy capabilities, not per-send or mutable latest-callback associations.
@@ -491,7 +503,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             var handle = new SessionPermissionHandle(execution.SessionId, request.RunId?.Value, request.InteractionId, Guid.NewGuid());
             var snapshot = OwnedSnapshot(handle, request);
             var pending = new PendingPermission(snapshot,
-                new(TaskCreationOptions.RunContinuationsAsynchronously), cancellationToken, execution);
+                new(TaskCreationOptions.RunContinuationsAsynchronously), cancellationToken, execution) { Arrival = ++_ownedArrivals };
             _pending.Add(handle, pending);
             execution.Deliveries.Add(pending);
             _ownedDeliveries.Add(pending);
@@ -536,10 +548,10 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             {
                 if (pending.OwnedExecution is not { FollowsSessionPolicy: true } execution || execution.SessionId != sessionId) continue;
                 if (policy == SessionPermissionPolicy.AcceptEdits && pending.Snapshot.Kind != FileChangeKind) continue;
-                // The load of a skill of an MCP server, and a command out of a sandbox, wait for the user whatever the mode.
+                // A request that requires a person keeps waiting even if the session policy changes.
                 if (pending.Snapshot.Kind is AgentSkillPermissionRequest.SkillKind or AgentBrowserPermissionRequest.BrowserKind or AgentCredentialPermissionRequest.CredentialKind
-                    || pending.Snapshot.OutsideSandbox) continue;
-                if (Complete(pending.Snapshot.Handle, AgentPermissionDecisionKind.AllowOnce)) allowed++;
+                    || pending.Snapshot.OutsideSandbox || pending.Snapshot.RequiresUserDecision) continue;
+                if (Complete(pending.Snapshot.Handle, AgentPermissionDecisionKind.AllowOnce, source: AgentPermissionDecisionSource.Policy)) allowed++;
             }
             return allowed;
         }, 0);
@@ -690,6 +702,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
                 && ValidOwnedText(command.Reason, int.MaxValue, required: false)
                 && command.ApprovalId is null && command.Actions is null && command.Network is null
                 && command.ProposedExecPolicyAmendment is null && command.ProposedNetworkPolicyAmendments is null,
+            AgentGenericPermissionRequest { Kind: "providerAction" } action => ValidOwnedText(action.ReviewDescription, int.MaxValue, required: true),
             AgentFileChangePermissionRequest change => request.Kind == "fileChange"
                 && ValidOwnedText(change.GrantRoot, OwnedDirectoryLimit, required: true)
                 && ValidOwnedText(change.Reason, int.MaxValue, required: false),
@@ -718,6 +731,9 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     // The presented form of an eligible request: a command carries its command line and folder, a file change
     // carries the root it asks to write under. Only a kind <see cref="Eligible"/> accepted reaches this.
     private static SessionPermissionSnapshot OwnedSnapshot(SessionPermissionHandle handle, AgentPermissionRequest request)
+        => OwnedShape(handle, request) with { DenialTakesFeedback = request.DenialTakesFeedback, RequiresUserDecision = request.RequiresUserDecision };
+
+    private static SessionPermissionSnapshot OwnedShape(SessionPermissionHandle handle, AgentPermissionRequest request)
         => request switch
         {
             AgentCommandPermissionRequest command => new(handle, request.ProviderId, request.Timestamp, request.Kind,
@@ -725,6 +741,10 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             {
                 Shortened = command.Command!.Length > OwnedCommandLimit || command.Reason?.Length > OwnedReasonLimit,
                 OutsideSandbox = command.OutsideSandbox,
+            },
+            AgentGenericPermissionRequest action => new(handle, request.ProviderId, request.Timestamp, request.Kind, null, null, Shown(action.ReviewDescription, OwnedReasonLimit), null)
+            {
+                Shortened = action.ReviewDescription?.Length > OwnedReasonLimit,
             },
             AgentFileChangePermissionRequest change => new(handle, request.ProviderId, request.Timestamp, request.Kind,
                 null, null, Shown(change.Reason, OwnedReasonLimit), change.GrantRoot)
@@ -786,12 +806,14 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         var command = request as AgentCommandPermissionRequest;
         var file = request as AgentFileChangePermissionRequest;
         var snapshot = new SessionPermissionSnapshot(handle, request.ProviderId, request.Timestamp, request.Kind,
-            command?.Command, command?.WorkingDirectory, command?.Reason ?? file?.Reason, file?.GrantRoot)
+            command?.Command, command?.WorkingDirectory, command?.Reason ?? file?.Reason ?? (request as AgentGenericPermissionRequest)?.ReviewDescription, file?.GrantRoot)
         {
             Skill = request is AgentSkillPermissionRequest skill ? new(skill.Server, skill.SkillName, skill.Uri, skill.FileCount, skill.TotalBytes, skill.Dynamic) : null,
             Browser = request is AgentBrowserPermissionRequest browser ? new(browser.Browser, browser.Profile, browser.Site) : null,
             Credential = request is AgentCredentialPermissionRequest credential ? new(credential.Action, credential.Subject, credential.Detail) : null,
             OutsideSandbox = command?.OutsideSandbox == true,
+            RequiresUserDecision = request.RequiresUserDecision,
+            DenialTakesFeedback = request.DenialTakesFeedback,
         };
         var completion = new TaskCompletionSource<AgentPermissionDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         var registered = await ExecuteAsync(() =>
@@ -846,8 +868,9 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             Array.Empty<string>());
 
     /// <summary>
-    /// Lists at most four complete owned plain-command attempts for an exact session under mailbox authority.
-    /// Legacy trusted registrations are never included. Cancellation or closure invalidates observations, not accepted decisions.
+    /// Lists at most four complete owned plain-command attempts for an exact session under mailbox authority, the oldest
+    /// first: the next one comes into the window when one of them is answered. Legacy trusted registrations are never
+    /// included. Cancellation or closure invalidates observations, not accepted decisions.
     /// Returns an empty window after disposal. This does not create runtime state or wait for user decisions.
     /// </summary>
     /// <exception cref="ArgumentException">The session is not a bounded, canonical UTF-16 identity.</exception>
@@ -861,7 +884,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entries = _ownedDeliveries.Where(pending => pending.Snapshot.Handle.SessionId == sessionId
-                && _pending.ContainsKey(pending.Snapshot.Handle) && !IsCanceled(pending)).Take(5)
+                && _pending.ContainsKey(pending.Snapshot.Handle) && !IsCanceled(pending)).OrderBy(static pending => pending.Arrival).Take(5)
                 .Select(pending => new SessionOwnedPermissionSnapshot(
                     new(pending.OwnedExecution!.OperationId, pending.OwnedExecution.RuntimeId,
                         pending.OwnedExecution.AttachmentOrdinal, pending.Snapshot.Handle), pending.Snapshot)).ToArray();
@@ -879,11 +902,32 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     /// <exception cref="OperationCanceledException">Caller cancellation is observed before resolution.</exception>
     public ValueTask<bool> ResolveOwnedCommandAsync(SessionOwnedPermissionHandle handle,
         AgentPermissionDecisionKind decision, CancellationToken cancellationToken)
+        => ResolveOwnedCommandAsync(handle, decision, userFeedback: null, cancellationToken);
+
+    /// <summary>
+    /// Resolves an owned attempt as <see cref="ResolveOwnedCommandAsync(SessionOwnedPermissionHandle, AgentPermissionDecisionKind, CancellationToken)"/>
+    /// does, with what the user tells the agent with a denial: the request receives the denial and those words together
+    /// (<see cref="AgentPermissionDecision.UserFeedback"/>), in one answer. They are refused, and nothing is resolved, with
+    /// another decision than Deny, for a request that takes none (<see cref="SessionPermissionSnapshot.DenialTakesFeedback"/>),
+    /// or when they are longer than <see cref="UserFeedbackLimit"/> characters: the caller then sends them another way.
+    /// </summary>
+    /// <param name="handle">The exact attempt.</param>
+    /// <param name="decision">The decision.</param>
+    /// <param name="userFeedback">What the user tells the agent with a denial; null or blank for nothing.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>True when the attempt was resolved with the decision.</returns>
+    /// <exception cref="ArgumentNullException">The handle or its attempt is null.</exception>
+    /// <exception cref="OperationCanceledException">Caller cancellation is observed before resolution.</exception>
+    public ValueTask<bool> ResolveOwnedCommandAsync(SessionOwnedPermissionHandle handle,
+        AgentPermissionDecisionKind decision, string? userFeedback, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(handle.Attempt);
         cancellationToken.ThrowIfCancellationRequested();
         if (decision is not (AgentPermissionDecisionKind.AllowOnce or AgentPermissionDecisionKind.Deny or AgentPermissionDecisionKind.Cancel or AgentPermissionDecisionKind.AllowAlways))
+            return ValueTask.FromResult(false);
+        var feedback = string.IsNullOrWhiteSpace(userFeedback) ? null : userFeedback.Trim();
+        if (feedback is not null && (decision != AgentPermissionDecisionKind.Deny || !ValidOwnedText(feedback, UserFeedbackLimit, required: true)))
             return ValueTask.FromResult(false);
         return ExecuteAsync(() =>
         {
@@ -891,9 +935,14 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             if (!_pending.TryGetValue(handle.Attempt, out var pending) || pending.OwnedExecution is not { } execution
                 || execution.OperationId != handle.OperationId || execution.RuntimeId != handle.RuntimeInstanceId
                 || execution.AttachmentOrdinal != handle.AttachmentGeneration || !CanUse(execution) || IsCanceled(pending)) return false;
-            return Complete(handle.Attempt, decision);
+            // Words the request would not tell the agent are not taken: they would be lost with the answer.
+            if (feedback is not null && !pending.Snapshot.DenialTakesFeedback) return false;
+            return Complete(handle.Attempt, decision, feedback);
         }, false);
     }
+
+    /// <summary>The most characters of what the user tells the agent with a denial.</summary>
+    public const int UserFeedbackLimit = 4096;
 
     /// <summary>
     /// Checks the entire scoped handle and caller cancellation in the mailbox; canceled, stale or wrong identities
@@ -1014,7 +1063,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         }
     }
 
-    private bool Complete(SessionPermissionHandle handle, AgentPermissionDecisionKind decision)
+    private bool Complete(SessionPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback = null,
+        AgentPermissionDecisionSource source = AgentPermissionDecisionSource.User)
     {
         if (!_pending.TryGetValue(handle, out var entry))
         {
@@ -1027,8 +1077,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         if (!canceled && entry.OwnedExecution is not null
             && decision is not (AgentPermissionDecisionKind.AllowOnce or AgentPermissionDecisionKind.Deny or AgentPermissionDecisionKind.Cancel or AgentPermissionDecisionKind.AllowAlways)) return false;
         _pending.Remove(handle);
-        // Every answer that resolves a waiting request is the user's: on the card of its session, in a dialog, on a phone.
-        entry.Completion.SetResult(canceled ? new(AgentPermissionDecisionKind.Cancel) : new(decision) { Source = AgentPermissionDecisionSource.User });
+        entry.Completion.SetResult(canceled ? new(AgentPermissionDecisionKind.Cancel)
+            : new(decision) { Source = source, UserFeedback = decision == AgentPermissionDecisionKind.Deny ? userFeedback : null });
         return !canceled || decision == AgentPermissionDecisionKind.Cancel;
     }
 
@@ -1061,6 +1111,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         internal TaskCompletionSource<AgentPermissionDecision> Completion { get; } = completion;
         internal CancellationToken CancellationToken { get; } = cancellationToken;
         internal OwnedPermissionExecution? OwnedExecution { get; } = ownedExecution;
+        // The order an owned request came in, among the requests of the service; zero for a legacy registration.
+        internal long Arrival { get; init; }
         internal Task<AgentPermissionDecision>? Delivery { get; set; }
         internal OwnedDeliveryLifetime? Lifetime { get; set; }
     }

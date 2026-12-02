@@ -2,6 +2,7 @@ using System.Runtime.ExceptionServices;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Skills;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Orchestration.Runtime.Prompts;
 
@@ -181,7 +182,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     }
 
     internal OwnedSessionCommandService(
-        SessionRuntimeService runtime, ProjectCatalog projects, CatalogOptions catalog, int capacity, Func<bool> reviewPermissions, bool enableAsks = false, bool enableUserInput = false)
+        SessionRuntimeService runtime, ProjectCatalog projects, CatalogOptions catalog, int capacity, Func<bool> reviewPermissions, bool enableAsks = false, bool enableUserInput = false,
+        bool runsQueuesOfDetachedSessions = true)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(projects);
@@ -201,7 +203,9 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         Adaptive = new AdaptiveTurnCoordinator(this, runtime);
         runtime.RunEventObserver = Adaptive.Observe;
         runtime.OwnedWork = HasWork;
+        runtime.OwnedSendActive = IsSendActive;
         runtime.CancelOwnedSend = CancelSend;
+        if (runsQueuesOfDetachedSessions) runtime.AttachForQueue = AttachAsync;
     }
 
     // Cancels the send of a session for an abort of its tree (SessionRuntimeService.AbortTreeAsync), as an abort of the
@@ -224,6 +228,11 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     // test orders itself by. Null in the application.
     internal Func<string, CancellationToken, Task>? SendStarting { get; set; }
 
+    private bool IsSendActive(string sessionId)
+    {
+        lock (_gate) return !_closed && _active.ContainsKey(sessionId);
+    }
+
     // Whether a command of this owner for a session is under way (a send, a steer, a compaction, an
     // abort), or a fallback that continues its failed run: the settlement of the session waits for it.
     private bool HasWork(string sessionId)
@@ -231,7 +240,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         lock (_gate)
         {
             if (!_closed && (_active.ContainsKey(sessionId) || _steering.Contains(sessionId) || _compacting.Contains(sessionId)
-                || _abortingRuns.Contains(sessionId) || HasScheduledSwitch(sessionId)
+                || _abortingRuns.Contains(sessionId) || _attachingForQueue.Contains(sessionId) || HasScheduledSwitch(sessionId)
                 || _operations.Values.Any(operation => !operation.Released && operation.SessionId == sessionId)))
                 return true;
         }
@@ -463,6 +472,14 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     public Task<SessionViewDescriptor> CreateDraftSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title,
         AltaActorProvenance? createdBy, string? worktreeDirectory, string? spaceId, string? permissionMode, string? sessionId, string? parentSessionId,
         AgentSessionOptions? sessionOptions)
+        => CreateDraftSessionAsync(project, provider, title, createdBy, worktreeDirectory, spaceId, permissionMode, sessionId, parentSessionId, sessionOptions, agentPromptId: null);
+
+    /// <summary>
+    /// Creates a draft session with an optional dedicated agent prompt (such as an artifact type's prompt).
+    /// </summary>
+    public Task<SessionViewDescriptor> CreateDraftSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title,
+        AltaActorProvenance? createdBy, string? worktreeDirectory, string? spaceId, string? permissionMode, string? sessionId, string? parentSessionId,
+        AgentSessionOptions? sessionOptions, string? agentPromptId, string? sessionKind = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (!provider.IsEnabled) throw new ArgumentException("An enabled provider is required.", nameof(provider));
@@ -474,8 +491,9 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             throw new ArgumentException($"The provider '{provider.ProviderId.Value}' does not offer the permission mode '{permissionMode}'.", nameof(permissionMode));
         lock (_gate) { if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService)); }
         var directory = project?.ProjectPath ?? _catalog.GlobalRoot;
+        var resolvedPrompt = !string.IsNullOrWhiteSpace(agentPromptId) ? agentPromptId.Trim() : null;
         var policy = SessionExecutionPolicy.CapturePreferred(provider.ProviderId, directory,
-            project is null ? [] : [directory], project, provider.DefaultModelId, provider.DefaultReasoningEffort, null);
+            project is null ? [] : [directory], project, provider.DefaultModelId, provider.DefaultReasoningEffort, resolvedPrompt, sessionKind);
         var options = SessionExecutionPolicy.BuildOptions(policy, ToolsFor(null, project, worktreeDirectory ?? directory, provider.ProviderId.Value, provider.DefaultModelId, sessionOptions),
             _runtime.Permissions.OwnedDefaultPermissionHandler, _runtime.Permissions.OwnedDefaultUserInputHandler, permissionMode, AgentSessionOptions.Stored(sessionOptions));
         return Plugins is null ? Create(options) : CreateWithPluginsAsync(Plugins, options);
@@ -568,7 +586,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             if (Known(request.ClientRequestId, previous => previous.Send is not null && SameAskContext(previous.Ask, askSubmission) &&
                     string.Equals(previous.Send.SessionId, sent.SessionId, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(previous.Send.Text, sent.Text, StringComparison.Ordinal) && previous.Send.Selection == sent.Selection
-                    && previous.Send.References == sent.References
+                    && previous.Send.References == sent.References && previous.Send.Skills == sent.Skills
                     && (previous.Send.Attachments ?? []).SequenceEqual(sent.Attachments ?? [])
                     && string.Equals(previous.Send.Provenance, sent.Provenance, StringComparison.Ordinal)
                     && (previous.Send.Images ?? []).SequenceEqual(sent.Images ?? [])) is { } known)
@@ -583,8 +601,10 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                     return new(OwnedSessionCommandAdmissionKind.Capacity);
                 request = request with { Images = OwnedPromptImages.Freeze(request.Images) };
             }
-            // A session attached again for its queue after a change of its folder runs that queue first.
-            if (_active.ContainsKey(request.SessionId) || _attachingForQueue.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
+            // A session attached again for its queue, or already running/draining a queued turn, runs that first.
+            if (_active.ContainsKey(request.SessionId) || _attachingForQueue.Contains(request.SessionId)
+                || _runtime.IsSessionBusyForSend(request.SessionId))
+                return new(OwnedSessionCommandAdmissionKind.Busy);
             if (request.Selection is not null && (_compacting.Contains(request.SessionId)
                 || _steering.Contains(request.SessionId) || _abortingRuns.Contains(request.SessionId)))
                 return new(OwnedSessionCommandAdmissionKind.Busy);
@@ -682,6 +702,14 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         return new(OwnedSessionCommandAdmissionKind.Accepted, operation.Receipt);
     }
 
+    // The skills a prompt typed in the composer names as `/name`, for the turn it steers.
+    private async Task<IReadOnlyList<AgentInputItem>> SkillNotesAsync(bool skills, string sessionId, string text, CancellationToken cancellationToken)
+    {
+        if (!skills || SkillPromptMentions.Find(text).Count == 0) return [];
+        var session = await _runtime.ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        return session is null ? [] : await _runtime.ResolvePromptSkillsAsync(session, text, cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task RunSteerAsync(SteerOperation operation)
     {
         await operation.Launch.Task.ConfigureAwait(false);
@@ -697,7 +725,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             else
             {
                 var request = prompt.Text == operation.Request.Text ? operation.Request : operation.Request with { Text = prompt.Text };
-                var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, operation.Execution.Token)).ConfigureAwait(false);
+                var notes = await SkillNotesAsync(request.Skills, request.SessionId, request.Text, operation.Execution.Token).ConfigureAwait(false);
+                var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, operation.Execution.Token)).ConfigureAwait(false);
                 result = new(OwnedSessionCommandOutcome.Completed, runId);
             }
         }
@@ -717,6 +746,40 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             _steering.Remove(operation.Request.SessionId);
             operation.Receipt.Complete(result);
         }
+    }
+
+    /// <summary>Takes back a steering message of a session, while its run has not given it to the model.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="clientRequestId">The <see cref="OwnedTextSteerRequest.ClientRequestId"/> of the steering message.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>
+    /// <c>withdrawn</c> when the message never reaches the model; <c>taken</c> when the model has it, or will have it, or
+    /// no run holds it; <c>unavailable</c> when this owner does not have the session; <c>closed</c> when the owner is closing.
+    /// </returns>
+    /// <exception cref="ArgumentException">An identity is empty.</exception>
+    /// <exception cref="OperationCanceledException">The request was cancelled.</exception>
+    public async Task<string> TryWithdrawSteerAsync(string sessionId, string clientRequestId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientRequestId);
+        Task<OwnedSessionCommandResult>? admitted;
+        lock (_gate)
+        {
+            if (_closed || _retained) return "closed";
+            admitted = _steers.FirstOrDefault(operation => string.Equals(operation.Request.ClientRequestId, clientRequestId, StringComparison.Ordinal)
+                && string.Equals(operation.Request.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))?.Receipt.Completion;
+        }
+        // A steer still on its way (the plugins, the skills it names) is waited for: taken back before it reached the run,
+        // it would reach it afterwards. One that ended without reaching it (failed, answered by a plugin) has nothing to take back.
+        if (admitted is not null && await admitted.WaitAsync(cancellationToken).ConfigureAwait(false) is not { Outcome: OwnedSessionCommandOutcome.Completed, RunId: not null })
+            return "withdrawn";
+        try
+        {
+            var session = await _runtime.ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            if (session is null) return "unavailable";
+            return await _runtime.TryWithdrawSteerAsync(session, clientRequestId, cancellationToken).ConfigureAwait(false) ? "withdrawn" : "taken";
+        }
+        catch (ObjectDisposedException) { return "closed"; }
     }
 
     /// <summary>Reserves an exact-attachment idle compaction attempt in an independent bounded slot.</summary>
@@ -1025,15 +1088,15 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         lock (_gate)
         {
             control = operation.Control;
-            if (control is null)
-            {
-                Release(operation, result);
-                return;
-            }
+            if (control is null) Release(operation, result);
         }
-        // Actual preparation/send tasks have settled; keep the slot until actual control settles too.
-        await control.ConfigureAwait(false);
-        lock (_gate) Release(operation, result);
+        if (control is not null)
+        {
+            // Actual preparation/send tasks have settled; keep the slot until actual control settles too.
+            await control.ConfigureAwait(false);
+            lock (_gate) Release(operation, result);
+        }
+        _runtime.OnOwnedSendReleased(operation.SessionId);
     }
 
     /// <summary>
@@ -1123,6 +1186,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             // original receipt/work and never resolve mutable filesystem metadata again.
             if (operation.Request.References is not null)
                 input = _references.Resolve(prompt.Text, WorkFolder(session, project!), operation.Execution.Token);
+            if (operation.Request.Skills && await _runtime.ResolvePromptSkillsAsync(session, prompt.Text, operation.Execution.Token).ConfigureAwait(false) is { Count: > 0 } skills)
+                input = new AgentInput([.. skills, .. input.Items]);
             // Preserve exact empty request identity without inventing a textual provider prompt.
             if (prompt.Text.Length == 0) input = new AgentInput([]);
             if (prompt.Attachments is { Count: > 0 } attached) input = new AgentInput([.. input.Items, .. attached]);
@@ -1159,7 +1224,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                 await _runtime.EnsureOwnedCoordinatorSessionAsync(session, options, useExplicitPrompt: true).ConfigureAwait(false);
             return new Prepared(session, options, input);
         }
-        catch (OperationCanceledException) when ((operation.Request.References is not null || operation.Request.Images is { Count: > 0 } || Plugins is not null)
+        catch (OperationCanceledException) when ((operation.Request.References is not null || operation.Request.Skills || operation.Request.Images is { Count: > 0 } || Plugins is not null)
             && operation.Execution.IsCancellationRequested) { throw; }
         // A session another process holds, or that moved to another machine, is refused as such by the send.
         catch (Exception ex) when (SessionRuntimeService.FindSessionInUse(ex) is null)

@@ -128,6 +128,10 @@ public static class Resources
     public static PluginResourceContribution TemplateRoot(string path, bool isPackageRelative = true)
         => Create(PluginResourceKind.TemplateRoot, path, isPackageRelative);
 
+    /// <summary>Creates an agent-prompt-root resource contribution (<c>*.prompt.md</c> files, such as dedicated prompts for artifact types).</summary>
+    public static PluginResourceContribution AgentDefinitionRoot(string path, bool isPackageRelative = true)
+        => Create(PluginResourceKind.AgentDefinitionRoot, path, isPackageRelative);
+
     private static PluginResourceContribution Create(PluginResourceKind kind, string path, bool isPackageRelative)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

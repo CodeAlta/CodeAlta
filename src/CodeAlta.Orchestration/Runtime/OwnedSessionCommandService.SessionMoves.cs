@@ -25,42 +25,15 @@ public sealed partial class OwnedSessionCommandService
         ArgumentNullException.ThrowIfNull(request);
         SessionMoveTransactionStore.ValidateMoveId(request.MoveId);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.BundleFolder);
-        TaskCompletionSource<SessionBundleExportResult> completion;
-        TaskCompletionSource<string> reservation;
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult(SessionBundleExportResult.Refused("closed"));
             if (_deleteWork is not null || IsOwnerBusy(sessionId) || HasScheduledSwitch(sessionId)) return Task.FromResult(SessionBundleExportResult.Refused("busy"));
             if (Asks.List(sessionId).Head is not null) return Task.FromResult(SessionBundleExportResult.Refused("interaction_pending"));
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            reservation = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _deleteWork = reservation.Task;
-            _ = ExportSessionBundleOwnedAsync(sessionId, request, completion, reservation);
+            return ReserveCatalogWork(
+                () => _runtime.ExportOwnedSessionBundleAsync(sessionId, request, OwnerBusyOrAsking),
+                static exception => SessionBundleExportResult.Refused("export_failed", exception.Message),
+                static result => result.Status);
         }
-
-        return completion.Task;
-    }
-
-    private async Task ExportSessionBundleOwnedAsync(string sessionId, SessionBundleExportRequest request,
-        TaskCompletionSource<SessionBundleExportResult> completion, TaskCompletionSource<string> reservation)
-    {
-        SessionBundleExportResult result;
-        try
-        {
-            result = await _runtime.ExportOwnedSessionBundleAsync(sessionId, request,
-                member => { lock (_gate) return IsOwnerBusy(member) || Asks.List(member).Head is not null; }).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            result = SessionBundleExportResult.Refused("export_failed", exception.Message);
-        }
-
-        lock (_gate)
-        {
-            if (ReferenceEquals(_deleteWork, reservation.Task)) _deleteWork = null;
-        }
-
-        reservation.TrySetResult(result.Status);
-        completion.TrySetResult(result);
     }
 }

@@ -393,7 +393,7 @@ internal sealed record AutomationAutonomy
     internal static readonly string[] HostTools =
     [
         "read_file", "view_image", "list_dir", "grep", "webget", "shell_command", "write_file", "replace_in_file", "delete_file_or_dir", "rename_file_or_dir",
-        "apply_patch", "request_user_input", "alta", "exec", "wait", "web_search", "web_fetch", "tool_search",
+        "apply_patch", "request_user_input", "alta", "exec", "web_search", "web_fetch", "tool_search",
     ];
 
     /// <summary>Gets the tools of other sources the runs call without a person, by their exact names.</summary>
@@ -708,6 +708,38 @@ internal sealed record AutomationDefinition(string Id, string Name)
 
     /// <summary>The triggers. None: the automation is run by hand.</summary>
     public IReadOnlyList<AutomationTrigger> Triggers { get; init; } = [];
+
+    /// <summary><see cref="Notify"/>: every run that ends tells the user.</summary>
+    internal const string NotifyAlways = "always";
+
+    /// <summary><see cref="Notify"/>: a run that fails tells the user.</summary>
+    internal const string NotifyFailures = "failures";
+
+    /// <summary>
+    /// Which runs tell the user with a notification when they end (<c>notify</c>): <see cref="NotifyAlways"/>,
+    /// <see cref="NotifyFailures"/>, or null for none. It changes nothing of what the automation runs.
+    /// </summary>
+    public string? Notify { get; init; }
+
+    /// <summary>
+    /// The label for sessions every session of its runs gets (<c>label</c>): the id or the name of a label for sessions, which
+    /// the first run that needs it creates; null for one of its <see cref="Name"/>. It changes nothing of what the
+    /// automation runs.
+    /// </summary>
+    public string? Label { get; init; }
+
+    /// <summary>The label its runs get: <see cref="Label"/>, else its <see cref="Name"/>.</summary>
+    public string RunLabel => Label ?? Name;
+
+    /// <summary>Whether a run that ended with a status tells the user, as <see cref="Notify"/> asks.</summary>
+    /// <param name="status">The status the run ended with, one of the constants of <see cref="AutomationRun"/>.</param>
+    internal bool NotifiesOn(string status) => Notify switch
+    {
+        // A run skipped did not run: a trigger came while the previous one worked.
+        NotifyAlways => status is AutomationRun.Completed or AutomationRun.Failed or AutomationRun.Cancelled,
+        NotifyFailures => status == AutomationRun.Failed,
+        _ => false,
+    };
 
     /// <summary>
     /// A value that changes with what the automation runs and with when it runs: its name, prompt or script, model or tier, agent

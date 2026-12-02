@@ -80,6 +80,13 @@ test("an agent of no known brand is shown with the icon of its plugin, a known o
   assert.deepEqual(providerBrand({ key: "cursor", type: "acp", iconData: "javascript:alert(1)" }), { icon: null });
 });
 
+test("a Copilot SDK probe explains whether to sign in, check the download, or check the command", () => {
+  assert.equal(isSignedOut("copilot-sdk-signed-out"), true);
+  assert.match(providerProblem("copilot-sdk-signed-out")!, /not signed in/);
+  assert.match(providerProblem("copilot-sdk-not-found")!, /could not find or download Copilot/);
+  assert.match(providerProblem("copilot-sdk-unavailable")!, /Check its command/);
+});
+
 test("the sign-in command is written for the shell of the system", () => {
   assert.equal(terminalCommandLine(["C:\\Program Files\\copilot.exe", "login"], [], true), "& 'C:\\Program Files\\copilot.exe' login");
   assert.equal(terminalCommandLine(["npx", "--yes", "@scope/agent@1.0", "--login"], [{ name: "A", value: "x y" }], true), "$env:A='x y'; npx --yes @scope/agent@1.0 --login");

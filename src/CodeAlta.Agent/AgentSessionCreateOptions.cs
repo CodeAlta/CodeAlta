@@ -5,6 +5,9 @@ namespace CodeAlta.Agent;
 /// </summary>
 public class AgentSessionCreateOptions
 {
+    /// <summary>Gets whether this host can send prompts typed by a person. Automated sends still carry no human authority.</summary>
+    public bool HasInteractiveUser { get; init; }
+
     /// <summary>
     /// Gets or initializes the canonical CodeAlta session identifier requested for this session.
     /// </summary>
@@ -191,6 +194,9 @@ public class AgentSessionCreateOptions
     /// </remarks>
     public bool InstructionsAlreadyComposed { get; init; }
 
+    /// <summary>Filesystem skills already supplied in the agent prompt, not manual activations to persist.</summary>
+    public IReadOnlyList<string> BoundSkillNames { get; init; } = [];
+
     /// <summary>
     /// Gets or initializes audit-safe metadata describing trusted plugin instruction transformations.
     /// </summary>
@@ -278,6 +284,12 @@ public class AgentSessionCreateOptions
     /// message that says how to go on.
     /// </summary>
     public AgentConversationHeldHandler? OnConversationHeld { get; init; }
+
+    /// <summary>
+    /// Gets or initializes the interactive question handler for providers that request structured user input while a
+    /// turn runs (optional). A send may give its own (<see cref="AgentSendOptions.OnInteractiveAsk"/>).
+    /// </summary>
+    public AgentInteractiveAskHandler? OnInteractiveAsk { get; init; }
 }
 
 /// <summary>
