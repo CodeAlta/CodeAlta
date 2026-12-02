@@ -23,7 +23,7 @@ sequenceDiagram
     CodeAlta->>You: "Sophie Martin asks for…"
 ```
 
-- **One value, one pseudonym.** A value keeps its pseudonym for the whole session, so the model can follow who is who. Pseudonyms are numbered by kind in the order they appear.
+- **One value, one pseudonym.** A value keeps its pseudonym for the whole session, so the model can follow who is who. Names that differ only in case or accents share one pseudonym; answers restore the first spelling seen. Pseudonyms are numbered by kind in the order they appear.
 - **The model is told.** It is asked to copy each pseudonym exactly, never to guess what it stands for.
 - **Your tools get the real values.** A command, a file edit or a search on your computer runs with the real values. The tools that send their arguments away from your computer (web search and fetch, a browser page) get the pseudonyms: see **Tools that get pseudonyms** below.
 - **What you see is real.** The conversation, its history and the files keep the real values. Only the requests to the provider hold pseudonyms.
@@ -69,7 +69,7 @@ People, contact details (emails, phone numbers, postal codes) and identifiers (b
 | **Company numbers** | Hidden: SIREN and SIRET, Companies House numbers, EIN. |
 | **Every date** | Off: only dates of birth are hidden, the dates of acts and meetings are sent. |
 | **Web addresses** | Off: links to documentation, a repository or a site are sent. |
-| **Words never hidden** | `CodeAlta`, `CodeAlta Desktop`, `noreply@codealta.io`, and the technologies CodeAlta's own instructions name (`CUDA`, `ROCm`, `Vulkan`, `Metal`, `EPUB`, `MarkItDotNet`, `Unicode`, `CI`, `PowerPoint`, `io`): add the names of products or of your firm that name no one. A project whose party has one of these names lists it in **Names always hidden**. |
+| **Words never hidden** | `CodeAlta`, `CodeAlta Desktop`, `noreply@codealta.io`, and the technologies CodeAlta's own instructions name (`CUDA`, `ROCm`, `Vulkan`, `Metal`, `EPUB`, `MarkItDotNet`, `ElBruno.MarkItDotNet`, `ElBruno.MarkItDotNet.Cli`, `Unicode`, `CI`, `PowerPoint`, `io`): add the names of products or of your firm that name no one. A project whose party has one of these names lists it in **Names always hidden**. |
 | **Tools that get pseudonyms** | The web tools and the pages of a browser. `*` stands for any characters. |
 
 ## See what was hidden

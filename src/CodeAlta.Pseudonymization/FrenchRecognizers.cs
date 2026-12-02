@@ -105,7 +105,7 @@ public static partial class FrenchRecognizers
     [GeneratedRegex(@"(?<![\d])(\d{5})(?=[ \u00A0]+(?:[A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜŒÆ][a-zà-öø-ÿœæ'’-]|(?!(?:EUR|EUROS|USD|GBP|CHF|TTC|HTVA|KWH|MWH)\b)[A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜŒÆ]{3}))", RegexOptions.CultureInvariant)]
     private static partial Regex PostalCodePattern();
 
-    [GeneratedRegex(@"(?i:\bn[ée]e?(?:\(e\))?\s+le\s*:?\s+)(" + DatePattern + ")", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i:\bn[ée]e?(?:\(e\))?\s+les?\s*:?\s+)(" + DatePattern + ")", RegexOptions.CultureInvariant)]
     private static partial Regex BornOnPattern();
 
     [GeneratedRegex(DatePattern, RegexOptions.CultureInvariant)]

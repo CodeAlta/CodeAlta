@@ -26,10 +26,11 @@ public sealed class PseudonymizerWordsTests
     [TestMethod]
     public async Task TheTechnologyDefaults_AreSent_UnlessTheProjectAlwaysHidesOne()
     {
-        var organizations = new PatternRecognizer(PiiEntities.Organization,
-            new Regex("CodeAlta Desktop|CUDA|ROCm|Vulkan|EPUB|MarkItDotNet|Unicode|PowerPoint|Metal|CI|io", RegexOptions.CultureInvariant), 0.8);
+        string[] words = ["CodeAlta Desktop", "CUDA", "ROCm", "Vulkan", "Metal", "EPUB", "ElBruno.MarkItDotNet", "ElBruno.MarkItDotNet.Cli", "MarkItDotNet", "Unicode", "CI", "PowerPoint", "io"];
+        var pattern = string.Join("|", words.OrderByDescending(static word => word.Length).Select(Regex.Escape));
+        var organizations = new PatternRecognizer(PiiEntities.Organization, new Regex(pattern, RegexOptions.CultureInvariant), 0.8);
         var never = new HashSet<string>(PseudonymizerPlugin.DefaultSafeWords, StringComparer.OrdinalIgnoreCase);
-        const string text = "CodeAlta Desktop: CUDA, ROCm, Vulkan, Metal, EPUB, MarkItDotNet, Unicode, CI, PowerPoint, io.";
+        var text = string.Join(", ", words) + ".";
 
         var boundary = new PseudonymizingBoundary(new PiiAnalyzer([organizations]), new PseudonymTable(), new PseudonymCache(), new PseudonymizerOptions { NeverHide = never });
         Assert.AreEqual(text, await boundary.PseudonymizeAsync(text, CancellationToken.None));
