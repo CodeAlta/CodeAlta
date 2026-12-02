@@ -92,6 +92,45 @@ public sealed class BoundaryTests
     }
 
     [TestMethod]
+    public async Task ToolOutput_HidesKnownNameVariantsAndTheFrenchBirthDate_NotTheMeetingDate()
+    {
+        var boundary = CreateBoundary(alwaysHide: [(PiiEntities.Person, "Céline Rivet")]);
+        await boundary.PseudonymizeAsync("Bonjour Céline Rivet.", CancellationToken.None);
+        var request = Request(new AgentConversationMessage(AgentConversationRole.Tool,
+            [new AgentMessagePart.ToolResult("read", new AgentToolResult(true, [new AgentToolResultItem.Text(
+                "CÃ©line Rivet est nÃ©e les 12 FÃ©vrier 1985. Réunion le 3 mars 2026.")]))]));
+
+        var sent = await boundary.PrepareRequestAsync(request, CancellationToken.None);
+        var output = ((AgentToolResultItem.Text)((AgentMessagePart.ToolResult)sent.Conversation[0].Parts[0]).Result.Items[0]).Value;
+        Assert.AreEqual("[PERSON_001] est nÃ©e les [DATE_OF_BIRTH_001]. Réunion le 3 mars 2026.", output);
+        var table = PseudonymTable.FromJson(boundary.Table.ToJson());
+        var resumed = new PseudonymizingBoundary(new PiiAnalyzer([]), table, new PseudonymCache(), new PseudonymizerOptions());
+        Assert.AreEqual("[PERSON_001], [PERSON_001]; xCeline Rivet.", await resumed.PseudonymizeAsync(
+            "CELINE RIVET, Ce\u0301line Rivet; xCeline Rivet.", CancellationToken.None));
+        Assert.AreEqual("Céline Rivet", resumed.Restore("[PERSON_001]"));
+        Assert.AreEqual(4, table.Entries.Single(entry => entry.Entity == PiiEntities.Person).Count);
+    }
+
+    [TestMethod]
+    public async Task AlwaysHideAndKnownNames_PreserveLiteralMatchesAndUnicodeWordBoundaries()
+    {
+        // A closing smart quote after 'Ã' looks like a Windows-1252 mojibake pair (`Ã”` -> `Ô`), but must not defeat an exact AlwaysHide match.
+        var quotedBoundary = CreateBoundary(alwaysHide: [(PiiEntities.Location, "CANAÃ")]);
+        Assert.AreEqual("“[LOCATION_001]”", await quotedBoundary.PseudonymizeAsync("“CANAÃ”", CancellationToken.None));
+
+        // A rejected boundary match must not skip a later standalone match overlapping the rejected span.
+        var table = new PseudonymTable();
+        table.TokenFor(PiiEntities.Person, "Ana Ana");
+        table.TokenFor(PiiEntities.Person, "Celine");
+        table.TokenFor(PiiEntities.Person, "Rene");
+        var boundary = new PseudonymizingBoundary(new PiiAnalyzer([]), table, new PseudonymCache(), new PseudonymizerOptions());
+        Assert.AreEqual("xANA [PERSON_001]", await boundary.PseudonymizeAsync("xANA Ana Ana", CancellationToken.None));
+        // Combining marks and supplementary letters count as word characters, not word breaks; trailing combining marks are replaced whole.
+        Assert.AreEqual("e\u0301Celine \U00010400Celine [PERSON_003].",
+            await boundary.PseudonymizeAsync("e\u0301Celine \U00010400Celine Rene\u0301.", CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task APseudonymSplitBetweenTheParts_OfAStream_IsRestoredWhole()
     {
         var boundary = CreateBoundary();
@@ -195,6 +234,21 @@ public sealed class BoundaryTests
         Assert.AreEqual("[PERSON_003]", reloaded.TokenFor(PiiEntities.Person, "Durand"));
         Assert.AreEqual("[PERSONNE_001]", reloaded.TokenFor(PiiEntities.Person, "Dupont"));
         Assert.AreEqual("Call Dupont and Martin.", boundary.Restore("Call [PERSONNE_001] and [PERSON_002]."));
+    }
+
+    [TestMethod]
+    public async Task LegacyNameVariants_ReuseTheFirstToken_WithoutReassigningEitherOldToken()
+    {
+        var table = PseudonymTable.FromJson("""
+            {"entries":[{"token":"[PERSON_001]","entity":"PERSON","value":"Émilie"},
+                        {"token":"[PERSON_002]","entity":"PERSON","value":"Ã‰milie"}]}
+            """u8);
+        var boundary = new PseudonymizingBoundary(new PiiAnalyzer([]), table, new PseudonymCache(), new PseudonymizerOptions());
+        Assert.AreEqual("([PERSON_001]) [PERSON_001]!", await boundary.PseudonymizeAsync("(Ã‰milie) EMILIE!", CancellationToken.None));
+        Assert.AreEqual("Émilie, Ã‰milie", boundary.Restore("[PERSON_001], [PERSON_002]"));
+        Assert.AreEqual("[PERSON_003]", table.TokenFor(PiiEntities.Person, "Martin"));
+        Assert.AreNotEqual(table.TokenFor(PiiEntities.Crypto, "abc"), table.TokenFor(PiiEntities.Crypto, "ABC"),
+            "Case-sensitive identifiers are not names.");
     }
 
     [TestMethod]

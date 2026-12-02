@@ -23,7 +23,7 @@ public sealed record PseudonymEntry(string Token, string Entity, string Value)
 public sealed partial class PseudonymTable
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<(string Entity, string Value), string> _byValue = [];
+    private readonly Dictionary<string, Dictionary<string, string>> _byValue = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PseudonymEntry> _byToken = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _counters = new(StringComparer.Ordinal);
     private int _version;
@@ -67,9 +67,11 @@ public sealed partial class PseudonymTable
         ArgumentException.ThrowIfNullOrWhiteSpace(entity);
         ArgumentException.ThrowIfNullOrWhiteSpace(value);
         entity = PiiEntities.CanonicalName(entity);
+        var key = PiiAnalysisText.LookupValue(entity, value);
         lock (_gate)
         {
-            if (_byValue.TryGetValue((entity, value), out var known))
+            var values = ValuesOf(entity);
+            if (values.TryGetValue(key, out var known))
             {
                 var entry = _byToken[known];
                 _byToken[known] = entry with { Count = entry.Count + 1 };
@@ -80,7 +82,7 @@ public sealed partial class PseudonymTable
             var number = _counters.TryGetValue(entity, out var last) ? last + 1 : 1;
             _counters[entity] = number;
             var token = Format(entity, number);
-            _byValue[(entity, value)] = token;
+            values.Add(key, token);
             _byToken[token] = new PseudonymEntry(token, entity, value) { Count = 1 };
             _knownValues = null;
             _version++;
@@ -113,8 +115,20 @@ public sealed partial class PseudonymTable
     {
         lock (_gate)
         {
-            return _knownValues ??= [.. _byValue.Keys.OrderByDescending(static key => key.Value.Length)];
+            return _knownValues ??= [.. _byValue.SelectMany(static pair => pair.Value.Keys, static (pair, value) => (Entity: pair.Key, Value: value))
+                .OrderByDescending(static key => key.Value.Length)];
         }
+    }
+
+    private Dictionary<string, string> ValuesOf(string entity)
+    {
+        if (!_byValue.TryGetValue(entity, out var values))
+        {
+            values = new(PiiEntities.IsNamed(entity)
+                ? StringComparer.Create(CultureInfo.InvariantCulture, PiiAnalysisText.NameComparison) : StringComparer.Ordinal);
+            _byValue.Add(entity, values);
+        }
+        return values;
     }
 
     /// <summary>Gets the pseudonym of a kind and a number: <c>[PERSON_001]</c>.</summary>
@@ -186,7 +200,8 @@ public sealed partial class PseudonymTable
             if (string.IsNullOrEmpty(entry.Token) || string.IsNullOrEmpty(entry.Entity) || string.IsNullOrEmpty(entry.Value)) throw new JsonException("An entry of the table is incomplete.");
             table._byToken[entry.Token] = entry;
             // Match a known value by its current kind, but keep the exact token already sent to the provider.
-            table._byValue.TryAdd((PiiEntities.CanonicalName(entry.Entity), entry.Value), entry.Token);
+            var entity = PiiEntities.CanonicalName(entry.Entity);
+            table.ValuesOf(entity).TryAdd(PiiAnalysisText.LookupValue(entity, entry.Value), entry.Token);
         }
 
         foreach (var (label, number) in document.Counters ?? [])
