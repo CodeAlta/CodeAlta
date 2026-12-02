@@ -89,3 +89,17 @@ test("ArtboardCanvas and ArtifactTab scope Space/V/H/Ctrl+Z shortcuts locally in
   assert.ok(canvasSource.includes("onKeyDown={onStageKeyDown}"), "ArtboardCanvas should handle stage shortcuts on the focusable stage container.");
   assert.ok(tabSource.includes("onKeyDown={onArtifactTabKeyDown}"), "ArtifactTab should scope Ctrl+Z/Redo to the artifact tab container.");
 });
+
+test("FloatingStageToolbar stays below Blueprint portal overlay z-index and places tooltips above the bar", () => {
+  const stageCss = readFileSync(new URL("./stage.css", import.meta.url), "utf8");
+  const toolbarMatch = /\.stage-floating-toolbar\.bp6-card\s*\{[^}]*z-index:\s*(\d+)/u.exec(stageCss);
+  assert.ok(toolbarMatch, "Expected z-index on .stage-floating-toolbar.bp6-card.");
+  assert.ok(Number(toolbarMatch[1]) < 20, `Floating toolbar z-index (${toolbarMatch[1]}) must stay below Blueprint portal overlay z-index (20).`);
+  const canvasSource = readFileSync(new URL("./ArtboardCanvas.tsx", import.meta.url), "utf8");
+  const toolbarSection = canvasSource.slice(canvasSource.indexOf("export function FloatingStageToolbar"));
+  const tooltips = toolbarSection.match(/<Tooltip\b[^>]*>/gu) ?? [];
+  assert.ok(tooltips.length >= 7);
+  for (const tag of tooltips) {
+    assert.ok(tag.includes('placement="top"'), `Expected placement="top" on floating toolbar tooltip: ${tag}`);
+  }
+});

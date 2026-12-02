@@ -566,13 +566,13 @@
   flex: 0 0 auto;
 }
 
-/* Floating bottom canvas pill toolbar */
+/* Floating bottom canvas pill toolbar — stays below Blueprint's .bp6-portal overlay z-index (20) so tooltips render above it. */
 .stage-floating-toolbar.bp6-card {
   position: absolute;
   left: 50%;
   bottom: 12px;
   transform: translateX(-50%);
-  z-index: 30;
+  z-index: 15;
   max-width: calc(100% - 16px);
   padding: 3px 6px;
   border-radius: 10px;

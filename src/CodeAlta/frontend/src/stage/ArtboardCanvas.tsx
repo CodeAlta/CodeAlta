@@ -740,26 +740,26 @@ export function FloatingStageToolbar({
   return (
     <Card elevation={2} compact className="stage-floating-toolbar" onPointerDown={e => e.stopPropagation()}>
       <ButtonGroup minimal>
-        <Tooltip content="Select artboards (V)">
+        <Tooltip content="Select artboards (V)" placement="top">
           <Button size="small" active={tool === "select"} icon={<AppIcon name="arrowRight" size={13} />} aria-label="Select tool" onClick={() => onToolChange("select")} />
         </Tooltip>
-        <Tooltip content="Hand pan tool (H · or hold Space)">
+        <Tooltip content="Hand pan tool (H · or hold Space)" placement="top">
           <Button size="small" active={tool === "hand"} icon={<AppIcon name="move" size={13} />} aria-label="Hand tool" onClick={() => onToolChange("hand")} />
         </Tooltip>
-        <Tooltip content="Interact / pick elements inside artboards">
+        <Tooltip content="Interact / pick elements inside artboards" placement="top">
           <Button size="small" active={tool === "interact"} icon={<AppIcon name="edit" size={13} />} aria-label="Interact mode" onClick={() => onToolChange("interact")} />
         </Tooltip>
         <Divider />
-        <Tooltip content="Zoom out (Ctrl+-)">
+        <Tooltip content="Zoom out (Ctrl+-)" placement="top">
           <Button size="small" icon={<AppIcon name="zoomOut" size={13} />} aria-label="Zoom out" onClick={() => onZoomStep(-1)} />
         </Tooltip>
-        <Tooltip content="Reset to 100% (Ctrl+0)">
+        <Tooltip content="Reset to 100% (Ctrl+0)" placement="top">
           <Button size="small" className="stage-zoom-readout" onClick={onResetZoom}>{Math.round(zoom * 100)}%</Button>
         </Tooltip>
-        <Tooltip content="Zoom in (Ctrl+=)">
+        <Tooltip content="Zoom in (Ctrl+=)" placement="top">
           <Button size="small" icon={<AppIcon name="zoomIn" size={13} />} aria-label="Zoom in" onClick={() => onZoomStep(1)} />
         </Tooltip>
-        <Tooltip content="Fit all artboards (Shift+1)">
+        <Tooltip content="Fit all artboards (Shift+1)" placement="top">
           <Button size="small" text="Fit" onClick={onFitAll} />
         </Tooltip>
       </ButtonGroup>
