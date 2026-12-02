@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -47,18 +48,19 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    private static readonly Dictionary<string, (string Kind, string Subfolder)> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [".woff2"] = ("font", "assets/fonts"),
-        [".woff"] = ("font", "assets/fonts"),
-        [".ttf"] = ("font", "assets/fonts"),
-        [".otf"] = ("font", "assets/fonts"),
-        [".svg"] = ("logo", "assets/images"),
-        [".png"] = ("image", "assets/images"),
-        [".jpg"] = ("image", "assets/images"),
-        [".jpeg"] = ("image", "assets/images"),
-        [".webp"] = ("image", "assets/images"),
-    };
+    private static readonly FrozenDictionary<string, (string Kind, string Subfolder)> AllowedAssetExtensions =
+        new Dictionary<string, (string Kind, string Subfolder)>(StringComparer.OrdinalIgnoreCase)
+        {
+            [".woff2"] = ("font", "assets/fonts"),
+            [".woff"] = ("font", "assets/fonts"),
+            [".ttf"] = ("font", "assets/fonts"),
+            [".otf"] = ("font", "assets/fonts"),
+            [".svg"] = ("logo", "assets/images"),
+            [".png"] = ("image", "assets/images"),
+            [".jpg"] = ("image", "assets/images"),
+            [".jpeg"] = ("image", "assets/images"),
+            [".webp"] = ("image", "assets/images"),
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private ArtifactReferenceService? CreateReferences(string? space)
         => _artifacts is null || Projects is null ? null : new ArtifactReferenceService(_artifacts.InSpace(space), Projects);
@@ -453,12 +455,13 @@ internal sealed partial class ArtifactsService
                 XmlResolver = null,
                 MaxCharactersInDocument = 2 * 1024 * 1024,
                 IgnoreComments = true,
-                IgnoreProcessingInstructions = true,
+                IgnoreProcessingInstructions = false,
             };
             using var reader = XmlReader.Create(ms, settings);
             var sawRoot = false;
             while (reader.Read())
             {
+                if (reader.NodeType == XmlNodeType.ProcessingInstruction) return false;
                 if (reader.NodeType != XmlNodeType.Element) continue;
                 var local = reader.LocalName;
                 if (!sawRoot)
@@ -467,16 +470,32 @@ internal sealed partial class ArtifactsService
                     sawRoot = true;
                 }
 
+                // Restrict to a self-contained static SVG subset: no scripts, embedded HTML, inline stylesheets, or external image embeds.
                 if (string.Equals(local, "script", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(local, "foreignObject", StringComparison.OrdinalIgnoreCase))
+                    || string.Equals(local, "foreignObject", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(local, "style", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(local, "iframe", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(local, "object", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(local, "embed", StringComparison.OrdinalIgnoreCase))
                     return false;
 
                 if (reader.HasAttributes)
                 {
                     while (reader.MoveToNextAttribute())
                     {
-                        if (reader.LocalName.StartsWith("on", StringComparison.OrdinalIgnoreCase)) return false;
-                        if (reader.Value.Contains("javascript:", StringComparison.OrdinalIgnoreCase)) return false;
+                        var attrName = reader.LocalName;
+                        var attrVal = reader.Value.Trim();
+                        if (attrName.StartsWith("on", StringComparison.OrdinalIgnoreCase)) return false;
+                        if (attrVal.Contains("javascript:", StringComparison.OrdinalIgnoreCase)
+                            || attrVal.Contains("vbscript:", StringComparison.OrdinalIgnoreCase)
+                            || attrVal.Contains("@import", StringComparison.OrdinalIgnoreCase))
+                            return false;
+                        // Only local fragment references (#id) are permitted in href / xlink:href so exported logos never fetch external resources.
+                        if (string.Equals(attrName, "href", StringComparison.OrdinalIgnoreCase) && !attrVal.StartsWith('#'))
+                            return false;
+                        // Reject external url(...) references inside presentation/style attributes; allow only local url(#id).
+                        if (HasExternalCssUrl(attrVal))
+                            return false;
                     }
 
                     reader.MoveToElement();
@@ -489,6 +508,21 @@ internal sealed partial class ArtifactsService
         {
             return false;
         }
+    }
+
+    private static bool HasExternalCssUrl(string value)
+    {
+        var idx = 0;
+        while ((idx = value.IndexOf("url(", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            idx += 4;
+            while (idx < value.Length && char.IsWhiteSpace(value[idx])) idx++;
+            if (idx < value.Length && (value[idx] == '\'' || value[idx] == '"')) idx++;
+            while (idx < value.Length && char.IsWhiteSpace(value[idx])) idx++;
+            if (idx >= value.Length || value[idx] != '#') return true;
+        }
+
+        return false;
     }
 }
 

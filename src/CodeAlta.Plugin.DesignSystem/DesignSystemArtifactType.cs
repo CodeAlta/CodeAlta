@@ -752,12 +752,12 @@ public sealed class DesignSystemArtifactType : IArtifactType
         });
     }
 
-    private static readonly HashSet<string> AllowedProjectedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> AllowedProjectedAssetExtensions = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         ".woff2", ".woff", ".ttf", ".otf",
         ".svg", ".png", ".jpg", ".jpeg", ".webp",
         ".json",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     private static ValueTask<ArtifactOperationResult> BatchSetTokensAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
     {

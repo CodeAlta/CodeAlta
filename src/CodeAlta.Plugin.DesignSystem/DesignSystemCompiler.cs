@@ -36,8 +36,8 @@ public static partial class DesignSystemCompiler
         IReadOnlyList<string> WrittenFiles,
         DesignSystemDriftReport DriftBeforeCompile);
 
-    private static readonly HashSet<string> KnownCompilerOutputs = new(StringComparer.Ordinal)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> KnownCompilerOutputs = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "generated/tokens.css",
         "generated/slides.css",
         "generated/board.json",
@@ -50,7 +50,7 @@ public static partial class DesignSystemCompiler
         "generated/boards/deck-masters.html",
         "generated/boards/guidelines.html",
         "index.html",
-    };
+    ], StringComparer.Ordinal);
 
     /// <summary>Updates only <c>generated/board.json</c> and its receipt digest in <c>generated/build.json</c>, preserving all other generated files.</summary>
     public static IReadOnlyList<string> UpdateBoardLayoutOnly(string artifactFolder, DesignSystemBoardManifest updatedBoard)

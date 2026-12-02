@@ -131,9 +131,6 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedInputs, setSelectedInputs] = useState<Record<string, string>>(() => ({ ...(initialUses ?? {}) }));
-  const [providersBySlot, setProvidersBySlot] = useState<Record<string, readonly Readonly<{
-    folder: string; id: string; title: string; projectName?: string | null; sameProject: boolean; swatches?: readonly string[] | null;
-  }>[]>>({});
 
   useEffect(() => {
     const timer = setTimeout(() => titleRef.current?.focus(), 30);
@@ -205,11 +202,21 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
 
   const activeType = useMemo(() => types.find(candidate => candidate.id === typeId) ?? types[0] ?? null, [types, typeId]);
   const declaredSlots = useMemo(() => activeType?.inputSlots ?? [], [activeType]);
+  const discoveryKey = `${activeType?.id ?? ""}:${selectedProject?.id ?? ""}`;
+  const [providersState, setProvidersState] = useState<Readonly<{
+    key: string;
+    loading: boolean;
+    bySlot: Readonly<Record<string, readonly Readonly<{ folder: string; id: string; title: string; projectName?: string | null; sameProject: boolean; swatches?: readonly string[] | null }>[]>>;
+  }>>({ key: "", loading: false, bySlot: {} });
 
   // Discover compatible provider artifacts (same-project first) for each declared input slot of the active type.
   useEffect(() => {
-    if (declaredSlots.length === 0) { setProvidersBySlot({}); return; }
+    if (declaredSlots.length === 0) {
+      setProvidersState({ key: discoveryKey, loading: false, bySlot: {} });
+      return;
+    }
     let alive = true;
+    setProvidersState({ key: discoveryKey, loading: true, bySlot: {} });
     void Promise.all(declaredSlots.map(async slot => {
       try {
         const res = await artifactsApi.inputsProviders({
@@ -227,10 +234,13 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
       if (!alive) return;
       const map: Record<string, readonly Readonly<{ folder: string; id: string; title: string; projectName?: string | null; sameProject: boolean; swatches?: readonly string[] | null }>[]> = {};
       for (const [slotName, list] of entries) map[slotName] = list;
-      setProvidersBySlot(map);
+      setProvidersState({ key: discoveryKey, loading: false, bySlot: map });
     });
     return () => { alive = false; };
-  }, [declaredSlots, epoch, selectedProject?.id, selectedProject?.path]);
+  }, [declaredSlots, discoveryKey, epoch, selectedProject?.id, selectedProject?.path]);
+
+  const providersReady = declaredSlots.length === 0 || (!providersState.loading && providersState.key === discoveryKey);
+  const providersBySlot = providersReady ? providersState.bySlot : {};
 
   const projectFavorites = useMemo(() => favoritesByProject[projectId] ?? [], [favoritesByProject, projectId]);
 
@@ -299,21 +309,23 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   const fullRelativePath = normalizedParent ? `${normalizedParent}/${slugBase || "artifact"}` : (slugBase || "artifact");
   const validSlug = isArtifactName(slugBase);
   const validFolder = isValidRelativeFolder(parentFolder);
-  // Reconcile selected inputs against the current slot's compatible provider list so switching types never submits stale/incompatible providers.
+  // Reconcile selected inputs strictly against the current type/project's discovered providers so switching types/projects never submits stale providers.
   const reconciledInputs = useMemo(() => {
+    if (!providersReady) return {} as Record<string, string>;
     const out: Record<string, string> = {};
     for (const slot of declaredSlots) {
       const chosen = (selectedInputs[slot.slot] ?? "").trim();
       if (!chosen) continue;
       const providers = providersBySlot[slot.slot];
-      if (!providers || providers.some(p => p.folder === chosen)) {
+      if (providers && providers.some(p => p.folder === chosen)) {
         out[slot.slot] = chosen;
       }
     }
     return out;
-  }, [declaredSlots, selectedInputs, providersBySlot]);
+  }, [declaredSlots, selectedInputs, providersBySlot, providersReady]);
+  const hasPendingSelectedOrRequiredSlot = !providersReady && declaredSlots.some(slot => slot.required || (selectedInputs[slot.slot] ?? "").trim().length > 0);
   const hasMissingRequiredSlot = declaredSlots.some(slot => slot.required && !reconciledInputs[slot.slot]);
-  const canSubmit = !creating && !!selectedProject && !!activeType && validSlug && validFolder && !hasMissingRequiredSlot;
+  const canSubmit = !creating && !!selectedProject && !!activeType && validSlug && validFolder && !hasPendingSelectedOrRequiredSlot && !hasMissingRequiredSlot;
 
   const submit = async () => {
     if (!canSubmit || !selectedProject || !activeType) return;

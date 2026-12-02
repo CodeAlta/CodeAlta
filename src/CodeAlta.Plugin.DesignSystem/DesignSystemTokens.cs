@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,16 +19,16 @@ public static partial class DesignSystemTokens
     /// <summary>Extension namespace used by CodeAlta for stable token IDs, provenance, and contrast metadata.</summary>
     public const string ExtensionKey = "io.codealta";
 
-    private static readonly HashSet<string> KnownTypes = new(StringComparer.Ordinal)
-    {
+    private static readonly FrozenSet<string> KnownTypes = FrozenSet.ToFrozenSet(
+    [
         "color", "dimension", "fontFamily", "fontWeight", "duration", "cubicBezier",
         "number", "strokeStyle", "border", "transition", "shadow", "gradient", "typography",
-    };
+    ], StringComparer.Ordinal);
 
-    private static readonly HashSet<string> ValidDimensionUnits = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly FrozenSet<string> ValidDimensionUnits = FrozenSet.ToFrozenSet(
+    [
         "px", "rem", "em", "%", "vw", "vh", "ch", "pt",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions IndentedWriteOptions = new()
     {

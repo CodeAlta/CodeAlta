@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -7,17 +8,17 @@ namespace CodeAlta.Plugin.DesignSystem;
 
 public static partial class DesignSystemCompiler
 {
-    private static readonly HashSet<string> AllowedRecipeTags = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly FrozenSet<string> AllowedRecipeTags = FrozenSet.ToFrozenSet(
+    [
         "div", "span", "button", "input", "label", "p", "h1", "h2", "h3", "h4", "h5", "h6",
         "ul", "ol", "li", "small", "strong", "em", "code", "section", "article", "header", "footer",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> AllowedRecipeAttributes = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly FrozenSet<string> AllowedRecipeAttributes = FrozenSet.ToFrozenSet(
+    [
         "type", "value", "placeholder", "disabled", "readonly", "checked", "name",
         "aria-label", "aria-invalid", "aria-describedby", "role", "data-state", "tabindex",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     private const string SharedSpecimenStyles = """
         *, *::before, *::after { box-sizing: border-box; }

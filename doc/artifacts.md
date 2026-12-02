@@ -36,7 +36,8 @@ compose the same `ArtifactService` (`CodeAltaHost`, `CliHost`), without the view
   origin (`.source.json`) decides nothing.
 - **One path for changes.** The window, an agent and the editor of a type change an artifact through the operations
   of its type (`ArtifactService.RunOperationAsync`), each against the revision its caller read (`artifact.conflict`).
-  Operations may return `HotApply` and an inverse `ArtifactUndoAction` for 60 fps host preview and per-tab undo/redo.
+  Operations may declare `HotApply` on `ArtifactOperationDefinition` and return an inverse `ArtifactUndoOperation`
+  on `ArtifactOperationResult` for 60 fps host preview and per-tab undo/redo.
   The catalog canvas runs the commands themselves, for the person.
 - **Generic typed inputs (`uses` and `inputs/`).** Artifact types compose through versioned data-only protocols
   (`OfferedProtocols`, `InputSlots`, `ProjectAsync`). `ArtifactService` validates projections against a strict data-only

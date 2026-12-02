@@ -9578,3 +9578,15 @@
   fr: "Changement de modèle après un échec"
   ja: "失敗後のモデル切り替え"
   zh: "失败后切换模型"
+"Design System":
+  de: "Designsystem"
+  es: "Sistema de diseño"
+  fr: "Système de design"
+  ja: "デザインシステム"
+  zh: "设计系统"
+"Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters.":
+  de: "Stellt den Artefakttyp design-system bereit: W3C-DTCG-2025.10-Tokens, Mehrmodus-Themes, WCAG-2.2-AA-Prüfung, Komponentenmuster und Folienmaster."
+  es: "Aporta el tipo de artefacto design-system: tokens W3C DTCG 2025.10, temas multimodo, auditoría WCAG 2.2 AA, muestras de componentes y patrones de diapositivas."
+  fr: "Apporte le type d’artefact design-system : jetons W3C DTCG 2025.10, thèmes multimodes, audit WCAG 2.2 AA, spécimens de composants et masques de diapositives."
+  ja: "design-system アーティファクト型を提供します：W3C DTCG 2025.10 トークン、マルチモードテーマ、WCAG 2.2 AA 監査、コンポーネント標本、スライドマスター。"
+  zh: "提供 design-system 工件类型：W3C DTCG 2025.10 令牌、多模式主题、WCAG 2.2 AA 对比度审计、组件样本与演示母版。"

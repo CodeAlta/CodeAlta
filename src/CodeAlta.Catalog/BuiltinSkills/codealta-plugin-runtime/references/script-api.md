@@ -14,6 +14,8 @@ Named runtime exports only; no default export. `interfaceVersion` is **2**, also
 | Icons | `Icon`, `BrandIcon`, `brandIconNames`, `isBrandIcon` |
 | Charts | `Chart`, `Sparkline`, `StatTile`, `CalendarHeatmap`, `WeekdayHourHeatmap` |
 | Distribution data/options | `histogram`, `histogramOption`, `boxStats`, `boxPlotOption`, `quantile` |
+| Studio inspector | `PropertyPanel`, `InspectorHeader`, `PropertySection`, `PropertyRow`, `ScrubNumericInput`, `SizeAxisInput`, `SegmentedProperty`, `SliderProperty`, `SpacingBoxInput`, `PropertyList`, `TokenColorPicker`, `FontPicker`, `TextStylePicker`, `TokenMatrixTable`, `OutlineTree`, `SchemaPropertyPanel`, `usePropertyGesture`, `computeWcagRatio`, `computeApcaLc`, `evaluateNumericExpression` |
+| Spatial artboard stage | `ArtboardCanvas`, `StageNavigatorRail`, `parseBoardManifest`, `boundsOfArtboards`, `isArtboardVisible`, `useCanvasCamera`, `clampCameraZoom`, `panCameraBy`, `zoomCameraAt`, `fitCameraToBounds`, `screenToWorld`, `worldToScreen` |
 | Interface and errors | `interfaceVersion`, `AltaError` |
 <!-- /exports -->
 

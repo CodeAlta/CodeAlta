@@ -65,10 +65,13 @@ public sealed class DesignSystemExporterTests
             }
             """);
 
-        // 1. dtcg (source-preserving lossless + includeAssets: true excludes internal-only!)
+        // 1. dtcg (source-preserving lossless + includeAssets: true excludes internal-only!) + byte-for-byte determinism check
         var dtcgOut = Path.Combine(_root, "out.dtcg.zip");
+        var dtcgOut2 = Path.Combine(_root, "out-2.dtcg.zip");
         var dtcgResult = await service.ExportAsync(dsFolder, "dtcg", dtcgOut, includeReview: false, Json("""{ "includeAssets": true }"""), consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(dsFolder, "dtcg", dtcgOut2, includeReview: false, Json("""{ "includeAssets": true }"""), consent: null, projectPath: null, CancellationToken.None);
         Assert.IsTrue(File.Exists(dtcgOut));
+        CollectionAssert.AreEqual(await File.ReadAllBytesAsync(dtcgOut), await File.ReadAllBytesAsync(dtcgOut2), "DTCG ZIP export must be byte-for-byte deterministic.");
         Assert.IsTrue(dtcgResult.Losses.Any(static l => l.Code == "ds.export.assetOmitted"));
         using (var zip = ZipFile.OpenRead(dtcgOut))
         {
@@ -78,9 +81,25 @@ public sealed class DesignSystemExporterTests
             Assert.IsNull(zip.GetEntry("assets/fonts/corp-proprietary.woff2"), "internal-only font must NEVER be included in DTCG zip.");
         }
 
-        // 2. css-tailwind
+        // 1b. Flattened DTCG writes nested DTCG groups (never dotted root keys) and validates safe entry names
+        var dtcgFlatOut = Path.Combine(_root, "out-flat.dtcg.zip");
+        await service.ExportAsync(dsFolder, "dtcg", dtcgFlatOut, includeReview: false, Json("""{ "flattened": true, "mode": "light" }"""), consent: null, projectPath: null, CancellationToken.None);
+        using (var flatZip = ZipFile.OpenRead(dtcgFlatOut))
+        {
+            var flatEntry = flatZip.GetEntry("tokens.light.tokens.json");
+            Assert.IsNotNull(flatEntry);
+            using var reader = new StreamReader(flatEntry.Open(), Encoding.UTF8);
+            using var flatDoc = JsonDocument.Parse(await reader.ReadToEndAsync());
+            Assert.IsTrue(flatDoc.RootElement.TryGetProperty("color", out var colorGroup) && colorGroup.TryGetProperty("accent", out _), "Flattened DTCG must use nested groups, not dotted keys.");
+            Assert.IsFalse(flatDoc.RootElement.TryGetProperty("color.accent", out _));
+        }
+
+        // 2. css-tailwind + determinism
         var cssOut = Path.Combine(_root, "out.css");
+        var cssOut2 = Path.Combine(_root, "out-2.css");
         var cssResult = await service.ExportAsync(dsFolder, "css-tailwind", cssOut, includeReview: false, null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(dsFolder, "css-tailwind", cssOut2, includeReview: false, null, consent: null, projectPath: null, CancellationToken.None);
+        CollectionAssert.AreEqual(await File.ReadAllBytesAsync(cssOut), await File.ReadAllBytesAsync(cssOut2), "CSS/Tailwind export must be byte-for-byte deterministic.");
         var cssText = await File.ReadAllTextAsync(cssOut, Encoding.UTF8);
         StringAssert.Contains(cssText, "@theme inline");
         StringAssert.Contains(cssText, "--ds-color-accent:");
@@ -96,10 +115,15 @@ public sealed class DesignSystemExporterTests
         StringAssert.Contains(mdText, "title: \"Acme Studio\"");
         Assert.IsTrue(mdResult.Losses.Any(static l => l.Code == "ds.export.modesDropped"));
 
-        // 4. figma-variables
+        // 4. figma-variables (preserves VARIABLE_ALIAS bindings!) + determinism
         var figmaOut = Path.Combine(_root, "out.figma-variables.json");
+        var figmaOut2 = Path.Combine(_root, "out-2.figma-variables.json");
         var figmaResult = await service.ExportAsync(dsFolder, "figma-variables", figmaOut, includeReview: false, Json("""{ "remBasePx": 16 }"""), consent: null, projectPath: null, CancellationToken.None);
-        using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(figmaOut)))
+        await service.ExportAsync(dsFolder, "figma-variables", figmaOut2, includeReview: false, Json("""{ "remBasePx": 16 }"""), consent: null, projectPath: null, CancellationToken.None);
+        var figmaRaw = await File.ReadAllTextAsync(figmaOut);
+        CollectionAssert.AreEqual(await File.ReadAllBytesAsync(figmaOut), await File.ReadAllBytesAsync(figmaOut2), "Figma Variables export must be byte-for-byte deterministic.");
+        StringAssert.Contains(figmaRaw, "VARIABLE_ALIAS");
+        using (var doc = JsonDocument.Parse(figmaRaw))
         {
             Assert.AreEqual("figma-variables", doc.RootElement.GetProperty("format").GetString());
             Assert.IsTrue(doc.RootElement.GetProperty("collections").GetArrayLength() >= 2);
@@ -108,15 +132,16 @@ public sealed class DesignSystemExporterTests
         Assert.IsTrue(figmaResult.Losses.Any(static l => l.Code == "ds.export.compositesSkipped"));
         Assert.IsTrue(figmaResult.Losses.Any(static l => l.Code == "ds.export.fontFallbacksLost"));
 
-        // 5. tokens-studio
+        // 5. tokens-studio (preserves structured composite objects!)
         var tsOut = Path.Combine(_root, "out.tokens-studio.json");
         var tsResult = await service.ExportAsync(dsFolder, "tokens-studio", tsOut, includeReview: false, null, consent: null, projectPath: null, CancellationToken.None);
         using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(tsOut)))
         {
-            Assert.IsTrue(doc.RootElement.TryGetProperty("global", out _));
+            Assert.IsTrue(doc.RootElement.TryGetProperty("global", out var globalSet));
             Assert.IsTrue(doc.RootElement.TryGetProperty("modes/dark", out _));
             Assert.IsTrue(doc.RootElement.TryGetProperty("$themes", out _));
             Assert.IsTrue(doc.RootElement.TryGetProperty("$metadata", out _));
+            Assert.AreEqual(JsonValueKind.Object, globalSet.GetProperty("typography").GetProperty("body").GetProperty("value").ValueKind, "Composite typography tokens must preserve structured objects.");
         }
 
         Assert.IsTrue(tsResult.Losses.Any(static l => l.Code == "ds.export.proseOmitted"));

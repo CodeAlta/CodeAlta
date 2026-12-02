@@ -98,7 +98,7 @@ The page and the export formats come with CodeAlta, in the built-in plugin `arti
 
 Artifact types compose through versioned data-only protocols rather than hard-coded type names:
 
-- A **provider** type declares `OfferedProtocols` (such as `design.tokens/v1` or `design.deck-theme/v1`) and overrides `ProjectAsync(folder, protocol, key, cancellationToken)` to return validated, data-only files (`css`, `json`, `md`, fonts, images—never HTML or executable scripts).
+- A **provider** type declares `OfferedProtocols` (such as `design.tokens/v1` or `design.deck-theme/v1`) and overrides `ProjectAsync(ArtifactProjectContext, CancellationToken)` to return validated, data-only files (`css`, `json`, `md`, fonts, images—never HTML or executable scripts).
 - A **consumer** type declares `InputSlots` (`Slot`, `DisplayName`, `AcceptedProtocols`, `Required`, `MaxCount`). Slots are optional by default (`Required = false`), while types that genuinely depend on an input opt into `Required = true`.
 - CodeAlta materializes each bound input into `inputs/<key>/` inside the consumer folder, pins its SHA-256 content digest in `artifact.json` (`uses`), and detects upstream drift without mutating existing consumers.
 
@@ -107,8 +107,8 @@ Artifact types compose through versioned data-only protocols rather than hard-co
 An artifact type can expose a multi-page spatial studio without duplicating host UI:
 
 - Emit `generated/board.json` describing `pages`, `sections`, and `artboards` (relative HTML paths under the artifact folder). CodeAlta Desktop loads it via the `artifacts.board` RPC and renders the shared `Board | Focus | Grid` spatial stage with cursor-anchored pan/zoom and off-screen viewport culling.
-- Return `HotApply = true` and an inverse `ArtifactUndoAction` from `RunOperationAsync` to update live CSS custom properties without tearing down the iframe and participate in the tab's per-gesture `Ctrl+Z` / `Ctrl+Shift+Z` stack.
-- Custom editor scripts can import the shared Blueprint v6 Inspector kit (`PropertyPanel`, `PropertySection`, `PropertyRow`, `ScrubNumericInput`, `TokenColorPicker`, `FontPicker`, `TokenMatrixTable`, `OutlineTree`, `SchemaPropertyPanel`, `usePropertyGesture`) and spatial stage helpers from the host's lent `@codealta` module without widening Desktop's import-map CSP.
+- Set `HotApply = true` on `ArtifactOperationDefinition` and return an inverse `ArtifactUndoOperation` on `ArtifactOperationResult` to update live CSS custom properties without tearing down the iframe and participate in the tab's per-gesture `Ctrl+Z` / `Ctrl+Shift+Z` stack.
+- Custom editor scripts can import the shared Blueprint v6 Inspector kit (`PropertyPanel`, `PropertySection`, `PropertyRow`, `ScrubNumericInput`, `TokenColorPicker`, `FontPicker`, `TokenMatrixTable`, `OutlineTree`, `SchemaPropertyPanel`, `usePropertyGesture`) and spatial stage helpers from the host's lent `codealta` module without widening Desktop's import-map CSP.
 
 A plugin brings its types, its stores and its formats to the [spaces it is assigned to](../spaces.md#what-a-space-has), as it does everything else. In another space, its types are not offered (beside the prompt, in the catalog, by `alta artifact types` and `create`, and `/page` names no skill), and an artifact of one of them is as an artifact whose type is not installed: still listed, shown, packed and installed, without its operations and its editor. A session has what its own space has, whatever space the window shows; a command you run in a terminal has what every plugin brings.
 

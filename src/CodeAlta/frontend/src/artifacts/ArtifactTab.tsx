@@ -632,7 +632,12 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         setUndoCounts({ undo: undoStackRef.current.length, redo: 0 });
       }
     }
-    if (reply.status === "changed") reloadLatest.current(true);
+    if (reply.status === "changed") {
+      if (reply.revision && viewShown.current?.token === sent.token) {
+        revisionOf.current = reply.revision;
+      }
+      reloadLatest.current(true);
+    }
     return reply;
   };
   const performUndo = async () => {

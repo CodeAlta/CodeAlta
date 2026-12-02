@@ -102,7 +102,9 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
         if (typeof reply.output === "string") { try { output = JSON.parse(reply.output); } catch { output = null; } }
         return { revision: reply.revision ?? null, changed: [...reply.changed ?? []], output, ...(reply.hotApplied ? { hotApplied: true } : {}) };
       }
-      case "changed": throw new AltaError("artifact.conflict", "The artifact changed since the editor read it: nothing ran.", { retryable: true });
+      case "changed":
+        changed();
+        throw new AltaError("artifact.conflict", "The artifact changed since the editor read it: nothing ran.", { retryable: true });
       case "refused": throw new AltaError(reply.code || "operation.refused", reply.message || "The operation refused its input.");
       case "read_only": throw new AltaError("artifact.readOnly", reply.message || "The artifact is not changed here, or its type has no such operation.");
       case "invalid": throw new AltaError("invalid_request", "The operation or its input is not valid.");

@@ -94,7 +94,7 @@ Open **Export the artifact** in the tab bar (or run `alta artifact export <ref> 
 | `tokens-studio` | Tokens Studio JSON | Token sets and `$themes` metadata |
 | `shadcn-theme` | shadcn CSS theme | Mapped `--background`, `--foreground`, `--primary`, `--radius` variables for light and dark |
 
-Locally imported fonts and logos in `assets/catalog.json` carry an explicit `rights` flag (`redistributable`, `internal-only`, or `unknown`). Only `redistributable` assets leave the project during export or consumer projection.
+Locally imported fonts and logos in `assets/catalog.json` carry an explicit `rights` flag (`redistributable`, `internal-only`, or `unknown`). Typed design-system exporters (`dtcg`, `css-tailwind`, `design-md`, `figma-variables`, `tokens-studio`, `shadcn-theme`) and consumer input projections include only `redistributable` assets and report every omitted file explicitly. Whole-artifact `.alta-artifact.zip` packs preserve the entire folder byte for byte, so remove or replace `internal-only` assets before sharing a whole-artifact archive outside your organization.
 
 ## Folder layout and drift protection
 

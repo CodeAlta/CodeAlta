@@ -65,8 +65,26 @@ export function ArtboardCanvas({
   const userInteractedRef = useRef(false);
 
   // Per-artboard iframe refs & ArtifactBridge connections for live preview patching and element selection!
+  // Ref callbacks are cached per key so ordinary React re-renders (selecting, zooming, panning) never detach/stop live bridges.
   const frameMapRef = useRef(new Map<string, HTMLIFrameElement>());
   const bridgeMapRef = useRef(new Map<string, ArtifactBridge>());
+  const refCallbacksRef = useRef(new Map<string, (el: HTMLIFrameElement | null) => void>());
+  const getFrameRef = useCallback((id: string) => {
+    let cb = refCallbacksRef.current.get(id);
+    if (!cb) {
+      cb = (el: HTMLIFrameElement | null) => {
+        if (el) {
+          frameMapRef.current.set(id, el);
+        } else {
+          frameMapRef.current.delete(id);
+          bridgeMapRef.current.get(id)?.stop();
+          bridgeMapRef.current.delete(id);
+        }
+      };
+      refCallbacksRef.current.set(id, cb);
+    }
+    return cb;
+  }, []);
 
   const pageBoards = useMemo(() => board.artboards.filter(b => b.page === activePage), [board.artboards, activePage]);
   const pageSections = useMemo(() => board.sections.filter(s => s.page === activePage), [board.sections, activePage]);
@@ -364,15 +382,7 @@ export function ArtboardCanvas({
       <div className="stage-focused-view" ref={stageRef}>
         <iframe
           key={`${viewToken}:${focusedUrl}`}
-          ref={el => {
-            if (el) {
-              frameMapRef.current.set("__focused__", el);
-            } else {
-              frameMapRef.current.delete("__focused__");
-              bridgeMapRef.current.get("__focused__")?.stop();
-              bridgeMapRef.current.delete("__focused__");
-            }
-          }}
+          ref={getFrameRef("__focused__")}
           className="stage-focused-frame"
           src={focusedUrl}
           title={focusedBoard ? `${title} — ${focusedBoard.title}` : title}
@@ -439,15 +449,7 @@ export function ArtboardCanvas({
                 {mounted ? (
                   <iframe
                     key={`${viewToken}:${b.id}`}
-                    ref={el => {
-                      if (el) {
-                        frameMapRef.current.set(b.id, el);
-                      } else {
-                        frameMapRef.current.delete(b.id);
-                        bridgeMapRef.current.get(b.id)?.stop();
-                        bridgeMapRef.current.delete(b.id);
-                      }
-                    }}
+                    ref={getFrameRef(b.id)}
                     className="stage-artboard-frame"
                     src={`${viewPrefix}${b.file}`}
                     title={b.title}

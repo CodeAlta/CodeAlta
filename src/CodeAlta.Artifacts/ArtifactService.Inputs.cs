@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
@@ -418,14 +419,14 @@ public sealed partial class ArtifactService
     }
 
     // Active/executable extensions that are strictly forbidden inside data-only materialized `inputs/` mounts.
-    private static readonly HashSet<string> ActiveProjectedExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly FrozenSet<string> ActiveProjectedExtensions = FrozenSet.ToFrozenSet(
+    [
         ".html", ".htm", ".xhtml", ".shtml", ".mhtml",
         ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
         ".cs", ".csx", ".vb", ".fs", ".dll", ".exe", ".com", ".msi", ".scr", ".pif",
         ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".sh", ".bash", ".zsh", ".vbs", ".wsf", ".hta",
         ".wasm", ".jar", ".py", ".rb", ".php", ".pl",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     private async ValueTask<IDisposable> AcquireAllOrderedAsync(IEnumerable<string> folders, CancellationToken cancellationToken)
     {

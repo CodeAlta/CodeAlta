@@ -134,20 +134,17 @@ public static class DesignSystemExporters
                         tokens = model.ByMode[mode];
                     }
 
-                    var flatObj = new JsonObject();
+                    var nestedRoot = new JsonObject();
                     foreach (var tok in tokens.Values.OrderBy(static t => t.Path, StringComparer.Ordinal))
                     {
-                        flatObj[tok.Path] = new JsonObject
-                        {
-                            ["$type"] = tok.Type,
-                            ["$value"] = JsonNode.Parse(tok.ResolvedValue.GetRawText()),
-                        };
+                        InsertNestedDtcgToken(nestedRoot, tok.Path.Split('.'), tok);
                     }
 
-                    var entry = zip.CreateEntry($"tokens.{mode}.tokens.json", CompressionLevel.Optimal);
+                    var safeMode = ArtifactName.IsValid(mode) ? mode : "flattened";
+                    var entry = zip.CreateEntry($"tokens.{safeMode}.tokens.json", CompressionLevel.Optimal);
                     entry.LastWriteTime = fixedTime;
                     await using var s = entry.Open();
-                    await s.WriteAsync(Utf8.GetBytes(flatObj.ToJsonString(PrettyJson) + "\n"), cancellationToken).ConfigureAwait(false);
+                    await s.WriteAsync(Utf8.GetBytes(nestedRoot.ToJsonString(PrettyJson) + "\n"), cancellationToken).ConfigureAwait(false);
 
                     if (model.Modes.Count > 1)
                     {
@@ -295,6 +292,7 @@ public static class DesignSystemExporters
             var assets = DesignSystemCompiler.LoadAssetCatalog(context.Folder);
             var remBasePx = GetOptionNumber(context.Options, "remBasePx") ?? 16.0;
             var remConversions = 0;
+            var unparseableFloats = new List<string>();
             var skippedComposites = new List<string>();
             var fallbackListsLost = 0;
 
@@ -306,6 +304,10 @@ public static class DesignSystemExporters
             };
 
             var defaultTokens = model.ByMode[model.DefaultMode];
+            var exportedIdsByPath = defaultTokens.Values
+                .Where(static t => t.Type is not ("typography" or "shadow" or "border" or "cubicBezier"))
+                .ToDictionary(static t => t.Path, static t => t.Id, StringComparer.Ordinal);
+
             foreach (var tok in defaultTokens.Values.OrderBy(static t => t.Path, StringComparer.Ordinal))
             {
                 if (tok.Type is "typography" or "shadow" or "border" or "cubicBezier")
@@ -324,6 +326,17 @@ public static class DesignSystemExporters
                 foreach (var mode in model.Modes)
                 {
                     if (!model.ByMode[mode].TryGetValue(tok.Path, out var mTok)) continue;
+                    // Preserve Figma variable aliases when the target token is exported as a variable.
+                    if (mTok.IsAlias && mTok.AliasTarget is { } aliasTarget && exportedIdsByPath.TryGetValue(aliasTarget, out var targetId))
+                    {
+                        valuesByMode[mode] = new JsonObject
+                        {
+                            ["type"] = "VARIABLE_ALIAS",
+                            ["id"] = targetId,
+                        };
+                        continue;
+                    }
+
                     if (figmaType == "COLOR")
                     {
                         if (DesignSystemAuditor.TryParseColor(mTok.CssValue, out var rgba))
@@ -343,8 +356,17 @@ public static class DesignSystemExporters
                     }
                     else if (figmaType == "FLOAT")
                     {
-                        var px = TryConvertToPx(mTok.CssValue, remBasePx, ref remConversions);
-                        valuesByMode[mode] = px ?? 0;
+                        var num = tok.Type == "duration"
+                            ? TryConvertDurationToMs(mTok.CssValue)
+                            : TryConvertToPx(mTok.CssValue, remBasePx, ref remConversions);
+                        if (num is { } parsedNum)
+                        {
+                            valuesByMode[mode] = parsedNum;
+                        }
+                        else
+                        {
+                            unparseableFloats.Add($"{tok.Path} ({mode}: `{mTok.CssValue}`)");
+                        }
                     }
                     else
                     {
@@ -359,6 +381,8 @@ public static class DesignSystemExporters
                     }
                 }
 
+                if (valuesByMode.Count == 0) continue;
+
                 var variable = new JsonObject
                 {
                     ["id"] = tok.Id,
@@ -368,6 +392,13 @@ public static class DesignSystemExporters
                     ["valuesByMode"] = valuesByMode,
                 };
                 collections[collectionName].Add(variable);
+            }
+
+            if (unparseableFloats.Count > 0)
+            {
+                losses.Add(new("ds.export.floatUnconverted",
+                    $"Skipped {unparseableFloats.Count} non-numeric FLOAT value(s) in Figma Variables export: {string.Join(", ", unparseableFloats.Take(6))}.",
+                    "tokens/base.tokens.json"));
             }
 
             var colsArray = new JsonArray();
@@ -517,9 +548,20 @@ public static class DesignSystemExporters
                 cur = next;
             }
 
-            var valueNode = tok.IsAlias && tok.AliasTarget is not null
-                ? JsonValue.Create("{" + tok.AliasTarget + "}")
-                : JsonValue.Create(tok.CssValue);
+            JsonNode? valueNode;
+            if (tok.IsAlias && tok.AliasTarget is not null)
+            {
+                valueNode = JsonValue.Create("{" + tok.AliasTarget + "}");
+            }
+            else if (tok.ResolvedValue.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                // Preserve structured Tokens Studio composite objects (typography, shadow, border, cubicBezier).
+                valueNode = JsonNode.Parse(tok.ResolvedValue.GetRawText());
+            }
+            else
+            {
+                valueNode = JsonValue.Create(tok.CssValue);
+            }
 
             var leaf = new JsonObject
             {
@@ -616,5 +658,42 @@ public static class DesignSystemExporters
             ReportAssetRightsLosses(assets, losses);
             return losses;
         }
+    }
+
+    private static void InsertNestedDtcgToken(JsonObject root, string[] segments, ResolvedDesignToken tok)
+    {
+        var cur = root;
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            if (cur[segments[i]] is not JsonObject next)
+            {
+                next = new JsonObject();
+                cur[segments[i]] = next;
+            }
+
+            cur = next;
+        }
+
+        cur[segments[^1]] = new JsonObject
+        {
+            ["$type"] = tok.Type,
+            ["$value"] = JsonNode.Parse(tok.ResolvedValue.GetRawText()),
+        };
+    }
+
+    private static double? TryConvertDurationToMs(string cssValue)
+    {
+        var trimmed = cssValue.Trim();
+        if (trimmed.EndsWith("ms", StringComparison.OrdinalIgnoreCase))
+        {
+            return double.TryParse(trimmed[..^2].Trim(), CultureInfo.InvariantCulture, out var ms) ? Math.Round(ms, 4) : null;
+        }
+
+        if (trimmed.EndsWith('s') || trimmed.EndsWith('S'))
+        {
+            return double.TryParse(trimmed[..^1].Trim(), CultureInfo.InvariantCulture, out var sec) ? Math.Round(sec * 1000.0, 4) : null;
+        }
+
+        return double.TryParse(trimmed, CultureInfo.InvariantCulture, out var raw) ? Math.Round(raw, 4) : null;
     }
 }
