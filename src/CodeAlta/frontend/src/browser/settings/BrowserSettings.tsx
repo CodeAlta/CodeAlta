@@ -63,8 +63,10 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
     finally { setBusy(false); }
   }
   const change = (value: BrowserSettingsChange) => run(() => api.set(value));
+  const embedded = settings.browsers.filter(browser => browser.engine === "embedded");
+  const external = settings.browsers.filter(browser => browser.engine !== "embedded");
   const found = settings.browsers.some(browser => browser.id === settings.browser);
-  const choice = settings.browser === "auto" ? "auto" : found ? settings.browser : program;
+  const choice = settings.browser === "auto" || (settings.browser === "codealta" && !found) ? "auto" : found ? settings.browser : program;
   const kind = profileKind(settings.profile);
   const typedPath = path ?? (choice === program ? settings.browser : "");
   const date = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
@@ -100,8 +102,9 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
           setPath(null);
           void change({ browser: value });
         }}>
-          <option value="auto">{settings.automatic ? t("Automatic ({name})", { name: settings.automatic.name }) : t("Automatic")}</option>
-          {settings.browsers.map(browser => <option key={browser.id} value={browser.id}>{browser.name}</option>)}
+          {embedded.map(browser => <option key={browser.id} value={browser.id}>{browser.name}</option>)}
+          <option value="auto">{settings.automatic ? t("Automatic external ({name})", { name: settings.automatic.name }) : t("Automatic external")}</option>
+          {external.map(browser => <option key={browser.id} value={browser.id}>{browser.name}</option>)}
           <option value={program}>{t("A program…")}</option>
         </HTMLSelect>
       </Field>
@@ -133,6 +136,13 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
         notice={<p className="settings-field-help">{t("Gives sessions evaluate_script, which runs JavaScript in the page.")}</p>}>
         <Switch id="browser-settings-script" className="settings-checkbox" checked={settings.evaluateScript} disabled={busy} onChange={event => void change({ evaluateScript: event.currentTarget.checked })} />
       </Field>
+      {settings.embeddedKeepsSignIns === null ? null : <Field label={t("Keep the sign-ins of the built-in browser")} htmlFor="browser-settings-embedded-sign-ins"
+        notice={<p className="settings-field-help">{t(settings.embeddedPrivateOnly
+          ? "This macOS cannot keep them apart for each session: the built-in browser starts without sign-ins. That takes macOS 14 or later."
+          : "Each session keeps its own cookies and sign-ins when CodeAlta ends. Off, each start begins without them.")}</p>}>
+        <Switch id="browser-settings-embedded-sign-ins" className="settings-checkbox" checked={settings.embeddedKeepsSignIns && !settings.embeddedPrivateOnly} disabled={busy || settings.embeddedPrivateOnly}
+          onChange={event => void change({ embeddedKeepsSignIns: event.currentTarget.checked })} />
+      </Field>}
     </Card>
     <Card className="appearance-settings" aria-labelledby="browser-settings-profiles-title">
       <h2 id="browser-settings-profiles-title">{t("Persistent profiles")}</h2>

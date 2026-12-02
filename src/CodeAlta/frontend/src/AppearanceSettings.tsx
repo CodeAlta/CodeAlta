@@ -12,6 +12,7 @@ import { FontSettings } from "./fonts/FontSettings";
 import { themeLabel, themes, type Theme, type PreferenceNotices } from "./windowPreferences";
 import { clampSessionWidth, defaultSessionWidth, maximumSessionWidth, minimumSessionWidth, sessionWidthStep } from "./sessionWidth";
 import { useShellLanguage } from "./shellLanguage";
+import type { TitleBarButtons } from "./titleBar/titleBarFold";
 import { preferenceNotice } from "./localization";
 import { defaultRecentSessionCount, defaultSubAgentCount } from "./recentSessions";
 /** The icon of each theme choice, shared with the title-bar switch. */
@@ -32,7 +33,7 @@ function SessionWidthSlider({ value, label, onChange }: { value: number; label: 
   </div>;
 }
 
-export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes, sort, setSort, desktopCollapsed, setDesktopCollapsed, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, sessionWidth, setSessionWidth }: {
+export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes, sort, setSort, desktopCollapsed, setDesktopCollapsed, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }: {
   theme: Theme;
   setTheme: (value: Theme) => void;
   /** Whether the dark theme is the darker one. */
@@ -49,6 +50,9 @@ export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes
   /** How many sub-agents the Explorer lists under a session. */
   subAgentCount: number;
   setSubAgentCount: (value: number) => void;
+  /** Whether the buttons at the right of the title bar fold into a handle once unused. */
+  titleBarButtons: TitleBarButtons;
+  setTitleBarButtons: (value: TitleBarButtons) => void;
   /** How much of the space of a session its timeline and its prompt take, in percent; absent where it cannot be set. */
   sessionWidth?: number;
   setSessionWidth?: (value: number) => void;
@@ -95,6 +99,14 @@ export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes
     <Field setting="appearance.collapse_rail" label={t("Collapse desktop project rail")} htmlFor="settings-rail-collapsed"
       notice={notices.rail && <p role="status" className="notice" data-diagnostic={notices.rail}>{preferenceNotice(locale, "Desktop projects", locale === "en" ? "expanded" : t("Show projects"), notices.rail)}</p>}>
       <Switch id="settings-rail-collapsed" className="settings-checkbox" checked={desktopCollapsed} onChange={event => setDesktopCollapsed(event.currentTarget.checked)} />
+    </Field>
+    </Card>
+    <Card className="appearance-settings" aria-labelledby="settings-title-bar-title">
+    <h2 id="settings-title-bar-title">{t("Title bar")}</h2>
+    <Field setting="appearance.title_bar_buttons" label={t("Title bar buttons")} htmlFor="settings-title-bar-buttons">
+      <HTMLSelect id="settings-title-bar-buttons" value={titleBarButtons} onChange={event => setTitleBarButtons(event.target.value as TitleBarButtons)}>
+        <option value="auto">{t("Hide when unused")}</option><option value="always">{t("Always show")}</option>
+      </HTMLSelect>
     </Field>
     </Card>
     <Card className="appearance-settings" aria-labelledby="settings-conversation-title">

@@ -60,6 +60,8 @@ public sealed class SessionViewYamlSerializer
 
         [JsonPropertyName("agent_prompt_id")]
         public string? AgentPromptId { get; set; }
+        [JsonPropertyName("session_kind")]
+        public string? SessionKind { get; set; }
 
         [JsonPropertyName("message_count")]
         public int? MessageCount { get; set; }
@@ -123,6 +125,7 @@ public sealed class SessionViewYamlSerializer
             StartedAt = frontMatter.StartedAt,
             LatestSummary = frontMatter.LatestSummary,
             AgentPromptId = frontMatter.AgentPromptId,
+            SessionKind = frontMatter.SessionKind,
             MessageCount = frontMatter.MessageCount,
             MarkdownBody = document.Body,
         };
@@ -171,6 +174,7 @@ public sealed class SessionViewYamlSerializer
             StartedAt = descriptor.StartedAt,
             LatestSummary = descriptor.LatestSummary,
             AgentPromptId = descriptor.AgentPromptId,
+            SessionKind = descriptor.SessionKind,
             MessageCount = descriptor.MessageCount,
         };
 

@@ -9,7 +9,7 @@ import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
 import { ProviderIcon } from "./ProviderIcon";
 import type { SessionTab } from "./sessionTabs";
-import { allProjects, browseSessions, browseTree, browserLimit, browserOmitted, browserScopeHas, type BrowserScope } from "./sessionBrowser";
+import { allProjects, browseSessions, browseTree, browserLimit, browserOmitted, browserRow, browserScopeHas, type BrowserScope } from "./sessionBrowser";
 import type { RuntimeObservationControls } from "./RuntimeObservation";
 import { sessionRunning } from "./runtimeObservations";
 import { tabKey } from "./sessionTabs";
@@ -146,10 +146,11 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   const scopeSessions = rows.map(item => item.row);
   const selected = Math.max(0, rows.findIndex(item => tabKey(item.tab) === selectedKey));
   function setSelected(index: number) { setSelectedKey(rows[index] ? tabKey(rows[index].tab) : null); }
-  // A session at work, or one whose identity is not sure, is not checked.
+  // A session at work, of an archived project, of a paired machine, or whose identity is not sure, cannot be locally mutated.
   const runningIn = (tab: SessionTab) => !archive && !stale && !!observations?.enabled && !!observed && observations.canObserve(tab) && sessionRunning(observed, tab);
-  // The sessions of an archived project are read-only: none is checked.
-  const checkable = (item: { valid: boolean; readOnly: boolean; tab: SessionTab }) => !stale && !item.readOnly && item.valid && !runningIn(item.tab);
+  const mutable = (item: { valid: boolean; readOnly: boolean; remote: boolean; tab: SessionTab }) =>
+    !stale && !item.readOnly && !item.remote && item.valid && !runningIn(item.tab);
+  const checkable = mutable;
   const shownCheckable = rows.filter(checkable).map(item => item.row.id);
   // The box of the header checks the matches shown, and with them the sessions below them.
   const shownMatches = rows.filter(item => item.match && checkable(item)).map(item => item.row.id);
@@ -159,9 +160,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   // A session is checked with the sessions below it, those that can be.
   const checkTree = (current: ReadonlySet<string>, ids: readonly string[], value: boolean) =>
     withCheckedTree(checkableChecked(current, scopeSessions, id => !notCheckable.has(id)), scopeSessions, ids, value, id => !notCheckable.has(id));
-  // The checked sessions of the scope and the view, also those the search hides now.
+  // The checked sessions of the scope and the view, also those the search hides now, each revalidated before bulk dispatch.
   const inScope = browserScopeHas(snapshot, scope);
-  const checkedRows = (archive ? archive.sessions : snapshot.sessions).filter(row => shownChecked.has(row.id) && inScope(row));
+  const checkedRows = (archive ? archive.sessions : snapshot.sessions).filter(row => shownChecked.has(row.id) && inScope(row) && mutable(browserRow(source, row)));
   const plan = checking && deletingChecked ? sessionDeletionPlan(checkedRows, checking.catalog) : null;
   const foundWorktrees = plan && checking ? deletedSessionsWorktrees(checking.catalog, plan.order) : [];
   const worktrees = checkedWorktrees ?? foundWorktrees;
@@ -242,7 +243,7 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
   }, []);
   function activate(index: number) {
     const item = rows[index];
-    if (archive) { if (item && !stale && !archive.busy) archive.restore(item.row); return; }
+    if (archive) { if (item && mutable(item) && !archive.busy) archive.restore(item.row); return; }
     if (stale || !item?.valid || !open(item.tab)) setRefused(true);
   }
   async function remove(row: WorkspaceSession, remember: boolean) {
@@ -254,7 +255,9 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
     if (!archive || archive.busy) return;
     if (archive.deleteAsks) setDeleting({ id: row.id, error: null }); else void remove(row, false);
   }
-  const selectedRow = rows[selected]?.row;
+  const selectedItem = rows[selected];
+  const selectedRow = selectedItem?.row;
+  const selectedMutable = !!selectedItem && mutable(selectedItem);
   return <dialog ref={element => { dialog.current = element; setLayer(element); }} className="session-browser" aria-labelledby="session-browser-title"
     onCancel={event => { event.preventDefault(); close(); }} onKeyDown={event => {
       event.stopPropagation();
@@ -295,6 +298,8 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
       <span className="bp6-text-muted" role="status">{t("{shown} of {matching} sessions", { shown: page.shownMatches, matching: page.matched })}</span>
       {more > 0 && <Button className="session-browser-more" size="small" variant="minimal" onClick={() => setLimit(value => value + browserLimit)}>
         {t("Show more…")} <span className="bp6-text-muted">({more})</span></Button>}
+      {snapshot.wantedTruncated && more === 0 && older > 0 && <span className="bp6-text-muted session-browser-omitted" role="note"
+        title={t("Only the first results are shown. Narrow the search to see the others.")}>{t("Older sessions not listed: {count}", { count: older })}</span>}
     </div>
     {(stale || refused) && <p role="alert">{t("Catalog, host or selection changed, or identity is ambiguous. Close and reopen the browser; nothing was opened.")}</p>}
     <div ref={results} id="session-browser-results" className="session-browser-results" role="region" aria-label={t(archive ? "Archived sessions" : "Saved sessions")}>
@@ -359,14 +364,14 @@ export function SessionBrowser({ snapshot, projectId, stale, open, close, observ
       <span className="bp6-text-muted">{t("Enter or double-click restores the selected session.")}</span>
       <Button size="small" variant="minimal" text={t("Info…")} disabled={!selectedRow} onClick={() => { if (selectedRow) archive.info(selectedRow); }} />
       <span className="session-browser-delete">
-        <Button size="small" variant="minimal" intent="danger" text={archive.deleteAsks ? `${t("Delete")}…` : t("Delete")} disabled={stale || !selectedRow || archive.busy}
-          onClick={() => { if (selectedRow) askRemove(selectedRow); }} />
+        <Button size="small" variant="minimal" intent="danger" text={archive.deleteAsks ? `${t("Delete")}…` : t("Delete")} disabled={!selectedMutable || archive.busy}
+          onClick={() => { if (selectedRow && selectedMutable) askRemove(selectedRow); }} />
         {deleting && selectedRow?.id === deleting.id && layer && <PortalProvider portalContainer={layer}><ConfirmPopover placement="top-end" title={t("Delete this session?")} subject={plainTitle(selectedRow.title)}
           detail={t("Its history is deleted and cannot be restored. The files of the project are kept.")}
           confirmLabel={t("Delete")} intent="danger" busy={archive.busy} error={deleting.error}
           onConfirm={remember => void remove(selectedRow, remember)} onCancel={() => setDeleting(null)} /></PortalProvider>}
       </span>
-      <Button size="small" intent="primary" text={t("Restore")} disabled={stale || !selectedRow || archive.busy} onClick={() => activate(selected)} />
+      <Button size="small" intent="primary" text={t("Restore")} disabled={!selectedMutable || archive.busy} onClick={() => activate(selected)} />
     </footer> : <footer className="session-browser-footer">
       <span className="bp6-text-muted">{t("Enter or double-click opens the selected session.")}</span>
       <button type="button" className="bp6-button bp6-small bp6-intent-primary" disabled={stale || !rows[selected]?.valid} onClick={() => activate(selected)}>{t("Open")}</button>

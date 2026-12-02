@@ -143,4 +143,32 @@ public sealed class SkillAndMcpUsageQueriesTests
         Assert.AreEqual(0, (await harness.Queries.SkillUsageScoresAsync(midnight.AddDays(60), TimeSpan.FromDays(28), TimeSpan.FromDays(7))).Count);
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => harness.Queries.SkillUsageScoresAsync(midnight, TimeSpan.Zero, TimeSpan.FromDays(7)));
     }
+
+    [TestMethod]
+    public async Task PromptBoundSkills_AreCountedOncePerSession_AndDoNotSkewPreferredSkillScores()
+    {
+        await using var harness = await QueryHarness.CreateAsync(sessions: 0);
+        harness.Directory.Projects.Add(new ProjectInfo(Alpha, "alpha", "Alpha", []));
+
+        var artifactSession = new JournalBuilder("dddddddd-0000-0000-0000-000000000004");
+        artifactSession.Header(Yesterday, projectRef: Alpha, spaceId: "default")
+            .ModelChanged(Yesterday, "r1", "codex", "m", "Low")
+            .SystemPrompt(Yesterday.AddSeconds(1), "r1", agentPromptId: "artifact-page", boundSkills: ["builtin/artifact-page"])
+            // A second system_prompt update in the same session must not double-count the bound skill.
+            .SystemPrompt(Yesterday.AddSeconds(5), "r1", reason: "changed", agentPromptId: "artifact-page", boundSkills: ["builtin/artifact-page"])
+            .Idle(Yesterday.AddSeconds(6), "r1");
+        await harness.AddAsync(SessionFactsReducerTests.Reduce(artifactSession));
+
+        var skills = await harness.Queries.SkillsAsync(new StatisticsRequest { Period = "30d" });
+        var row = skills.Rows.Single();
+        Assert.AreEqual(("artifact-page", "builtin", 1L, 0L, 0L, 0L, 1L, 1),
+            (row.Name, row.Source, row.Uses, row.Activated, row.Attached, row.Read, row.Bound, row.Sessions));
+
+        // Prompt-bound skills are reported in SkillsAsync and DetailsAsync("skill-bound"), but do not distort preferred coding-skill scores.
+        var details = await harness.Queries.DetailsAsync(new StatisticsRequest { Period = "30d" }, "skill-bound");
+        Assert.AreEqual(("builtin/artifact-page", 1L), (details.Rows.Single().Name, details.Rows.Single().Count));
+
+        var scores = await harness.Queries.SkillUsageScoresAsync(new DateTimeOffset(2026, 10, 9, 0, 0, 0, TimeSpan.Zero), TimeSpan.FromDays(28), TimeSpan.FromDays(7));
+        Assert.AreEqual(0, scores.Count);
+    }
 }

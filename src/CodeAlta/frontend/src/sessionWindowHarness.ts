@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { pressElement } from "./browserPointer";
-import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "./browserTarget";
-import { devToolsAnswerLimit, pageWaitLimit, testLimitRanOut } from "./testTime";
+import { browserBaseArgs, browserCommands, browserExecutable, endBrowser, waitForBrowserPort } from "./browserTarget";
+import { pageWaitLimit } from "./testTime";
 
 /** The window in headless Edge, with what a test of its tabs needs to drive it and to read it. */
 export type SessionWindow = Readonly<{
@@ -61,23 +61,10 @@ export async function withSessionWindow(storage: Readonly<Record<string, string>
     socket = new WebSocket(pages.find(tab => tab.type === "page")!.webSocketDebuggerUrl);
     await new Promise<void>((resolve, reject) => { socket!.addEventListener("open", () => resolve(), { once: true }); socket!.addEventListener("error", reject, { once: true }); });
     const exceptions: string[] = [];
-    socket.addEventListener("message", event => {
-      const value = JSON.parse(String(event.data));
+    const command = browserCommands(browser, socket, value => {
       if (value.method === "Runtime.exceptionThrown") exceptions.push(value.params.exceptionDetails.exception?.description ?? value.params.exceptionDetails.text);
       if (value.method === "Runtime.consoleAPICalled" && value.params.type === "error")
         exceptions.push(value.params.args.map((arg: { description?: string; value?: unknown }) => arg.description ?? arg.value).join(" "));
-    });
-    let sequence = 0;
-    const command = (method: string, params: object = {}) => new Promise<Record<string, any>>((resolve, reject) => {
-      const id = ++sequence;
-      const reply = (event: MessageEvent) => {
-        const value = JSON.parse(String(event.data));
-        if (value.id !== id) return;
-        socket!.removeEventListener("message", reply); clearTimeout(timer);
-        value.error ? reject(new Error(JSON.stringify(value.error))) : resolve(value.result);
-      };
-      const timer = setTimeout(() => { socket!.removeEventListener("message", reply); reject(new Error(testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`))); }, devToolsAnswerLimit);
-      socket!.addEventListener("message", reply); socket!.send(JSON.stringify({ id, method, params }));
     });
     const evaluate = async (expression: string) => {
       const value = await command("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });

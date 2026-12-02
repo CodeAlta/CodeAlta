@@ -64,7 +64,9 @@ BenchmarkDotNet.Artifacts/
 # .NET Core
 project.lock.json
 project.fragment.lock.json
-artifacts/
+# The output folder of the .NET SDK, at these two places only: `Artifacts` is also a folder of sources.
+/artifacts/
+/src/artifacts/
 
 # ASP.NET Scaffolding
 ScaffoldingReadMe.txt

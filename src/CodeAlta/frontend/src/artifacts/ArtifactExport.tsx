@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState } from "react";
+import { Button, Checkbox, HTMLSelect } from "@blueprintjs/core";
+import { AppIcon } from "../AppIcon";
+import type { MessageKey } from "../localization";
+import { useShellLanguage } from "../shellLanguage";
+import type { ArtifactExportFinding, ArtifactExportPlace, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
+
+/**
+ * What an export that wrote no file, or a push that kept nothing in a store (`pushing`), says to the person; null when
+ * nothing is to be said (they chose no file).
+ */
+export function exportProblem(status: string, pushing = false): MessageKey | null {
+  return status === "cancelled" || status === "ok" || status === "secrets" ? null
+    : status === "declined" ? "Nothing left: the secrets stay where they are until you confirm."
+    : status === "too_many" ? "More secrets were found than a person reads: remove them from the artifact, then export it."
+    : status === "invalid_name" ? "The name of the file is not one of this format: keep the name and the extension that are proposed."
+    : status === "conflict" ? "Somebody saved a newer revision in the store: nothing was written. Pull it, bring the changes together, then push again."
+    : status === "refused" ? "The store refuses it: check that you are signed in to it and that the place is still connected."
+    : status === "changed" ? "The store or the artifact was no longer what you chose once you answered: nothing left. Choose again."
+    : pushing ? "The artifact could not be kept in the store."
+    : "The artifact could not be exported.";
+}
+
+/**
+ * What names a place among those of a list, whatever their order: its store and its id, or that it is where the
+ * artifact is kept. A list read again keeps what was chosen by it; what a push gives the host is the `choice` of the
+ * place as the list that is shown has it.
+ */
+export function placeKey(place: ArtifactExportPlace): string {
+  return `place:${JSON.stringify([place.store, place.location ?? null])}`;
+}
+
+/**
+ * What a place of a store is called in the list: the store, who it is signed in as when the store says, and the place;
+ * and that a new revision goes there when the artifact is kept there.
+ */
+export function placeLabel(place: Omit<ArtifactExportPlace, "choice">, newRevision: (store: string) => string): string {
+  const store = place.account ? `${place.storeName} (${place.account})` : place.storeName;
+  const where = place.name ? `${store} — ${place.name}` : store;
+  return place.kept ? newRevision(where) : where;
+}
+
+/** A revision in a line: when it was written and by whom, when the store says, and its id. */
+export function revisionLine(revision: ArtifactRevision, format: (date: Date) => string): string {
+  const when = revision.modifiedAt ? new Date(revision.modifiedAt) : null;
+  // (The id of a commit is shown as git shortens it.)
+  const id = /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(revision.id) ? revision.id.slice(0, 10) : revision.id;
+  return [when && !Number.isNaN(when.getTime()) ? format(when) : null, revision.author || null, revision.summary || null, id].filter(part => part).join(" — ");
+}
+
+/** Where a secret was found, in a line: the file and its line, and what was recognized. */
+export function findingLine(finding: ArtifactExportFinding): string {
+  return `${finding.path}:${finding.line} — ${finding.rule}${finding.preview ? ` (${finding.preview})` : ""}`;
+}
+
+/**
+ * The export of an artifact, between the bar of its tab and its page: where it goes (a file in a format, or a place of
+ * a store the person connected) and whether its comments leave with it; then, when secrets were found in what would
+ * leave, where they are, all of them, and the choice of the person. What leaves waits for that choice with the bytes
+ * that were scanned. Letting them leave is confirmed by the system, which the page of the artifact and the tools that
+ * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand;
+ * for an artifact of a project that is in none, the commits of git that changed its folder.
+ */
+export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
+  /** Where the artifact can go; null while it is read. */
+  leaving: ArtifactLeaving | null;
+  /** Whether the artifact is of a project: its history is then the one git keeps of its folder, while no store keeps it. */
+  inProject?: boolean;
+  onExport: (format: string, includeReview: boolean) => Promise<ArtifactExportResult>;
+  /** Keeps the artifact in a place of a store. */
+  onPush: (place: ArtifactExportPlace, includeReview: boolean) => Promise<ArtifactExportResult>;
+  /** The decision of the person for what waits to leave. */
+  onDecide: (exportId: string, allow: boolean) => Promise<ArtifactExportResult>;
+  /** The revisions the store of the artifact keeps, or the commits of git that changed its folder. */
+  onRevisions: () => Promise<ArtifactRevisionsResult>;
+  /** What was chosen is no longer what the list showed (another account, another place of the artifact): the list is read again. */
+  onChanged?: () => void;
+  onClose: () => void;
+}) {
+  const { t, locale } = useShellLanguage();
+  const formats = leaving?.formats ?? null, places = leaving?.places ?? [];
+  // What is chosen: `format:<id>`, or a place by what names it (`placeKey`), which a list read again in another order does not change.
+  const [choice, setChoice] = useState("");
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // The export that waits for a decision, and what was found in it.
+  const [waiting, setWaiting] = useState<Readonly<{ exportId: string; findings: readonly ArtifactExportFinding[] }> | null>(null);
+  // What was found in an export that ended: nothing is to be decided, it is said.
+  const [refused, setRefused] = useState<readonly ArtifactExportFinding[] | null>(null);
+  const [problem, setProblem] = useState<MessageKey | null>(null);
+  const [written, setWritten] = useState<string | null>(null);
+  // What a store said of what it wrote: that somebody else saved at the same time, and that it keeps both revisions.
+  const [stored, setStored] = useState<ArtifactExportResult["stored"] | null>(null);
+  const [losses, setLosses] = useState<readonly string[]>([]);
+  // The revisions of the store that keeps the artifact: read when the person asks; "loading" meanwhile.
+  const [revisions, setRevisions] = useState<ArtifactRevisionsResult | "loading" | null>(null);
+  const choices = [...(formats ?? []).map(candidate => `format:${candidate.id}`), ...places.map(placeKey)];
+  const chosen = choices.includes(choice) ? choice : choices[0] ?? "";
+  const place = chosen.startsWith("place:") ? places.find(candidate => placeKey(candidate) === chosen) ?? null : null;
+  // Whether what last ran was a push: its failures are those of a store.
+  const pushed = useRef(false);
+  // An export that waits is answered when the strip goes: nothing leaves without the person. One that says it waits
+  // after the strip went (it was still being prepared) is answered then.
+  const unanswered = useRef<string | null>(null);
+  const gone = useRef(false);
+  const decides = useRef(onDecide); decides.current = onDecide;
+  useEffect(() => {
+    gone.current = false;
+    return () => { gone.current = true; if (unanswered.current) void decides.current(unanswered.current, false); unanswered.current = null; };
+  }, []);
+  const took = (result: ArtifactExportResult) => {
+    if (gone.current) {
+      if (result.status === "secrets" && result.exportId) void decides.current(result.exportId, false);
+      return;
+    }
+
+    if (result.status === "changed") onChanged?.();
+    setBusy(false);
+    setLosses(result.losses);
+    const waits = result.status === "secrets" && result.exportId ? { exportId: result.exportId, findings: result.findings } : null;
+    setWaiting(waits); unanswered.current = waits?.exportId ?? null;
+    setRefused(result.status === "too_many" || result.status === "declined" ? result.findings : null);
+    if (result.status === "ok") { setWritten(result.file ?? ""); setStored(result.stored ?? null); } else setProblem(exportProblem(result.status, pushed.current));
+  };
+  const run = () => {
+    if (!chosen || busy) return;
+    setBusy(true); setProblem(null); setWritten(null); setStored(null); setRefused(null);
+    pushed.current = !!place;
+    void (place ? onPush(place, review) : onExport(chosen.slice(7), review)).then(took);
+  };
+  const listRevisions = () => {
+    if (revisions === "loading") return;
+    if (revisions) { setRevisions(null); return; }
+    setRevisions("loading");
+    void onRevisions().then(setRevisions);
+  };
+  const dated = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const decide = (allow: boolean) => {
+    if (!waiting || busy) return;
+    setBusy(true); setProblem(null); unanswered.current = null;
+    void onDecide(waiting.exportId, allow).then(result => { took(result); if (!allow) onClose(); });
+  };
+  const found = waiting?.findings ?? refused;
+
+  return <section className="artifact-export" aria-label={t("Export the artifact")}>
+    <AppIcon name="download" size={18} />
+    <div className="artifact-export-body">
+      {written !== null ? <p role="status">{stored
+          ? t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps what both wrote." : "Kept in {place}", { place: written })
+          : t("Exported to {file}", { file: written })}</p>
+        : found && found.length > 0 ? <>
+          <p role="alert">{t(found.length === 1 ? "{count} secret was found in what would leave. Nothing was written." : "{count} secrets were found in what would leave. Nothing was written.", { count: found.length })}</p>
+          <ul className="artifact-export-findings">{found.map((finding, index) => <li key={`${index}:${findingLine(finding)}`}>{findingLine(finding)}</li>)}</ul>
+          {waiting && <p className="artifact-trust-note">{t(busy ? "Your computer asks you to confirm: nothing leaves until you do." : "Remove them from the artifact, or let them leave: your computer then asks you to confirm.")}</p>}
+        </>
+        : <div className="artifact-export-choice">
+          <HTMLSelect aria-label={t(places.length > 0 ? "Format or place" : "Format")} value={chosen} disabled={!formats || busy} onChange={event => setChoice(event.currentTarget.value)}>
+            {places.length === 0 ? (formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>) : <>
+              <optgroup label={t("A file")}>
+                {(formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>)}
+              </optgroup>
+              <optgroup label={t("A store")}>
+                {places.map(candidate => <option key={placeKey(candidate)} value={placeKey(candidate)}>{placeLabel(candidate, store => t("New revision in {store}", { store }))}</option>)}
+              </optgroup>
+            </>}
+          </HTMLSelect>
+          <Checkbox inline checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
+          {leaving?.kept ? <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>
+            : leaving && inProject && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("History in git")}</Button>}
+        </div>}
+      {revisions === "loading" ? <p role="status">{t("Loading…")}</p>
+        : revisions && (revisions.status === "not_kept" ? <p role="status">{t("Git has no commit that changed this folder.")}</p>
+          : revisions.status !== "ok" ? <p className="artifact-comments-problem" role="alert">{t("The revisions could not be listed.")}</p>
+          : revisions.revisions.length === 0 ? <p role="status">{t("The store lists no revision.")}</p>
+          : <ul className="artifact-export-findings" aria-label={t("Revisions")}>{revisions.revisions.map(revision => <li key={revision.id} data-current={revision.current || undefined}>
+            {revisionLine(revision, date => dated.format(date))}{revision.current && <> · <strong>{t("the one on this computer")}</strong></>}
+          </li>)}</ul>)}
+      {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
+      {losses.length > 0 && <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>{losses.map(loss => <li key={loss}>{loss}</li>)}</ul>}
+    </div>
+    <div className="artifact-export-actions">
+      {written !== null || refused ? <Button onClick={onClose}>{t("Close")}</Button> : <>
+        <Button variant="minimal" disabled={busy} onClick={() => waiting ? decide(false) : onClose()}>{t("Cancel")}</Button>
+        {waiting ? <Button intent="warning" variant="outlined" disabled={busy} onClick={() => decide(true)}>{t("Let them leave…")}</Button>
+          : <Button intent="primary" disabled={busy || !chosen} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
+      </>}
+    </div>
+  </section>;
+}

@@ -1,3 +1,4 @@
+using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Desktop.Rpc;
 using System.Collections.Frozen;
 using CodeAlta.Catalog;
@@ -38,15 +39,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         ArgumentNullException.ThrowIfNull(options);
         // A profile in use is a running CodeAlta, possibly with its window closed. This start asks it to show
         // its window and ends there, before touching anything the running one holds (its log file, say).
-        if (options.Owned is not null && ProfileInUse(options)) return ActivateRunningInstance(options);
+        if (ProfileInUse(options)) return ActivateRunningInstance(options);
         if (options.ExitRunning) return 0; // None is running: there is nothing to exit.
         // A start from a terminal gives the prompt back: the application runs in a process of its own.
         if (DesktopTerminalStart.TryHandOver(options, Console.Error) is { } handedOver) return handedOver;
         // The proxy of [network.proxy] before any HTTP client sends, and in the environment of every program started.
-        if (options.Owned is not null && options.CatalogRoot is { } networkRoot) options = options with { Network = CodeAltaNetwork.Start(networkRoot) };
+        options = options with { Network = CodeAltaNetwork.Start(options.CatalogRoot) };
         // The traces of the runs go to the OpenTelemetry collector the environment names, if any: the end sends the last ones.
         using var telemetry = CodeAltaTelemetry.StartFromEnvironment("alta");
-        return RunWithCapture(options, RunCore);
+        return RunWithCapture(options, RunOwned);
     }
 
     /// <summary>What the start-up screen says when the start failed: the reason, and where the log is.</summary>
@@ -57,7 +58,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         return $"CodeAlta could not start: {reason} The log is in {logs}.";
     }
 
-    private static string LockPath(DesktopLaunchOptions options) => Path.Combine(options.StateRoot ?? options.CatalogRoot!, "alta.lock");
+    private static string LockPath(DesktopLaunchOptions options) => Path.Combine(options.StateRoot ?? options.CatalogRoot, "alta.lock");
 
     // What an alta command that failed said: the message of its first error record, else its first line.
     private static string FirstLine(string output)
@@ -95,7 +96,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     private static int RunWithCapture(DesktopLaunchOptions options, Func<DesktopLaunchOptions, DesktopLogCapture?, int> run)
     {
         // The secrets of the machine never land in the log: their values are masked in its file and its rows.
-        var masker = options.CatalogRoot is { } secretsRoot ? new CodeAlta.Agent.Runtime.AgentSecretMasker(new CodeAlta.Catalog.Secrets.LocalSecretStore(secretsRoot).GetSecretValues) : null;
+        var masker = new CodeAlta.Agent.Runtime.AgentSecretMasker(new CodeAlta.Catalog.Secrets.LocalSecretStore(options.CatalogRoot).GetSecretValues);
         var capture = DesktopLogging.Initialize(options.DataRoot, LoggingSettingsOf(options), masker, out var flushPending);
         var result = 1;
         try
@@ -118,25 +119,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     }
 
     // The levels of the features of the log, from the configuration of the user, before the host reads it.
-    private static Func<CodeAlta.Catalog.Logging.LoggingSettings>? LoggingSettingsOf(DesktopLaunchOptions options)
-        => options.CatalogRoot is { } root
-            ? () => new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = root, StateRoot = options.StateRoot ?? root }).LoadGlobalLoggingSettings()
-            : null;
-
-    private static int RunCore(DesktopLaunchOptions options, DesktopLogCapture? capture)
-    {
-        DesktopThreadPool.Configure();
-        if (options.Owned is not null) return RunOwned(options, capture);
-        Directory.CreateDirectory(options.DataRoot);
-        var desktop = new DesktopApplication(options, capture);
-        var result = NeoApplication.Run(new NeoApplicationOptions
+    private static Func<CodeAlta.Catalog.Logging.LoggingSettings> LoggingSettingsOf(DesktopLaunchOptions options)
+        => () => new CodeAltaConfigStore(new CatalogOptions
         {
-            ApplicationName = "CodeAlta",
-            // Keep the dispatcher alive through asynchronous browser/environment disposal.
-            ShutdownMode = NeoApplicationShutdownMode.Explicit,
-        }, desktop.RunAsync);
-        return result == 0 ? desktop.ExitCode : result;
-    }
+            GlobalRoot = options.CatalogRoot,
+            StateRoot = options.StateRoot ?? options.CatalogRoot,
+        }).LoadGlobalLoggingSettings();
 
     /// <summary>The start-up screen: the document the view shows while the host starts.</summary>
     internal static Uri StartupDocument { get; } = new("app://codealta/splash.html");
@@ -148,16 +136,41 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         uri.IsAbsoluteUri && uri.Scheme == "app" && uri.Host == "codealta" && uri.Port == -1 &&
         string.IsNullOrEmpty(uri.UserInfo) && uri.AbsolutePath is "/index.html" or "/splash.html" && string.IsNullOrEmpty(uri.Query);
 
-    /// <summary>Allows a navigation to a document of the application, in the frame that asks, and cancels every other.</summary>
+    /// <summary>
+    /// Allows a navigation of the window to a document of the application, and a navigation of a frame to a document
+    /// of an artifact under the token of an open view; cancels every other.
+    /// </summary>
     /// <remarks>
     /// The view does not ask about its history: <see cref="DesktopWindowChrome.ViewOptions"/> turns history
     /// navigation off, so the back button of a mouse never brings the start-up screen again.
     /// </remarks>
     /// <param name="request">The navigation the view asks for.</param>
-    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request)
+    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request) => DecideNavigation(request, null);
+
+    /// <summary>Decides a navigation as <see cref="DecideNavigation(NeoNavigationRequest)"/> does, with the views of artifacts the window shows.</summary>
+    /// <param name="request">The navigation the view asks for.</param>
+    /// <param name="artifacts">The views of artifacts; null for none.</param>
+    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts)
+        => DecideNavigation(request, artifacts, null);
+
+    /// <summary>Decides a navigation as <see cref="DecideNavigation(NeoNavigationRequest)"/> does, with the views of artifacts and MCP Apps the window shows.</summary>
+    /// <param name="request">The navigation the view asks for.</param>
+    /// <param name="artifacts">The views of artifacts; null for none.</param>
+    /// <param name="mcpApps">The views of MCP Apps; null for none.</param>
+    /// <remarks>
+    /// A frame that shows an artifact or an MCP App loads its open view document (and, for an artifact, goes from one
+    /// document of the artifact to another under the token of its view). The window itself never goes to a frame view,
+    /// and a frame goes nowhere else.
+    /// </remarks>
+    internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts, DesktopMcpAppViews? mcpApps)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return IsApplicationDocument(request.Uri) ? NeoNavigationDecision.Allow : NeoNavigationDecision.Cancel;
+        // The window is the application, and a frame is a view: neither goes where the other does.
+        return (request.IsMainFrame
+            ? IsApplicationDocument(request.Uri)
+            : artifacts?.IsOfOpenView(request.Uri) == true || mcpApps?.IsOfOpenView(request.Uri) == true)
+            ? NeoNavigationDecision.Allow
+            : NeoNavigationDecision.Cancel;
     }
 
     /// <summary>
@@ -191,7 +204,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     internal static string InstanceId(DesktopLaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var root = Path.GetFullPath(options.StateRoot ?? options.CatalogRoot ?? options.DataRoot);
+        var root = Path.GetFullPath(options.StateRoot ?? options.CatalogRoot);
         if (OperatingSystem.IsWindows()) root = root.ToUpperInvariant();
         return "org.codealta.desktop." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(root)))[..24];
     }
@@ -243,12 +256,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
     private static int RunOwned(DesktopLaunchOptions options, DesktopLogCapture? capture)
     {
+        DesktopThreadPool.Configure();
         var desktop = new DesktopApplication(options, capture);
         try
         {
             // Only the normal instance is the installed application; the developer instance and one on explicit
             // roots stay apart from it in the taskbar and leave the desktop's entry alone.
-            var installed = !options.Developer && options.Owned!.Home is null;
+            var installed = !options.Developer && options.Owned.Home is null;
             DesktopIntegration.IdentifyProcess(developer: !installed);
             try { desktop._lease = CodeAltaSingleInstanceGuard.Acquire(LockPath(options)); }
             catch (CodeAltaAlreadyRunningException) { return ActivateRunningInstance(options); } // Another start won the profile meanwhile.
@@ -323,7 +337,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
     private async ValueTask RunOwnedAsync(NeoApplication application)
     {
-        var roots = options.Owned!;
+        var roots = options.Owned;
         var closeRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Whether the host closes and what its close waits for: the page shows it, and offers to end the process.
         var closing = new DesktopClosing();
@@ -335,6 +349,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         SessionAsksService? asks = null;
         ReminderService? reminders = null;
         DesktopSessionRetention? retention = null;
+        DesktopSessionArchivePolicies? archivePolicies = null;
         DesktopBookmarks? bookmarkLife = null;
         Fleet.DesktopFleet? fleet = null;
         // Where the providers reach the model servers (llama.cpp) of this computer and of the paired machines, filled once they run.
@@ -366,6 +381,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         McpServersService? mcpServers = null;
         // The views of MCP Apps the window shows, on a scheme of their own (DesktopMcpAppViews.Scheme).
         var mcpAppViews = new DesktopMcpAppViews();
+        // The views of artifacts, on a scheme of their own too (DesktopArtifactViews.Scheme). The secret their origins
+        // are made from is read, or made, when the first one opens.
+        // Read once it was read: a failure to read it (the file is held for a moment) is tried again by the next view.
+        var artifactOrigins = new Lazy<byte[]>(() => CodeAlta.Artifacts.ArtifactOriginSecret.LoadOrCreate(options.CatalogRoot), LazyThreadSafetyMode.PublicationOnly);
+        var artifactViews = new Artifacts.DesktopArtifactViews(() => artifactOrigins.Value, Artifacts.DesktopArtifactViews.ShippedHelper(), CodeAlta.Artifacts.ArtifactLibraries.ShippedFolder());
         PluginUiService? pluginCommands = null;
         DesktopCanvases? canvases = null;
         WorkspaceService? workspace = null;
@@ -382,6 +402,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         IDisposable? fileDropsLifetime = null;
         IAsyncDisposable? environmentLifetime = null, rpcLifetime = null, viewLifetime = null, bindingLifetime = null, chromeLifetime = null, instanceLifetime = null;
         IAsyncDisposable? uiLifetime = null;
+        // The built-in browser of the sessions: native views above the pages of the windows.
+        Browser.DesktopBrowsers? browsers = null;
+        IAsyncDisposable? browserViewsLifetime = null;
         IAsyncDisposable? sessionTaskbarProgress = null;
         IAsyncDisposable? sessionTurnAlerts = null;
         var bodyFailed = false;
@@ -402,15 +425,26 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // browser and sandboxes keep away from all of them. An instance on explicit roots keeps a record of its own.
             var mcpPorts = new CodeAlta.Core.IO.McpPortRecord(roots.Home is null ? CodeAlta.Core.IO.McpPortRecord.DefaultFolder() : Path.Combine(options.DataRoot, "mcp-ports"));
             // A page never reads the files of the profile, wherever it is (--profile).
-            var browserHost = new CodeAlta.Plugin.Browser.BrowserPluginHost(options.StateRoot ?? options.CatalogRoot!)
+            var browserHost = new CodeAlta.Plugin.Browser.BrowserPluginHost(options.StateRoot ?? options.CatalogRoot)
             {
-                SecretRoots = [options.CatalogRoot!, options.StateRoot ?? options.CatalogRoot!],
+                SecretRoots = [options.CatalogRoot, options.StateRoot ?? options.CatalogRoot],
             };
             // The Search plugin exists before the host; the index it signals is created once the host runs.
             var searchRelay = new Search.DesktopSearchRelay();
             window = application.CreateWindow(DesktopWindowChrome.WindowOptions(options.Developer, appearance));
             application.MainWindow = window;
             var windows = desktopWindows = new Windows.DesktopWindows(application, options.DataRoot, options.Developer);
+            // The built-in browser: its views are placed over the page of the window that shows the browser of their
+            // session; its own browser data, no scheme and no bridge of the application.
+            var browserViews = new Browser.NeoBrowserViews(application, window, Path.Combine(options.DataRoot, "webview-browser"),
+                () => browserHost.ReservedPorts?.Invoke() ?? DesktopBrowser.ReservedPorts(Mcp.DesktopMcpEndpoint.For(options).Port, null, mcpPorts.Current()),
+                () => browserHost.EmbeddedKeepsSignIns?.Invoke() == true);
+            browserViewsLifetime = browserViews;
+            var sessionBrowsers = new Browser.DesktopBrowsers(browserViews, new Browser.BrowserFileStore(Path.Combine(options.StateRoot ?? options.CatalogRoot!, "browser-tabs")));
+            browsers = sessionBrowsers;
+            // The agents of the sessions drive the same tabs, when the built-in browser is the one chosen.
+            CodeAlta.Browser.Drivers.IBrowserConnection embedded = new Browser.Embedded.EmbeddedBrowserConnection(sessionBrowsers);
+            browserHost.Embedded = _ => ValueTask.FromResult(embedded);
             window.Closed += (_, _) => { retention?.ProtectionRpc.InvalidatePage(); closed.TrySetResult(); };
             var shutdownWindow = window;
             // The application's shutdown starts once, from the window being closed without a tray to stay in,
@@ -470,10 +504,18 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
                 return new Ui.DesktopUiFiles(ui.FilesDirectory, folders, $"the folder of a project of CodeAlta, or {ui.FilesDirectory}");
             });
+            // The browser built into the window shows its tab beside the session it belongs to, when it opens.
+            if (browsers is not null)
+            {
+                browserHost.ShowEmbedded = shell.ShowBrowser;
+                browserHost.CloseEmbedded = shell.HideBrowser;
+                browsers.ShortcutTaken = shell.PressShortcut;
+                browserHost.EmbeddedShown = sessionId => browsers.Peek(sessionId) is { Window: not null, Pages.Count: > 0 };
+            }
             IReadOnlyList<Mcp.DesktopMcpTool> McpTools() => Volatile.Read(ref altaTool) is { } alta ? [.. windowTools, alta] : windowTools;
             // The Tailscale network is a choice of Settings, unless the start named the address.
             var tailnet = options.McpHost is null ? new Mcp.DesktopTailnetChoice(shell.McpTailnet, shell.SetMcpTailnet, Mcp.DesktopTailnet.FindAsync) : null;
-            mcp = new Mcp.DesktopMcpServer(Mcp.DesktopMcpEndpoint.For(options), McpTools, options.StateRoot ?? options.CatalogRoot!,
+            mcp = new Mcp.DesktopMcpServer(Mcp.DesktopMcpEndpoint.For(options), McpTools, options.StateRoot ?? options.CatalogRoot,
                 DesktopCommandLine.Version, shell.McpServer, shell.SetMcpServer, tailnet) { Ports = mcpPorts };
             // A server that cannot listen says so in Settings: the application does not wait for it. Nothing in its start waits on a
             // loopback address, so it would build and start its web host on this thread, before the window is shown.
@@ -508,11 +550,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             var startupClock = System.Diagnostics.Stopwatch.StartNew();
             void Mark(string step) => LogManager.GetLogger("CodeAlta.Desktop").Info($"Startup: {step} at {startupClock.ElapsedMilliseconds} ms");
             var startedWindow = window;
-            var catalog = new CatalogOptions { GlobalRoot = options.CatalogRoot!, StateRoot = options.StateRoot ?? options.CatalogRoot! };
+            var catalog = new CatalogOptions { GlobalRoot = options.CatalogRoot, StateRoot = options.StateRoot ?? options.CatalogRoot };
             // The native libraries speech, search by meaning and the Pseudonymizer run on: one owner, so that one download serves them all.
             var sherpaRuntime = new Speech.SherpaRuntime(catalog.RuntimeRoot, catalog.SpeechRoot, Speech.SpeechModelCatalog.FindEngine(Speech.SpeechModelCatalog.CurrentRuntimeIdentifier()), handler: null);
             var startupScratchpadCleanup = new ScratchpadStartupCleanup(
-                CodeAltaInstanceProfile.Create(options.CatalogRoot!, options.Developer), _lease);
+                CodeAltaInstanceProfile.Create(options.CatalogRoot, options.Developer), _lease);
             // Plugins read the user's profile (the MCP servers and their sign-ins, the provider CLIs): they
             // run in the normal launch and stay off when the roots are explicit.
             var pluginAlta = roots.Home is null ? new PluginAltaServiceBridge() : null;
@@ -542,7 +584,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             windows.Changed += pluginUi.WindowsChanged;
             // A configuration file that cannot be loaded is repaired in the window before anything reads it: the
             // host would fail on it. A missing file is created with the defaults.
-            var configRecovery = new ConfigRecoveryService(options.CatalogRoot!, new TextFileCodec());
+            var configRecovery = new ConfigRecoveryService(options.CatalogRoot, new TextFileCodec());
             configRecovery.Reload();
             // Off the window's thread: the host reads the catalog and the configuration and starts the plugins
             // while the window creates its view and shows the start-up screen.
@@ -555,7 +597,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // off the network: it does not refresh it.
             modelsDev = new CodeAlta.Agent.ModelCatalog.ModelsDevCatalogService(new CodeAlta.Agent.ModelCatalog.ModelsDevCatalogServiceOptions
             {
-                CacheFilePath = Path.Combine(options.CatalogRoot!, "cache", "model-catalog", "models_dev_db.json"),
+                CacheFilePath = Path.Combine(options.CatalogRoot, "cache", "model-catalog", "models_dev_db.json"),
             });
             if (roots.Home is null) modelsDev.StartBackgroundRefresh();
             // The models of the agents of plugins are described by it too.
@@ -633,16 +675,16 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     privateNetworks, pluginMachines),
                 // With the provider types of the plugins, which start later: their providers wait for them, as the log says.
                 ConfigureModelProviders = registry => ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(
-                    registry, new CodeAltaConfigStore(catalog), options.CatalogRoot!, modelsDev, pluginProviderTypes),
+                    registry, new CodeAltaConfigStore(catalog), options.CatalogRoot, modelsDev, pluginProviderTypes),
                 ConfigurePluginModelProviders = (registry, runtime) =>
                 {
                     pluginProviderTypes.Attach(runtime.GetModelProviderTypes);
-                    pluginProviderTypes.RegisterOrReplace(registry, new CodeAltaConfigStore(catalog), options.CatalogRoot!, includeDisabled: false);
+                    pluginProviderTypes.RegisterOrReplace(registry, new CodeAltaConfigStore(catalog), options.CatalogRoot, includeDisabled: false);
                 },
                 // The policy the organization of a Copilot account of this computer sets narrows every session.
                 // The developer instance can take a managed-settings.json as the policy of every Copilot account
                 // (CODEALTA_DEV_COPILOT_MANAGED_SETTINGS), to check the window without an enterprise.
-                StartManagedPolicies = state => _copilotPolicies = CopilotManagedPolicySource.Start(state, options.CatalogRoot!, new CodeAltaConfigStore(catalog),
+                StartManagedPolicies = state => _copilotPolicies = CopilotManagedPolicySource.Start(state, options.CatalogRoot, new CodeAltaConfigStore(catalog),
                     options.Developer ? Environment.GetEnvironmentVariable("CODEALTA_DEV_COPILOT_MANAGED_SETTINGS") : null),
             }, CancellationToken.None);
             });
@@ -656,6 +698,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // host half closed, its services disposed while the process and its window stay.
                 await CloseStepAsync(closing, "MCP server", async () => { if (mcp is not null) await mcp.DisposeAsync(); }); // No client starts a command on a host that is closing.
                 await CloseStepAsync(closing, "session retention", async () => { if (retention is not null) await retention.DisposeAsync(); }); // Join original archive/retirement work before releasing its owners.
+                await CloseStepAsync(closing, "session archive policies", async () => { if (archivePolicies is not null) await archivePolicies.DisposeAsync(); }); // A pass archives nothing once the host closes.
                 await CloseStepAsync(closing, "bookmarks", () => { bookmarkLife?.Dispose(); return ValueTask.CompletedTask; });
                 await CloseStepAsync(closing, "placed automations", async () => { if (placement is not null) await placement.DisposeAsync(); }); // What was copied runs on its machines.
                 await CloseStepAsync(closing, "remote children", async () => { if (remoteChildren is not null) await remoteChildren.DisposeAsync(); }); // Their answers wait on their machines.
@@ -694,6 +737,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     NeoCustomScheme.Application("app", new DesktopStartupResources(new NeoManifestResourceProvider(assets, manifest), startupStatus, canvases?.Modules)),
                     // Not the application: each origin of the scheme is one of its own, which the bridge does not trust.
                     NeoCustomScheme.Create(DesktopMcpAppViews.Scheme, mcpAppViews),
+                    NeoCustomScheme.Create(Artifacts.DesktopArtifactViews.Scheme, artifactViews),
                 ],
             });
             var environment = await creatingEnvironment;
@@ -728,7 +772,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             view.NavigationRequested = request =>
             {
                 if (request.IsMainFrame && IsApplicationDocument(request.Uri)) retention?.BeforeMainFrameNavigation(request.Uri);
-                return ValueTask.FromResult(DecideNavigation(request));
+                return ValueTask.FromResult(DecideNavigation(request, artifactViews, mcpAppViews));
             };
             view.ProcessFailed += (_, _) => retention?.ProtectionRpc.InvalidatePage();
             view.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
@@ -799,7 +843,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         return true;
                     },
                     CancelInstall = () => DesktopUpdateInstaller.Cancel(options.DataRoot),
-                    NextRuntime = new NextDotnet(),
                 };
                 service.Start();
                 return service;
@@ -816,7 +859,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     DiagnosticSink = new DesktopRpcDiagnostics(), ErrorMappers = [new DesktopRpcExceptionLog()], InvocationTimeout = DesktopRpcDiagnostics.InvocationTimeout,
                 }));
                 chrome.AddHandlers(recoveryBuilder);
-                recoveryBuilder.AddBootService(new BootService { ConfigRecovery = true, Developer = options.Developer, RememberAppearance = RememberAppearance });
+                recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = RememberAppearance });
                 recoveryBuilder.AddStartupConfigService(new StartupConfigService(configRecovery)
                 {
                     Continue = () => repaired.TrySetResult(), Exit = () => shell.RequestExit(confirmed: true),
@@ -824,7 +867,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 recoveryBuilder.AddDesktopShellService(new DesktopShellService(shell));
                 // The configuration editor is in the main window alone.
                 recoveryBuilder.AddWindowsService(new WindowsService());
-                recoveryBuilder.AddColorSchemesService(new ColorSchemesService(options.CatalogRoot!));
+                recoveryBuilder.AddColorSchemesService(new ColorSchemesService(options.CatalogRoot));
                 // A file written by a newer version is the usual reason an installed one cannot read it: the
                 // editor says when a newer version is published, and can install it.
                 appUpdate = StartAppUpdate();
@@ -856,6 +899,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             if (DesktopPlugins.DescribeStartupFailures(host.PluginRuntime.Diagnostics) is { } pluginFailures) pluginUi.NotifyProblem(pluginFailures);
             // A session whose background job runs is at work too: exiting ends the command.
             shell.RunningSessions = host.RuntimeService.CountSessionsAtWork;
+            // A session that is deleted takes its browser tabs with it.
+            host.RuntimeService.SessionDeleted += sessionId =>
+            {
+                browserHost.ReleaseTools(sessionId);
+                _ = sessionBrowsers.ForgetAsync(sessionId);
+            };
+            // What the browsers of sessions that are gone kept, deleted while CodeAlta did not run or by their retention.
+            _ = SweepBrowsersAsync(host.AgentSessionCatalog, sessionBrowsers);
             sessionTaskbarProgress = DesktopWindowsTaskbarProgress.StartIfAvailable(window, chrome.Services.WindowPolish, host.RuntimeService);
             // A question a session asked, a command to review, a form to fill, a conversation open elsewhere.
             // A send of the fleet a budget holds until its owner continues it waits for a person too.
@@ -865,7 +916,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             var alertSurface = new DesktopTurnAlertSurface(window, chrome.Services, host.RuntimeService,
                 async _ => await SessionsWaitingAsync(), () => shell.TurnAlerts, () => windows.AnyFocused,
                 DesktopTurnAlertSurface.CanNotify(OperatingSystem.IsMacOS() ? DesktopIntegration.MacRunningBundleIdentifier() : null));
-            sessionTurnAlerts = new DesktopTurnAlerts(alertSurface, DesktopTurnAlerts.Period);
+            // A session whose turn ended while the user looked elsewhere is marked in the Explorer until its tab is in front
+            // of a pane of a window that has the focus.
+            var unreadSessions = new DesktopUnreadSessions(windows.SessionsInView);
+            windows.ViewChanged += unreadSessions.Look;
+            sessionTurnAlerts = new DesktopTurnAlerts(alertSurface, DesktopTurnAlerts.Period, unreadSessions);
             // What an automation whose run ended, a plugin or a script tells the user goes the same way: a notification of the
             // system while the application is in the background, a notice in the window otherwise.
             var notices = new DesktopNotices(alertSurface, pluginUi.ShowNotice);
@@ -909,16 +964,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 modelServers.SaveLocalProvider = async (key, name, server, token) =>
                 {
                     var store = new CodeAltaConfigStore(host.CatalogOptions);
-                    var definitions = store.LoadGlobalProviderDefinitions(includeDisabled: true).ToList();
-                    var definition = definitions.FirstOrDefault(existing => string.Equals(existing.ProviderKey, key, StringComparison.OrdinalIgnoreCase));
-                    if (definition is null) definitions.Add(definition = new CodeAltaProviderDocument { ProviderKey = key, ProviderType = "llama-cpp" });
-                    definition.ProviderType = "llama-cpp";
-                    definition.DisplayName = name;
-                    definition.Server = server;
-                    definition.ApiUrl = null;
-                    definition.Enabled = true;
-                    store.SaveGlobalProviderDefinitions(definitions);
-                    GlobalConfigService.ApplyProviders(store, host.ModelProviderRegistry, options.CatalogRoot!, pluginProviderTypes, modelsDev);
+                    ModelServers.DesktopModelServers.SaveLocalProviderDefinition(store, key, name, server);
+                    GlobalConfigService.ApplyProviders(store, host.ModelProviderRegistry, options.CatalogRoot, pluginProviderTypes, modelsDev);
                     await host.ModelProviderInitializationService.RefreshProviderAfterChangeAsync(new CodeAlta.Agent.ModelProviderId(key), token).ConfigureAwait(false);
                 };
                 var startingModelServers = modelServers;
@@ -983,6 +1030,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 if (host.ExternalSessions is { } externalSessions) externalSessions.Changed += (_, _) => spaceView.NotifySessionsChanged();
                 // A paired machine that changes its sessions or its state: the windows read the sessions again.
                 fleet.Changed += spaceView.NotifySessionsChanged;
+                // A session that got or lost its unread mark: the windows read what the sessions do again.
+                unreadSessions.Changed += spaceView.NotifyActivityChanged;
+                host.RuntimeService.SessionDeleted += unreadSessions.Forget;
                 canvases?.Attach(host.PluginRuntime, () => spaceView.ShownSpaceId);
                 // The project the catalog lists for a folder; null for none.
                 async Task<string?> ProjectIdOfAsync(string projectPath, CancellationToken token)
@@ -1031,6 +1081,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // The triggers of CodeAlta, and those the plugins give, as they run now.
                 Automations.AutomationBuiltInSources.AddProjectTrigger(automations, host.ProjectCatalog);
                 automations.Sources.Plugins = () => host.PluginRuntime?.GetAutomationTriggers() ?? [];
+                // The archive policies of sessions, by their labels or by the automation that started them: a policy names an
+                // automation by its id or its name, as the automations are now.
+                var namedAutomations = automations;
+                archivePolicies = new DesktopSessionArchivePolicies(host, _ => Task.FromResult<IReadOnlyDictionary<string, string>>(
+                    namedAutomations.Snapshot.Entries.GroupBy(static entry => entry.Id, StringComparer.Ordinal)
+                        .ToDictionary(static group => group.Key, static group => group.First().Definition.Name, StringComparer.Ordinal)));
                 // An automation of the user can run on a paired machine: it is copied there, and runs there while this
                 // computer is closed. A profile that placed none makes no call and creates no key.
                 var placedFleet = fleet;
@@ -1065,6 +1121,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 var documentation = new CodeAlta.Catalog.Documentation.ShippedDocumentation(
                     new CodeAlta.Orchestration.Runtime.SystemPrompts.FileSystemPromptContentLocator().GetRoots(new()).ShippedUserGuideRoot);
                 var documentationView = new DesktopDocumentationView { Router = (tab, session) => windows.Route(tab, null, session) };
+                // `alta artifact open`: the tab of an artifact, in the window of the session that asks.
+                var artifactTabs = new Artifacts.DesktopArtifactTabs { Router = (tab, session) => windows.Route(tab, null, session) };
                 // The local search of the window: the sessions of this instance, the guide, the skills, the tools and the plugins.
                 // Its indexer waits a little before its first pass, so it does not slow the start.
                 search = Search.DesktopSearch.Start(host, searchRelay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation,
@@ -1137,8 +1195,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     // `alta llama`: the llama.cpp servers of this computer and of the machines it manages.
                     modelServers is null ? null : ModelServers.DesktopAltaModelServers.Of(modelServers, host.RuntimeService),
                     // `alta provider refresh`: the providers of config.toml, applied again as Save and apply does.
-                    new DesktopAltaProviderConfiguration(new CodeAltaConfigStore(host.CatalogOptions), host.ModelProviderRegistry, options.CatalogRoot!,
-                        pluginProviderTypes, modelsDev, () => _copilotPolicies?.RefreshSoon()), notices);
+                    new DesktopAltaProviderConfiguration(new CodeAltaConfigStore(host.CatalogOptions), host.ModelProviderRegistry, options.CatalogRoot,
+                        pluginProviderTypes, modelsDev, () => _copilotPolicies?.RefreshSoon()), notices, artifactTabs);
                 // A script of an automation without a model runs with these commands, as the automation allows them.
                 // The person's other computers read the sessions of this one with its alta commands (sessions.read of the node API).
                 desktopNode?.AttachAlta(async (args, maxBytes, token) =>
@@ -1164,6 +1222,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // reaches the ports of CodeAlta.
                 browserHost.WorkFolder = (sessionId, token) => SessionFolderAsync(host, sessionId, token);
                 browserHost.Sandbox = async (sessionId, token) => DesktopBrowser.Sandbox(await host.RuntimeService.GetSandboxReachAsync(sessionId, token).ConfigureAwait(false));
+                // The built-in browser has no way to keep to the network of a sandbox: a sandboxed session gets no view of it.
+                if (browsers is not null) browsers.Sandboxed = async (sessionId, token) => (await host.RuntimeService.GetSessionSandboxAsync(sessionId, token).ConfigureAwait(false)).IsSandboxed;
                 browserHost.RequestPermission = async (sessionId, request, token) => await host.RuntimeService.Permissions.RequestForSessionAsync(sessionId, request, token).ConfigureAwait(false);
                 // fill_login types a sign-in the user shared for the site of the tab, after the card of the session.
                 browserHost.SignIn = (sessionId, origin, signInId, token) =>
@@ -1222,7 +1282,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddDesktopShellService(new DesktopShellService(shell) { ForceExitHost = () => ForceExit(closing), Drops = fileDrops });
                     // The windows: which one a page is, the tabs it holds, the tabs it moves or drags to another one.
                     builder.AddWindowsService(new WindowsService(windows, () => application.GetWindowCapability(NeoWindowCapability.Placement).IsSupported));
-                    builder.AddColorSchemesService(new ColorSchemesService(options.CatalogRoot!));
+                    builder.AddColorSchemesService(new ColorSchemesService(options.CatalogRoot));
                     // The one of the configuration editor when the application started with it.
                     appUpdate ??= StartAppUpdate();
                     builder.AddAppUpdateService(appUpdate);
@@ -1283,7 +1343,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     loggingSaved = applicationLogs.Reload;
                     builder.AddSettingsService(new SettingsService(desktopSettings, epoch));
                     builder.AddReleaseNotesService(new ReleaseNotesService(releaseNotes));
-                    var globalConfig = new GlobalConfigService(configStore, host.ModelProviderRegistry, options.CatalogRoot!, epoch)
+                    var globalConfig = new GlobalConfigService(configStore, host.ModelProviderRegistry, options.CatalogRoot, epoch)
                     {
                         // The file may change the levels of the log: they are taken at once.
                         // A provider added, removed or changed in the file can change the policy that applies.
@@ -1325,9 +1385,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     }
                     builder.AddGlobalConfigService(globalConfig);
                     // The policy of the organization of a Copilot account is read again once it signs in or out.
-                    providerLogin = new ProviderLoginService(configStore, globalConfig, options.CatalogRoot!, epoch, _ => _copilotPolicies?.RefreshSoon());
+                    providerLogin = new ProviderLoginService(configStore, globalConfig, options.CatalogRoot, epoch, _ => _copilotPolicies?.RefreshSoon());
                     builder.AddProviderLoginService(providerLogin);
-                    providerUsage = new ProviderUsageService(configStore, options.CatalogRoot!, epoch);
+                    providerUsage = new ProviderUsageService(configStore, options.CatalogRoot, epoch);
                     builder.AddProviderUsageService(providerUsage);
                     builder.AddManagedPolicyService(new ManagedPolicyService(host.RuntimeService.ManagedPolicies, _copilotPolicies, epoch));
                     builder.AddSandboxSettingsService(new SandboxSettingsService(configStore, host.RuntimeService, host.Commands, host.ProjectCatalog, host.SpaceCatalog, epoch));
@@ -1359,6 +1419,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         Spaces = host.SpaceCatalog,
                         // The skills a prompt names, as the runtime that sends it reads them.
                         PromptSkills = host.RuntimeService.ListPromptSkillsAsync,
+                        PromptSkillAliases = host.RuntimeService.PromptSkillAliasesOf,
                     };
                     builder.AddSkillsService(skills);
                     builder.AddPluginsService(new PluginsService(host.ProjectCatalog, epoch, host.PluginRuntime)
@@ -1386,11 +1447,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         Fallbacks = () => host.Commands.LastFallbacks,
                         MoveProjectSessions = host.Commands.MoveProjectSessionsAsync,
                         HeldElsewhere = () => host.ExternalSessions?.Held ?? [],
+                        Unread = () => unreadSessions.Sessions,
                         RemoteSessions = () => fleet is { } machines ? [.. machines.Hosts.SelectMany(static machine => machine.Listing.Sessions.Select(session => (machine.MachineId!, session)))] : [],
                         ConfigStore = new CodeAltaConfigStore(host.CatalogOptions),
                         SessionResources = new DesktopSessionResources(host, options.McpHome, DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions, search: searchRelay, browser: browserHost, profileRoot: options.Profile)).ReadAsync,
                     });
-                    builder.AddLabelsService(new LabelsService(host.SpaceCatalog.Labels, spaceView, epoch));
+                    builder.AddLabelsService(new LabelsService(host.SpaceCatalog.Labels, spaceView, epoch)
+                    {
+                        AssignSession = (sessionId, add, remove, token) => host.RuntimeService.SetSessionLabelsAsync(sessionId, add, remove, token),
+                    });
                     builder.AddSubProjectsService(new SubProjectsService(host.ProjectCatalog, spaceView, epoch));
                     builder.AddSpaceIdentityService(new SpaceIdentityService(host.SpaceCatalog, (sessionId, token) => host.RuntimeService.GetSessionIdentityAsync(sessionId, token), epoch,
                         new Spaces.SpaceIdentityChecks(host.SpaceCatalog.Projects.Options.GlobalRoot, host.Credentials)));
@@ -1482,7 +1547,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     // A link of the Markdown that the window shows: an address of the web for the system browser, a
                     // file for the code editor. A relative path starts from the folder the session works in.
                     // An address opens in the browser and the profile the space of the session or the window sets, or the project over it.
-                    var linkBrowsers = new Browser.Links.LinkBrowsers();
+                    var linkBrowsers = new CodeAlta.Browser.Links.LinkBrowsers();
                     var linkConfig = new CodeAltaConfigStore(host.CatalogOptions);
                     var linkOpener = new DesktopLinkOpener(host.SpaceCatalog, (folder, _) => Task.FromResult(linkConfig.LoadProjectLinks(folder)),
                         (sessionId, projectId, originLabel, token) => LinkOriginAsync(host, spaceView, sessionId, projectId, originLabel, token), linkBrowsers.Plan);
@@ -1512,12 +1577,41 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     // while that folder is there, the folder of its project otherwise.
                     builder.AddTerminalsService(new TerminalsService(terminals, host.ProjectCatalog, epoch,
                         async (sessionId, token) => await SessionFolderAsync(host, sessionId, token).ConfigureAwait(false)));
+                    // The built-in browser of the sessions, where this system has one.
+                    builder.AddBrowserService(browsers is not null ? new BrowserService(browsers, epoch) : new BrowserService());
                     // The cloud sessions of Claude Code: started in a terminal of the window, which is shown when Claude Code asks.
                     builder.AddCloudSessionsService(new CloudSessionsService(host.Commands, host.ProjectCatalog, host.ModelProviderRegistry,
                         () => host.ModelProviderInitializationService.CurrentStates, terminals, worktrees, epoch));
                     builder.AddMcpHostService(new McpHostService(mcp, McpTools, epoch));
                     builder.AddPromptImagesService(new PromptImagesService(sessionHosts, epoch));
                     builder.AddToolCallsService(new ToolCallsService(sessionHosts, epoch));
+                    // A run of a session is told which artifact the user has open beside it.
+                    var artifactContexts = new Artifacts.DesktopArtifactContexts(host.Artifacts, artifactViews);
+                    host.RuntimeService.ArtifactViewContext = artifactContexts.Describe;
+                    host.RuntimeService.SessionDeleted += artifactContexts.Forget;
+                    // The comments of the person on an artifact go to a session as a prompt of theirs, queued when the session is busy.
+                    builder.AddArtifactsService(new ArtifactsService(host.Artifacts, host.ArtifactPlaces, artifactViews, epoch, artifactTabs, host.ArtifactBrowser, async (sessionId, text, token) =>
+                    {
+                        var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
+                            caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
+                        return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
+                    }, artifactContexts)
+                    {
+                        Projects = host.ProjectCatalog,
+                        RunAlta = async (arguments, stdin, token) =>
+                        {
+                            var result = await altaCommands.InvokeAsync(arguments, stdin: stdin, caller: AltaCallerIdentity.Host, cancellationToken: token).ConfigureAwait(false);
+                            return (result.ExitCode, result.Stdout, result.Stderr);
+                        },
+                        ChooseSavePath = shell.ChooseSavePathAsync, PublishEditor = canvases is null ? null : canvases.PublishScriptOf,
+                        // A picture of what the person points at in the page of an artifact, or its automatic preview
+                        // thumbnail: captured from the full viewport without CDP `clip` and cropped in memory so
+                        // WebView2 never flashes the clipped region at (0, 0).
+                        CapturePicture = (label, x, y, width, height, viewportWidth, viewportHeight, token) =>
+                            ArtifactRegionCapture.CaptureAsync(application, label, x, y, width, height, viewportWidth, viewportHeight, SkiaSharp.SKEncodedImageFormat.Png, 100, maxWidth: 0, token),
+                        CaptureBannerPicture = (label, x, y, width, height, viewportWidth, viewportHeight, token) =>
+                            ArtifactRegionCapture.CaptureAsync(application, label, x, y, width, height, viewportWidth, viewportHeight, SkiaSharp.SKEncodedImageFormat.Jpeg, 82, ArtifactRegionCapture.MaximumBannerWidth, token),
+                    });
                     builder.AddMcpAppsService(new McpAppsService(host.WorkspaceReads.ReadHistoryRecordAsync,
                         () => host.PluginRuntime?.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>().FirstOrDefault(), mcpAppViews, epoch)
                     {
@@ -1578,7 +1672,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         void ConfigureSecondaryView(NeoWindow secondary, global::NeoAstra.NeoAstra secondaryView)
                         {
                             DesktopWindowFocus.Follow(secondary, secondaryView, application.Dispatcher);
-                            secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request));
+                            secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request, artifactViews, mcpAppViews));
                             secondaryView.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
                             secondaryView.FileChooserRequested = request => DesktopFileChooser.ChooseAsync(secondary, shell.Dialogs, request,
                                 problem => shell.NotifyDialogProblem(secondaryView.ViewLabel ?? Windows.DesktopWindows.MainLabel, "files", problem));
@@ -1667,7 +1761,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The placement of the window for the next start, written while the window is still there.
         if (windowState is not null) await windowState.DisposeAsync();
         var nativeFailed = false;
-        foreach (var resource in new[] { uiLifetime, bindingLifetime, viewLifetime, rpcLifetime, instanceLifetime, sessionTaskbarProgress, sessionTurnAlerts, chromeLifetime, environmentLifetime })
+        // The browser tabs of the sessions end before the views of the windows they lie over.
+        if (browsers is not null)
+        {
+            try { await browsers.DisposeAsync(); }
+            catch (Exception) { bodyFailed = true; }
+        }
+
+        foreach (var resource in new[] { uiLifetime, browserViewsLifetime, bindingLifetime, viewLifetime, rpcLifetime, instanceLifetime, sessionTaskbarProgress, sessionTurnAlerts, chromeLifetime, environmentLifetime })
         {
             if (resource is null) continue;
             try
@@ -1759,6 +1860,21 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ? !string.IsNullOrWhiteSpace(session.WorktreePath) && Directory.Exists(session.WorktreePath) ? session.WorktreePath : session.WorkspacePath
             : null;
 
+    // Removes the browser data of the sessions the catalog no longer has. A catalog that cannot be read sweeps nothing.
+    private static async Task SweepBrowsersAsync(CodeAlta.Agent.IAgentSessionCatalog catalog, Browser.DesktopBrowsers browsers)
+    {
+        try
+        {
+            var sessions = new List<string>();
+            await foreach (var session in catalog.ListSessionsAsync().ConfigureAwait(false)) sessions.Add(session.SessionId);
+            await browsers.SweepAsync(sessions).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogManager.GetLogger("CodeAlta.Desktop").Warn(exception, "The browser data of deleted sessions could not be swept.");
+        }
+    }
+
     private async Task CloseOwnedHostWhenRequestedAsync(Task closeRequested, Task<CodeAltaHost> creation, DesktopClosing closing, Func<Task> closeImports)
     {
         // The close runs off the thread of the window: a step that waits must not hold the thread through which the
@@ -1828,109 +1944,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         catch (Exception exception)
         {
             logger.Error(exception, $"Closing the host: {name} failed after {clock.ElapsedMilliseconds} ms; the close goes on.");
-        }
-    }
-
-    private async ValueTask RunAsync(NeoApplication application)
-    {
-        try
-        {
-            var appearance = DesktopAppearance.Load(options.DataRoot);
-            await using var window = application.CreateWindow(DesktopWindowChrome.WindowOptions(developer: false, appearance));
-            application.MainWindow = window;
-            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            window.Closed += (_, _) => closed.TrySetResult();
-
-            var assets = Path.Combine(AppContext.BaseDirectory, "assets");
-            var manifest = NeoAssetManifest.Load(Path.Combine(assets, "neoastra-assets.json"));
-            DesktopAssetPaths.EnsureUsable(assets, manifest);
-            await using var environment = await application.CreateEnvironmentAsync(new NeoEnvironmentOptions
-            {
-                UserDataRoot = Path.Combine(options.DataRoot, "webview"),
-                CustomSchemes = [NeoCustomScheme.Application("app", new NeoManifestResourceProvider(assets, manifest))],
-            });
-            await using var chrome = await DesktopWindowChrome.StartAsync(application, options.DataRoot);
-            await chrome.ApplyWindowIconAsync(window);
-            var builder = new NeoRpcBuilder(chrome.Authorize(new NeoRpcOptions
-            {
-                ContractHash = NeoRpcGeneratedContract.Hash, Release = true,
-                DiagnosticSink = new DesktopRpcDiagnostics(), ErrorMappers = [new DesktopRpcExceptionLog()], InvocationTimeout = DesktopRpcDiagnostics.InvocationTimeout,
-            }));
-            chrome.AddHandlers(builder);
-            builder.AddBootService(new BootService());
-            // A copy of a catalog is browsed, not written: the schemes it holds are not offered.
-            builder.AddColorSchemesService(new ColorSchemesService());
-            builder.AddWorkspaceService(new WorkspaceService(options.CatalogRoot));
-            builder.AddConfigurationService(new ConfigurationService(options.CatalogRoot!));
-            builder.AddGlobalConfigService(new GlobalConfigService());
-            builder.AddStorageService(new StorageService());
-            builder.AddNetworkService(new NetworkService());
-            builder.AddProviderLoginService(new ProviderLoginService());
-            builder.AddProviderUsageService(new ProviderUsageService());
-            builder.AddManagedPolicyService(new ManagedPolicyService());
-            builder.AddSandboxSettingsService(new SandboxSettingsService());
-            builder.AddSpeechService(new SpeechService());
-            builder.AddPseudonymizerService(new PseudonymizerService());
-            builder.AddModelServersService(new ModelServersService());
-            builder.AddClaudeCliService(new ClaudeCliService());
-            builder.AddMcpServersService(new McpServersService());
-            builder.AddAgentPromptsService(new AgentPromptsService());
-            builder.AddSkillsService(new SkillsService());
-            builder.AddPluginsService(new PluginsService());
-            builder.AddSessionPluginEventsService(new SessionPluginEventsService());
-            builder.AddPluginUiService(new PluginUiService());
-            builder.AddCanvasesService(new CanvasesService());
-            builder.AddDocumentationService(new DocumentationService());
-            builder.AddSettingsService(new SettingsService());
-            builder.AddProjectFilesService(new ProjectFilesService());
-            builder.AddExternalEditorsService(new ExternalEditorsService());
-            builder.AddSettingsFilesService(new SettingsFilesService());
-            builder.AddProjectGitService(new ProjectGitService());
-            builder.AddWorktreesService(new WorktreesService());
-            builder.AddDiskUsageService(new DiskUsageService());
-            builder.AddMcpHostService(new McpHostService());
-            builder.AddTerminalsService(new TerminalsService());
-            builder.AddCloudSessionsService(new CloudSessionsService());
-            builder.AddAutomationsService(new AutomationsService());
-            builder.AddWorkflowsService(new WorkflowsService());
-            builder.AddWorkItemsService(new WorkItemsService());
-            builder.AddReviewsService(new ReviewsService());
-            builder.AddBookmarksService(new BookmarksService());
-            builder.AddLocalSearchService(new LocalSearchService());
-            builder.AddSessionRetentionProtectionService(new SessionRetentionProtectionService());
-            builder.AddIssuesService(new IssuesService());
-            builder.AddPullRequestPromptsService(new PullRequestPromptsService());
-            builder.AddStartPromptsService(new StartPromptsService());
-            builder.AddSpacesService(new SpacesService());
-            builder.AddLabelsService(new LabelsService());
-            builder.AddSubProjectsService(new SubProjectsService());
-            builder.AddSpaceIdentityService(new SpaceIdentityService());
-            builder.AddSpaceLinksService(new SpaceLinksService());
-            builder.AddSecretsService(new SecretsService());
-            builder.AddPromptImagesService(new PromptImagesService());
-            builder.AddToolCallsService(new ToolCallsService());
-            builder.AddMcpAppsService(new McpAppsService());
-            builder.AddComposerStatusService(new ComposerStatusService());
-            builder.AddApplicationLogsService(new ApplicationLogsService(logCapture));
-            builder.AddModelCatalogService(new ModelCatalogService());
-            await using var rpc = builder.Build();
-            window.Show();
-            await using var view = await environment.CreateWebViewAsync(NeoAstraHost.FillWindow(window), DesktopWindowChrome.ViewOptions());
-            view.NavigationRequested = static request => ValueTask.FromResult(DecideNavigation(request));
-            view.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
-            await using var binding = NeoRpcViewBinding.Bind(rpc, view);
-            await view.NavigateAsync(ApplicationDocument);
-            await closed.Task;
-            ExitCode = 0;
-        }
-        catch (Exception exception)
-        {
-            ExitCode = 1; // Also covers failures from asynchronous disposal after normal close.
-            DesktopLogging.ReportFailure(exception, "Desktop initialization or application flow failed");
-        }
-        finally
-        {
-            application.ForceShutdown();
         }
     }
 }

@@ -215,6 +215,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
             ProviderId = init.ProviderId,
             WorkingDirectory = init.WorkingDirectory,
             WritableRoots = [.. init.WritableRoots],
+            ProtectedRoots = init.ProtectedRoots.Count > 0 ? [.. init.ProtectedRoots] : null,
             Scratchpad = init.Scratchpad,
             TemporaryFolders = [.. init.TemporaryFolders],
             Home = init.Home,
@@ -396,4 +397,10 @@ public sealed record SandboxWorkerInit(string SessionId, string ProviderId, stri
     /// (<see cref="SandboxPolicy.Temp"/>).
     /// </summary>
     public IReadOnlyList<string> TemporaryFolders { get; init; } = [];
+
+    /// <summary>
+    /// Gets the files and folders its file tools never write inside the folders they write in: what the project of the
+    /// session keeps from it (<see cref="SandboxSessionFolders.Protected"/>), as its commands do not write them either.
+    /// </summary>
+    public IReadOnlyList<string> ProtectedRoots { get; init; } = [];
 }

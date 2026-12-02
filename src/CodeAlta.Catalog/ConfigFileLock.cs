@@ -18,16 +18,21 @@ internal static class ConfigFileLock
 
     /// <summary>Takes the lock of a file, waiting while another writer holds it. Disposing the result releases it, on the same thread.</summary>
     /// <param name="path">The path of the file.</param>
+    /// <param name="onContended">Optional test seam invoked when the lock is already held by another thread or process before waiting.</param>
     /// <returns>The held lock.</returns>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty or not a valid path.</exception>
     /// <exception cref="IOException">Another writer has held the lock for too long.</exception>
-    internal static IDisposable Acquire(string path)
+    internal static IDisposable Acquire(string path, Action? onContended = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var mutex = new Mutex(false, Name(path));
         try
         {
-            if (!mutex.WaitOne(Wait)) throw new IOException($"The configuration file '{path}' is being written by another writer.");
+            if (!mutex.WaitOne(0))
+            {
+                onContended?.Invoke();
+                if (!mutex.WaitOne(Wait)) throw new IOException($"The configuration file '{path}' is being written by another writer.");
+            }
         }
         catch (AbandonedMutexException)
         {

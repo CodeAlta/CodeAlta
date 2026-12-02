@@ -22,6 +22,9 @@ public sealed class ManagedPolicyTests
 
         Assert.IsTrue(policy.Refuses(SessionPermissionModes.Bypass));
         Assert.IsFalse(policy.Refuses("auto"), "turning bypass off leaves the assisted mode");
+        Assert.AreEqual("assisted", policy.Narrow(SessionPermissionModes.Bypass, ["default", "acceptEdits", "assisted"]));
+        Assert.AreEqual(SessionPermissionPolicy.Review, SessionPermissionModes.Policy("assisted", false));
+        Assert.AreEqual(SessionPermissionModes.Rank("auto"), SessionPermissionModes.Rank("assisted"));
         Assert.AreEqual(SessionPermissionModes.AcceptEdits, policy.Narrow(SessionPermissionModes.Bypass), "the modes of the host");
         Assert.AreEqual("auto", policy.Narrow(SessionPermissionModes.Bypass, ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]), "Claude Code has auto");
         Assert.AreEqual(SessionPermissionModes.Ask, policy.Narrow(SessionPermissionModes.Bypass, ["default", "bypassPermissions"]));
@@ -36,6 +39,7 @@ public sealed class ManagedPolicyTests
         var policy = new ManagedPolicy { BypassPermissionsDisabled = true, AssistedPermissionsDisabled = true };
 
         Assert.IsTrue(policy.Refuses("auto"));
+        Assert.IsTrue((policy with { BypassPermissionsDisabled = false }).Refuses("assisted"));
         Assert.AreEqual(SessionPermissionModes.AcceptEdits, policy.Narrow(SessionPermissionModes.Bypass, ["default", "acceptEdits", "auto", "bypassPermissions"]));
         Assert.AreEqual(SessionPermissionModes.AcceptEdits, policy.Narrow("auto", ["default", "acceptEdits", "auto", "bypassPermissions"]));
     }
@@ -56,6 +60,7 @@ public sealed class ManagedPolicyTests
         CollectionAssert.AreEqual(new[] { "permissions", "sandbox" }, combined.ManagedKeys.ToArray());
         Assert.AreSame(ManagedPolicy.None, ManagedPolicy.Combine([ManagedPolicy.None]));
         Assert.AreSame(first, ManagedPolicy.Combine([first]));
+        Assert.AreEqual(SessionPermissionModes.AcceptEdits, ManagedPolicy.Combine([first with { DefaultPermissionMode = "assisted" }, first]).DefaultPermissionMode);
     }
 
     [TestMethod]

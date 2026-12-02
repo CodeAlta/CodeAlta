@@ -221,6 +221,12 @@ h1, h2, h3, p { margin-top: 0; }
 .session-background { flex: 0 0 auto; display: inline-block; width: 7px; height: 7px; margin-inline: 4px; border-radius: 50%; background: var(--green); opacity: .75; animation: session-background 2.4s ease-in-out infinite; }
 @keyframes session-background { 0%, 100% { opacity: .3; } 50% { opacity: .9; } }
 @media (prefers-reduced-motion: reduce) { .session-background { animation: none; } }
+/* A session whose turn ended while the user looked elsewhere (UnreadMark.tsx): a dot of the accent color, apart from the
+   green of a run and the yellow of a wait. In the Explorer it comes before the time, on its line: the time is in the last
+   span of the button of the row, which the rule of the title (`.nav-list button > span:last-child`) would make a grid of one column. */
+.session-unread { flex: 0 0 auto; align-self: center; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.nav-list button > .session-meta:has(> .session-unread) { display: flex; align-items: center; gap: 4px; }
+.flexlayout__tab_button_leading .session-unread { margin-inline: 4px; }
 .background-tasks-status.bp6-button { min-height: 0; padding: 0 6px; color: var(--muted); font-size: inherit; }
 .background-tasks-status.bp6-button[data-running="true"] { color: var(--green); font-weight: 500; }
 .background-tasks-spinner { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-right-color: currentColor; border-radius: 50%; animation: background-tasks-spin 1s linear infinite; }
@@ -264,6 +270,7 @@ h1, h2, h3, p { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { .logo-alta { animation: none; } }
 @media (forced-colors: active) { .logo-alta { background: none; color: CanvasText; animation: none; } }
 .session-timeline-area { position: relative; flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
+/* The browser of the session, at the top left of its timeline: the notes are at the top right. */
 .session-notes-overlay { position: absolute; inset: 8px 14px calc(8px + var(--session-proposals-reserved, 0px)) 8px; z-index: 4; pointer-events: none; }
 .session-notes-overlay[data-collapsed="false"] .session-notes-window { pointer-events: auto; }
 /* Hidden by its command: still laid out, so the notes stay loaded and keep their place. */
@@ -1874,7 +1881,7 @@ dialog > .app-window .file-dialog-summary > span:first-child { padding: 1px 8px;
 /* A prompt's tags (scope, spaces, editor button) go under its name when both do not fit on one line, so the name is not cut short. */
 .prompt-settings .settings-editor-list.bp6-card-list > .bp6-card { flex-wrap: wrap; row-gap: 6px; }
 .prompt-settings .settings-editor-list .settings-editor-name { flex: 1 1 10em; }
-.prompt-settings .settings-editor-list .settings-editor-tags { flex-wrap: wrap; gap: 6px; min-width: 0; }
+.prompt-settings .settings-editor-list .settings-editor-tags { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 6px; min-width: 0; margin-inline-start: 0; }
 @media (max-width: 900px) { .settings-editor-layout { grid-template-columns: minmax(0, 1fr); } }
 /* A list beside the detail of its selected item (providers, MCP servers, agent prompts, pull requests): side by side, the page
    fits the dialog under its heading, the list and the detail scroll each on their own, and the detail keeps its title and its
@@ -2126,7 +2133,8 @@ dialog.open-project-dialog[open] > .app-window > .app-window-body > .move-sessio
 .ide-shell[data-developer] { --brand-room: calc(344px + var(--plugin-rail-width, 0px) + var(--neoastra-titlebar-inset-left, 0px)); }
 .ide-shell .workspace-shell:has(> .window-controls) { --titlebar-inset-end: 138px; }
 /* In a very narrow window the mark ends where the actions of the title bar start: its buttons that have no room fold into its menu. */
-.ide-shell .workspace-shell { --brand-width: min(var(--brand-room), calc(100vw - var(--titlebar-inset-end) - var(--window-actions-width) - var(--space-switch-width, 0px) - var(--plugin-buttons-width, 0px) - var(--fleet-stop-width, 0px))); }
+/* --window-actions-room is the room of the title bar buttons once folded (titleBar/titleBar.css). */
+.ide-shell .workspace-shell { --brand-width: min(var(--brand-room), calc(100vw - var(--titlebar-inset-end) - var(--window-actions-room, calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px))))); }
 .window-brand { grid-area: brand; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 0 6px 0 calc(11px + var(--neoastra-titlebar-inset-left, 0px)); overflow: hidden; background: var(--panel); white-space: nowrap; }
 /* The box of the rail takes the room the mark leaves: what does not fit folds into its "…" menu (ActivityRail.tsx). */
 /* Nothing of the rail is clipped but by the mark itself: the focus ring of its buttons goes past their box. */
@@ -2141,15 +2149,18 @@ dialog.open-project-dialog[open] > .app-window > .app-window-body > .move-sessio
 .activity-rail-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
 .bp6-menu-item .activity-rail-dot { position: static; display: inline-block; box-shadow: none; }
 .window-actions { position: absolute; z-index: 3; top: 0; right: var(--titlebar-inset-end); display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px)); height: var(--titlebar-height); }
-.window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
-.window-actions > .bp6-button:hover { color: var(--text); }
+.window-actions > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; }
+/* Its buttons are muted until pointed at, active or open, in both themes. The rules have the weight of Blueprint's colors of
+   a minimal button of the dark theme (`.bp6-dark .bp6-button.bp6-minimal`, with `:hover` or `.bp6-active`), which come
+   first; a disabled button keeps Blueprint's color. */
+.window-actions .bp6-button.bp6-minimal:not(.bp6-disabled) { color: var(--muted); }
+.window-actions .bp6-button.bp6-minimal:not(.bp6-disabled):is(:hover, .bp6-active), .window-actions .bp6-popover-open > .bp6-button.bp6-minimal:not(.bp6-disabled) { color: var(--text); }
 /* Home, Documentation and theme take 28px each, plus their gaps; zoom adds 40px and another gap. Both reservations
    keep 12px before the controls so the last tab strip's buttons do not touch them. */
 .ide-shell[data-window-zoom] { --window-actions-width: 142px; }
 /* The padding leaves four characters ("100%") inside the 40px with the font of every system: a wider one would
    move the button, and Home and Documentation with it, as the zoom changes. */
-.window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 3px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.window-zoom.bp6-button:hover, .bp6-popover-open > .window-zoom.bp6-button { color: var(--text); }
+.window-zoom.bp6-button { min-width: 40px; min-height: 28px; padding: 0 3px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-zoom-steps { display: inline-flex; align-items: center; gap: 1px; padding: 3px; }
 .window-zoom-value.bp6-button { min-width: 50px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .window-brand-mark { flex: none; width: 22px; height: 22px; }
@@ -2196,7 +2207,7 @@ dialog.open-project-dialog[open] > .app-window > .app-window-body > .move-sessio
 /* Session tabs: browser-style tabs resting on the content they select. */
 .ide-shell .flexlayout__tabset_tabbar_outer_top { height: 34px; padding: 0; align-items: stretch; border-bottom: 0; background: var(--panel); box-shadow: inset 0 -1px var(--line); font-size: 12px; }
 .ide-shell .flexlayout__tabset_tabbar_outer_top[data-neoastra-drag-region] { height: var(--titlebar-height); }
-.ide-shell .flexlayout__tabset_tabbar_outer_top[data-titlebar-end] { padding-right: calc(var(--titlebar-inset-end) + var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px)); }
+.ide-shell .flexlayout__tabset_tabbar_outer_top[data-titlebar-end] { padding-right: calc(var(--titlebar-inset-end) + var(--window-actions-room, calc(var(--window-actions-width) + var(--space-switch-width, 0px) + var(--plugin-buttons-width, 0px) + var(--fleet-stop-width, 0px)))); }
 /* A pane too narrow for its tabs beside the controls of the title bar has them below the title row, which stays a drag region. */
 .ide-shell .flexlayout__tabset_tabbar_outer_top[data-titlebar-crowded] { height: calc(var(--titlebar-height) + 34px); padding: var(--titlebar-height) 0 0; }
 .ide-shell .flexlayout__tabset_tabbar_inner { align-items: stretch; }
@@ -2492,6 +2503,8 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 
 /* Toasts appear below the title bar, clear of the window controls. */
 /* The toasts that stay until closed can outgrow a short window: the list scrolls under the wheel. */
+/* Toasts stay beside a native view (nativeViewOcclusion.ts sets these properties on the toasters): one over it would keep the view hidden. */
+.app-toaster.bp6-toast-container, .app-update-toaster.bp6-toast-container { left: var(--native-view-toast-left, 0); right: var(--native-view-toast-right, 0); width: auto; }
 .app-toaster.bp6-toast-container { box-sizing: border-box; max-height: 100%; padding-top: var(--app-toaster-top, 46px); overflow-y: auto; }
 /* The popover of the toasts (appToaster.ts): only a layer, the toast container places them in the window. */
 .app-toaster-layer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; pointer-events: none; }
@@ -2984,17 +2997,6 @@ dialog.diagram-viewer-dialog[open] > .app-window > .app-window-body { gap: 0; pa
 .entry-added-place { fill: var(--accent-soft); stroke: var(--accent); stroke-dasharray: 4 3; }
 .close-window-dialog .bp6-dialog-body > .bp6-checkbox { margin-bottom: 0; }
 .running-exit-dialog .bp6-dialog-header > svg { flex: none; margin-right: 8px; color: var(--red); }
-/* The .NET of the next major version: the toast that proposes it and the reminder at the exit. */
-.next-runtime-exit-dialog { width: min(460px, calc(100vw - 32px)); }
-.next-runtime-exit-dialog .bp6-dialog-header > svg { flex: none; margin-right: 8px; color: var(--accent); }
-.next-runtime-exit-dialog .bp6-dialog-body > p { margin: 0 0 10px; }
-.next-runtime-exit-dialog .bp6-dialog-body > p:last-child { margin-bottom: 0; }
-.next-runtime-exit-progress { display: flex; align-items: center; gap: 10px; }
-.next-runtime-exit-progress .bp6-spinner { flex: none; }
-.next-runtime-exit-failure { color: var(--red); overflow-wrap: anywhere; }
-.next-runtime-notice { display: grid; gap: 4px; min-width: 0; }
-.next-runtime-notice-hint { font-size: 12px; opacity: .82; overflow-wrap: anywhere; }
-.bp6-toast.next-runtime-toast > .bp6-spinner { margin: 12px 0 12px 12px; }
 
 /* The update notice: the new version, the command that installs it and the way to its release notes. */
 .update-notice { display: grid; gap: 6px; min-width: 0; }
@@ -3341,31 +3343,35 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .prompt-surface { --prompt-chip-height: 26px; --prompt-editor-background: color-mix(in srgb, var(--bg) 45%, var(--panel)); }
 .ide-shell .owned-session.prompt-surface { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px 7px; border-radius: 10px; }
 .prompt-surface-top { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 28px; }
-.prompt-surface-top > .composer-status-line { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 4px; color: var(--muted); font-size: 12px; }
-.composer-foreground-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.prompt-surface-top > .composer-status-line { flex: 1 1000 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding-left: 4px; color: var(--muted); font-size: 12px; }
+.composer-foreground-status { flex: 0 10 auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-foreground-status > svg { flex: none; }
 .composer-foreground-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-status-line[data-busy="true"] .composer-foreground-status { color: var(--accent); font-weight: 500; }
 .composer-foreground-status[data-tone="danger"] { color: var(--red); }
 .composer-foreground-status[data-tone="danger"] .composer-foreground-text,
 .composer-foreground-status[data-tone="notice"] .composer-foreground-text { white-space: normal; }
 .prompt-surface-top .observation-status { padding: 0; font-size: 12px; }
-.prompt-surface .background-tasks-status.bp6-button { gap: 5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); font-size: 12px; }
+.prompt-surface .background-tasks-status.bp6-button { flex: none; gap: 5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); font-size: 12px; white-space: nowrap; }
 .prompt-surface .background-tasks-status.bp6-button[data-running="true"] { background: color-mix(in srgb, var(--green) 14%, transparent); font-weight: 400; }
-.prompt-surface .background-tasks-status .bp6-button-text { display: inline-flex; align-items: center; gap: 4px; }
+.prompt-surface .background-tasks-status .bp6-button-text { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .background-tasks-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 .background-tasks-icon { display: inline-flex; align-items: center; }
 .background-tasks-icon[data-running] .background-tasks-glyph { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-icon[data-running] .background-tasks-spinner { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-icon[data-running] .background-tasks-glyph { display: inline-block; }
-.prompt-surface .composer-provider-alert.bp6-button { height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; color: var(--yellow); font-size: 12px; }
+.prompt-surface .composer-provider-alert.bp6-button { flex: none; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 999px; color: var(--yellow); font-size: 12px; white-space: nowrap; }
+.prompt-surface .composer-provider-alert .bp6-button-text { white-space: nowrap; }
 .prompt-surface .composer-provider-alert.bp6-button svg { color: var(--yellow); }
+.composer-provider-alert-short { display: none; font-weight: 600; font-variant-numeric: tabular-nums; }
 .prompt-surface-place { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; margin-left: auto; }
 .prompt-surface-place > .composer-status-end { flex: none; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 
 /* The Workspace chip: project, worktree or branch with the lines changed, and a terminal. */
 .workspace-chip { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; height: var(--prompt-chip-height); border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); overflow: hidden; }
-.workspace-chip > .bp6-popover-target { display: inline-flex; align-items: stretch; min-width: 0; }
-.prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.workspace-chip > .bp6-popover-target { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; }
+.prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser { flex: none; }
 .prompt-surface button.workspace-chip-part:not(.workspace-chip-project) { border-left: 1px solid var(--line); }
 .prompt-surface button.workspace-chip-part:hover, .prompt-surface button.workspace-chip-part:focus-visible, .prompt-surface button.workspace-chip-part[aria-expanded="true"] { background: var(--panel-3); color: var(--text); outline: none; }
 .workspace-chip-part svg { flex: none; }
@@ -3381,7 +3387,7 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .workspace-chip-part:is([data-worktree="yes"], .workspace-chip-work-place[data-worktree]) > svg:first-child { color: var(--worktree); }
 .workspace-chip-part[data-worktree="missing"] > svg:first-child { color: var(--worktree-missing); }
 .workspace-chip-caret { opacity: .65; }
-.workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
+.workspace-chip-counts { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The counts that are not a button: the window cannot show the changes. */
 span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-items: center; padding: 0 8px; border-left: 1px solid var(--line); font-size: 12px; }
 .workspace-chip-counts [data-change="added"] { color: var(--green); }
@@ -3408,6 +3414,10 @@ span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-it
 .composer-plugin-status-item.bp6-button .bp6-button-text { display: inline-flex; align-items: center; gap: 6px; }
 .composer-plugin-status-item.bp6-button:hover { background: var(--panel-3); color: var(--text); }
 .composer-plugin-status-item strong { color: var(--text); font-weight: 600; }
+/* A status item with other ways to run it: the item and a caret, joined as one split button. */
+.composer-plugin-status-split { display: inline-flex; align-items: stretch; }
+.composer-plugin-status-split > .composer-plugin-status-item.bp6-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.composer-plugin-status-split .composer-plugin-status-caret.bp6-button { min-width: 0; padding: 0 5px; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .composer-plugin-status-text { font-variant-numeric: tabular-nums; }
 .composer-plugin-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .composer-plugin-status-item[data-tone="success"] .composer-plugin-status-dot { background: var(--green); }
@@ -3600,6 +3610,8 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 
 /* Narrower surfaces: labels shorten, then become icons; at last the sub-agents fold into the `⋯` menu. */
 .prompt-surface[data-density="medium"] .workspace-chip-name { max-width: 14ch; }
+/* Below wide, drop the repository prefix so the project name, branch and diff counts keep room. */
+.prompt-surface:is([data-density="medium"], [data-density="narrow"], [data-density="tiny"]) .workspace-chip-repository { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .workspace-chip-project .workspace-chip-name { display: none; }
 .prompt-surface[data-density="narrow"] .workspace-chip-place .workspace-chip-name { max-width: 10ch; }
 /* "Worktree" is said in words where there is room; the tone and the icon say it elsewhere. The place of a new session
@@ -3609,10 +3621,14 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .prompt-surface[data-density="narrow"] .workspace-chip-work-place:not([data-worktree]) .workspace-chip-name,
 .prompt-surface[data-density="tiny"] .workspace-chip-work-place .workspace-chip-name { display: none; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .background-tasks-word { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert-full { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert-short { display: inline; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-provider-alert.bp6-button { padding: 0 6px; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-selection-agent > span { display: none; }
 /* Its icon alone, the agent prompt keeps its room: the provider gives way before it. */
 .prompt-surface[data-density="narrow"] .composer-selection-agent { flex-shrink: 0; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .context-usage-text { display: none; }
+.prompt-surface[data-density="tiny"] button.workspace-chip-part { padding: 0 6px; }
 .prompt-surface[data-density="tiny"] .workspace-chip-place .workspace-chip-name, .prompt-surface[data-density="tiny"] .workspace-chip-caret { display: none; }
 .prompt-surface[data-density="tiny"] .composer-plugin-status-item strong { display: none; }
 /* The tiniest surface keeps the icon of the changes; the code editor stays in the Workspace popover. */
@@ -3637,7 +3653,7 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 /* Nor does the ring of the context: its tokens stay, colored by its intent, and the model name keeps room in a wider font
    (San Francisco on macOS) than Segoe UI. */
 .prompt-surface[data-density="tiny"] .context-usage-ring { display: none; }
-.prompt-surface[data-density="tiny"] .composer-status-line[data-busy="false"] .composer-foreground-status:not([data-tone]) .composer-foreground-text { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-status-line[data-busy="false"] .composer-foreground-status:not([data-tone]) .composer-foreground-text { display: none; }
 
 /* The search in a rendered page (Ctrl+F): a box over the top of the page, and the places found marked in it, the one
    shown brighter. Its host is positioned and places the box. */

@@ -1,6 +1,9 @@
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Acp;
+using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.DesignSystem;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugin.Jira;
@@ -49,6 +52,36 @@ internal static class CodeAltaBuiltInPlugins
         });
         registry.Add(new BuiltInPluginDefinition
         {
+            Id = ArtifactsPlugin.Id,
+            DisplayName = SR.T("Artifacts"),
+            Description = SR.T("Brings the page, the plain type of artifact: an HTML or Markdown page with its files."),
+            EnabledByDefault = true,
+            PluginType = typeof(ArtifactsPlugin),
+            Factory = static () => new ArtifactsPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = DesignSystemPlugin.Id,
+            DisplayName = SR.T("Design System"),
+            Description = SR.T("Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters."),
+            EnabledByDefault = true,
+            PluginType = typeof(DesignSystemPlugin),
+            Factory = static () => new DesignSystemPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin.Id,
+            DisplayName = SR.T("Artifact drives"),
+            Description = SR.T("Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta."),
+            EnabledByDefault = true,
+            PluginType = typeof(CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin),
+            Factory = static () => new CodeAlta.Plugin.ArtifactDrives.ArtifactDrivesPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
             Id = "statistics",
             DisplayName = SR.T("Statistics"),
             Description = SR.T("Projects transient per-turn and session statistics from normalized agent events."),
@@ -74,6 +107,16 @@ internal static class CodeAltaBuiltInPlugins
             EnabledByDefault = true,
             PluginType = typeof(CodexCliPlugin),
             Factory = static () => new CodexCliPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = CopilotSdkPlugin.PluginId,
+            DisplayName = "Copilot SDK",
+            Description = SR.T("Runs the GitHub Copilot coding agent through its native SDK."),
+            EnabledByDefault = true,
+            PluginType = typeof(CopilotSdkPlugin),
+            Factory = static () => new CopilotSdkPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         return registry;

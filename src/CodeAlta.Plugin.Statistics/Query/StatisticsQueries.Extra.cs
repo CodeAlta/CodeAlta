@@ -20,6 +20,7 @@ public sealed partial class StatisticsQueries
         ["session-origin"] = DetailList.SessionOrigin,
         ["skill-attached"] = DetailList.SkillAttached,
         ["skill-read"] = DetailList.SkillRead,
+        ["skill-bound"] = DetailList.SkillBound,
         ["mcp-tool"] = DetailList.McpTool,
         ["prompt-provenance"] = DetailList.PromptProvenance,
         ["script-step-failed"] = DetailList.ScriptStepFailed,

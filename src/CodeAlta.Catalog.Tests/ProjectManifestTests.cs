@@ -35,6 +35,66 @@ public sealed class ProjectManifestTests
         """;
 
     [TestMethod]
+    public void AMap_DeclaresArtifactsInATableOfTheirOwn_ReadAsItsProjectsAre()
+    {
+        var map = ProjectManifest.Parse(Example + """
+
+            [artifacts.onboarding-flow]
+            path = "docs/designs/onboarding"
+            labels = ["frontend"]
+
+            [artifacts.board-deck]
+            path = "docs/decks/board"
+            optional = true
+            write = "repository"
+            """);
+
+        Assert.IsEmpty(map.Problems);
+        CollectionAssert.AreEqual(new[] { "billing", "web", "legacy-reports", "onboarding-flow", "board-deck" }, map.Projects.Select(static entry => entry.Key).ToArray());
+        Assert.IsTrue(map.Projects.Take(3).All(static entry => entry.Kind == ProjectKind.Project));
+        var flow = map.Find("onboarding-flow")!;
+        Assert.AreEqual((ProjectKind.Artifact, "docs/designs/onboarding", ProjectWriteScope.Folder, false), (flow.Kind, flow.Path, flow.Write, flow.Optional),
+            "A session of an artifact keeps to its folder unless the map says otherwise.");
+        CollectionAssert.AreEqual(new[] { "frontend" }, flow.Labels.ToArray());
+        Assert.IsNull(flow.Name, "The name of an artifact is on its card.");
+        var deck = map.Find("board-deck")!;
+        Assert.AreEqual((ProjectKind.Artifact, ProjectWriteScope.Repository, true), (deck.Kind, deck.Write, deck.Optional));
+    }
+
+    [TestMethod]
+    public void AnArtifactOfAMap_HasAKeyAndAFolderOfItsOwn_AndNoNameThere()
+    {
+        var map = ProjectManifest.Parse("""
+            [projects.billing]
+            path = "services/billing"
+
+            [artifacts.billing]
+            path = "docs/billing"
+
+            [artifacts.report]
+            path = "services/billing"
+
+            [artifacts.deck]
+            path = "docs/deck"
+            name = "The deck"
+            write = "everywhere"
+
+            [artifacts.settings]
+            path = ".alta/artifacts/installed"
+
+            [artifacts.Bad-Key]
+            path = "docs/x"
+            """);
+
+        CollectionAssert.AreEqual(new[] { "billing", "deck" }, map.Projects.Select(static entry => entry.Key).ToArray());
+        Assert.AreEqual(ProjectKind.Project, map.Find("billing")!.Kind, "The first entry that has a key keeps it.");
+        CollectionAssert.AreEquivalent(
+            new[] { "artifact.duplicate billing", "artifact.duplicate report", "key.unknown deck", "artifact.write deck", "artifact.path settings", "artifact.key Bad-Key" },
+            map.Problems.Select(static problem => problem.Code + " " + problem.Key).ToArray());
+        Assert.AreEqual("artifacts.invalid", ProjectManifest.Parse("artifacts = 3").Problems.Single().Code);
+    }
+
+    [TestMethod]
     public void AMap_ReadsItsProjectsAndLabels_InTheOrderOfTheFile()
     {
         var map = ProjectManifest.Parse(Example);

@@ -1,4 +1,5 @@
 import type { WorkspaceSession, WorkspaceSnapshot, WorkspaceWantedList, WorkspaceWantedSearch } from "#neoastra";
+import { hasLabelWords, splitLabelWords } from "./labels/labels";
 import { sessionTreeRows } from "./sessionBrowserSelection";
 import { resolveSessionTab, type SessionTab } from "./sessionTabs";
 
@@ -21,13 +22,14 @@ export function browserScopeHas(snapshot: WorkspaceSnapshot, scope: BrowserScope
 
 /**
  * A row of the browser: the session, the tab that opens it in its own scope, whether that tab is the session the snapshot
- * has, and whether its project is archived, which makes it read-only.
+ * has, whether its project is archived (read-only), and whether it belongs to a paired machine (not locally mutable).
  */
-function browserRow(snapshot: WorkspaceSnapshot, row: WorkspaceSession) {
+export function browserRow(snapshot: WorkspaceSnapshot, row: WorkspaceSession) {
   const projectId = row.scopeKind === "project" ? row.projectId : null;
   const tab: SessionTab = { sessionId: row.id, projectId, path: row.workspacePath };
   const readOnly = projectId !== null && !!snapshot.projects.find(project => project.id === projectId)?.archived;
-  return { row, tab, valid: !!resolveSessionTab(snapshot, tab), readOnly };
+  const remote = !!row.machineId;
+  return { row, tab, valid: !!resolveSessionTab(snapshot, tab), readOnly, remote };
 }
 
 export function browseSessions(snapshot: WorkspaceSnapshot, scope: BrowserScope, query: string) {
@@ -46,9 +48,13 @@ export function browseSessions(snapshot: WorkspaceSnapshot, scope: BrowserScope,
  */
 export function browseTree(snapshot: WorkspaceSnapshot, scope: BrowserScope, query: string, compare: (a: WorkspaceSession, b: WorkspaceSession) => number,
   limit = browserLimit) {
-  const needle = query.slice(0, 256).trim().toLocaleLowerCase();
+  // A word `label:audit` keeps the sessions with a label whose id starts with `audit`; the rest is looked for as one text.
+  const typed = query.slice(0, 256).trim().toLocaleLowerCase();
+  const { words, labels } = splitLabelWords(typed.split(/\s+/u).filter(Boolean));
+  const needle = labels.length ? words.join(" ") : typed;
   const scoped = snapshot.sessions.filter(browserScopeHas(snapshot, scope));
-  const matched = needle ? new Set(scoped.filter(row => `${row.fullTitle}\n${row.title}\n${row.id}`.toLocaleLowerCase().includes(needle)).map(row => row.id)) : null;
+  const matched = needle || labels.length ? new Set(scoped.filter(row => hasLabelWords(row, labels)
+    && `${row.fullTitle}\n${row.title}\n${row.id}`.toLocaleLowerCase().includes(needle)).map(row => row.id)) : null;
   const rows = sessionTreeRows(scoped, matched, compare).slice(0, limit).map(node => ({ ...browserRow(snapshot, node.session), depth: node.depth, match: node.match }));
   const total = matched ? matched.size : scoped.length;
   const shownMatches = rows.filter(item => item.match).length;

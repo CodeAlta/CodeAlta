@@ -57,6 +57,13 @@ internal static class ClaudeCodeLauncher
     public const string ToolsWithoutShell = "EnterWorktree,Skill,SendMessage,RemoteTrigger";
 
     /// <summary>
+    /// The tool of the CLI that publishes a page to the service of its provider. Every session is started without
+    /// it: an artifact is made with <c>alta artifact</c>, as a folder of the project that leaves the computer only
+    /// when the user shares it.
+    /// </summary>
+    public const string ArtifactTools = "Artifact";
+
+    /// <summary>
     /// The permission mode a CLI without its shell runs in: one in which it asks this side for every edit, which the
     /// write guard of the session checks. The modes that accept edits by themselves, or decide alone, ask instead.
     /// </summary>
@@ -203,10 +210,8 @@ internal static class ClaudeCodeLauncher
         }
 
         if (key.WithoutWebTools is { Length: > 0 } webTools) disallowed.Add(webTools);
-        if (disallowed.Count > 0)
-        {
-            arguments.Add($"--disallowedTools={string.Join(',', disallowed)}");
-        }
+        disallowed.Add(ArtifactTools);
+        arguments.Add($"--disallowedTools={string.Join(',', disallowed)}");
 
         if (showReasoning)
         {

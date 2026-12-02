@@ -801,7 +801,11 @@ internal sealed partial class CdpPage : IChromiumPage
         if (request.FullPage)
         {
             var metrics = await _session.Page.GetLayoutMetricsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-            clip = new PageViewport { X = 0, Y = 0, Width = Math.Ceiling(metrics.CssContentSize.Width), Height = Math.Ceiling(metrics.CssContentSize.Height), Scale = 1 };
+            // What is captured is the box measured here, whatever the page becomes after: a document without a size has one pixel.
+            var (width, height) = (Math.Max(1, Math.Ceiling(metrics.CssContentSize.Width)), Math.Max(1, Math.Ceiling(metrics.CssContentSize.Height)));
+            if (request.MaximumPixels is { } most && width * height > most)
+                throw new BrowserToolException("too-large", $"The page is {width:0} by {height:0} pixels: more than a picture of it holds ({most:N0} pixels).");
+            clip = new PageViewport { X = 0, Y = 0, Width = width, Height = height, Scale = 1 };
         }
         else if (request.Clip is { } box)
         {
@@ -817,6 +821,40 @@ internal sealed partial class CdpPage : IChromiumPage
             OptimizeForSpeed = true,
         }, cancellationToken).ConfigureAwait(false);
         return Convert.FromBase64String(shot.Data);
+    }
+
+    /// <inheritdoc />
+    public async Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken)
+    {
+        // What shows where the agent acts is no part of the page.
+        await using var overlay = await HideAgentOverlayAsync(cancellationToken).ConfigureAwait(false);
+        // The document is read as a stream, a part at a time: it is never whole in one message of the browser, and a
+        // document that is too large stops being read.
+        var printed = await _session.Page.PrintToPDFAsync(new PagePrintToPDFParams { Landscape = request.Landscape, PrintBackground = request.Backgrounds, PreferCSSPageSize = true, TransferMode = "ReturnAsStream" },
+            cancellationToken).ConfigureAwait(false);
+        if (printed.Stream is not { } handle) return Limited(Convert.FromBase64String(printed.Data));
+        try
+        {
+            using var document = new MemoryStream();
+            while (true)
+            {
+                var chunk = await _session.IO.ReadAsync(new IOReadParams { Handle = handle, Size = 1 << 20 }, cancellationToken).ConfigureAwait(false);
+                var bytes = chunk.Base64Encoded == true ? Convert.FromBase64String(chunk.Data) : Encoding.UTF8.GetBytes(chunk.Data);
+                if (document.Length + bytes.Length > request.MaximumBytes) return Limited(null);
+                document.Write(bytes);
+                if (chunk.Eof) return document.ToArray();
+            }
+        }
+        finally
+        {
+            try { await _session.IO.CloseAsync(new IOCloseParams { Handle = handle }, CancellationToken.None).ConfigureAwait(false); }
+            catch (CdpException) { /* the stream ended with the tab */ }
+        }
+
+        byte[] Limited(byte[]? document)
+            => document is not null && document.Length <= request.MaximumBytes
+                ? document
+                : throw new BrowserToolException("too-large", $"The page printed is more than a PDF document holds ({request.MaximumBytes / (1024 * 1024)} MiB).");
     }
 
     /// <inheritdoc />

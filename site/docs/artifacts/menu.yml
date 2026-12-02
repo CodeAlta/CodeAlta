@@ -1,0 +1,5 @@
+doc:
+  - {path: readme.md, title: "<i class='bi bi-file-earmark-richtext' aria-hidden='true'></i> Overview"}
+  - {path: design-systems.md, title: "Design systems"}
+  - {path: stores-and-export.md, title: "Stores and export"}
+  - {path: developers.md, title: "Writing artifacts"}

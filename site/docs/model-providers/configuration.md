@@ -10,7 +10,7 @@ Providers are tables of `~/.alta/config.toml`. The provider editor writes the sa
 
 Each provider is a `[providers.<key>]` table. Keys are lower case. `codex` and `copilot` get their type when `type` is left out.
 
-The types are `codex`, `copilot`, `xai`, `openai-chat`, `openai-responses`, `azure-openai`, `anthropic`, `google-genai`, `vertex-ai`, `mistral`, `mistral-vibe`, `claude-code` and `llama-cpp`. Plugins add others, such as `acp` for the [agents of the ACP registry](acp-agents.md) and `codex-cli` for [Codex CLI](setup.md#codex-cli). Aliases such as `openai`, `responses`, `aoai`, `gemini`, `vertex` and `github-copilot` are read as these types.
+The types are `codex`, `copilot`, `xai`, `openai-chat`, `openai-responses`, `azure-openai`, `anthropic`, `google-genai`, `vertex-ai`, `mistral`, `mistral-vibe`, `claude-code` and `llama-cpp`. Plugins add others, such as `acp` for the [agents of the ACP registry](acp-agents.md), `codex-cli` for [Codex CLI](setup.md#codex-cli) and `copilot-sdk` for [Copilot SDK](setup.md#copilot-sdk). Aliases such as `openai`, `responses`, `aoai`, `gemini`, `vertex` and `github-copilot` are read as these types.
 
 A type your version of CodeAlta does not know, one a newer version added, leaves that provider out; its table stays in the file as written.
 

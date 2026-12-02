@@ -21,6 +21,13 @@ internal sealed record BrowserLaunchOptions
     /// <summary>Gets the proxy of every request, as <c>host:port</c>, or null.</summary>
     public string? Proxy { get; init; }
 
+    /// <summary>
+    /// Gets whether the browser is one that shows what it is given and nothing of its own: it resolves no name, loads
+    /// no extension, updates no part of itself and speaks no QUIC. For a browser whose every request goes to a proxy
+    /// given by its address. A Chromium browser only.
+    /// </summary>
+    public bool Sealed { get; init; }
+
     /// <summary>Gets how long the browser has to open its endpoint.</summary>
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(30);
 

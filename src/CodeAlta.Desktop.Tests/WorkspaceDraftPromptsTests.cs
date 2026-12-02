@@ -45,6 +45,14 @@ public sealed class WorkspaceDraftPromptsTests
             Assert.AreEqual(request.ProjectPath, result.ProjectPath);
             Assert.IsTrue(result.Prompts.Any(prompt => prompt.Id == "draft-fixture" && prompt.Name == "Draft fixture"));
             Assert.IsTrue(result.Prompts.Count <= 64);
+            Assert.IsFalse(result.Prompts.Any(p => p.Id is "core" or "artifact" or "artifact-page"));
+            var pages = await service.DraftPromptsAsync(request with { SessionKind = "artifact/page" }, default);
+            Assert.AreEqual("artifact-page", pages.DefaultPromptId);
+            CollectionAssert.AreEqual(new[] { "artifact-page" }, pages.Prompts.Select(p => p.Id).ToArray());
+            var boards = await service.DraftPromptsAsync(request with { SessionKind = "artifact/acme.board" }, default);
+            Assert.IsEmpty(boards.Prompts);
+            Assert.IsNull(boards.DefaultPromptId);
+            Assert.AreEqual("invalid_scope", (await service.DraftPromptsAsync(request with { SessionKind = "*" }, default)).Status);
             var json = JsonSerializer.Serialize(result, DesktopJsonContext.Default.WorkspaceDraftPromptsResponse);
             Assert.IsFalse(json.Contains("private prompt body", StringComparison.Ordinal));
             Assert.AreEqual(request, JsonSerializer.Deserialize(JsonSerializer.Serialize(request, DesktopJsonContext.Default.WorkspaceDraftPromptsRequest),
@@ -70,8 +78,13 @@ public sealed class WorkspaceDraftPromptsTests
     [TestMethod]
     public async Task CatalogOnlyDraftDoesNotInventOwnedChoices()
     {
-        var result = await new WorkspaceService((string?)null).DraftPromptsAsync(new(Epoch, null, null), CancellationToken.None);
-        Assert.AreEqual("unconfigured", result.Status);
-        Assert.IsEmpty(result.Prompts);
+        var fixture = Directory.CreateTempSubdirectory("codealta-draft-prompts-");
+        try
+        {
+            var result = await new WorkspaceService(fixture.FullName).DraftPromptsAsync(new(Epoch, null, null), CancellationToken.None);
+            Assert.AreEqual("unconfigured", result.Status);
+            Assert.IsEmpty(result.Prompts);
+        }
+        finally { fixture.Delete(recursive: true); }
     }
 }

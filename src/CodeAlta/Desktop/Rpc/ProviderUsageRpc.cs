@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Hosting;
@@ -7,7 +8,7 @@ using NeoAstra.Rpc;
 namespace CodeAlta.Desktop.Rpc;
 
 /// <summary>
-/// Reads the usage of the subscription behind a configured provider (Codex, Copilot, Claude Code) for the Providers
+/// Reads the usage of the subscription behind a configured provider (Codex, Copilot, Claude Code, Antigravity) for the Providers
 /// page of Settings and for the context usage of a session: the limits of the plan, how much of each is used and
 /// when each starts over.
 /// </summary>
@@ -65,7 +66,7 @@ internal sealed class ProviderUsageService : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
         var http = _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         _operations = new(
-            // The providers of a built-in plugin whose usage is read too (Codex CLI) are sections of their own type.
+            // The providers of a built-in plugin whose usage is read too (Codex CLI, the Antigravity CLI) are sections of their own type.
             () => [.. store.LoadGlobalProviderDefinitions(includeDisabled: true),
                 .. store.LoadGlobalExternalProviders().Select(ConfiguredProviderUsage.DescribePluginProvider).OfType<CodeAltaProviderDocument>()],
             (definition, cancellationToken) => ConfiguredProviderUsage.ReadAsync(definition, stateRoot, http, cancellationToken));
@@ -182,6 +183,7 @@ internal sealed class ProviderUsageService : IDisposable
     {
         "codex" or "codex-cli" => "Codex CLI",
         "claude-code" => "Claude Code",
+        "acp" => "Antigravity CLI",
         _ => null,
     };
 
@@ -194,8 +196,17 @@ internal sealed class ProviderUsageService : IDisposable
         => value is { } number && double.IsFinite(number) && number >= 0 ? (int)Math.Min(Math.Round(number), maximum) : null;
 
     // An amount of money keeps the fraction of its currency; a count is a whole number.
+    // Parse from invariant text so .NET 11's full-precision double-to-decimal conversion preserves midpoint rounding and clean decimals.
     private static decimal? Amount(double? value, string? currency)
-        => value is { } number && double.IsFinite(number) && number >= 0 ? (decimal)Math.Min(Math.Round(number, currency is null ? 0 : 3), int.MaxValue) : null;
+    {
+        if (value is not { } number || !double.IsFinite(number) || number < 0)
+            return null;
+        var clamped = Math.Min(number, int.MaxValue);
+        var exact = decimal.TryParse(clamped.ToString(CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : (decimal)clamped;
+        return currency is null ? Math.Round(exact, 0) : Math.Round(exact, 3) / 1.000m;
+    }
 
     // A currency is the three letters of its ISO 4217 code; anything else is left out, and its amounts are counts.
     private static string? Currency(string? value)

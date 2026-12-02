@@ -91,6 +91,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         // It gives the session to another machine; a sandboxed session may not (it is not among the commands its sandbox allows).
         Mutating("session move"),
         Mutating("session title"),
+        Mutating("session label"),
         Disruptive("session abort"),
         Mutating("session compact"),
         Mutating("session fork"),
@@ -226,6 +227,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             yield return CreateLandingCommand(context.Invocation);
         }
 
+        // The artifacts, in a host that has their service.
+        if (context.Invocation.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null)
+        {
+            yield return CreateArtifactCommand(context.Invocation);
+        }
+
         // The user guide, in a host that ships it.
         if (context.Invocation.Services.Get<CodeAlta.Catalog.Documentation.ShippedDocumentation>() is not null)
         {
@@ -343,10 +350,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var fleet = context.Services.Get<IAltaFleet>() is not null;
         var secrets = context.Services.Get<ProjectCatalog>() is not null;
         var llama = context.Services.Get<IAltaModelServers>() is not null;
-        if (!llama && !secrets && !changes && !editor && !terminals && !automations && !workItems && !bookmarks && !reviews && !issues && !appearance && !spaces && !canvases && !documentation && !search && !windows && !settings && !releaseNotes && !fleet && workshop is null) return Policies;
         var policies = new List<AltaCommandPolicy>(Policies);
         if (spaces) policies.AddRange(SpacePolicies);
         if (spaces) policies.AddRange(LabelPolicies);
+        if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null) policies.AddRange(ArtifactPolicies);
+        if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null
+            && (context.Services.Get<IAltaArtifactView>() is not null || context.Services.Get<CodeAlta.Artifacts.ArtifactBrowserServer>() is not null)) policies.Add(ArtifactOpenPolicy);
         if (releaseNotes) policies.AddRange(ReleaseNotesPolicies);
         if (spaces && context.Services.Get<IAltaSpaceView>() is not null) policies.Add(SpaceSwitchPolicy);
         if (appearance) policies.AddRange(AppearancePolicies);
@@ -869,6 +878,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         // A host whose agents reach other machines lists them for `create --machine` and the prompts sent there.
         if (context.Services.Get<SessionRuntimeService>()?.RemoteChildren is not null) group.Add(CreateSessionMachinesCommand(context));
         group.Add(CreateSessionTitleCommand(context));
+        group.Add(CreateSessionLabelCommand(context));
         group.Add(CreateSessionAbortCommand(context));
         group.Add(CreateSessionCompactCommand(context));
         group.Add(CreateSessionForkCommand(context));
@@ -930,6 +940,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var limit = 50;
         var includeMetrics = false;
         var includeArchived = false;
+        var labels = new List<string>();
         var command = Leaf("list", "List recoverable/live sessions as JSONL.");
         command.Add("project=", "Filter by project id, slug, or path.", value => project = value);
         command.Add("space=", "Filter by space: id, start of id, or name. The sessions listed in that space.", value => space = value);
@@ -939,11 +950,13 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("limit=", "Maximum sessions to return.", (int value) => limit = value);
         command.Add("metrics", "Include compact session metrics for emitted rows. This reads stored session history.", value => includeMetrics = value is not null);
         command.Add("archived", "Include the archived sessions, which are left out otherwise.", value => includeArchived = value is not null);
-        command.Add(async (_, _) => await HandleSessionListAsync(context, project, space, state, provider, limit, includeMetrics, includeArchived).ConfigureAwait(false));
+        command.Add("label=", "List the sessions that have this label for sessions, or one under it: id, name, path, or start of id; several separated by commas.", value => AddLabelReferences(labels, value));
+        command.Add(async (_, _) => await HandleSessionListAsync(context, project, space, state, provider, limit, includeMetrics, includeArchived, labels).ConfigureAwait(false));
         AddHelpText(command,
             "Examples: `alta session list --project CodeAlta --state all --limit 20`; add `--metrics` for compact duration/usage fields.",
             "Archived sessions are left out unless `--archived` (or `--state all`) is given; `--state archived` lists only them.",
-            "`--space <space>` lists the sessions of a space: the ones that record it, and those created before sessions had a space in every space of their project. `spaceId` is the space a session records.");
+            "`--space <space>` lists the sessions of a space: the ones that record it, and those created before sessions had a space in every space of their project. `spaceId` is the space a session records.",
+            "`--label <label>` lists the sessions of a label for sessions, such as `alta session list --project CodeAlta --label audit`; `labels` names the labels of each session.");
         return command;
     }
 
@@ -1188,6 +1201,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("permission-mode=", "The permission mode the session starts in, one its provider offers (default, acceptEdits, bypassPermissions; Claude Code also auto, dontAsk).", value => options.PermissionMode = value);
         command.Add("sandbox=", "The sandbox the session runs in: a profile (workspace, strict, or one of the user's; `alta sandbox list` says what each allows), or `off`. Without it, the settings of the user decide. An agent turns a sandbox on, never off.", value => options.Sandbox = value);
         command.Add("no-sub-sessions", "Create the session without sub-sessions: it cannot create, fork or start sessions of its own, and its instructions do not mention them. For a child that must do its part itself.", value => options.NoSubSessions = value is not null);
+        command.Add("label=", "A label for sessions the session gets, of its space or of every space: id, name, path, or start of id; several separated by commas, or the option given again.", value => AddLabelReferences(options.Labels, value));
         command.Add("machine=", "Start the session on another machine (its name or id, as `alta session machines` lists them), as a child of the calling session.", value => options.Machine = value);
         command.Add("message=", "With --machine: the first prompt of the session.", value => options.Message = value);
         command.Add("stdin", "With --machine: read the first prompt of the session from stdin.", value => options.UseStdin = value is not null);
@@ -2250,7 +2264,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             .Where(project => (includeArchived || !project.Archived) && (space is null || project.Spaces.Contains(space.Id, StringComparer.Ordinal))
                 && (labels is null || ProjectLabelIds(project).Any(labels.Contains))
                 && (parent is null || string.Equals(project.ParentId, parent.Id, StringComparison.OrdinalIgnoreCase))
-                && (!declared || project.IsSubProject))
+                && (!declared || project is { IsSubProject: true, Installed: false }))
             .OrderBy(static project => project.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (!detailed)
@@ -2394,11 +2408,18 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         string? providerFilter,
         int limit,
         bool includeMetrics,
-        bool includeArchived = false)
+        bool includeArchived = false,
+        IReadOnlyList<string>? labelFilter = null)
     {
         if (limit <= 0)
         {
             return UsageError(context, "usage.invalidLimit", "--limit must be a positive integer.", "alta session list");
+        }
+
+        var (labelIds, labelExit) = await ResolveSessionListLabelsAsync(context, labelFilter ?? []).ConfigureAwait(false);
+        if (labelExit != AltaExitCodes.Success)
+        {
+            return labelExit;
         }
 
         var infos = await LoadSessionInfosAsync(context, includeActivity: false).ConfigureAwait(false);
@@ -2453,6 +2474,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             .Where(inSpace)
             .Where(info => string.IsNullOrWhiteSpace(providerFilter) || string.Equals(info.Session.ProviderId, providerFilter, StringComparison.OrdinalIgnoreCase))
             .Where(info => includeArchived || !string.Equals(info.State, "archived", StringComparison.OrdinalIgnoreCase))
+            .Where(info => labelIds is null || info.Labels.Any(labelIds.Contains))
             .ToArray();
         if (!string.IsNullOrWhiteSpace(stateFilter) && !string.Equals(stateFilter, "all", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(stateFilter, "archived", StringComparison.OrdinalIgnoreCase))
@@ -3224,6 +3246,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return modelSelection.ExitCode;
         }
 
+        var (createdLabels, labelsExit) = await ResolveCreatedSessionLabelsAsync(context, options.Labels, space.SpaceId).ConfigureAwait(false);
+        if (createdLabels is null)
+        {
+            return labelsExit;
+        }
+
         if (parentResolution.ParentSessionId is { } parentId) context.ClaimSessionWork(parentId);
         // The invocation retains preparation and parent claims through original-fault
         // classification, including unconfirmed dependencies during creation.
@@ -3371,6 +3399,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             await runtime.SetSessionTierAsync(session.SessionId, tier, context.CancellationToken).ConfigureAwait(false);
         }
 
+        IReadOnlyList<string> labels = createdLabels.Count == 0 ? []
+            : await runtime.SetSessionLabelsAsync(session.SessionId, createdLabels, null, context.CancellationToken).ConfigureAwait(false) ?? [];
+
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type = "alta.session.created",
@@ -3393,6 +3424,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             permissionMode = session.PermissionMode,
             sandbox = SandboxRecord(await runtime.GetSessionSandboxAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false)),
             options = SessionOptionsRecord(session.Options),
+            labels,
         });
         return AltaExitCodes.Success;
     }
@@ -4162,6 +4194,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         ["acceptEdits"] = ("Accept edits", "Accept file edits; ask before commands."),
         ["plan"] = ("Plan", "Claude Code plans and changes nothing."),
         ["auto"] = ("Auto", "Claude Code handles permission decisions."),
+        ["assisted"] = ("Assisted Permissions", "Copilot reviews actions; asks when unsure."),
         ["dontAsk"] = ("Don't ask", "Never ask; refuse what is not already allowed."),
         ["bypassPermissions"] = ("Bypass permissions", "Accept all permissions."),
     }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -4735,7 +4768,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return queryResult.ExitCode;
         }
 
-        var catalog = new AgentPromptCatalog();
+        var catalog = PromptCatalogOf(context);
         // A session lists the agent prompts of its own space.
         var space = options.System ? null : await CallerSpaceFilterAsync(context).ConfigureAwait(false);
         var records = options.System
@@ -4765,7 +4798,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return queryResult.ExitCode;
         }
 
-        var catalog = new AgentPromptCatalog();
+        var catalog = PromptCatalogOf(context);
         if (options.System)
         {
             var prompt = SelectPromptForShow(catalog.ListSystemPrompts(queryResult.Query!), promptId.Trim(), options.Scope);
@@ -6462,6 +6495,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return SkillQueryResult.Success(query);
     }
 
+    private static AgentPromptCatalog PromptCatalogOf(AltaCommandContext context)
+        => context.Services.Get<SessionRuntimeService>()?.PromptCatalog ?? new AgentPromptCatalog();
+
     private static async Task<PromptQueryResult> BuildPromptQueryAsync(AltaCommandContext context, string? projectRef)
     {
         if (await RefuseOtherProjectToSandboxAsync(context, projectRef, "read the prompts of another project or folder").ConfigureAwait(false) is { } refused)
@@ -6568,7 +6604,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var space = context.Services.Get<SessionRuntimeService>() is { } runtime
             ? await runtime.GetSessionSpaceFilterAsync(info.Session.SessionId, context.CancellationToken).ConfigureAwait(false)
             : null;
-        return ValidateAgentPromptId(context, new AgentPromptCatalog().ListEffectivePrompts(queryResult.Query!), normalized, space);
+        return ValidateAgentPromptId(context, PromptCatalogOf(context).ListEffectivePrompts(queryResult.Query!), normalized, space, info.Session.SessionKind);
     }
 
     // The prompt of a new session: the one asked for, which must exist in the space of the session, else `default` for
@@ -6585,8 +6621,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             UserProfileRoot = UserHomeOf(context),
         };
         var resources = SpaceFilter.Load(context.Services.Get<CodeAltaConfigStore>() ?? new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = globalRoot }), space?.Id);
-        var prompts = new AgentPromptCatalog().ListEffectivePrompts(query);
-        var available = AgentPromptCatalog.InSpace(prompts, resources).Select(static prompt => prompt.PromptName).ToArray();
+        var prompts = PromptCatalogOf(context).ListEffectivePrompts(query);
+        var available = AgentPromptCatalog.InSpace(prompts, resources).Where(static p => p.IsSelectable(null)).Select(static prompt => prompt.PromptName).ToArray();
         var promptId = subSession && NormalizeOptionalText(requested) is null
                 && available.Contains(AgentPromptCatalog.DefaultPromptName, StringComparer.OrdinalIgnoreCase)
             ? AgentPromptCatalog.DefaultPromptName
@@ -6596,13 +6632,17 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     }
 
     // Refuses a prompt that does not exist (prompt.notFound) or that the space does not have (prompt.notInSpace).
-    private static int ValidateAgentPromptId(AltaCommandContext context, IReadOnlyList<AgentPromptDescriptor> prompts, string promptId, SpaceFilter? space)
+    private static int ValidateAgentPromptId(AltaCommandContext context, IReadOnlyList<AgentPromptDescriptor> prompts, string promptId, SpaceFilter? space, string? sessionKind = null)
     {
         var prompt = prompts.FirstOrDefault(candidate => string.Equals(candidate.PromptName, promptId, StringComparison.OrdinalIgnoreCase));
         if (prompt is null)
         {
             return NotFound(context, "prompt.notFound", $"Agent prompt '{promptId}' was not found. Use `alta prompt list` to discover prompt ids.");
         }
+
+        if (!prompt.IsSelectable(sessionKind))
+            return Unsupported(context, "prompt.notSelectable", prompt.IsAbstract ? $"Agent prompt '{promptId}' is abstract and cannot be selected."
+                : $"Agent prompt '{promptId}' does not target session kind '{PromptTargets.Normalize(sessionKind)}'.");
 
         return space is null || space.Allows(SpaceResourceKind.Prompt, prompt.PromptName)
             ? AltaExitCodes.Success
@@ -6613,6 +6653,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     {
         var record = CreatePromptRecord(context, prompt.PromptName, prompt.DisplayName, prompt.Description, "agent", prompt.SourceKind, prompt.SourcePath, prompt.ContentHash, prompt.IsShadowed, prompt.ShadowedByPath);
         record["systemPromptId"] = prompt.SystemPromptName;
+        record["abstract"] = prompt.IsAbstract;
+        record["targets"] = prompt.Targets;
+        record["skills"] = prompt.Skills;
         record["mode"] = ToPromptCompositionModeLabel(prompt.Mode);
         if (includeContent)
         {
@@ -6976,6 +7019,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         state.ProviderKey = selection.ProviderKey;
         state.ModelId = selection.ModelId;
         state.ReasoningEffort = selection.ReasoningEffort;
+        state.SessionKind = session.SessionKind;
         state.AgentPromptId = NormalizeOptionalText(promptId) ?? NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName;
         await sessionCatalog.JournalStore.AppendStateAsync(session, state, context.CancellationToken).ConfigureAwait(false);
     }
@@ -7215,6 +7259,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             record["declaredLabels"] = project.DeclaredLabels;
             if (project.DeclaredOptional) record["optional"] = true;
             if (project.WriteScope == ProjectWriteScope.Folder) record["write"] = "folder";
+            // An artifact of the repository: a folder with its manifest, worked on as a sub-project is.
+            if (project.Kind == ProjectKind.Artifact) record["kind"] = "artifact";
         }
 
         return record;
@@ -7255,6 +7301,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             status = SessionStatusWire(info.Session.Status),
             // When the session was archived; absent for one that is not, or that was archived before the time was kept.
             archivedAt = info.ArchivedAt,
+            // The identifiers of its labels for sessions (`alta session label`); empty for none.
+            labels = info.Labels,
             workingDirectory = info.Session.WorkingDirectory,
             // Where the session works: the worktree it records, while that folder is there.
             worktreeDirectory = NormalizeOptionalText(info.Session.WorktreeDirectory) is { } worktreeDirectory && Directory.Exists(worktreeDirectory) ? worktreeDirectory : null,
@@ -8280,6 +8328,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         public string? Sandbox { get; set; }
 
         public bool NoSubSessions { get; set; }
+
+        public List<string> Labels { get; } = [];
 
         public string? Machine { get; set; }
 

@@ -52,6 +52,7 @@ public sealed class ProviderUsageRpcTests
                 new AgentSubscriptionLimit("named\u0007badly", "ok"),
                 new AgentSubscriptionLimit("odd", new string('n', 200), UsedPercent: double.NaN, WindowMinutes: -5, Used: -1, Currency: "euros"),
                 new AgentSubscriptionLimit("extra_usage", Used: 20.99, Total: 50.0004, Remaining: 29.01, Currency: "eur"),
+                new AgentSubscriptionLimit("midpoint_usage", Used: 0.0005, Total: 0.0015, Remaining: 0.0025, Currency: "usd"),
             ], Start))),
         };
         using var service = fake.Service();
@@ -73,7 +74,9 @@ public sealed class ProviderUsageRpcTests
         Assert.AreEqual(new ProviderUsageLimit("odd", null, null, null, null, null, null, null, false, null), response.Limits[5]);
         // An amount of money keeps its cents, and names its currency by its code.
         Assert.AreEqual(new ProviderUsageLimit("extra_usage", null, null, null, null, 20.99m, 50m, null, false, 29.01m, "EUR"), response.Limits[6]);
-        Assert.HasCount(7, response.Limits);
+        // Currency midpoint rounding stays banker's rounding (ToEven) on .NET 11 without binary64 bias.
+        Assert.AreEqual(new ProviderUsageLimit("midpoint_usage", null, null, null, null, 0m, 0.002m, null, false, 0.002m, "USD"), response.Limits[7]);
+        Assert.HasCount(8, response.Limits);
     }
 
     [TestMethod]

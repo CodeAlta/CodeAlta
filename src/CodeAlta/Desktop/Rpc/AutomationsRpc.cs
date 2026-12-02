@@ -531,6 +531,7 @@ internal sealed class AutomationsService
                 RunsOnTags = definition.RunsOnTags,
                 MaxRuns = definition.MaxRuns,
                 Notify = definition.Notify,
+                Label = definition.Label,
                 PublishTo = definition.PublishTo,
                 Placement = placed,
                 Autonomy = Autonomy(definition.Autonomy),
@@ -559,7 +560,11 @@ internal sealed class AutomationsService
         };
 
     // A bound as the page shows it, as a decimal: one beyond what a decimal holds (7.9e28) is none a person writes for an argument.
-    private static decimal? Decimal(double? value) => value is { } number && double.IsFinite(number) && Math.Abs(number) < 7.9e27 ? (decimal)number : null;
+    private static decimal? Decimal(double? value)
+        => value is { } number && double.IsFinite(number) && Math.Abs(number) < 7.9e27
+            && decimal.TryParse(number.ToString(System.Globalization.CultureInfo.InvariantCulture), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
 
     // What the page gives back of the tools an autonomy describes, for those it still allows.
     private static IReadOnlyList<AutomationAllowedTool> Tools(AutomationAutonomyItem autonomy)
@@ -695,6 +700,7 @@ internal sealed class AutomationsService
             } : null,
             CatchUp = input.CatchUp,
             Notify = Blank(input.Notify),
+            Label = Blank(input.Label),
             Triggers = triggers,
         };
         problem = AutomationConfig.Validate(definition with { Prompt = definition.Prompt.ReplaceLineEndings("\n").Trim() });
@@ -929,6 +935,10 @@ internal sealed record AutomationItem(string Id, string Name, bool Enabled, stri
 
     /// <summary>Which of its runs tell the user with a notification when they end: <c>always</c>, <c>failures</c>, or null for none.</summary>
     public string? Notify { get; init; }
+
+    /// <summary>The label for sessions the sessions of its runs get, by its id or its name; absent for one of its name.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Label { get; init; }
 
     /// <summary>Whom it is published to on the server of its machine: <c>team:&lt;id&gt;</c>, <c>organization</c>, or null for the person's own.</summary>
     public string? PublishTo { get; init; }
@@ -1209,6 +1219,10 @@ internal sealed record AutomationInput(string? Id, string Name, bool Enabled, st
 
     /// <summary>Which of its runs tell the user with a notification when they end: <c>always</c>, <c>failures</c>, or null for none.</summary>
     public string? Notify { get; init; }
+
+    /// <summary>The label for sessions the sessions of its runs get, by its id or its name; absent for one of its name.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Label { get; init; }
 
     /// <summary>Whom it is published to on the server of its machine: <c>team:&lt;id&gt;</c>, <c>organization</c>, or null for the person's own.</summary>
     public string? PublishTo { get; init; }

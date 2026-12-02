@@ -64,20 +64,20 @@ test("every project of the space shows its sessions with their project, checked,
 
     // Opened from the Parser project: its sessions only, without a column of the project.
     await evaluate("allProjectsFixture.show()");
-    assert.equal(await wait(`${dialog} && ${titles}.length===4`), true);
-    assert.deepEqual(await evaluate(titles), ["Write the tests", "Review the parser", "Check the lexer", "Plan the release"]);
+    assert.equal(await wait(`${dialog} && ${titles}.length===5`), true);
+    assert.deepEqual(await evaluate(titles), ["Write the tests", "Review the parser", "Check the lexer", "Plan the release", "Remote build"]);
     assert.equal(await evaluate(`!!${dialog}.querySelector('button[data-column="project"]')`), false);
     assert.deepEqual(await lastWant(), ["p1", "", 200]);
 
     // Every project: the sessions of each project and the chats as one tree, each with where it is. A child in another
-    // project is under the session it comes from; the session of an archived project cannot be checked.
+    // project is under the session it comes from; archived-project and paired-machine rows cannot be checked.
     await scope("all");
-    assert.equal(await wait(`${titles}.length===8`), true);
+    assert.equal(await wait(`${titles}.length===9`), true);
     assert.equal(await evaluate(`document.getElementById('session-browser-title').textContent`), "Sessions · All projects");
-    assert.deepEqual(await evaluate(titles), ["Write the tests", "Write the guide", "Review the parser", "Check the lexer", "Plan the release", "Release notes", "Ask about tokens", "Legacy cleanup"]);
-    assert.deepEqual(await evaluate(places), ["Parser", "Docs", "Parser", "Parser", "Parser", "Docs", "Chats", "Legacy (archived, read-only)"]);
-    assert.equal(await evaluate(`${box("Legacy cleanup")}.disabled && !${box("Release notes")}.disabled`), true);
-    assert.match(await evaluate<string>(`${dialog}.querySelector('.session-browser-toolbar [role=status]').textContent`), /^8 of 8 sessions/);
+    assert.deepEqual(await evaluate(titles), ["Write the tests", "Write the guide", "Review the parser", "Check the lexer", "Plan the release", "Release notes", "Ask about tokens", "Legacy cleanup", "Remote build"]);
+    assert.deepEqual(await evaluate(places), ["Parser", "Docs", "Parser", "Parser", "Parser", "Docs", "Chats", "Legacy (archived, read-only)", "Parser"]);
+    assert.equal(await evaluate(`${box("Legacy cleanup")}.disabled && ${box("Remote build")}.disabled && !${box("Release notes")}.disabled`), true);
+    assert.match(await evaluate<string>(`${dialog}.querySelector('.session-browser-toolbar [role=status]').textContent`), /^9 of 9 sessions/);
     // Show more counts the older rows of every project and of the chats.
     assert.equal(await evaluate(`${dialog}.querySelector('.session-browser-more').textContent`), "Show more… (4)");
     assert.deepEqual(await lastWant(), ["all", "", 200]);
@@ -105,27 +105,48 @@ test("every project of the space shows its sessions with their project, checked,
     // The column of the project sorts the trees by where they are.
     await evaluate(`${dialog}.querySelector('button[data-column="project"]').click()`);
     assert.equal(await wait(`${titles}[0]==='Ask about tokens'`), true);
-    assert.deepEqual(await evaluate(titles), ["Ask about tokens", "Write the guide", "Legacy cleanup", "Write the tests", "Review the parser", "Check the lexer", "Plan the release", "Release notes"]);
+    assert.deepEqual(await evaluate(titles), ["Ask about tokens", "Write the guide", "Legacy cleanup", "Write the tests", "Review the parser", "Check the lexer", "Plan the release", "Release notes", "Remote build"]);
 
-    // A search finds the sessions of every project, and asks the host to look in all of them.
+    // A search (including label: filter) finds the sessions of every project, and asks the host to look in all of them.
+    await type("label:audit");
+    assert.equal(await wait(`${titles}.length===2`), true);
+    assert.deepEqual(await evaluate(places), ["Docs", "Parser"]);
     await type("release");
     assert.equal(await wait(`${titles}.length===2`), true);
     assert.deepEqual(await evaluate(places), ["Parser", "Docs"]);
     assert.equal(await evaluate(`!${dialog}.querySelector('.session-browser-more')`), true);
     assert.deepEqual(await lastWant(), ["all", "release", 200]);
     await type("");
-    assert.equal(await wait(`${titles}.length===8`), true);
+    assert.equal(await wait(`${titles}.length===9`), true);
 
-    // Show more asks for more rows of every project.
+    // Show more asks for more rows of every project and receives the older row.
     await evaluate(`${dialog}.querySelector('.session-browser-more').click()`);
-    assert.equal(await wait(`allProjectsFixture.state.wants.at(-1)[2]===400`), true);
+    assert.equal(await wait(`allProjectsFixture.state.wants.at(-1)[2]===400 && ${titles}.length===10`), true);
     assert.deepEqual(await lastWant(), ["all", "", 400]);
 
-    // Under Archived, the archived sessions of every project, still in the order of their project, restored together.
+    // When the wire budget is reached (wantedTruncated), the browser tells the user older sessions remain unlisted.
+    await evaluate(`allProjectsFixture.setTruncated(true)`);
+    assert.equal(await wait(`!!${dialog}.querySelector('.session-browser-omitted')`), true);
+    assert.match(await evaluate<string>(`${dialog}.querySelector('.session-browser-omitted').textContent`), /Older sessions not listed: 3/);
+    await evaluate(`allProjectsFixture.setTruncated(false)`);
+
+    // Under Archived, the archived sessions of every project, still in the order of their project; archived-project rows
+    // cannot be checked, restored, or deleted, while Info stays enabled.
     await evaluate(`${dialog}.querySelector('.session-browser-archived').click()`);
-    assert.equal(await wait(`${titles}.length===2`), true);
-    assert.deepEqual(await evaluate(titles), ["Old outline", "Old spike"]);
-    assert.deepEqual(await evaluate(places), ["Docs", "Parser"]);
+    assert.equal(await wait(`${titles}.length===3`), true);
+    assert.deepEqual(await evaluate(titles), ["Old outline", "Old legacy", "Old spike"]);
+    assert.deepEqual(await evaluate(places), ["Docs", "Legacy (archived, read-only)", "Parser"]);
+    assert.equal(await evaluate(`${box("Old legacy")}.disabled`), true);
+    // Double-clicking the archived-project row must NOT call restore.
+    await evaluate(`[...${dialog}.querySelectorAll('.session-browser-cell')].find(cell => cell.textContent.includes('Old legacy')).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    assert.deepEqual(await state("singleRestored"), []);
+    // Selecting Old legacy (ArrowDown from row 0) disables Restore and Delete, while Info stays enabled.
+    await evaluate(`${dialog}.querySelector('input[type=search]').focus()`);
+    await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+    assert.equal(await wait(`${footerButton("Restore")}?.disabled === true && ${footerButton("Delete…")}?.disabled === true && ${footerButton("Info…")}?.disabled === false`), true);
+    await evaluate(`${footerButton("Info…")}.click()`);
+    assert.deepEqual(await state("singleInfo"), ["old-legacy"]);
     await evaluate(`${all}.click()`);
     assert.equal(await wait(`${status}==='2 selected'`), true);
     await evaluate(`${footerButton("Restore 2")}.click()`);
@@ -135,8 +156,8 @@ test("every project of the space shows its sessions with their project, checked,
     // Back in the project: no column of the project, and the order it gave is gone with it.
     await evaluate(`${dialog}.querySelector('.session-browser-archived').click()`);
     await scope("project");
-    assert.equal(await wait(`${titles}.length===4`), true);
-    assert.deepEqual(await evaluate(titles), ["Write the tests", "Review the parser", "Check the lexer", "Plan the release"]);
+    assert.equal(await wait(`${titles}.length===5`), true);
+    assert.deepEqual(await evaluate(titles), ["Write the tests", "Review the parser", "Check the lexer", "Plan the release", "Remote build"]);
     assert.equal(await evaluate(`!${dialog}.querySelector('button[data-column="project"]') && document.getElementById('session-browser-title').textContent==='Sessions · Parser'`), true);
   } finally {
     socket?.close();

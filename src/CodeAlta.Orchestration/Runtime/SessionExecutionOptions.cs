@@ -62,6 +62,9 @@ public sealed class SessionExecutionOptions
     /// </summary>
     public string? AgentPromptId { get; init; }
 
+    /// <summary>Optional prompt target kind of a new session.</summary>
+    public string? SessionKind { get; init; }
+
     /// <summary>
     /// Gets or initializes custom tools available to the coordinator session.
     /// </summary>

@@ -3,7 +3,7 @@
 
 /** A browser of this computer, with the evidence of its use. */
 export type BrowserFound = Readonly<{
-  id: string; name: string; version: string | null; engine: "chromium" | "firefox" | "safari"; path: string;
+  id: string; name: string; version: string | null; engine: "chromium" | "firefox" | "safari" | "embedded"; path: string;
   isDefault: boolean;
   /** When it was last used, as an ISO date; null when there is no evidence. */
   lastUsed: string | null;
@@ -27,6 +27,10 @@ export type BrowserSettingsView = Readonly<{
   profile: string;
   headless: boolean;
   evaluateScript: boolean;
+  /** Whether the built-in browser keeps the sign-ins of each session; null where there is no built-in browser. */
+  embeddedKeepsSignIns: boolean | null;
+  /** Whether this system keeps nothing of the built-in browser (macOS before 14). */
+  embeddedPrivateOnly: boolean;
   user: Readonly<{ enabled: boolean; allowedSites: readonly string[]; blockedSites: readonly string[] }>;
   /** The browser a session gets with these settings; null when none fits. */
   choice: BrowserChoice | null;
@@ -43,14 +47,14 @@ export type BrowserSettingsView = Readonly<{
 
 /** A change of the settings: each value that is set replaces the setting. */
 export type BrowserSettingsChange = Partial<Readonly<{
-  browser: string; engine: "chromium" | "firefox"; profile: string; headless: boolean; evaluateScript: boolean;
+  browser: string; engine: "chromium" | "firefox"; profile: string; headless: boolean; evaluateScript: boolean; embeddedKeepsSignIns: boolean;
   userProfileEnabled: boolean; allowedSites: readonly string[]; blockedSites: readonly string[];
 }>>;
 
 const text = (value: unknown, limit: number): string | null => typeof value === "string" && value.length <= limit ? value : null;
 const texts = (value: unknown, limit: number): string[] | null =>
   Array.isArray(value) && value.length <= 1000 && value.every(item => text(item, limit) !== null) ? [...value] : null;
-const engines = ["chromium", "firefox", "safari"] as const;
+const engines = ["chromium", "firefox", "safari", "embedded"] as const;
 
 function readChoice(value: unknown): BrowserChoice | null {
   if (!value || typeof value !== "object") return null;
@@ -64,7 +68,7 @@ function readBrowser(value: unknown): BrowserFound | null {
   const record = value as Record<string, unknown>;
   const id = text(record.id, 128), name = text(record.name, 256), path = text(record.path, 2048);
   const engine = engines.find(item => item === record.engine);
-  if (!id || !name || !path || !engine || typeof record.isDefault !== "boolean" || typeof record.measurable !== "boolean" || typeof record.supportsUserProfile !== "boolean") return null;
+  if (!id || !name || !engine || path === null || (engine !== "embedded" && !path) || typeof record.isDefault !== "boolean" || typeof record.measurable !== "boolean" || typeof record.supportsUserProfile !== "boolean") return null;
   const lastUsed = text(record.lastUsed, 64);
   return {
     id, name, version: text(record.version, 64) || null, engine, path, isDefault: record.isDefault,
@@ -84,7 +88,8 @@ export function readBrowserSettings(value: unknown): BrowserSettingsView | null 
     || !user || typeof user.enabled !== "boolean" || !allowed || !blocked || !profiles) return null;
   return {
     browsers: browsers as BrowserFound[], browser, engine: record.engine === "chromium" || record.engine === "firefox" ? record.engine : null, profile,
-    headless: record.headless, evaluateScript: record.evaluateScript, user: { enabled: user.enabled, allowedSites: allowed, blockedSites: blocked },
+    headless: record.headless, evaluateScript: record.evaluateScript,
+    embeddedKeepsSignIns: typeof record.embeddedKeepsSignIns === "boolean" ? record.embeddedKeepsSignIns : null, embeddedPrivateOnly: record.embeddedPrivateOnly === true, user: { enabled: user.enabled, allowedSites: allowed, blockedSites: blocked },
     choice: readChoice(record.choice), automatic: readChoice(record.automatic), refusal: text(record.refusal, 1000) || null, persistentProfiles: profiles,
     error: text(record.error, 1000) || null, notice: text(record.notice, 1000) || null,
   };

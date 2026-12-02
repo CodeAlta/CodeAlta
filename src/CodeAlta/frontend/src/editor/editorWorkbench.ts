@@ -105,6 +105,8 @@ export function editorTabNames(files: readonly EditorFile[]): ReadonlyMap<string
 
 /** The kinds of text file that also have a rendering. */
 export const previewKinds = ["svg", "markdown"] as const;
+/** View mode for Markdown files in the code editor: visual WYSIWYG editor, read-only preview, or raw text source. */
+export type MarkdownEditorView = "rich" | "preview" | "source";
 export type EditorPreferences = Readonly<{
   /** The width of the files and search side, in CSS pixels. */
   width: number;
@@ -113,6 +115,8 @@ export type EditorPreferences = Readonly<{
   ignored: boolean;
   /** The kinds of file that open as their rendering instead of their text: the view last chosen for each kind. */
   previews: readonly (typeof previewKinds[number])[];
+  /** Default view for Markdown files in the code editor (`rich` WYSIWYG editor by default). */
+  markdownView: MarkdownEditorView;
 }>;
 export type EditorSide = "files" | "search";
 /** What a project's editor is restored with. */
@@ -120,7 +124,7 @@ export type StoredEditor = Readonly<{ files: readonly string[]; active: string |
 export type EditorStorage = Readonly<{ preferences: EditorPreferences; projects: Readonly<Record<string, StoredEditor>> }>;
 
 export const editorStorageKey = "codealta.desktop.editor.v1";
-export const defaultEditorPreferences: EditorPreferences = Object.freeze({ width: 264, wrap: true, minimap: false, ignored: false, previews: Object.freeze(["svg"] as const) });
+export const defaultEditorPreferences: EditorPreferences = Object.freeze({ width: 264, wrap: true, minimap: false, ignored: false, previews: Object.freeze(["svg"] as const), markdownView: "rich" });
 export const emptyStoredEditor: StoredEditor = Object.freeze({ files: Object.freeze([]), active: null, side: "files", expanded: Object.freeze([]) });
 export const editorSideWidth = (value: number) => Math.round(Math.max(170, Math.min(640, value)));
 const storedProjects = 24, storedExpanded = 256, storedLength = 262144;
@@ -146,9 +150,13 @@ export function restoreEditorStorage(read: () => string | null): EditorStorage {
     const data = value as { preferences?: Record<string, unknown>; projects?: unknown };
     const stored = data.preferences && typeof data.preferences === "object" ? data.preferences : {};
     const flag = (name: "wrap" | "minimap" | "ignored") => typeof stored[name] === "boolean" ? stored[name] as boolean : defaultEditorPreferences[name];
+    const markdownView: MarkdownEditorView = stored.markdownView === "rich" || stored.markdownView === "preview" || stored.markdownView === "source"
+      ? stored.markdownView
+      : defaultEditorPreferences.markdownView;
     const preferences: EditorPreferences = { width: typeof stored.width === "number" && Number.isFinite(stored.width) ? editorSideWidth(stored.width) : defaultEditorPreferences.width,
       wrap: flag("wrap"), minimap: flag("minimap"), ignored: flag("ignored"),
-      previews: Array.isArray(stored.previews) ? previewKinds.filter(kind => (stored.previews as unknown[]).includes(kind)) : defaultEditorPreferences.previews };
+      previews: Array.isArray(stored.previews) ? previewKinds.filter(kind => (stored.previews as unknown[]).includes(kind)) : defaultEditorPreferences.previews,
+      markdownView };
     const projects: Record<string, StoredEditor> = {};
     if (data.projects && typeof data.projects === "object" && !Array.isArray(data.projects))
       for (const [id, entry] of Object.entries(data.projects).slice(-storedProjects)) {
@@ -202,7 +210,7 @@ export type EditorRequest = Readonly<{ path: string | null; line: number | null;
   /** True shows the files of the project; false leaves them hidden when the editor is first opened; null changes nothing. */
   explorer: boolean | null;
   /** The view the file opens in, for a file that has a preview (a review opens a plan rendered); none keeps the last one. */
-  view?: "preview" | "source" }>;
+  view?: "preview" | "source" | "rich" }>;
 
 /** The request another window sent as text (`JSON.stringify` of a request); null when the text is not one. */
 export function readEditorRequest(text: string | null | undefined): EditorRequest | null {
@@ -213,6 +221,6 @@ export function readEditorRequest(text: string | null | undefined): EditorReques
     if (path !== null && typeof path !== "string") return null;
     const place = (number: unknown) => Number.isInteger(number) && (number as number) >= 0 ? number as number : null;
     return { path, line: place(line), column: place(column), explorer: typeof explorer === "boolean" ? explorer : null,
-      ...(view === "preview" || view === "source" ? { view } : {}) };
+      ...(view === "preview" || view === "source" || view === "rich" ? { view } : {}) };
   } catch { return null; }
 }

@@ -132,7 +132,7 @@ internal sealed class SshServerInstaller(ISshRunner ssh, string desktopVersion, 
 
         progress(new(SshSetupSteps.Check, "running"));
         if (facts.RuntimeIdentifier is not { } rid || facts.Os is not ("Linux" or "Darwin")) throw new SshSetupException(SshSetupSteps.Check, "unsupported_system", $"{facts.OsName} {facts.Architecture}");
-        if (facts.Dotnet is null || facts.Sdk is null) throw new SshSetupException(SshSetupSteps.Check, "dotnet_missing", $"{facts.OsName} {facts.Architecture}");
+        if (facts.Dotnet is null || facts.Sdk is null || facts.Runtime is null || facts.AspNetCore is null) throw new SshSetupException(SshSetupSteps.Check, "dotnet_missing", $"{facts.OsName} {facts.Architecture}");
         if (request.DevTunnel && !facts.DevTunnel)
             throw new SshSetupException(SshSetupSteps.Check, "devtunnel_not_installed", "https://learn.microsoft.com/azure/developer/dev-tunnels/get-started");
         SshNodeInstaller.CheckAlwaysOn(facts, request.AlwaysOn, request.SudoPassword, "altaserver install");

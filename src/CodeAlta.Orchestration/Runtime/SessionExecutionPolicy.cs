@@ -15,7 +15,7 @@ public static class SessionExecutionPolicy
     /// <exception cref="ArgumentException">The directory is empty, or roots lack an explicit project.</exception>
     public static SessionExecutionRequest CapturePreferred(
         ModelProviderId providerId, string workingDirectory, IReadOnlyList<string> projectRoots,
-        ProjectDescriptor? project, string? model, AgentReasoningEffort? reasoningEffort, string? agentPromptId)
+        ProjectDescriptor? project, string? model, AgentReasoningEffort? reasoningEffort, string? agentPromptId, string? sessionKind = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
         ArgumentNullException.ThrowIfNull(projectRoots);
@@ -26,7 +26,7 @@ public static class SessionExecutionPolicy
 
         return new SessionExecutionRequest(
             project is null ? SessionViewKind.GlobalSession : SessionViewKind.ProjectSession,
-            null, project?.Id, workingDirectory, projectRoots, providerId, providerId.Value, model, reasoningEffort, agentPromptId);
+            null, project?.Id, workingDirectory, projectRoots, providerId, providerId.Value, model, reasoningEffort, agentPromptId) { SessionKind = sessionKind };
     }
 
     /// <summary>
@@ -57,7 +57,7 @@ public static class SessionExecutionPolicy
         return new SessionExecutionRequest(
             session.Kind, session.SessionId, isGlobal ? null : session.ProjectRef, workingDirectory,
             !isGlobal && resolvedProject is not null ? [resolvedProject.ProjectPath] : [],
-            new ModelProviderId(providerKey), providerKey, model, reasoningEffort, agentPromptOverride ?? session.AgentPromptId);
+            new ModelProviderId(providerKey), providerKey, model, reasoningEffort, agentPromptOverride ?? session.AgentPromptId) { SessionKind = session.SessionKind };
     }
 
     /// <summary>Assembles options from captured policy and host-specific tools and interaction adapters.</summary>
@@ -104,6 +104,7 @@ public static class SessionExecutionPolicy
             ReasoningEffort = request.ReasoningEffort,
             PermissionMode = permissionMode,
             AgentPromptId = request.AgentPromptId,
+            SessionKind = request.SessionKind,
             Tools = tools is null ? null : Array.AsReadOnly(tools.ToArray()),
             OnPermissionRequest = onPermissionRequest,
             OnUserInputRequest = onUserInputRequest,

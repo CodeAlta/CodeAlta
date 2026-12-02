@@ -112,6 +112,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
         glyph:visible('.background-tasks-glyph'),
         top:Math.round(box(surface.querySelector('.prompt-surface-top')).height),bottom:Math.round(box(surface.querySelector('.composer-toolbar')).height),
         overflow:surface.scrollWidth>surface.clientWidth+1||document.documentElement.scrollWidth>document.documentElement.clientWidth+1,
+        chipPartOverflow:[...surface.querySelectorAll('.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser')].some(el=>el.getBoundingClientRect().width>0&&el.scrollWidth>el.clientWidth+1),
         tokens:visible('.context-usage-tokens')?surface.querySelector('.context-usage-tokens').textContent:null,
         cache:visible('.prompt-cache-countdown')?surface.querySelector('.prompt-cache-countdown').textContent:null,
         signIn:visible('.sign-in-end')?visible('.sign-in-end > span')?surface.querySelector('.sign-in-end').textContent:'icon':null,
@@ -191,6 +192,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
           const where = `${width}px ${name} ${running ? "running" : "idle"}: ${JSON.stringify(seen)}`;
           assert.ok(seen.top <= 34 && seen.bottom <= 38, `one row above and one below the editor at ${where}`);
           assert.equal(seen.overflow, false, `nothing overflows at ${where}`);
+          assert.equal(seen.chipPartOverflow, false, `no workspace chip action or diff count overflows its segment at ${where}`);
           assert.equal(seen.apart, true, `the Agent chip does not cover the meters at ${where}`);
           assert.equal(seen.tokens, "563k/1M", `the tokens of the context are always shown at ${where}`);
           assert.equal(seen.cache, "37m", `the prompt cache countdown is shown at ${where}`);

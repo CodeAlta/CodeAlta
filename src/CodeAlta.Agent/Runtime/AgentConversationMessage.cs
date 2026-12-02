@@ -10,7 +10,12 @@ namespace CodeAlta.Agent.Runtime;
 /// <param name="Parts">The message parts.</param>
 public sealed record AgentConversationMessage(
     AgentConversationRole Role,
-    IReadOnlyList<AgentMessagePart> Parts);
+    IReadOnlyList<AgentMessagePart> Parts)
+{
+    /// <summary>Gets whether this input was supplied by a person on an interactive host. Replayed and synthesized inputs carry no authority.</summary>
+    [JsonIgnore]
+    public bool IsInteractiveUserInput { get; init; }
+}
 
 /// <summary>
 /// Identifies a replayable agent-runtime conversation role.

@@ -48,8 +48,13 @@ test("every project shows the sessions of each project and the chats as one tree
   // Each row opens in the scope of its session, and is read-only in an archived project.
   assert.deepEqual(all.rows.map(item => [item.tab.projectId, item.valid, item.readOnly]), [[null, true, false], ["old", true, true], ["p", true, false], ["q", true, false], ["p", true, false]]);
   assert.deepEqual(all.rows.find(item => item.row.id === "child")!.tab, { sessionId: "child", projectId: "q", path: "/q" });
-  // A search finds a session in every project, with its whole tree across projects.
+  // A search finds a session in every project, with its whole tree across projects, including label: filters.
   assert.deepEqual(browseTree(space, allProjects, "CHILD", byId).rows.map(item => [item.row.id, item.match]), [["one", false], ["child", true]]);
+  const labelled: WorkspaceSnapshot = { ...space, sessions: space.sessions.map(item => item.id === "child" ? { ...item, labels: ["audit/weekly"] }
+    : item.id === "two" ? { ...item, machineId: "remote-box" } : item) };
+  assert.deepEqual(browseTree(labelled, allProjects, "label:audit", byId).rows.map(item => [item.row.id, item.match]), [["one", false], ["child", true]]);
+  assert.equal(browseTree(labelled, allProjects, "", byId).rows.find(item => item.row.id === "two")!.remote, true);
+  assert.equal(browseTree(labelled, allProjects, "", byId).rows.find(item => item.row.id === "one")!.remote, false);
   assert.deepEqual([browseSessions(space, allProjects, "").matched, browseSessions(space, "p", "").matched, browseSessions(space, null, "").matched], [5, 2, 1]);
   // In one project, the child in another project is not shown, and the project's archive makes every row read-only.
   assert.deepEqual(browseTree(space, "p", "", byId).rows.map(item => [item.row.id, item.depth]), [["one", 0], ["two", 0]]);

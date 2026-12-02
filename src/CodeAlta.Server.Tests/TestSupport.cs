@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -317,6 +318,8 @@ internal sealed class ServerFixture : IAsyncDisposable
     /// <summary>Opens a control connection as a device; the handshake's refusal is thrown.</summary>
     public async Task<(FleetConnection Connection, FleetWelcome Welcome)> ConnectAsync(TestDevice device, Action<FleetConnection>? configure = null)
     {
+        var presence = GetService<Control.PresenceRegistry>();
+        var previous = presence.Get(device.DeviceId);
         var address = new Uri(BaseAddress.ToString().Replace("http://", "ws://", StringComparison.Ordinal).TrimEnd('/') + FleetServerMethods.ControlPath);
         var transport = await FleetWebSocketTransport.ConnectAsync(address, null, CancellationToken.None);
         FleetWelcome welcome;
@@ -337,6 +340,17 @@ internal sealed class ServerFixture : IAsyncDisposable
         var connection = new FleetConnection(transport, FleetConnectionOptions.FromPolicy(welcome.Policy));
         configure?.Invoke(connection);
         connection.Start();
+        // Wait until ControlService.ServeAsync finishes adding this session to PresenceRegistry after sending Welcome
+        // so immediate calls from another connection (such as relay.open) never race ahead of presence registration.
+        var started = Stopwatch.GetTimestamp();
+        while (!connection.Completion.IsCompleted)
+        {
+            var current = presence.Get(device.DeviceId);
+            if (current is not null && !ReferenceEquals(current, previous)) break;
+            if (Stopwatch.GetElapsedTime(started) > Waits.Hang) Assert.Fail($"Device '{device.DeviceId}' never became online after handshake.");
+            await Task.Delay(5);
+        }
+
         return (connection, welcome);
     }
 

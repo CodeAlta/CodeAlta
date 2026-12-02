@@ -91,14 +91,33 @@ internal sealed partial class DesktopMcpAppViews : INeoResourceProvider
         }
     }
 
+    /// <summary>Tells whether an address is the document of an open MCP App view, on the origin of that view.</summary>
+    /// <param name="uri">The address a frame goes to.</param>
+    /// <returns>Whether a frame that shows an MCP App may load that document.</returns>
+    internal bool IsOfOpenView(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return ViewOf(uri) is not null;
+    }
+
+    private DesktopMcpAppView? ViewOf(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri || uri.Scheme != Scheme || !string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return null;
+        var match = ViewPath().Match(uri.AbsolutePath);
+        if (!match.Success || Find(match.Groups[1].Value) is not { } view || !string.Equals(uri.Host, view.Origin, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return view;
+    }
+
     /// <inheritdoc />
     public NeoResourceResponse? GetResponse(NeoResourceRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         // Only the document of an open view, at its own address: `mcpapp://<origin>/view/<token>`.
-        var match = ViewPath().Match(request.Uri.AbsolutePath);
-        if (!request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) || !match.Success
-            || Find(match.Groups[1].Value) is not { } view || !string.Equals(request.Uri.Host, view.Origin, StringComparison.OrdinalIgnoreCase))
+        if (!request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) || ViewOf(request.Uri) is not { } view)
         {
             return NeoResourceResponse.Empty(404, "Not Found");
         }

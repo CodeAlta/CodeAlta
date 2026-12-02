@@ -35,7 +35,7 @@ test("the policy of the organization says what it enforces, one sentence each, t
   })), [
     { key: "No session runs until the policy is read again." },
     { key: "Bypass permissions is turned off." },
-    { key: "Auto is turned off." },
+    { key: "Assisted Permissions and Claude Code Auto are turned off." },
     { key: "New sessions start in {mode}.", mode: "default" },
     { key: "Every session runs in the sandbox." },
     { key: "No command runs outside the sandbox." },

@@ -4,7 +4,7 @@ title: For developers
 
 # Plugin development
 
-A source plugin is one C# file that CodeAlta builds and loads. CodeAlta Desktop builds it again while it runs, so a change shows at once. The same plugin runs in CodeAlta Desktop and CodeAlta TUI.
+A source plugin is a `plugin.cs` file (with any extra C# files it includes) that CodeAlta builds and loads. CodeAlta Desktop builds it again while it runs, so a change shows at once. The same plugin runs in CodeAlta Desktop and CodeAlta TUI.
 
 > [!WARNING]
 > Build and load only plugins you trust. Building runs the .NET SDK, NuGet and MSBuild; loading runs the plugin's code inside CodeAlta.
@@ -81,12 +81,12 @@ A plugin is a public class that inherits `PluginBase`, with a public parameterle
 
 What CodeAlta does with the folder:
 
-- It runs `dotnet build plugin.cs` with the .NET 10 SDK. No project file is needed.
+- It runs `dotnet build plugin.cs` with the .NET 11 SDK. No project file is needed.
 - It writes `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`, `global.json` and a `.gitignore` in the plugin root. Do not edit them; git keeps only your sources.
 - It references `CodeAlta.Plugins.Abstractions`, `CodeAlta.Plugins.Tui` and `XenoAtom.Terminal.UI` for you.
 - At start, it builds again a plugin whose source changed.
 
-Add NuGet packages with `#:package Name@Version` at the top of `plugin.cs`, and more source files with `#:include`. An optional `README.md` beside `plugin.cs` describes the plugin in the plugin list.
+Add NuGet packages with `#:package Name@Version` at the top of `plugin.cs`, and split larger plugins across multiple C# files with .NET 11's `#:include` (individual files or globs such as `#:include "helpers/**/*.cs"`) and `#:exclude`. An optional `README.md` beside `plugin.cs` describes the plugin in the plugin list.
 
 ### The card of a plugin
 
@@ -530,4 +530,5 @@ The `codealta-plugin-runtime` skill ships complete plugins that CodeAlta's tests
 | `background-task` | Tracked background work |
 | `package-reference` | A NuGet package |
 | `skill-root` | A skill shipped by a plugin |
+| `multi-file` | A plugin split across multiple C# files with `#:include` and `#:exclude` |
 | `multi-plugin-assembly` | Several plugins in one file |

@@ -50,6 +50,7 @@ public sealed class ArchitectureGuardrailTests
         "CodeAlta.Orchestration/Runtime/AgentHub.SideQuestion.cs",
         "CodeAlta.Plugin.Acp/AcpTurnExecutor.cs",
         "CodeAlta.Plugin.CodexCli/CodexCliTurnExecutor.cs",
+        "CodeAlta.Plugin.CopilotSdk/CopilotSdkTurnExecutor.cs",
     ];
 
     [TestMethod]
@@ -164,6 +165,13 @@ public sealed class ArchitectureGuardrailTests
         CollectionAssert.AreEqual(new[] { "CodeAlta.Agent", "CodeAlta.NativeEngines" }, References(Path.Combine(sourceRoot, "CodeAlta.Sandbox", "CodeAlta.Sandbox.csproj")));
         // The engine of Code Mode knows no CodeAlta project: every function a script calls is bound by its host.
         Assert.IsEmpty(References(Path.Combine(sourceRoot, "CodeAlta.CodeMode", "CodeAlta.CodeMode.csproj")));
+        // The format of an artifact and its rules know the lowest layer only: the contracts of plugins are written
+        // with its types, and every application reads and writes the same artifacts with it.
+        CollectionAssert.AreEqual(new[] { "CodeAlta.Core" }, References(Path.Combine(sourceRoot, "CodeAlta.Artifacts.Format", "CodeAlta.Artifacts.Format.csproj")));
+        // The engine of artifacts is headless: it knows the format, the contracts of plugins and the catalog, and no
+        // frontend, no window, no plugin runtime and no session: a host gives it what it needs of those.
+        foreach (var reference in References(Path.Combine(sourceRoot, "CodeAlta.Artifacts", "CodeAlta.Artifacts.csproj")))
+            Assert.IsTrue(reference is "CodeAlta.Artifacts.Format" or "CodeAlta.Plugins.Abstractions" or "CodeAlta.Catalog" or "CodeAlta.Core", $"CodeAlta.Artifacts references {reference}.");
     }
 
     [TestMethod]

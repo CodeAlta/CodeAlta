@@ -445,6 +445,17 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     }
 
     if (remount) {
+      // Plain words the person asked the window to put in this prompt, as the message a page of an artifact proposed:
+      // they are written at its caret, and nothing is sent. What is no call of a skill is not written as one.
+      await evaluate("window.proposed=fixture.ask('text','Explain the third chart.'),true");
+      assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(window.proposed)")), { handled: true, result: true });
+      assert.equal(await wait("promptText()==='Explain the third chart.'"), true);
+      assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(fixture.ask('insert','And the fourth.'))")), { handled: true, result: false });
+      assert.deepEqual(JSON.parse(await evaluate("JSON.stringify(fixture.ask('text','   '))")), { handled: true, result: false });
+      assert.equal(await evaluate("fixture.sendCalls.length"), 0, "a page sends nothing");
+      await evaluate("fixture.ask('draft',''),true");
+      assert.equal(await wait("promptText()===''"), true);
+
       // A work item started in this session while it works: its prompt waits above the composer, and the start
       // waits for the session to take it.
       await evaluate("fixture.startRun()");
