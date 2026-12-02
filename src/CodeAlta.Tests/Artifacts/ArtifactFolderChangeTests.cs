@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using CodeAlta.Artifacts;
+using CodeAlta.Testing;
 
 namespace CodeAlta.Tests.Artifacts;
 
@@ -154,6 +156,197 @@ public sealed class ArtifactFolderChangeTests
         Assert.IsTrue(Directory.Exists(_folder + ".changing-00000000000000aa-0a1b2c3d"), "What another folder left is not what this one left.");
         await ArtifactFolderChange.ApplyAsync(starred, Write("changed"), CancellationToken.None);
         Assert.AreEqual("changed", File.ReadAllText(Path.Combine(starred, "artifact.json")));
+    }
+
+    [TestMethod]
+    public async Task AChange_SucceedsWhileAProcessUsesTheArtifactFolderAsItsWorkingDirectory()
+    {
+        var startInfo = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", "/D /Q /C \"echo READY & set /p _= & type artifact.json\"") { WorkingDirectory = _folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true }
+            : new ProcessStartInfo("/bin/sh", "-c \"echo READY; read _; cat artifact.json\"") { WorkingDirectory = _folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start child shell process.");
+        try
+        {
+            var readyLine = await process.StandardOutput.ReadLineAsync().WithinAsync(TestTime.Seconds(10));
+            Assert.AreEqual("READY", readyLine?.Trim(), "Child process should have initialized its working directory.");
+
+            await ArtifactFolderChange.ApplyAsync(_folder, (copy, _) =>
+            {
+                File.WriteAllText(Path.Combine(copy, "artifact.json"), "version 2");
+                File.Move(Path.Combine(copy, "slides", "01.json"), Path.Combine(copy, "slides", "intro.json"));
+                Directory.CreateDirectory(Path.Combine(copy, "tokens"));
+                File.WriteAllText(Path.Combine(copy, "tokens", "base.json"), "{\"color\":\"#fff\"}");
+                return ValueTask.CompletedTask;
+            }, CancellationToken.None);
+
+            Assert.AreEqual("version 2", File.ReadAllText(Path.Combine(_folder, "artifact.json")));
+            Assert.IsTrue(File.Exists(Path.Combine(_folder, "slides", "intro.json")));
+            Assert.IsFalse(File.Exists(Path.Combine(_folder, "slides", "01.json")));
+            Assert.AreEqual("{\"color\":\"#fff\"}", File.ReadAllText(Path.Combine(_folder, "tokens", "base.json")));
+            CollectionAssert.AreEqual(new[] { _folder }, Directory.GetFileSystemEntries(_root));
+
+            // Confirm the child process's working directory still resolves to the live artifact folder on both Windows and Unix.
+            await process.StandardInput.WriteLineAsync("go");
+            await process.StandardInput.FlushAsync();
+            process.StandardInput.Close();
+            var output = await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(10));
+            await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+            StringAssert.Contains(output, "version 2", "The process whose working directory is the artifact folder should still read updated files.");
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task AChange_SucceedsWhenAFileInsideIsOpenForReadingWithDeleteShare()
+    {
+        var slidePath = Path.Combine(_folder, "slides", "01.json");
+        using var reader = new FileStream(slidePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+        await ArtifactFolderChange.ApplyAsync(_folder, (copy, _) =>
+        {
+            File.WriteAllText(Path.Combine(copy, "artifact.json"), "version 2");
+            File.WriteAllText(Path.Combine(copy, "slides", "01.json"), "new shape");
+            return ValueTask.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.AreEqual("version 2", File.ReadAllText(Path.Combine(_folder, "artifact.json")));
+        Assert.AreEqual("new shape", File.ReadAllText(slidePath));
+        CollectionAssert.AreEqual(new[] { _folder }, Directory.GetFileSystemEntries(_root));
+    }
+
+    [TestMethod]
+    public void AnInterruptedInPlaceCommit_IsRecoveredBackToTheOriginalFolder()
+    {
+        const string id = "00000000000000aa-0a1b2c3d";
+        var replaced = _folder + ".replaced-" + id;
+        var changing = _folder + ".changing-" + id;
+        var committing = _folder + ".committing-" + id;
+        var stage = _folder + ".changing-stage-" + id;
+
+        // Snapshot original v1 into .replaced-<id> and v2 into .changing-<id>.
+        Directory.CreateDirectory(Path.Combine(replaced, "slides"));
+        File.WriteAllText(Path.Combine(replaced, "artifact.json"), "version 1");
+        File.WriteAllText(Path.Combine(replaced, "slides", "01.json"), "old shape");
+        File.WriteAllText(Path.Combine(replaced, ".source.json"), "kept beside the artifact");
+
+        Directory.CreateDirectory(changing);
+        File.WriteAllText(Path.Combine(changing, "artifact.json"), "version 2");
+        File.WriteAllText(committing, string.Empty);
+        File.WriteAllText(stage, "partial staged file");
+
+        // Mutate _folder to simulate a crash halfway through syncing.
+        File.WriteAllText(Path.Combine(_folder, "artifact.json"), "version 2");
+        File.Delete(Path.Combine(_folder, "slides", "01.json"));
+        Directory.CreateDirectory(Path.Combine(_folder, "extra"));
+        File.WriteAllText(Path.Combine(_folder, "extra", "orphan.txt"), "leftover");
+
+        // User-owned neighbour files/folders with similar prefixes must never be touched.
+        var userCommitting = _folder + ".committing-notes";
+        var userStage = _folder + ".changing-stage-mine";
+        File.WriteAllText(userCommitting, "mine");
+        File.WriteAllText(userStage, "mine");
+
+        // While a change holds its lock file open, Recover leaves all its markers and folders alone.
+        var heldPath = _folder + ".changing-held-" + id;
+        using (new FileStream(heldPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+        {
+            ArtifactFolderChange.Recover(_folder);
+            Assert.IsTrue(File.Exists(committing));
+            Assert.IsTrue(Directory.Exists(replaced));
+            Assert.IsTrue(Directory.Exists(changing));
+            Assert.IsTrue(File.Exists(stage));
+            Assert.AreEqual("version 2", File.ReadAllText(Path.Combine(_folder, "artifact.json")));
+        }
+
+        // Once the lock file is gone (process exited/crashed), Recover restores v1 and removes all debris.
+        ArtifactFolderChange.Recover(_folder);
+
+        Assert.AreEqual("version 1", File.ReadAllText(Path.Combine(_folder, "artifact.json")));
+        Assert.AreEqual("old shape", File.ReadAllText(Path.Combine(_folder, "slides", "01.json")));
+        Assert.AreEqual("kept beside the artifact", File.ReadAllText(Path.Combine(_folder, ".source.json")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(_folder, "extra")));
+        Assert.IsFalse(File.Exists(committing));
+        Assert.IsFalse(Directory.Exists(replaced));
+        Assert.IsFalse(Directory.Exists(changing));
+        Assert.IsFalse(File.Exists(stage));
+        Assert.IsTrue(File.Exists(userCommitting));
+        Assert.IsTrue(File.Exists(userStage));
+        File.Delete(userCommitting);
+        File.Delete(userStage);
+    }
+
+    [TestMethod]
+    public async Task AChangeThatFailsDuringCommit_RollsBackTheFolderToHowItWas()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows sharing violation is used to trigger a mid-commit failure.");
+
+        var lockedFile = Path.Combine(_folder, "slides", "01.json");
+        using var blocker = new FileStream(lockedFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        var thrown = await Assert.ThrowsAsync<Exception>(async () => await ArtifactFolderChange.ApplyAsync(_folder, (copy, _) =>
+        {
+            File.WriteAllText(Path.Combine(copy, "artifact.json"), "version 2");
+            File.WriteAllText(Path.Combine(copy, "slides", "01.json"), "new shape");
+            Directory.CreateDirectory(Path.Combine(copy, "added"));
+            File.WriteAllText(Path.Combine(copy, "added", "new.txt"), "hello");
+            return ValueTask.CompletedTask;
+        }, CancellationToken.None));
+
+        Assert.IsTrue(thrown is IOException or UnauthorizedAccessException, $"Unexpected exception type: {thrown.GetType()}");
+        Assert.AreEqual("version 1", File.ReadAllText(Path.Combine(_folder, "artifact.json")), "Already-updated files must be rolled back.");
+        Assert.AreEqual("old shape", File.ReadAllText(lockedFile));
+        Assert.IsFalse(Directory.Exists(Path.Combine(_folder, "added")), "Newly added directories must be rolled back.");
+        CollectionAssert.AreEqual(new[] { _folder }, Directory.GetFileSystemEntries(_root), "No commit debris should remain after rollback.");
+    }
+
+    [TestMethod]
+    public async Task AChange_HandlesFileToDirectory_DirectoryToFile_EmptyDirectories_AndCaseOnlyRenames()
+    {
+        Directory.CreateDirectory(Path.Combine(_folder, "assets"));
+        Directory.CreateDirectory(Path.Combine(_folder, "obsolete"));
+        Directory.CreateDirectory(Path.Combine(_folder, "was-dir"));
+        File.WriteAllText(Path.Combine(_folder, "was-dir", "child.txt"), "child");
+        File.WriteAllText(Path.Combine(_folder, "Notes.txt"), "hello");
+
+        await ArtifactFolderChange.ApplyAsync(_folder, (copy, _) =>
+        {
+            // File -> directory
+            File.Delete(Path.Combine(copy, "slides", "01.json"));
+            Directory.CreateDirectory(Path.Combine(copy, "slides", "01.json"));
+            File.WriteAllText(Path.Combine(copy, "slides", "01.json", "nested.txt"), "inside");
+
+            // Directory -> file
+            Directory.Delete(Path.Combine(copy, "was-dir"), recursive: true);
+            File.WriteAllText(Path.Combine(copy, "was-dir"), "now a file");
+
+            // Remove obsolete empty dir, keep assets empty dir, add new empty dir
+            Directory.Delete(Path.Combine(copy, "obsolete"));
+            Directory.CreateDirectory(Path.Combine(copy, "empty-new"));
+
+            // Case-only rename (via intermediate name for case-insensitive filesystems)
+            File.Move(Path.Combine(copy, "Notes.txt"), Path.Combine(copy, "notes.txt.tmp"));
+            File.Move(Path.Combine(copy, "notes.txt.tmp"), Path.Combine(copy, "notes.txt"));
+            return ValueTask.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.IsTrue(Directory.Exists(Path.Combine(_folder, "slides", "01.json")));
+        Assert.AreEqual("inside", File.ReadAllText(Path.Combine(_folder, "slides", "01.json", "nested.txt")));
+        Assert.IsTrue(File.Exists(Path.Combine(_folder, "was-dir")));
+        Assert.AreEqual("now a file", File.ReadAllText(Path.Combine(_folder, "was-dir")));
+        Assert.IsTrue(Directory.Exists(Path.Combine(_folder, "assets")));
+        Assert.IsTrue(Directory.Exists(Path.Combine(_folder, "empty-new")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(_folder, "obsolete")));
+
+        var rootFileNames = Directory.EnumerateFiles(_folder).Select(Path.GetFileName).ToArray();
+        CollectionAssert.Contains(rootFileNames, "notes.txt", "Case-only rename should update the on-disk filename casing.");
+        CollectionAssert.DoesNotContain(rootFileNames, "Notes.txt");
     }
 
     private static Func<string, CancellationToken, ValueTask> Write(string manifest) => (copy, _) =>

@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.DesignSystem;
+using CodeAlta.Testing;
 
 namespace CodeAlta.Tests.Artifacts;
 
@@ -413,6 +415,54 @@ public sealed class DesignSystemTests
         Assert.AreEqual(0, presetRes.Output!.Value.GetProperty("wcagFailures").GetInt32());
         Assert.IsGreaterThan(20, presetRes.Output!.Value.GetProperty("tokens").GetInt32());
         Assert.IsTrue((await service.CheckAsync(dsFolder, null, CancellationToken.None)).IsValid);
+    }
+
+    [TestMethod]
+    public async Task StagedOperations_ApplyPresetAndSetToken_SucceedWhileSessionProcessRunsInArtifactFolder()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+        var dsFolder = Path.Combine(_root, "my-design-system1");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "my-design-system1" }, CancellationToken.None);
+
+        var startInfo = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", "/D /Q /C \"echo READY & set /p _= & type generated\\tokens.css\"") { WorkingDirectory = dsFolder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true }
+            : new ProcessStartInfo("/bin/sh", "-c \"echo READY; read _; cat generated/tokens.css\"") { WorkingDirectory = dsFolder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start child process.");
+        try
+        {
+            var readyLine = await process.StandardOutput.ReadLineAsync().WithinAsync(TestTime.Seconds(10));
+            Assert.AreEqual("READY", readyLine?.Trim());
+
+            var presetRes = await service.RunOperationAsync(dsFolder, "apply-preset", Json("""{ "preset": "warm-paper" }"""), null, null, CancellationToken.None);
+            Assert.AreEqual(0, presetRes.Output!.Value.GetProperty("wcagFailures").GetInt32());
+
+            var setRes = await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "color.accent", "value": "#1E40AF", "mode": "light" }"""), presetRes.Revision, null, CancellationToken.None);
+            Assert.IsTrue(setRes.HotApplied);
+            Assert.Contains("--ds-color-accent: #1E40AF;", File.ReadAllText(Path.Combine(dsFolder, "generated", "tokens.css")));
+            Assert.IsTrue((await service.CheckAsync(dsFolder, null, CancellationToken.None)).IsValid);
+
+            await process.StandardInput.WriteLineAsync("go");
+            await process.StandardInput.FlushAsync();
+            process.StandardInput.Close();
+            var cssFromChild = await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(10));
+            await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+            StringAssert.Contains(cssFromChild, "--ds-color-accent: #1E40AF;");
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+            }
+        }
     }
 
     private static JsonElement Json(string text)
