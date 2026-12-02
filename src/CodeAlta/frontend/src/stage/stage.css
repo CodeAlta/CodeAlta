@@ -160,6 +160,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  outline: none;
   background-color: var(--panel-2);
   background-image: radial-gradient(color-mix(in srgb, var(--muted) 32%, transparent) 1px, transparent 1px);
   user-select: none;

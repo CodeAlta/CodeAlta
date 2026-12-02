@@ -26,6 +26,18 @@ export type ArtboardCanvasProps = Readonly<{
   onRegisterPreviewForwarder?: (fn: ((patch: ArtifactPreviewPatch) => void) | null) => void;
 }>;
 
+/** Returns true when a keyboard event originated inside an editable or text-entry control (including prompt editors and buttons for Space). */
+export function isEditableStageTarget(target: EventTarget | null, code?: string): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  if (target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], .prompt-surface, .cm-editor")) {
+    return true;
+  }
+  // Do not hijack Space when a toolbar/control button has keyboard focus.
+  if (code === "Space" && target.closest("button, a, [role='button']")) return true;
+  return false;
+}
+
 /**
  * Host-owned spatial Artboard Stage (`Board | Focused | Grid`):
  * - Continuous pan/zoom camera with per-page memory
@@ -200,38 +212,38 @@ export function ArtboardCanvas({
     for (const bridge of bridgeMapRef.current.values()) bridge.contextChanged();
   }, [theme]);
 
-  // Keyboard shortcuts on the stage (V, H, Space, Shift+1, Shift+2, Ctrl+0, Ctrl+=/-).
+  // Reset Space-panning if the window loses focus while Space is held (never intercepts keys globally!).
   useEffect(() => {
-    if (viewMode !== "board") return;
-    const isTyping = (target: EventTarget | null) =>
-      target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+    const resetSpace = () => setSpacePanning(false);
+    window.addEventListener("blur", resetSpace);
+    return () => window.removeEventListener("blur", resetSpace);
+  }, []);
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) return;
-      if (event.code === "Space" && !event.repeat) {
-        event.preventDefault();
-        setSpacePanning(true);
-        return;
-      }
-      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (event.key === "v" || event.key === "V") { onToolChange("select"); return; }
-        if (event.key === "h" || event.key === "H") { onToolChange("hand"); return; }
-        if (event.shiftKey && (event.key === "!" || event.code === "Digit1")) { event.preventDefault(); fitAll(); return; }
-        if (event.shiftKey && (event.key === "@" || event.code === "Digit2")) { event.preventDefault(); fitSelection(); return; }
-      }
-      if (event.ctrlKey || event.metaKey) {
-        if (event.key === "0") { event.preventDefault(); userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); return; }
-        if (event.key === "=" || event.key === "+") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1.2, viewport.width / 2, viewport.height / 2); return; }
-        if (event.key === "-") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1 / 1.2, viewport.width / 2, viewport.height / 2); return; }
-      }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === "Space") setSpacePanning(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); };
-  }, [viewMode, onToolChange, fitAll, fitSelection, resetZoom, zoomByFactor, viewport.width, viewport.height]);
+  // Scoped keyboard shortcuts handled strictly when focus is inside `.stage-board` (never steals Space/V/H/Ctrl+0 from chat prompt, terminal, or code editor).
+  const onStageKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (viewMode !== "board") return;
+    if (isEditableStageTarget(event.target, event.code)) return;
+    if (event.code === "Space" && !event.repeat) {
+      event.preventDefault();
+      setSpacePanning(true);
+      return;
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.key === "v" || event.key === "V") { onToolChange("select"); return; }
+      if (event.key === "h" || event.key === "H") { onToolChange("hand"); return; }
+      if (event.shiftKey && (event.key === "!" || event.code === "Digit1")) { event.preventDefault(); fitAll(); return; }
+      if (event.shiftKey && (event.key === "@" || event.code === "Digit2")) { event.preventDefault(); fitSelection(); return; }
+    }
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key === "0") { event.preventDefault(); userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); return; }
+      if (event.key === "=" || event.key === "+") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1.2, viewport.width / 2, viewport.height / 2); return; }
+      if (event.key === "-") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1 / 1.2, viewport.width / 2, viewport.height / 2); return; }
+    }
+  };
+
+  const onStageKeyUp = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.code === "Space") setSpacePanning(false);
+  };
 
   // Non-passive wheel listener so Ctrl+wheel / trackpad pinch calls e.preventDefault() and NEVER triggers browser page zoom!
   useEffect(() => {
@@ -260,6 +272,10 @@ export function ArtboardCanvas({
 
   const onStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (viewMode !== "board") return;
+    // Focus the spatial stage when clicking/dragging on the canvas so Space/V/H/Shift+1 shortcuts activate locally.
+    if (!(event.target instanceof Element && event.target.closest("button, input, textarea, select, a"))) {
+      stageRef.current?.focus({ preventScroll: true });
+    }
     if (event.button === 1 || (event.button === 0 && effectiveHand)) {
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -403,10 +419,14 @@ export function ArtboardCanvas({
   return (
     <div
       ref={stageRef}
+      tabIndex={-1}
       className="stage-board"
       data-tool={effectiveHand ? "hand" : tool}
       data-panning={panning || undefined}
       style={{ backgroundSize: `${dotStep}px ${dotStep}px`, backgroundPosition: `${dotOffsetX}px ${dotOffsetY}px` }}
+      onKeyDown={onStageKeyDown}
+      onKeyUp={onStageKeyUp}
+      onBlur={() => setSpacePanning(false)}
       onPointerDown={onStagePointerDown}
       onPointerMove={onStagePointerMove}
       onPointerUp={onStagePointerUp}

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { boundsOfArtboards, isArtboardVisible, parseBoardManifest, type BoardArtboard } from "./boardModel";
 import { clampCameraZoom, fitCameraToBounds, panCameraBy, screenToWorld, worldToScreen, zoomCameraAt } from "./useCanvasCamera";
@@ -54,4 +55,12 @@ test("camera math preserves cursor anchor on zoom and fits artboard bounds clean
   assert.ok(fitted.zoom > 0.4 && fitted.zoom <= 1.0);
   assert.equal(isArtboardVisible(artboards[0], fitted, { width: 1000, height: 700 }), true);
   assert.equal(isArtboardVisible({ id: "far", page: "p1", title: "Far", file: "far.html", x: 9000, y: 9000, width: 400, height: 400, sizing: "fixed", radius: 12 }, fitted, { width: 1000, height: 700 }), false);
+});
+
+test("ArtboardCanvas and ArtifactTab scope Space/V/H/Ctrl+Z shortcuts locally instead of stealing window keydown from prompt surfaces", () => {
+  const canvasSource = readFileSync(new URL("./ArtboardCanvas.tsx", import.meta.url), "utf8");
+  const tabSource = readFileSync(new URL("../artifacts/ArtifactTab.tsx", import.meta.url), "utf8");
+  assert.equal(/window\.addEventListener\(["']keydown["']/.test(canvasSource), false, "ArtboardCanvas must not register a global window keydown listener.");
+  assert.ok(canvasSource.includes("onKeyDown={onStageKeyDown}"), "ArtboardCanvas should handle stage shortcuts on the focusable stage container.");
+  assert.ok(tabSource.includes("onKeyDown={onArtifactTabKeyDown}"), "ArtifactTab should scope Ctrl+Z/Redo to the artifact tab container.");
 });

@@ -693,21 +693,20 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   };
   const undoRef = useRef(performUndo); undoRef.current = performUndo;
   const redoRef = useRef(performRedo); redoRef.current = performRedo;
-  // Wire Ctrl+Z / Ctrl+Shift+Z per-tab host Undo/Redo when not editing text.
-  useEffect(() => {
+  // Scoped Ctrl+Z / Ctrl+Shift+Z per-tab host Undo/Redo: only handles keys inside this artifact tab (never steals from chat prompt or other panes).
+  const onArtifactTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!visible || !editorPath) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
-      if (event.key.toLowerCase() === "z") {
-        if (event.shiftKey && redoStackRef.current.length > 0) { event.preventDefault(); void redoRef.current(); }
-        else if (!event.shiftKey && undoStackRef.current.length > 0) { event.preventDefault(); void undoRef.current(); }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [visible, editorPath]);
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && (
+      (target instanceof HTMLElement && target.isContentEditable)
+      || !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], .prompt-surface, .cm-editor")
+    )) return;
+    if (event.key.toLowerCase() === "z") {
+      if (event.shiftKey && redoStackRef.current.length > 0) { event.preventDefault(); void redoRef.current(); }
+      else if (!event.shiftKey && undoStackRef.current.length > 0) { event.preventDefault(); void undoRef.current(); }
+    }
+  };
 
   const editorCalls = useMemo(() => !host || !editorPath ? null : createArtifactEditorCalls({
     state: () => ({ ...editorShown.current, revision: revisionOf.current }),
@@ -864,7 +863,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       typeId: view?.typeId ?? null,
     }).finally(() => setOpeningChat(false));
   };
-  return <div className="artifact-tab" data-trust={view?.trust} data-plain={plain || undefined} onPointerDown={onActivate}>
+  return <div className="artifact-tab" data-trust={view?.trust} data-plain={plain || undefined} onPointerDown={onActivate} onKeyDown={onArtifactTabKeyDown}>
     <header className="artifact-bar">
       <span className="artifact-emblem">{busy ? <ActivitySpinner size={16} /> : <AppIcon name="artifact" size={18} />}</span>
       <div className="artifact-title">
