@@ -38,9 +38,11 @@ test("what the host refuses reaches the editor as an error with a code, and what
   assert.equal(await code(refused.editor.rpc.invoke("bad")), "slide.notFound");
   assert.equal(await code(refused.editor.rpc.invoke("outside")), "artifact.readOnly");
   assert.equal(await code(refused.editor.rpc.invoke("gone")), "internal_error");
-  assert.equal(refused.calls.length, 4);
+  // A closed view during live reload is marked retryable so editors wait for the refreshed view without showing an error banner.
+  await assert.rejects(refused.editor.rpc.invoke("gone"), (err: unknown) => err instanceof AltaError && err.code === "internal_error" && err.retryable === true);
+  assert.equal(refused.calls.length, 5);
   for (const name of ["Add Slide", "artifact.delete", "../x", ""]) assert.equal(await code(refused.editor.rpc.invoke(name)), "command_not_found");
-  assert.equal(refused.calls.length, 4, "A name that is no operation is not sent to the host.");
+  assert.equal(refused.calls.length, 5, "A name that is no operation is not sent to the host.");
   assert.equal(await code(refused.editor.rpc.stream("add-slide")), "rpc_unavailable");
   assert.equal(await code(refused.editor.rpc.subscribe("slides", () => undefined)), "command_not_found");
 });

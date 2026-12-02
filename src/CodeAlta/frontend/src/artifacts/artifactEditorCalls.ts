@@ -108,7 +108,7 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
       case "refused": throw new AltaError(reply.code || "operation.refused", reply.message || "The operation refused its input.");
       case "read_only": throw new AltaError("artifact.readOnly", reply.message || "The artifact is not changed here, or its type has no such operation.");
       case "invalid": throw new AltaError("invalid_request", "The operation or its input is not valid.");
-      default: throw new AltaError("internal_error", `The operation did not run (${reply.status}).`, { retryable: reply.status === "unavailable" });
+      default: throw new AltaError("internal_error", `The operation did not run (${reply.status}).`, { retryable: reply.status === "unavailable" || reply.status === "closed" });
     }
   };
   const invoke: AltaRpc["invoke"] = async (name, input) => {

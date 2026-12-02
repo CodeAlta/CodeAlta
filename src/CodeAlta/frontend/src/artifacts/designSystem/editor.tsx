@@ -265,8 +265,17 @@ export default function DesignSystemEditor() {
   const gesture = usePropertyGesture<string>(sendPreview);
   const revisionRef = useRef("");
   const loadGenRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
+  }, []);
 
   const loadModel = useCallback(async (attempt = 0) => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     const gen = ++loadGenRef.current;
     try {
       const res = await alta.rpc.invoke("get-model", {}) as { output?: DsModel | null };
@@ -279,8 +288,17 @@ export default function DesignSystemEditor() {
     } catch (err) {
       if (gen !== loadGenRef.current) return;
       const msg = err instanceof Error ? err.message : "Could not load design system model.";
-      if (attempt < 2 && /closed/i.test(msg)) {
-        setTimeout(() => { if (gen === loadGenRef.current) void loadModel(attempt + 1); }, 300);
+      const isTransientReload = (err instanceof AltaError && (err.retryable || err.code === "artifact.conflict")) || /\(closed\)/iu.test(msg);
+      if (isTransientReload) {
+        // View is reloading (e.g. while an AI session edits the design system): keep showing the current model without
+        // flashing a scary error banner, and retry cleanly until the new view settles.
+        if (attempt < 6) {
+          const delay = Math.min(1500, 250 * (attempt + 1));
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (gen === loadGenRef.current) void loadModel(attempt + 1);
+          }, delay);
+        }
         return;
       }
       setError(msg);

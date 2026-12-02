@@ -128,6 +128,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [view, setView] = useState<ArtifactViewOpened | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   // The view that is open, for what closes it and for a reload; and which request is the latest, so that an answer
   // that comes late changes nothing.
   const open = useRef<ArtifactViewOpened | null>(null);
@@ -647,19 +649,32 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const viewShown = useRef(view); viewShown.current = view;
   const editorPath = view?.editor?.path ?? null;
   const runHostOperation = async (operation: string, input: unknown, revision: string, recordUndo = true) => {
-    let sent = viewShown.current;
-    if (!sent || !host) return { status: "closed" };
-    let reply = await host.operate(sent, operation, input, revision);
-    if (reply.status === "closed") {
-      // If a reload is in flight (e.g. immediately after saving an inline doc), wait briefly for the fresh view token and retry once.
-      const deadline = Date.now() + 1200;
-      while (reloading.current > 0 && Date.now() < deadline && viewShown.current?.token === sent.token) {
+    if (!host) return { status: "closed" };
+    // While an agent session or inline save reloads the artifact view, wait briefly for the fresh view token so
+    // background inspector queries (get-model, inspect, export-format) never surface a transient "(closed)" error.
+    const waitForLiveView = async (closedToken: string | null) => {
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline) {
+        const current = open.current ?? viewShown.current;
+        if (current && current.token !== closedToken) return current;
+        if (reloading.current === 0 && !busyRef.current && !current) break;
         await new Promise(resolve => setTimeout(resolve, 40));
       }
-      if (viewShown.current && viewShown.current.token !== sent.token) {
-        sent = viewShown.current;
-        reply = await host.operate(sent, operation, input, revisionOf.current || revision);
-      }
+      const latest = open.current ?? viewShown.current;
+      return latest && latest.token !== closedToken ? latest : null;
+    };
+    let sent = open.current ?? viewShown.current;
+    if (!sent) sent = await waitForLiveView(null);
+    if (!sent) return { status: "closed" };
+    let expectedRev = revision;
+    const usedCurrentRevision = !expectedRev || expectedRev === sent.revision || expectedRev === revisionOf.current;
+    let reply = await host.operate(sent, operation, input, expectedRev || sent.revision);
+    for (let retry = 0; retry < 3 && reply.status === "closed"; retry++) {
+      const next = await waitForLiveView(sent.token);
+      if (!next) break;
+      sent = next;
+      if (usedCurrentRevision) expectedRev = revisionOf.current || sent.revision;
+      reply = await host.operate(sent, operation, input, expectedRev || sent.revision);
     }
     if (reply.status === "ok" && reply.revision && reply.revision !== revision && viewShown.current?.token === sent.token && revisionOf.current === revision) {
       revisionOf.current = reply.revision;
