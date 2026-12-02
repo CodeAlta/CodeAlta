@@ -405,15 +405,23 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
 
   const accent = activeType?.color ?? undefined;
 
-  return <AppWindow className="artifact-app-dialog" titleId={`${id}-heading`} keepOnOutsidePress storageKey="codealta.desktop.window.newArtifact.v2"
+  const preferredHeight = folderPickerOpen
+    ? 640
+    : declaredSlots.length > 0
+      ? Math.min(620, 440 + declaredSlots.length * 64)
+      : activeType?.id === "design-system"
+        ? 500
+        : 420;
+
+  return <AppWindow className="artifact-app-dialog" titleId={`${id}-heading`} keepOnOutsidePress storageKey="codealta.desktop.window.newArtifact.v3"
     title={<span className="new-artifact-window-title">
       <span className="new-artifact-window-icon" style={accent ? { color: accent } : undefined}>
         <PluginIcon icon={activeType?.icon ?? artifactIconName} size={15} />
       </span>
       {activeType ? t("New {type}", { type: activeType.name }) : t("New artifact")}
     </span>}
-    preferredSize={viewport => ({ width: Math.min(560, viewport.width - 40), height: Math.min(folderPickerOpen ? 580 : (declaredSlots.length > 0 ? 440 : activeType?.id === "design-system" ? 390 : 320), viewport.height - 40) })}
-    minimumSize={{ width: 400, height: 280 }}
+    preferredSize={viewport => ({ width: Math.min(580, viewport.width - 40), height: Math.min(preferredHeight, viewport.height - 40) })}
+    minimumSize={{ width: 420, height: 320 }}
     closeLabel={t("Close")} onClose={() => { if (!creating) onClose(); }}
     onCancel={event => { event.preventDefault(); dismiss(); }}
     onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); dismiss(); } }}>
