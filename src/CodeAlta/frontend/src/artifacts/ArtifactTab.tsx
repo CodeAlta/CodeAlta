@@ -1031,6 +1031,28 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 setActiveBoardPage(pageId);
                 setSelection([`board:${boardId}`]);
               }}
+              onAddPage={editorCalls && view.typeId === "design-system" ? async name => {
+                const res = await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-page", input: { name }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { id?: string } } | null;
+                if (res?.output?.id) setActiveBoardPage(res.output.id);
+              } : undefined}
+              onRenamePage={editorCalls && view.typeId === "design-system" ? async (pageId, nextName) => {
+                await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-page", input: { id: pageId, name: nextName }, expectedRevision: revisionOf.current }).catch(() => undefined);
+              } : undefined}
+              canDeletePage={pageId => !["overview", "foundations", "specimens", "guidelines"].includes(pageId)}
+              onDeletePage={editorCalls && view.typeId === "design-system" ? async pageId => {
+                await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-page", input: { id: pageId }, expectedRevision: revisionOf.current }).catch(() => undefined);
+              } : undefined}
+              onAddArtboard={editorCalls && view.typeId === "design-system" ? async (pageId, boardTitle) => {
+                const res = await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-artboard", input: { page: pageId, title: boardTitle, kind: "doc" }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { id?: string } } | null;
+                setActiveBoardPage(pageId);
+                if (res?.output?.id) setSelection([`board:${res.output.id}`]);
+              } : undefined}
+              onRenameArtboard={editorCalls && view.typeId === "design-system" ? async (boardId, nextTitle) => {
+                await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-artboard", input: { id: boardId, title: nextTitle }, expectedRevision: revisionOf.current }).catch(() => undefined);
+              } : undefined}
+              onDeleteArtboard={editorCalls && view.typeId === "design-system" ? async boardId => {
+                await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-artboard", input: { id: boardId }, expectedRevision: revisionOf.current }).catch(() => undefined);
+              } : undefined}
             />
           )}
           {board && view ? (

@@ -36,21 +36,20 @@ public static partial class DesignSystemCompiler
         IReadOnlyList<string> WrittenFiles,
         DesignSystemDriftReport DriftBeforeCompile);
 
-    private static readonly System.Collections.Frozen.FrozenSet<string> KnownCompilerOutputs = System.Collections.Frozen.FrozenSet.ToFrozenSet(
-    [
-        "generated/tokens.css",
-        "generated/slides.css",
-        "generated/board.json",
-        "generated/boards/overview.html",
-        "generated/boards/colors.html",
-        "generated/boards/typography.html",
-        "generated/boards/spacing-elevation.html",
-        "generated/boards/components-light.html",
-        "generated/boards/components-dark.html",
-        "generated/boards/deck-masters.html",
-        "generated/boards/guidelines.html",
-        "index.html",
-    ], StringComparer.Ordinal);
+    private static bool IsKnownCompilerOutput(string path)
+    {
+        if (path is "generated/tokens.css" or "generated/slides.css" or "generated/board.json" or "index.html")
+            return true;
+        if (path.StartsWith("generated/boards/", StringComparison.Ordinal)
+            && path.EndsWith(".html", StringComparison.Ordinal))
+        {
+            var fileName = path["generated/boards/".Length..^".html".Length];
+            return fileName.Length is > 0 and <= 96
+                && fileName.All(static c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c is '-' or '_' or '.');
+        }
+
+        return false;
+    }
 
     /// <summary>Updates only <c>generated/board.json</c> and its receipt digest in <c>generated/build.json</c>, preserving all other generated files.</summary>
     public static IReadOnlyList<string> UpdateBoardLayoutOnly(string artifactFolder, DesignSystemBoardManifest updatedBoard)
@@ -130,7 +129,7 @@ public static partial class DesignSystemCompiler
         foreach (var (path, recordedHash) in receipt.Outputs)
         {
             // Never read or hash untrusted/unknown paths supplied by a tampered build receipt.
-            if (!KnownCompilerOutputs.Contains(path) || !ArtifactPath.IsSafe(path))
+            if (!IsKnownCompilerOutput(path) || !ArtifactPath.IsSafe(path))
                 continue;
 
             var full = ArtifactPath.Combine(artifactFolder, path);
@@ -172,6 +171,7 @@ public static partial class DesignSystemCompiler
         var components = LoadComponents(artifactFolder);
         var assets = LoadAssetCatalog(artifactFolder);
         var decisions = LoadDecisions(artifactFolder);
+        var pagesConfig = LoadPagesConfig(artifactFolder);
         var audit = DesignSystemAuditor.Audit(model, assets, artifactFolder);
 
         // Sync DESIGN.md YAML front matter (preserving prose untouched) before computing input hashes.
@@ -185,9 +185,20 @@ public static partial class DesignSystemCompiler
             written.Add(DesignSystemMarkdown.FileName);
         }
 
-        var proseMd = DesignSystemMarkdown.StripFrontMatter(syncedMd);
+        var docs = LoadDocs(artifactFolder, title);
+        var proseMd = docs.FirstOrDefault(static d => d.IsOverview)?.Markdown ?? DesignSystemMarkdown.StripFrontMatter(syncedMd);
+        var customDocs = docs.Where(static d => !d.IsOverview).ToArray();
+        var defaultTokens = model.ByMode.TryGetValue(model.DefaultMode, out var defDict) ? defDict : new Dictionary<string, ResolvedDesignToken>();
+        var isEmpty = defaultTokens.Count == 0
+            && components.Count == 0
+            && deck.Masters.Count == 0
+            && assets.Assets.Count == 0
+            && customDocs.Length == 0
+            && pagesConfig.CustomPages.Count == 0
+            && pagesConfig.CustomArtboards.Count == 0;
+
         var existingBoard = preservedBoardLayout ?? TryLoadExistingBoard(artifactFolder);
-        var board = BuildBoardManifest(existingBoard);
+        var board = BuildBoardManifest(existingBoard, model, components, deck, assets, customDocs, pagesConfig, isEmpty);
 
         // Build all generated outputs in memory first so hashes & writes are 100% deterministic.
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
@@ -195,16 +206,49 @@ public static partial class DesignSystemCompiler
             ["generated/tokens.css"] = Utf8.GetBytes(EmitTokensCss(model, assets, slotKey: null, assetUrlPrefix: "../")),
             ["generated/slides.css"] = Utf8.GetBytes(EmitSlidesCss(model, deck, slotKey: null)),
             ["generated/board.json"] = Utf8.GetBytes(JsonSerializer.Serialize(board, DesignSystemJsonContext.Default.DesignSystemBoardManifest) + "\n"),
-            ["generated/boards/overview.html"] = Utf8.GetBytes(EmitOverviewBoard(title, model, audit, deck)),
-            ["generated/boards/colors.html"] = Utf8.GetBytes(EmitColorsBoard(title, model, audit)),
-            ["generated/boards/typography.html"] = Utf8.GetBytes(EmitTypographyBoard(title, model, assets)),
-            ["generated/boards/spacing-elevation.html"] = Utf8.GetBytes(EmitSpacingElevationBoard(title, model)),
-            ["generated/boards/components-light.html"] = Utf8.GetBytes(EmitComponentsBoard(title, components, mode: "light")),
-            ["generated/boards/components-dark.html"] = Utf8.GetBytes(EmitComponentsBoard(title, components, mode: "dark")),
-            ["generated/boards/deck-masters.html"] = Utf8.GetBytes(EmitDeckMastersBoard(title, model, deck)),
-            ["generated/boards/guidelines.html"] = Utf8.GetBytes(EmitGuidelinesBoard(title, proseMd, decisions, audit)),
-            ["index.html"] = Utf8.GetBytes(EmitStandaloneSpecimenHtml(title, model, audit, deck, components, assets, decisions, proseMd)),
+            ["index.html"] = Utf8.GetBytes(EmitStandaloneSpecimenHtml(title, model, audit, deck, components, assets, decisions, docs, isEmpty)),
         };
+
+        var docsById = docs.ToDictionary(static d => d.Id, StringComparer.Ordinal);
+        var customArtboardsById = pagesConfig.CustomArtboards.ToDictionary(static a => a.Id, StringComparer.Ordinal);
+
+        foreach (var artboard in board.Artboards)
+        {
+            if (outputs.ContainsKey(artboard.File)) continue;
+            var html = artboard.Id switch
+            {
+                "welcome" => EmitWelcomeBoard(title),
+                "overview" => EmitOverviewBoard(title, model, audit, deck, docs.Count, components.Count, assets.Assets.Count),
+                "colors" => EmitColorsBoard(title, model, audit),
+                "typography" => EmitTypographyBoard(title, model, assets),
+                "spacing-elevation" => EmitSpacingElevationBoard(title, model),
+                "components-light" => EmitComponentsBoard(title, components, mode: "light"),
+                "components-dark" => EmitComponentsBoard(title, components, mode: "dark"),
+                "deck-masters" => EmitDeckMastersBoard(title, model, deck),
+                "assets" => EmitAssetsBoard(title, assets),
+                "guidelines" => EmitGuidelinesBoard(title, proseMd, decisions, audit),
+                _ when artboard.Id.StartsWith("doc-", StringComparison.Ordinal) && docsById.TryGetValue(artboard.Id["doc-".Length..], out var docEntry)
+                    => EmitDocBoard(title, docEntry),
+                _ when customArtboardsById.TryGetValue(artboard.Id, out var custom)
+                    => EmitCustomArtboard(title, custom, model, docsById),
+                _ => EmitWelcomeBoard(title),
+            };
+            outputs[artboard.File] = Utf8.GetBytes(html);
+        }
+
+        // Remove stale generated board HTML files from previous compiles (e.g. welcome.html once tokens are added, or deleted custom boards).
+        var boardsDir = Path.Combine(artifactFolder, "generated", "boards");
+        if (Directory.Exists(boardsDir))
+        {
+            foreach (var existingFile in Directory.GetFiles(boardsDir, "*.html"))
+            {
+                var rel = $"generated/boards/{Path.GetFileName(existingFile)}";
+                if (!outputs.ContainsKey(rel))
+                {
+                    try { File.Delete(existingFile); } catch (IOException) { }
+                }
+            }
+        }
 
         var outputHashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var (rel, bytes) in outputs)
@@ -403,6 +447,80 @@ public static partial class DesignSystemCompiler
         }
     }
 
+    internal static IReadOnlyList<DesignSystemDocEntry> LoadDocs(string artifactFolder, string title)
+    {
+        var list = new List<DesignSystemDocEntry>();
+        var mdPath = Path.Combine(artifactFolder, DesignSystemMarkdown.FileName);
+        var prose = File.Exists(mdPath) ? DesignSystemMarkdown.StripFrontMatter(File.ReadAllText(mdPath, Utf8)) : $"# {title}\n";
+        list.Add(new DesignSystemDocEntry("overview", "Overview (DESIGN.md)", DesignSystemMarkdown.FileName, prose, IsOverview: true));
+
+        var docsDir = Path.Combine(artifactFolder, "docs");
+        if (Directory.Exists(docsDir))
+        {
+            var dirInfo = new DirectoryInfo(docsDir);
+            if (dirInfo.LinkTarget is null && (dirInfo.Attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                foreach (var file in dirInfo.EnumerateFiles("*.md").OrderBy(static f => f.Name, StringComparer.Ordinal))
+                {
+                    if (file.LinkTarget is not null || (file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    var id = Path.GetFileNameWithoutExtension(file.Name);
+                    if (!ArtifactName.IsValid(id) || string.Equals(id, "overview", StringComparison.OrdinalIgnoreCase)) continue;
+                    var content = File.ReadAllText(file.FullName, Utf8).Replace("\r\n", "\n", StringComparison.Ordinal);
+                    var docTitle = ExtractMarkdownTitle(content) ?? PrettifySlug(id);
+                    list.Add(new DesignSystemDocEntry(id, docTitle, $"docs/{file.Name}", content, IsOverview: false));
+                }
+            }
+        }
+
+        return list;
+    }
+
+    internal static DesignSystemPagesConfig LoadPagesConfig(string artifactFolder)
+    {
+        var path = Path.Combine(artifactFolder, "meta", "pages.json");
+        if (!File.Exists(path)) return new DesignSystemPagesConfig();
+        try
+        {
+            return JsonSerializer.Deserialize(File.ReadAllText(path, Utf8), DesignSystemJsonContext.Default.DesignSystemPagesConfig) ?? new DesignSystemPagesConfig();
+        }
+        catch (JsonException)
+        {
+            return new DesignSystemPagesConfig();
+        }
+    }
+
+    internal static string SavePagesConfig(string artifactFolder, DesignSystemPagesConfig config)
+    {
+        const string rel = "meta/pages.json";
+        var full = ArtifactPath.Combine(artifactFolder, rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, JsonSerializer.Serialize(config, DesignSystemJsonContext.Default.DesignSystemPagesConfig) + "\n", Utf8);
+        return rel;
+    }
+
+    private static string? ExtractMarkdownTitle(string markdown)
+    {
+        foreach (var rawLine in markdown.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            if (line.StartsWith("# ", StringComparison.Ordinal))
+            {
+                var heading = line[2..].Trim();
+                return heading.Length > 0 ? heading : null;
+            }
+            break;
+        }
+        return null;
+    }
+
+    internal static string PrettifySlug(string slug)
+    {
+        var parts = slug.Split(['-', '_', '.'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return slug;
+        return string.Join(' ', parts.Select(static p => p.Length == 0 ? p : char.ToUpperInvariant(p[0]) + p[1..]));
+    }
+
     internal static DesignSystemBoardManifest? TryLoadExistingBoard(string artifactFolder)
     {
         var path = Path.Combine(artifactFolder, "generated", "board.json");
@@ -417,15 +535,28 @@ public static partial class DesignSystemCompiler
         }
     }
 
-    private static DesignSystemBoardManifest BuildBoardManifest(DesignSystemBoardManifest? existing)
+    private static DesignSystemBoardManifest BuildBoardManifest(
+        DesignSystemBoardManifest? existing,
+        DesignSystemResolvedModel model,
+        IReadOnlyList<DesignSystemComponentRecipe> components,
+        DesignSystemDeckPatterns deck,
+        DesignSystemAssetCatalog assets,
+        IReadOnlyList<DesignSystemDocEntry> customDocs,
+        DesignSystemPagesConfig pagesConfig,
+        bool isEmpty)
     {
         var byId = existing?.Artboards.ToDictionary(static b => b.Id, StringComparer.Ordinal) ?? new Dictionary<string, DesignSystemArtboard>(StringComparer.Ordinal);
+        var hidden = new HashSet<string>(pagesConfig.HiddenBuiltInArtboards, StringComparer.Ordinal);
 
-        DesignSystemArtboard Board(string id, string page, string title, string file, double x, double y, double w, double h, string? mode = null)
+        string PageName(string id, string defaultName)
+            => pagesConfig.PageRenames.TryGetValue(id, out var renamed) && !string.IsNullOrWhiteSpace(renamed) ? renamed : defaultName;
+
+        DesignSystemArtboard Board(string id, string page, string defaultTitle, string file, double x, double y, double w, double h, string? mode = null)
         {
+            var title = pagesConfig.ArtboardRenames.TryGetValue(id, out var renamed) && !string.IsNullOrWhiteSpace(renamed) ? renamed : defaultTitle;
             if (byId.TryGetValue(id, out var prev))
             {
-                return prev with { Page = page, File = file, Mode = mode ?? prev.Mode };
+                return prev with { Page = page, Title = title, File = file, Mode = mode ?? prev.Mode };
             }
 
             return new DesignSystemArtboard
@@ -445,35 +576,147 @@ public static partial class DesignSystemCompiler
             };
         }
 
+        if (isEmpty)
+        {
+            return new DesignSystemBoardManifest
+            {
+                SchemaVersion = 1,
+                DefaultView = existing?.DefaultView ?? "board",
+                CoverArtboard = "welcome",
+                Pages = [new("overview", PageName("overview", "Overview"))],
+                Sections = [],
+                Artboards = [Board("welcome", "overview", "Getting Started", "generated/boards/welcome.html", 0, 0, 1020, 700)],
+            };
+        }
+
+        var def = model.ByMode.TryGetValue(model.DefaultMode, out var d) ? d : new Dictionary<string, ResolvedDesignToken>();
+        var hasColors = def.Values.Any(static t => t.Type == "color");
+        var hasTypography = def.Values.Any(static t => t.Type is "fontFamily" or "typography");
+        var hasScales = def.Values.Any(static t => t.Type is not ("color" or "fontFamily" or "typography"));
+        var hasComponents = components.Count > 0;
+        var hasDecks = deck.Masters.Count > 0;
+        var hasAssets = assets.Assets.Count > 0;
+
+        var pages = new List<DesignSystemBoardPage>();
+        var sections = new List<DesignSystemBoardSection>();
+        var artboards = new List<DesignSystemArtboard>();
+
+        // 1. Foundations page
+        var foundationBoards = new List<DesignSystemArtboard>();
+        if (!hidden.Contains("overview"))
+            foundationBoards.Add(Board("overview", "foundations", "System Overview", "generated/boards/overview.html", 0, 0, 980, 680));
+        if (hasColors && !hidden.Contains("colors"))
+            foundationBoards.Add(Board("colors", "foundations", "Colors & Contrast", "generated/boards/colors.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 680));
+        if (hasTypography && !hidden.Contains("typography"))
+            foundationBoards.Add(Board("typography", "foundations", "Typography Scale", "generated/boards/typography.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 740));
+        if (hasScales && !hidden.Contains("spacing-elevation"))
+            foundationBoards.Add(Board("spacing-elevation", "foundations", "Spacing, Radius & Scales", "generated/boards/spacing-elevation.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 740));
+
+        if (foundationBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "foundations"))
+        {
+            pages.Add(new("foundations", PageName("foundations", "Foundations")));
+            sections.Add(new("sec-foundations", "foundations", "Core Foundations", 0, -56));
+            artboards.AddRange(foundationBoards);
+        }
+
+        // 2. Specimens & Assets page (Components, Deck Masters, Assets)
+        var specimenBoards = new List<DesignSystemArtboard>();
+        double nextSpecY = 0;
+        if (hasComponents)
+        {
+            if (!hidden.Contains("components-light"))
+                specimenBoards.Add(Board("components-light", "specimens", "Components — Light Mode", "generated/boards/components-light.html", 0, nextSpecY, 960, 660, "light"));
+            if (!hidden.Contains("components-dark"))
+                specimenBoards.Add(Board("components-dark", "specimens", "Components — Dark Mode", "generated/boards/components-dark.html", 1024, nextSpecY, 960, 660, "dark"));
+            if (specimenBoards.Count > 0)
+            {
+                sections.Add(new("sec-ui", "specimens", "Light vs. Dark Component Specimens", 0, nextSpecY - 56));
+                nextSpecY += 796;
+            }
+        }
+        if (hasDecks && !hidden.Contains("deck-masters"))
+        {
+            sections.Add(new("sec-decks", "specimens", "Presentation Deck Masters (16:9)", 0, nextSpecY - 56));
+            specimenBoards.Add(Board("deck-masters", "specimens", "Presentation Deck Masters", "generated/boards/deck-masters.html", 0, nextSpecY, 1984, 680));
+            nextSpecY += 796;
+        }
+        if (hasAssets && !hidden.Contains("assets"))
+        {
+            sections.Add(new("sec-assets", "specimens", "Brand Assets & Fonts", 0, nextSpecY - 56));
+            specimenBoards.Add(Board("assets", "specimens", "Assets & Media", "generated/boards/assets.html", 0, nextSpecY, 1120, 680));
+        }
+        if (specimenBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "specimens"))
+        {
+            pages.Add(new("specimens", PageName("specimens", "UI & Deck Specimens")));
+            artboards.AddRange(specimenBoards);
+        }
+
+        // 3. Docs & Guidelines page (DESIGN.md + every custom Markdown doc in docs/*.md not explicitly mounted on a custom board)
+        var explicitlyMountedDocs = new HashSet<string>(
+            pagesConfig.CustomArtboards.Where(static a => a.Kind == "doc" && !string.IsNullOrWhiteSpace(a.DocId)).Select(static a => a.DocId!),
+            StringComparer.Ordinal);
+        var guidelineBoards = new List<DesignSystemArtboard>();
+        if (!hidden.Contains("guidelines"))
+            guidelineBoards.Add(Board("guidelines", "guidelines", "Guidelines, Decisions & WCAG Audit", "generated/boards/guidelines.html", 0, 0, 1120, 760));
+        for (var i = 0; i < customDocs.Count; i++)
+        {
+            var doc = customDocs[i];
+            if (explicitlyMountedDocs.Contains(doc.Id)) continue;
+            var id = $"doc-{doc.Id}";
+            if (hidden.Contains(id)) continue;
+            var col = guidelineBoards.Count % 2;
+            var row = guidelineBoards.Count / 2;
+            guidelineBoards.Add(Board(id, "guidelines", doc.Title, $"generated/boards/{id}.html", col * 1184, row * 820, 1120, 760));
+        }
+        if (guidelineBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "guidelines"))
+        {
+            pages.Add(new("guidelines", PageName("guidelines", "Guidelines & Audit")));
+            sections.Add(new("sec-guidelines", "guidelines", "Editorial Brief & Docs", 0, -56));
+            artboards.AddRange(guidelineBoards);
+        }
+
+        // 4. Custom Pages & Custom Artboards from meta/pages.json
+        var pageIds = new HashSet<string>(pages.Select(static p => p.Id), StringComparer.Ordinal);
+        foreach (var cp in pagesConfig.CustomPages)
+        {
+            if (pageIds.Add(cp.Id))
+                pages.Add(new(cp.Id, PageName(cp.Id, cp.Name)));
+        }
+
+        var countByPage = artboards.GroupBy(static a => a.Page, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
+        foreach (var ca in pagesConfig.CustomArtboards)
+        {
+            if (!pageIds.Contains(ca.Page))
+            {
+                pageIds.Add(ca.Page);
+                pages.Add(new(ca.Page, PageName(ca.Page, PrettifySlug(ca.Page))));
+            }
+            var idx = countByPage.TryGetValue(ca.Page, out var cur) ? cur : 0;
+            countByPage[ca.Page] = idx + 1;
+            var col = idx % 2;
+            var row = idx / 2;
+            artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", col * (ca.Width + 64), row * (ca.Height + 80), ca.Width, ca.Height, ca.Mode));
+        }
+
+        // Guarantee at least one page and artboard so board.json is always valid.
+        if (artboards.Count == 0)
+        {
+            if (pages.Count == 0) pages.Add(new("overview", PageName("overview", "Overview")));
+            artboards.Add(Board("welcome", pages[0].Id, "Getting Started", "generated/boards/welcome.html", 0, 0, 1020, 700));
+        }
+
+        var cover = existing?.CoverArtboard is { Length: > 0 } prevCover && artboards.Any(a => string.Equals(a.Id, prevCover, StringComparison.Ordinal))
+            ? prevCover
+            : artboards[0].Id;
+
         return new DesignSystemBoardManifest
         {
             SchemaVersion = 1,
             DefaultView = existing?.DefaultView ?? "board",
-            CoverArtboard = existing?.CoverArtboard ?? "overview",
-            Pages =
-            [
-                new("foundations", "Foundations"),
-                new("specimens", "UI & Deck Specimens"),
-                new("guidelines", "Guidelines & Audit"),
-            ],
-            Sections =
-            [
-                new("sec-foundations", "foundations", "Core Foundations", 0, -56),
-                new("sec-ui", "specimens", "Light vs. Dark Component Specimens", 0, -56),
-                new("sec-decks", "specimens", "Presentation Deck Masters (16:9)", 0, 740),
-                new("sec-guidelines", "guidelines", "Editorial Brief & Audit", 0, -56),
-            ],
-            Artboards =
-            [
-                Board("overview", "foundations", "System Overview", "generated/boards/overview.html", 0, 0, 980, 680),
-                Board("colors", "foundations", "Colors & Contrast", "generated/boards/colors.html", 1044, 0, 980, 680),
-                Board("typography", "foundations", "Typography Scale", "generated/boards/typography.html", 0, 760, 980, 740),
-                Board("spacing-elevation", "foundations", "Spacing, Radius & Elevation", "generated/boards/spacing-elevation.html", 1044, 760, 980, 740),
-                Board("components-light", "specimens", "Components — Light Mode", "generated/boards/components-light.html", 0, 0, 960, 660, "light"),
-                Board("components-dark", "specimens", "Components — Dark Mode", "generated/boards/components-dark.html", 1024, 0, 960, 660, "dark"),
-                Board("deck-masters", "specimens", "Presentation Deck Masters", "generated/boards/deck-masters.html", 0, 796, 1984, 680),
-                Board("guidelines", "guidelines", "Guidelines, Decisions & WCAG Audit", "generated/boards/guidelines.html", 0, 0, 1120, 760),
-            ],
+            CoverArtboard = cover,
+            Pages = pages,
+            Sections = sections,
+            Artboards = artboards,
         };
     }
 
@@ -542,6 +785,7 @@ public static partial class DesignSystemCompiler
         }
 
         AddFile(DesignSystemMarkdown.FileName);
+        AddFolder("docs");
         AddFolder("tokens");
         AddFolder("patterns");
         AddFolder("components");

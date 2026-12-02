@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, Spinner, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
+import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, PopoverNext, Spinner, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
 import { useAlta } from "../../pluginScript/PluginScript";
 import { AltaError } from "../../pluginScript/alta";
@@ -57,9 +57,12 @@ type DsContrastEntry = Readonly<{
 type DsDiagnostic = Readonly<{ code: string; severity: string; message: string; path?: string | null }>;
 type DsDecision = Readonly<{ id: string; group: string; title: string; status: string; notes?: string | null }>;
 type DsBoardArtboard = Readonly<{ id: string; page: string; title: string; file: string; x: number; y: number; width: number; height: number; sizing: "fixed" | "flow"; radius: number; mode?: string | null }>;
+type DsDoc = Readonly<{ id: string; title: string; path: string; markdown: string; isOverview?: boolean }>;
+type DsPreset = Readonly<{ id: string; displayName: string; summary: string; mood: string; accentHex: string }>;
 
 type DsModel = Readonly<{
   title: string;
+  isEmpty?: boolean;
   defaultMode: string;
   modes: readonly string[];
   tokensByMode: Readonly<Record<string, readonly DsToken[]>>;
@@ -68,8 +71,31 @@ type DsModel = Readonly<{
   assets: Readonly<{ assets: readonly Readonly<{ path: string; kind: string; family?: string | null; rights: string }>[] }>;
   decisions: Readonly<{ decisions: readonly DsDecision[] }>;
   board?: Readonly<{ artboards: readonly DsBoardArtboard[] }> | null;
+  docs?: readonly DsDoc[];
+  presets?: readonly DsPreset[];
   guidelines?: string;
 }>;
+
+const SUGGESTED_GROUPS: readonly Readonly<{ id: string; label: string; type: string; sampleName: string; sampleValue: string }>[] = [
+  { id: "space", label: "Spacing", type: "dimension", sampleName: "md", sampleValue: "16px" },
+  { id: "radius", label: "Corner radius", type: "dimension", sampleName: "md", sampleValue: "6px" },
+  { id: "shadow", label: "Shadows", type: "shadow", sampleName: "sm", sampleValue: "0px 1px 2px 0px rgba(15, 23, 42, 0.08)" },
+  { id: "border-width", label: "Border width", type: "dimension", sampleName: "hairline", sampleValue: "1px" },
+  { id: "size", label: "Size", type: "dimension", sampleName: "control-md", sampleValue: "36px" },
+  { id: "opacity", label: "Opacity", type: "number", sampleName: "disabled", sampleValue: "0.48" },
+  { id: "z-index", label: "Z-index", type: "number", sampleName: "modal", sampleValue: "50" },
+  { id: "duration", label: "Duration", type: "duration", sampleName: "quick", sampleValue: "140ms" },
+  { id: "easing", label: "Easing", type: "string", sampleName: "standard", sampleValue: "cubic-bezier(0.2, 0, 0, 1)" },
+  { id: "breakpoint", label: "Breakpoint", type: "dimension", sampleName: "md", sampleValue: "960px" },
+];
+
+const GROUP_ORDER: readonly string[] = ["space", "radius", "shadow", "border-width", "size", "opacity", "z-index", "duration", "easing", "breakpoint"];
+
+function prettyGroupLabel(group: string): string {
+  const match = SUGGESTED_GROUPS.find(g => g.id === group);
+  if (match) return match.label;
+  return group.split(/[-_.]/u).filter(Boolean).map(w => w[0]!.toUpperCase() + w.slice(1)).join(" ") || "Tokens";
+}
 
 function parseDimension(cssValue: string): Readonly<{ num: number; unit: string }> | null {
   const m = /^(-?[0-9]+(?:\.[0-9]+)?)\s*(px|rem|em|%|ms|s)?$/iu.exec(cssValue.trim());
@@ -80,7 +106,6 @@ function parseDimension(cssValue: string): Readonly<{ num: number; unit: string 
 }
 
 function parseTypographyCss(cssValue: string): Readonly<{ fontFamily: string; fontSizePx: number; fontWeight: number; lineHeight: number }> {
-  // Typography shorthand like "600 1.5rem/1.25 Inter, sans-serif" or fallback defaults.
   const m = /^(\d{3})\s+([0-9.]+)(px|rem)\/([0-9.]+)\s+(.+)$/u.exec(cssValue.trim());
   if (m) {
     const rawSize = Number(m[2]);
@@ -90,26 +115,150 @@ function parseTypographyCss(cssValue: string): Readonly<{ fontFamily: string; fo
   return { fontWeight: 400, fontSizePx: 16, lineHeight: 1.5, fontFamily: "Inter, system-ui, sans-serif" };
 }
 
+function slugSegment(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9._-]+/gu, "-").replace(/^[.-]+|[.-]+$/gu, "");
+}
+
+/** Compact popover icon button for viewing and editing a token's DTCG `$description` usage notes. */
+function TokenNoteButton({
+  tokenPath,
+  note,
+  onSave,
+}: Readonly<{
+  tokenPath: string;
+  note?: string | null;
+  onSave: (nextNote: string) => void | Promise<void>;
+}>) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(note ?? "");
+  const hasNote = Boolean(note && note.trim().length > 0);
+
+  useEffect(() => {
+    if (open) setDraft(note ?? "");
+  }, [open, note]);
+
+  return (
+    <PopoverNext
+      isOpen={open}
+      onInteraction={setOpen}
+      placement="left-start"
+      content={
+        <div className="ca-ds-note-popover" onClick={e => e.stopPropagation()}>
+          <div className="ca-ds-note-popover-head">
+            <span>Usage notes</span>
+            <span style={{ opacity: 0.6, fontWeight: 400, fontSize: 10.5 }}>{tokenPath}</span>
+          </div>
+          <TextArea
+            fill
+            rows={3}
+            autoFocus
+            placeholder="Where should this token be used (or avoided)?"
+            value={draft}
+            onChange={e => setDraft(e.currentTarget.value)}
+            onKeyDown={e => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                setOpen(false);
+                void onSave(draft.trim());
+              }
+            }}
+          />
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+            {hasNote ? (
+              <Button size="small" minimal intent="danger" onClick={() => { setOpen(false); void onSave(""); }}>
+                Clear
+              </Button>
+            ) : <span />}
+            <div style={{ display: "flex", gap: 6 }}>
+              <Button size="small" minimal onClick={() => setOpen(false)}>Cancel</Button>
+              <Button size="small" intent="primary" onClick={() => { setOpen(false); void onSave(draft.trim()); }}>Save</Button>
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <Tooltip content={hasNote ? `Usage notes: ${note}` : "Add usage notes"}>
+        <Button
+          size="small"
+          minimal
+          className={`ca-ds-note-btn${hasNote ? " has-note" : ""}`}
+          icon={<AppIcon name="chat" size={11} />}
+          aria-label={`Usage notes for ${tokenPath}`}
+          onClick={e => { e.stopPropagation(); setOpen(v => !v); }}
+        />
+      </Tooltip>
+    </PopoverNext>
+  );
+}
+
 export default function DesignSystemEditor() {
   const alta = useAlta();
   const [editorState, setEditorState] = useState<ArtifactEditorState | null>(null);
   const [model, setModel] = useState<DsModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"properties" | "tokens" | "audit" | "export">("properties");
+  const [tab, setTab] = useState<"properties" | "tokens" | "docs" | "audit" | "export">("properties");
   const [mode, setMode] = useState("light");
   const [conflict, setConflict] = useState<GestureConflictState | null>(null);
   const [exportFormat, setExportFormat] = useState("css");
   const [exportOutput, setExportOutput] = useState<string>("");
   const [exportLoading, setExportLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // Tokens tab quick-add
   const [addingToken, setAddingToken] = useState(false);
   const [newPath, setNewPath] = useState("color.highlight");
   const [newType, setNewType] = useState("color");
   const [newVal, setNewVal] = useState("#0EA5E9");
+  const [newNote, setNewNote] = useState("");
+
+  // Properties tab inline authoring states
+  const [applyingPreset, setApplyingPreset] = useState<string | null>(null);
+  const [addingMode, setAddingMode] = useState(false);
+  const [newModeName, setNewModeName] = useState("high-contrast");
+  const [addingColor, setAddingColor] = useState(false);
+  const [newColorName, setNewColorName] = useState("");
+  const [newColorHex, setNewColorHex] = useState("#2563EB");
+  const [newColorNote, setNewColorNote] = useState("");
+
+  const [addingType, setAddingType] = useState(false);
+  const [newTypeKind, setNewTypeKind] = useState<"typography" | "fontFamily">("typography");
+  const [newTypeName, setNewTypeName] = useState("");
+  const [newTypeFamily, setNewTypeFamily] = useState("Inter, system-ui, sans-serif");
+  const [newTypeSize, setNewTypeSize] = useState(20);
+  const [newTypeWeight, setNewTypeWeight] = useState(600);
+  const [newTypeLineHeight, setNewTypeLineHeight] = useState(1.3);
+  const [newTypeNote, setNewTypeNote] = useState("");
+  const [expandedTypePath, setExpandedTypePath] = useState<string | null>(null);
+
+  const [addingInGroup, setAddingInGroup] = useState<string | null>(null);
+  const [groupTokName, setGroupTokName] = useState("");
+  const [groupTokVal, setGroupTokVal] = useState("");
+  const [groupTokNote, setGroupTokNote] = useState("");
+
+  const [addingGroup, setAddingGroup] = useState(false);
+  const [newGroupId, setNewGroupId] = useState("size");
+  const [newGroupType, setNewGroupType] = useState("dimension");
+  const [newGroupTokName, setNewGroupTokName] = useState("control-md");
+  const [newGroupTokVal, setNewGroupTokVal] = useState("36px");
+  const [newGroupTokNote, setNewGroupTokNote] = useState("");
+
+  // Selected token notes & delete confirm
+  const [selectedNoteDraft, setSelectedNoteDraft] = useState("");
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+
+  // Docs tab state
+  const [activeDocId, setActiveDocId] = useState("overview");
+  const [docDraft, setDocDraft] = useState("");
+  const [docDirty, setDocDirty] = useState(false);
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [addingDoc, setAddingDoc] = useState(false);
+  const [newDocTitle, setNewDocTitle] = useState("");
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+
+  // Audit tab state
   const [auditModeFilter, setAuditModeFilter] = useState<string>("all");
   const [showPassingPairs, setShowPassingPairs] = useState(false);
-  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
 
   const sendPreview = useCallback((patch: Record<string, unknown>) => {
     void alta.rpc.invoke("artifact.preview", patch).catch(() => undefined);
@@ -163,7 +312,7 @@ export default function DesignSystemEditor() {
     return () => { active = false; stop?.(); };
   }, [alta, loadModel]);
 
-  // Refresh export preview when Export tab or format changes.
+  // Refresh export preview when Code tab or format changes.
   useEffect(() => {
     if (tab !== "export" || !model) return;
     let active = true;
@@ -178,6 +327,20 @@ export default function DesignSystemEditor() {
     }).catch(() => { if (active) setExportLoading(false); });
     return () => { active = false; };
   }, [tab, exportFormat, mode, model, alta]);
+
+  const docs = useMemo<readonly DsDoc[]>(() => {
+    if (model?.docs && model.docs.length > 0) return model.docs;
+    if (model) return [{ id: "overview", title: "Overview (DESIGN.md)", path: "DESIGN.md", markdown: model.guidelines ?? "", isOverview: true }];
+    return [];
+  }, [model]);
+
+  const activeDoc = useMemo(() => docs.find(d => d.id === activeDocId) ?? docs[0] ?? null, [docs, activeDocId]);
+
+  useEffect(() => {
+    if (activeDoc && !docDirty) {
+      setDocDraft(activeDoc.markdown);
+    }
+  }, [activeDoc, docDirty]);
 
   const currentTokens = useMemo(() => model?.tokensByMode[mode] ?? [], [model, mode]);
   const tokenMap = useMemo(() => {
@@ -219,17 +382,24 @@ export default function DesignSystemEditor() {
     });
   }, [model]);
 
-  const runTokenCommit = useCallback(async (tok: DsToken, nextValue: unknown, baseRevision?: string, originalValue?: unknown, targetMode?: string) => {
+  const runTokenCommit = useCallback(async (
+    tok: DsToken,
+    nextValue: unknown,
+    baseRevision?: string,
+    originalValue?: unknown,
+    targetMode?: string,
+    description?: string,
+  ) => {
     const rev = baseRevision || revisionRef.current;
     const opMode = targetMode ?? mode;
-    const payload = { path: tok.path, value: nextValue, type: tok.type, mode: opMode };
+    const payload: Record<string, unknown> = { path: tok.path, value: nextValue, type: tok.type, mode: opMode };
+    if (description !== undefined) payload.description = description;
     try {
       await alta.rpc.invoke("artifact.operate", { operation: "set-token", input: payload, expectedRevision: rev });
       setConflict(null);
       await loadModel();
     } catch (err) {
       if (err instanceof AltaError && err.code === "artifact.conflict") {
-        // Refresh state to obtain the authoritative latest revision before presenting reconciliation choices.
         const latestState = await alta.rpc.invoke("artifact.state").catch(() => null) as ArtifactEditorState | null;
         const authoritativeRev = latestState?.revision || revisionRef.current;
         if (authoritativeRev) revisionRef.current = authoritativeRev;
@@ -246,7 +416,7 @@ export default function DesignSystemEditor() {
             void loadModel();
           },
           onApplyMine: () => {
-            void runTokenCommit(tok, nextValue, authoritativeRev, originalValue, opMode);
+            void runTokenCommit(tok, nextValue, authoritativeRev, originalValue, opMode, description);
           },
           onRestoreBefore: () => {
             void runTokenCommit(tok, originalValue ?? tok.cssValue, authoritativeRev, originalValue, opMode);
@@ -257,6 +427,20 @@ export default function DesignSystemEditor() {
       }
     }
   }, [alta, loadModel, mode, sendPreview]);
+
+  const saveTokenNote = useCallback(async (tok: DsToken, nextNote: string) => {
+    try {
+      if (tok.type === "typography") {
+        await alta.rpc.invoke("set-typography-style", { name: tok.path, mode, description: nextNote });
+      } else {
+        const authored = tok.isAlias && tok.aliasTarget ? `{${tok.aliasTarget}}` : tok.cssValue;
+        await alta.rpc.invoke("set-token", { path: tok.path, value: authored, type: tok.type, mode, description: nextNote });
+      }
+      await loadModel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update usage notes.");
+    }
+  }, [alta, loadModel, mode]);
 
   const handleDeleteToken = useCallback(async (path: string) => {
     try {
@@ -277,14 +461,183 @@ export default function DesignSystemEditor() {
     const cleanVal = newVal.trim();
     if (!cleanPath || !cleanVal) return;
     try {
-      await alta.rpc.invoke("set-token", { path: cleanPath, value: cleanVal, type: newType, mode });
+      const payload: Record<string, unknown> = { path: cleanPath, value: cleanVal, type: newType, mode };
+      if (newNote.trim()) payload.description = newNote.trim();
+      await alta.rpc.invoke("set-token", payload);
       setAddingToken(false);
+      setNewNote("");
       await loadModel();
       await alta.rpc.invoke("artifact.select", { ids: [`tok:${cleanPath}`] });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add token.");
     }
-  }, [alta, loadModel, mode, newPath, newType, newVal]);
+  }, [alta, loadModel, mode, newNote, newPath, newType, newVal]);
+
+  const handleAddColor = useCallback(async () => {
+    const seg = slugSegment(newColorName);
+    const val = newColorHex.trim();
+    if (!seg || !val) return;
+    const path = seg.startsWith("color.") ? seg : `color.${seg}`;
+    try {
+      const payload: Record<string, unknown> = { path, value: val, type: "color", mode };
+      if (newColorNote.trim()) payload.description = newColorNote.trim();
+      await alta.rpc.invoke("set-token", payload);
+      setAddingColor(false);
+      setNewColorName("");
+      setNewColorNote("");
+      await loadModel();
+      await alta.rpc.invoke("artifact.select", { ids: [`tok:${path}`] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add color token.");
+    }
+  }, [alta, loadModel, mode, newColorHex, newColorName, newColorNote]);
+
+  const handleAddTypography = useCallback(async () => {
+    const seg = slugSegment(newTypeName);
+    if (!seg) return;
+    try {
+      if (newTypeKind === "fontFamily") {
+        const path = seg.startsWith("font.") ? seg : `font.${seg}`;
+        const payload: Record<string, unknown> = { path, value: newTypeFamily.trim() || "Inter, system-ui, sans-serif", type: "fontFamily", mode };
+        if (newTypeNote.trim()) payload.description = newTypeNote.trim();
+        await alta.rpc.invoke("set-token", payload);
+        await loadModel();
+        await alta.rpc.invoke("artifact.select", { ids: [`tok:${path}`] });
+      } else {
+        const name = seg.startsWith("typography.") ? seg : `typography.${seg}`;
+        const payload: Record<string, unknown> = {
+          name,
+          fontFamily: newTypeFamily.trim() || "Inter, system-ui, sans-serif",
+          fontSize: `${newTypeSize}px`,
+          fontWeight: newTypeWeight,
+          lineHeight: newTypeLineHeight,
+          mode,
+        };
+        if (newTypeNote.trim()) payload.description = newTypeNote.trim();
+        await alta.rpc.invoke("set-typography-style", payload);
+        await loadModel();
+        setExpandedTypePath(name);
+      }
+      setAddingType(false);
+      setNewTypeName("");
+      setNewTypeNote("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add typography token.");
+    }
+  }, [alta, loadModel, mode, newTypeFamily, newTypeKind, newTypeLineHeight, newTypeName, newTypeNote, newTypeSize, newTypeWeight]);
+
+  const handleAddInGroup = useCallback(async (group: string, defaultType: string) => {
+    const seg = slugSegment(groupTokName);
+    const val = groupTokVal.trim();
+    if (!seg || !val) return;
+    const path = `${group}.${seg}`;
+    try {
+      const payload: Record<string, unknown> = { path, value: val, type: defaultType, mode };
+      if (groupTokNote.trim()) payload.description = groupTokNote.trim();
+      await alta.rpc.invoke("set-token", payload);
+      setAddingInGroup(null);
+      setGroupTokName("");
+      setGroupTokVal("");
+      setGroupTokNote("");
+      await loadModel();
+      await alta.rpc.invoke("artifact.select", { ids: [`tok:${path}`] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add token.");
+    }
+  }, [alta, groupTokName, groupTokNote, groupTokVal, loadModel, mode]);
+
+  const handleAddCustomGroup = useCallback(async () => {
+    const grp = slugSegment(newGroupId);
+    const seg = slugSegment(newGroupTokName);
+    const val = newGroupTokVal.trim();
+    if (!grp || !seg || !val) return;
+    const path = `${grp}.${seg}`;
+    try {
+      const payload: Record<string, unknown> = { path, value: val, type: newGroupType, mode };
+      if (newGroupTokNote.trim()) payload.description = newGroupTokNote.trim();
+      await alta.rpc.invoke("set-token", payload);
+      setAddingGroup(false);
+      setNewGroupTokNote("");
+      await loadModel();
+      await alta.rpc.invoke("artifact.select", { ids: [`tok:${path}`] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create token group.");
+    }
+  }, [alta, loadModel, mode, newGroupId, newGroupTokName, newGroupTokNote, newGroupTokVal, newGroupType]);
+
+  const handleApplyPreset = useCallback(async (presetId: string) => {
+    setApplyingPreset(presetId);
+    setError(null);
+    try {
+      await alta.rpc.invoke("apply-preset", { preset: presetId, force: true });
+      await loadModel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not apply sample preset.");
+    } finally {
+      setApplyingPreset(null);
+    }
+  }, [alta, loadModel]);
+
+  const handleAddMode = useCallback(async () => {
+    const clean = slugSegment(newModeName);
+    if (!clean) return;
+    try {
+      await alta.rpc.invoke("set-mode", { mode: clean });
+      setAddingMode(false);
+      setMode(clean);
+      sendPreview({ mode: clean });
+      await loadModel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add mode.");
+    }
+  }, [alta, loadModel, newModeName, sendPreview]);
+
+  const handleSaveDoc = useCallback(async () => {
+    if (!activeDoc) return;
+    setSavingDoc(true);
+    try {
+      await alta.rpc.invoke("upsert-doc", { id: activeDoc.id, markdown: docDraft });
+      setDocDirty(false);
+      await loadModel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save document.");
+    } finally {
+      setSavingDoc(false);
+    }
+  }, [activeDoc, alta, docDraft, loadModel]);
+
+  const handleCreateDoc = useCallback(async () => {
+    const cleanTitle = newDocTitle.trim();
+    if (!cleanTitle) return;
+    setSavingDoc(true);
+    try {
+      const res = await alta.rpc.invoke("upsert-doc", {
+        title: cleanTitle,
+        markdown: `# ${cleanTitle}\n\nDocument guidance, usage rules, and examples here.\n`,
+      }) as { output?: { id?: string } } | null;
+      setAddingDoc(false);
+      setNewDocTitle("");
+      setDocDirty(false);
+      await loadModel();
+      if (res?.output?.id) setActiveDocId(res.output.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create document.");
+    } finally {
+      setSavingDoc(false);
+    }
+  }, [alta, loadModel, newDocTitle]);
+
+  const handleDeleteDoc = useCallback(async (id: string) => {
+    setConfirmDeleteDocId(null);
+    try {
+      await alta.rpc.invoke("delete-doc", { id });
+      setActiveDocId("overview");
+      setDocDirty(false);
+      await loadModel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete document.");
+    }
+  }, [alta, loadModel]);
 
   const primarySelection = editorState?.selection?.[0] ?? null;
   const selectedToken = useMemo(() => {
@@ -294,7 +647,10 @@ export default function DesignSystemEditor() {
     return tokenMap.get(primarySelection) ?? null;
   }, [primarySelection, tokenMap]);
 
-  useEffect(() => { setConfirmDeletePath(null); }, [selectedToken?.path]);
+  useEffect(() => {
+    setConfirmDeletePath(null);
+    setSelectedNoteDraft(selectedToken?.description ?? "");
+  }, [selectedToken?.path, selectedToken?.description]);
 
   const selectedTokenDependents = useMemo(
     () => (selectedToken ? findTokenDependents(model?.tokensByMode, selectedToken.path) : []),
@@ -307,45 +663,66 @@ export default function DesignSystemEditor() {
     return model.board.artboards.find(a => a.id === id) ?? null;
   }, [primarySelection, model]);
 
-  const coreColorTokens = useMemo(() => {
-    const priority = ["color.surface", "color.surface-alt", "color.ink", "color.ink-muted", "color.accent", "color.secondary", "color.danger", "color.success", "color.border"];
-    const found: DsToken[] = [];
-    for (const p of priority) {
-      const t = tokenMap.get(p);
-      if (t) found.push(t);
-    }
-    if (found.length === 0) {
-      return currentTokens.filter(t => t.type === "color").slice(0, 8);
-    }
-    return found;
-  }, [tokenMap, currentTokens]);
-
-  const coreSpaceTokens = useMemo(() => {
-    const order = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl"];
+  const allColorTokens = useMemo(() => {
+    const priority = ["color.surface", "color.surface-elevated", "color.surface-subtle", "color.ink", "color.ink-muted", "color.accent", "color.on-accent", "color.secondary", "color.border", "color.border-strong", "color.success", "color.warning", "color.danger", "color.on-danger"];
     return currentTokens
-      .filter(t => t.group === "space")
+      .filter(t => t.type === "color")
       .sort((a, b) => {
-        const ka = a.path.replace(/^space\./u, "");
-        const kb = b.path.replace(/^space\./u, "");
-        const ia = order.indexOf(ka);
-        const ib = order.indexOf(kb);
+        const ia = priority.indexOf(a.path);
+        const ib = priority.indexOf(b.path);
+        if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+        return a.path.localeCompare(b.path);
+      });
+  }, [currentTokens]);
+
+  const fontStackTokens = useMemo(
+    () => currentTokens.filter(t => t.type === "fontFamily").sort((a, b) => a.path.localeCompare(b.path)),
+    [currentTokens],
+  );
+
+  const typographyStyleTokens = useMemo(() => {
+    const order = ["display", "heading", "subheading", "body", "label", "caption", "code"];
+    return currentTokens
+      .filter(t => t.type === "typography")
+      .sort((a, b) => {
+        const ka = a.path.replace(/^typography\./u, "");
+        const kb = b.path.replace(/^typography\./u, "");
+        const ia = order.findIndex(k => ka.startsWith(k));
+        const ib = order.findIndex(k => kb.startsWith(k));
         if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
         return ka.localeCompare(kb);
       });
   }, [currentTokens]);
 
-  const coreRadiusTokens = useMemo(() => {
-    const order = ["none", "xs", "sm", "md", "lg", "xl", "full", "pill"];
-    return currentTokens
-      .filter(t => t.group === "radius")
-      .sort((a, b) => {
-        const ka = a.path.replace(/^radius\./u, "");
-        const kb = b.path.replace(/^radius\./u, "");
-        const ia = order.indexOf(ka);
-        const ib = order.indexOf(kb);
+  const dynamicTokenGroups = useMemo(() => {
+    const map = new Map<string, DsToken[]>();
+    for (const tok of currentTokens) {
+      if (tok.type === "color" || tok.type === "fontFamily" || tok.type === "typography") continue;
+      const list = map.get(tok.group);
+      if (list) list.push(tok);
+      else map.set(tok.group, [tok]);
+    }
+    const dimOrder = ["none", "xs", "sm", "md", "lg", "xl", "2xl", "3xl", "full", "pill"];
+    return [...map.entries()]
+      .sort(([a], [b]) => {
+        const ia = GROUP_ORDER.indexOf(a);
+        const ib = GROUP_ORDER.indexOf(b);
         if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-        return ka.localeCompare(kb);
-      });
+        return a.localeCompare(b);
+      })
+      .map(([group, tokens]) => ({
+        group,
+        label: prettyGroupLabel(group),
+        defaultType: tokens[0]?.type ?? "dimension",
+        tokens: [...tokens].sort((a, b) => {
+          const ka = a.path.replace(new RegExp(`^${group}\\.`, "u"), "");
+          const kb = b.path.replace(new RegExp(`^${group}\\.`, "u"), "");
+          const ia = dimOrder.indexOf(ka);
+          const ib = dimOrder.indexOf(kb);
+          if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+          return ka.localeCompare(kb);
+        }),
+      }));
   }, [currentTokens]);
 
   const wcagFailures = useMemo(
@@ -360,7 +737,7 @@ export default function DesignSystemEditor() {
   const renderColorTokenRow = (tok: DsToken) => {
     const bgColor = tok.contrastAgainst ? tokenMap.get(tok.contrastAgainst)?.cssValue ?? null : null;
     return (
-      <PropertyRow key={tok.path} label={tok.path.replace(/^color\./u, "")} hint={`${tok.path} · ${tok.cssVariable}`}>
+      <PropertyRow key={tok.path} label={tok.path.replace(/^color\./u, "")} hint={`${tok.path} · ${tok.cssVariable}${tok.description ? `\n${tok.description}` : ""}`}>
         <TokenColorPicker
           value={tok.isAlias && tok.aliasTarget ? `{${tok.aliasTarget}}` : tok.cssValue}
           resolvedColor={tok.cssValue}
@@ -376,32 +753,55 @@ export default function DesignSystemEditor() {
             void gesture.commit(next, (v, rev, orig) => runTokenCommit(tok, v, rev, orig));
           }}
         />
+        <TokenNoteButton tokenPath={tok.path} note={tok.description} onSave={next => saveTokenNote(tok, next)} />
       </PropertyRow>
     );
   };
 
-  const renderDimensionTokenRow = (tok: DsToken, prefix = "↔") => {
-    const dim = parseDimension(tok.cssValue);
+  const renderGenericTokenRow = (tok: DsToken, groupPrefix: string) => {
+    const dim = (tok.type === "dimension" || tok.type === "number") ? parseDimension(tok.cssValue) : null;
+    const label = tok.path.startsWith(`${groupPrefix}.`) ? tok.path.slice(groupPrefix.length + 1) : tok.path;
+    const prefix = groupPrefix === "radius" ? "⌜" : groupPrefix === "space" ? "↔" : "#";
     return (
-      <PropertyRow key={tok.path} label={tok.path.replace(/^(?:space|radius)\./u, "")} hint={`${tok.path} · ${tok.cssVariable}`}>
-        <ScrubNumericInput
-          prefix={prefix}
-          value={dim?.num ?? null}
-          unit={dim?.unit ?? "px"}
-          min={0}
-          max={256}
-          step={dim?.unit === "rem" ? 0.125 : 2}
-          onBegin={() => gesture.begin(revisionRef.current, tok.cssValue)}
-          onPreview={n => {
-            const css = `${n}${dim?.unit ?? "px"}`;
-            gesture.preview(css, { cssVars: { [tok.cssVariable]: css } });
-          }}
-          onCancel={() => gesture.cancel({ cssVars: { [tok.cssVariable]: null } })}
-          onCommit={n => {
-            const css = `${n}${dim?.unit ?? "px"}`;
-            void gesture.commit(css, (v, rev, orig) => runTokenCommit(tok, v, rev, orig));
-          }}
-        />
+      <PropertyRow key={tok.path} label={label} hint={`${tok.path} · ${tok.cssVariable}${tok.description ? `\n${tok.description}` : ""}`}>
+        {dim ? (
+          <ScrubNumericInput
+            prefix={prefix}
+            value={dim.num}
+            unit={tok.type === "number" ? undefined : dim.unit}
+            min={0}
+            max={tok.type === "number" ? 10000 : 2048}
+            step={dim.unit === "rem" ? 0.125 : tok.type === "number" && dim.num <= 1 ? 0.05 : 2}
+            onBegin={() => gesture.begin(revisionRef.current, tok.cssValue)}
+            onPreview={n => {
+              const css = tok.type === "number" ? String(n) : `${n}${dim.unit}`;
+              gesture.preview(css, { cssVars: { [tok.cssVariable]: css } });
+            }}
+            onCancel={() => gesture.cancel({ cssVars: { [tok.cssVariable]: null } })}
+            onCommit={n => {
+              const css = tok.type === "number" ? String(n) : `${n}${dim.unit}`;
+              void gesture.commit(css, (v, rev, orig) => runTokenCommit(tok, v, rev, orig));
+            }}
+          />
+        ) : (
+          <InputGroup
+            size="small"
+            fill
+            defaultValue={tok.cssValue}
+            key={`${tok.path}:${tok.cssValue}`}
+            onBlur={e => {
+              const v = e.currentTarget.value.trim();
+              if (v && v !== tok.cssValue) void runTokenCommit(tok, v);
+            }}
+            onKeyDown={e => {
+              if (e.key === "Enter") {
+                const v = e.currentTarget.value.trim();
+                if (v && v !== tok.cssValue) void runTokenCommit(tok, v);
+              }
+            }}
+          />
+        )}
+        <TokenNoteButton tokenPath={tok.path} note={tok.description} onSave={next => saveTokenNote(tok, next)} />
       </PropertyRow>
     );
   };
@@ -424,7 +824,9 @@ export default function DesignSystemEditor() {
     ? selectedToken.cssVariable
     : selectedArtboard
       ? `${selectedArtboard.width} × ${selectedArtboard.height}`
-      : `${currentTokens.length} tokens · ${model.modes.length} mode${model.modes.length === 1 ? "" : "s"}`;
+      : currentTokens.length === 0
+        ? "Empty design system"
+        : `${currentTokens.length} tokens · ${model.modes.length} mode${model.modes.length === 1 ? "" : "s"}`;
 
   return (
     <div className="ca-ds-editor">
@@ -478,7 +880,53 @@ export default function DesignSystemEditor() {
             title="Properties"
             panel={
               <div>
-                <PropertySection title="Mode" defaultOpen>
+                {currentTokens.length === 0 && (
+                  <PropertySection title="Get Started" defaultOpen>
+                    <p style={{ margin: "0 0 8px", fontSize: 11.5, opacity: 0.78, lineHeight: 1.45 }}>
+                      Ask CodeAlta in the session beside this tab to create or extract your design system, add tokens below, or start from a curated sample:
+                    </p>
+                    {model.presets && model.presets.length > 0 && (
+                      <div className="ca-ds-starter-grid">
+                        {model.presets.map(preset => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className="ca-ds-starter-card"
+                            disabled={applyingPreset !== null}
+                            title={preset.summary}
+                            onClick={() => void handleApplyPreset(preset.id)}
+                          >
+                            <span className="ca-ds-starter-head">
+                              <span className="ca-ds-starter-dot" style={{ background: preset.accentHex }} />
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {applyingPreset === preset.id ? "Applying…" : preset.displayName}
+                              </span>
+                            </span>
+                            <span className="ca-ds-starter-mood">{preset.mood}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </PropertySection>
+                )}
+
+                <PropertySection
+                  title="Mode"
+                  defaultOpen
+                  action={
+                    <Tooltip content="Add theme mode (e.g. high-contrast)">
+                      <Button size="small" minimal icon={<AppIcon name="plus" size={12} />} aria-label="Add theme mode" onClick={() => setAddingMode(v => !v)} />
+                    </Tooltip>
+                  }
+                >
+                  {addingMode && (
+                    <div className="ca-ds-inline-add">
+                      <div className="ca-ds-inline-row">
+                        <InputGroup size="small" fill placeholder="Mode name (e.g. high-contrast)" value={newModeName} onValueChange={setNewModeName} />
+                        <Button size="small" intent="primary" onClick={() => void handleAddMode()}>Add</Button>
+                      </div>
+                    </div>
+                  )}
                   <PropertyRow label="Theme mode">
                     <SegmentedProperty
                       value={mode}
@@ -501,6 +949,28 @@ export default function DesignSystemEditor() {
                       </Tooltip>
                     }
                   >
+                    <PropertyRow label="Title">
+                      <InputGroup
+                        size="small"
+                        fill
+                        key={`${selectedArtboard.id}:${selectedArtboard.title}`}
+                        defaultValue={selectedArtboard.title}
+                        onBlur={e => {
+                          const v = e.currentTarget.value.trim();
+                          if (v && v !== selectedArtboard.title) {
+                            void alta.rpc.invoke("upsert-artboard", { id: selectedArtboard.id, title: v }).then(() => loadModel());
+                          }
+                        }}
+                        onKeyDown={e => {
+                          if (e.key === "Enter") {
+                            const v = e.currentTarget.value.trim();
+                            if (v && v !== selectedArtboard.title) {
+                              void alta.rpc.invoke("upsert-artboard", { id: selectedArtboard.id, title: v }).then(() => loadModel());
+                            }
+                          }
+                        }}
+                      />
+                    </PropertyRow>
                     <PropertyRow label="Size">
                       <SizeAxisInput
                         width={selectedArtboard.width}
@@ -532,7 +1002,7 @@ export default function DesignSystemEditor() {
                     }
                   >
                     {selectedToken.type === "color" && renderColorTokenRow(selectedToken)}
-                    {(selectedToken.type === "dimension" || selectedToken.type === "number") && renderDimensionTokenRow(selectedToken)}
+                    {(selectedToken.type === "dimension" || selectedToken.type === "number") && renderGenericTokenRow(selectedToken, selectedToken.group)}
                     {selectedToken.type === "fontFamily" && (
                       <PropertyRow label="Font stack">
                         <FontPicker
@@ -560,6 +1030,7 @@ export default function DesignSystemEditor() {
                         <InputGroup
                           size="small"
                           fill
+                          key={`${selectedToken.path}:${selectedToken.cssValue}`}
                           defaultValue={selectedToken.cssValue}
                           onKeyDown={e => {
                             if (e.key === "Enter") void runTokenCommit(selectedToken, (e.currentTarget as HTMLInputElement).value);
@@ -572,11 +1043,20 @@ export default function DesignSystemEditor() {
                         <Tag minimal>{selectedToken.provenance}</Tag>
                       </PropertyRow>
                     )}
-                    {selectedToken.description && (
-                      <PropertyRow label="Notes">
-                        <span style={{ opacity: 0.8 }}>{selectedToken.description}</span>
-                      </PropertyRow>
-                    )}
+                    <PropertyRow label="Usage notes">
+                      <TextArea
+                        fill
+                        rows={2}
+                        placeholder="Add usage notes…"
+                        value={selectedNoteDraft}
+                        onChange={e => setSelectedNoteDraft(e.currentTarget.value)}
+                        onBlur={() => {
+                          if (selectedNoteDraft.trim() !== (selectedToken.description ?? "").trim()) {
+                            void saveTokenNote(selectedToken, selectedNoteDraft.trim());
+                          }
+                        }}
+                      />
+                    </PropertyRow>
                     <div className="ca-ds-token-danger-footer">
                       {confirmDeletePath === selectedToken.path ? (
                         <Callout intent="danger" compact className="ca-ds-delete-confirm" title={`Delete ${selectedToken.path}?`}>
@@ -609,42 +1089,255 @@ export default function DesignSystemEditor() {
                   </PropertySection>
                 )}
 
-                <PropertySection title="Core Palette" badge={coreColorTokens.length} defaultOpen={!selectedArtboard}>
-                  {coreColorTokens.map(renderColorTokenRow)}
+                <PropertySection
+                  title="Colors"
+                  badge={allColorTokens.length}
+                  defaultOpen={!selectedArtboard}
+                  action={
+                    <Tooltip content="Add color token">
+                      <Button size="small" minimal icon={<AppIcon name="plus" size={12} />} aria-label="Add color" onClick={() => setAddingColor(v => !v)} />
+                    </Tooltip>
+                  }
+                >
+                  {addingColor && (
+                    <div className="ca-ds-inline-add">
+                      <div className="ca-ds-inline-row">
+                        <input
+                          type="color"
+                          className="ca-ds-color-native"
+                          aria-label="Pick color"
+                          value={/^#[0-9a-f]{6}$/iu.test(newColorHex) ? newColorHex : "#2563eb"}
+                          onChange={e => setNewColorHex(e.currentTarget.value)}
+                        />
+                        <InputGroup size="small" fill placeholder="Name (e.g. brand, surface)" value={newColorName} onValueChange={setNewColorName} />
+                        <InputGroup size="small" style={{ width: 82 }} placeholder="#2563EB" value={newColorHex} onValueChange={setNewColorHex} />
+                      </div>
+                      <InputGroup size="small" fill placeholder="Usage notes (optional)" value={newColorNote} onValueChange={setNewColorNote} />
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                        <Button size="small" minimal onClick={() => setAddingColor(false)}>Cancel</Button>
+                        <Button size="small" intent="primary" disabled={!newColorName.trim()} onClick={() => void handleAddColor()}>Add color</Button>
+                      </div>
+                    </div>
+                  )}
+                  {allColorTokens.length > 0 ? (
+                    allColorTokens.map(renderColorTokenRow)
+                  ) : !addingColor ? (
+                    <span style={{ opacity: 0.62, fontSize: 11.5 }}>No colors yet. Click + to add one.</span>
+                  ) : null}
                 </PropertySection>
 
-                {coreSpaceTokens.length > 0 && (
-                  <PropertySection title="Spacing" badge={coreSpaceTokens.length} defaultOpen={!selectedToken && !selectedArtboard}>
-                    {coreSpaceTokens.map(t => renderDimensionTokenRow(t, "↔"))}
-                  </PropertySection>
-                )}
+                <PropertySection
+                  title="Typography"
+                  badge={fontStackTokens.length + typographyStyleTokens.length}
+                  defaultOpen={fontStackTokens.length + typographyStyleTokens.length > 0 && !selectedToken && !selectedArtboard}
+                  action={
+                    <Tooltip content="Add typography style or font stack">
+                      <Button size="small" minimal icon={<AppIcon name="plus" size={12} />} aria-label="Add typography" onClick={() => setAddingType(v => !v)} />
+                    </Tooltip>
+                  }
+                >
+                  {addingType && (
+                    <div className="ca-ds-inline-add">
+                      <SegmentedProperty
+                        value={newTypeKind}
+                        options={[
+                          { value: "typography", label: "Text style" },
+                          { value: "fontFamily", label: "Font stack" },
+                        ]}
+                        onChange={v => setNewTypeKind(v as "typography" | "fontFamily")}
+                      />
+                      <InputGroup
+                        size="small"
+                        fill
+                        placeholder={newTypeKind === "typography" ? "Style name (e.g. display, heading, body)" : "Stack name (e.g. display, sans, mono)"}
+                        value={newTypeName}
+                        onValueChange={setNewTypeName}
+                      />
+                      <FontPicker value={newTypeFamily} localFonts={localFonts} onChange={setNewTypeFamily} />
+                      {newTypeKind === "typography" && (
+                        <div className="ca-text-style-grid">
+                          <ScrubNumericInput prefix="Sz" value={newTypeSize} unit="px" min={8} max={128} step={1} onCommit={setNewTypeSize} />
+                          <ScrubNumericInput prefix="Wt" value={newTypeWeight} min={100} max={900} step={100} onCommit={setNewTypeWeight} />
+                          <ScrubNumericInput prefix="LH" value={newTypeLineHeight} min={0.9} max={2.5} step={0.05} onCommit={setNewTypeLineHeight} />
+                        </div>
+                      )}
+                      <InputGroup size="small" fill placeholder="Usage notes (optional)" value={newTypeNote} onValueChange={setNewTypeNote} />
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                        <Button size="small" minimal onClick={() => setAddingType(false)}>Cancel</Button>
+                        <Button size="small" intent="primary" disabled={!newTypeName.trim()} onClick={() => void handleAddTypography()}>Add</Button>
+                      </div>
+                    </div>
+                  )}
 
-                {coreRadiusTokens.length > 0 && (
-                  <PropertySection title="Border Radius" badge={coreRadiusTokens.length} defaultOpen={false}>
-                    {coreRadiusTokens.map(t => renderDimensionTokenRow(t, "⌜"))}
+                  {fontStackTokens.map(tok => (
+                    <PropertyRow key={tok.path} label={tok.path.replace(/^font\./u, "")} hint={`${tok.path} · ${tok.cssValue}`}>
+                      <FontPicker value={tok.cssValue} localFonts={localFonts} onChange={ff => void runTokenCommit(tok, ff)} />
+                      <TokenNoteButton tokenPath={tok.path} note={tok.description} onSave={next => saveTokenNote(tok, next)} />
+                    </PropertyRow>
+                  ))}
+
+                  {typographyStyleTokens.map(tok => {
+                    const parsed = parseTypographyCss(tok.cssValue);
+                    const isOpen = expandedTypePath === tok.path;
+                    const shortName = tok.path.replace(/^typography\./u, "");
+                    return (
+                      <div key={tok.path} className="ca-ds-type-item">
+                        <div className="ca-ds-inline-row" style={{ gap: 2 }}>
+                          <button
+                            type="button"
+                            className="ca-ds-type-item-head"
+                            onClick={() => setExpandedTypePath(prev => prev === tok.path ? null : tok.path)}
+                          >
+                            <span style={{ fontWeight: 600, fontSize: 11.5 }}>{shortName}</span>
+                            <span style={{ opacity: 0.7, fontSize: 10.5, fontFamily: "var(--ca-mono-font, monospace)" }}>
+                              {parsed.fontSizePx}px · {parsed.fontWeight} · {parsed.lineHeight}
+                            </span>
+                          </button>
+                          <TokenNoteButton tokenPath={tok.path} note={tok.description} onSave={next => saveTokenNote(tok, next)} />
+                        </div>
+                        {isOpen && (
+                          <div className="ca-ds-type-item-body">
+                            <TextStylePicker
+                              fontFamily={parsed.fontFamily}
+                              fontSizePx={parsed.fontSizePx}
+                              fontWeight={parsed.fontWeight}
+                              lineHeight={parsed.lineHeight}
+                              localFonts={localFonts}
+                              onChange={patch => void alta.rpc.invoke("set-typography-style", { name: tok.path, mode, ...patch }).then(() => loadModel())}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {fontStackTokens.length === 0 && typographyStyleTokens.length === 0 && !addingType && (
+                    <span style={{ opacity: 0.62, fontSize: 11.5 }}>No font stacks or text styles yet. Click + to add one.</span>
+                  )}
+                </PropertySection>
+
+                {dynamicTokenGroups.map(section => (
+                  <PropertySection
+                    key={section.group}
+                    title={section.label}
+                    badge={section.tokens.length}
+                    defaultOpen={section.group === "space" && !selectedToken && !selectedArtboard}
+                    action={
+                      <Tooltip content={`Add token to ${section.label}`}>
+                        <Button
+                          size="small"
+                          minimal
+                          icon={<AppIcon name="plus" size={12} />}
+                          aria-label={`Add token to ${section.label}`}
+                          onClick={() => {
+                            setAddingInGroup(prev => prev === section.group ? null : section.group);
+                            setGroupTokName("");
+                            setGroupTokVal(section.defaultType === "dimension" ? "16px" : "");
+                            setGroupTokNote("");
+                          }}
+                        />
+                      </Tooltip>
+                    }
+                  >
+                    {addingInGroup === section.group && (
+                      <div className="ca-ds-inline-add">
+                        <div className="ca-ds-inline-row">
+                          <InputGroup size="small" fill placeholder="Token name" value={groupTokName} onValueChange={setGroupTokName} />
+                          <InputGroup size="small" style={{ width: 96 }} placeholder="Value" value={groupTokVal} onValueChange={setGroupTokVal} />
+                        </div>
+                        <InputGroup size="small" fill placeholder="Usage notes (optional)" value={groupTokNote} onValueChange={setGroupTokNote} />
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                          <Button size="small" minimal onClick={() => setAddingInGroup(null)}>Cancel</Button>
+                          <Button size="small" intent="primary" disabled={!groupTokName.trim() || !groupTokVal.trim()} onClick={() => void handleAddInGroup(section.group, section.defaultType)}>Add</Button>
+                        </div>
+                      </div>
+                    )}
+                    {section.tokens.map(tok => renderGenericTokenRow(tok, section.group))}
                   </PropertySection>
-                )}
+                ))}
+
+                <PropertySection
+                  title="Token Groups"
+                  defaultOpen={currentTokens.length === 0}
+                  action={
+                    <Tooltip content="Add custom token group">
+                      <Button size="small" minimal icon={<AppIcon name="plus" size={12} />} aria-label="Add token group" onClick={() => setAddingGroup(v => !v)} />
+                    </Tooltip>
+                  }
+                >
+                  {addingGroup ? (
+                    <div className="ca-ds-inline-add">
+                      <div className="ca-ds-group-chips">
+                        {SUGGESTED_GROUPS.map(g => (
+                          <Button
+                            key={g.id}
+                            size="small"
+                            minimal
+                            active={newGroupId === g.id}
+                            onClick={() => {
+                              setNewGroupId(g.id);
+                              setNewGroupType(g.type);
+                              setNewGroupTokName(g.sampleName);
+                              setNewGroupTokVal(g.sampleValue);
+                            }}
+                          >
+                            {g.label}
+                          </Button>
+                        ))}
+                      </div>
+                      <div className="ca-ds-inline-row">
+                        <InputGroup size="small" fill placeholder="Group (e.g. size, opacity)" value={newGroupId} onValueChange={setNewGroupId} />
+                        <HTMLSelect minimal value={newGroupType} onChange={e => setNewGroupType(e.currentTarget.value)}>
+                          <option value="dimension">dimension</option>
+                          <option value="number">number</option>
+                          <option value="duration">duration</option>
+                          <option value="shadow">shadow</option>
+                          <option value="string">string</option>
+                        </HTMLSelect>
+                      </div>
+                      <div className="ca-ds-inline-row">
+                        <InputGroup size="small" fill placeholder="First token name" value={newGroupTokName} onValueChange={setNewGroupTokName} />
+                        <InputGroup size="small" style={{ width: 96 }} placeholder="Value" value={newGroupTokVal} onValueChange={setNewGroupTokVal} />
+                      </div>
+                      <InputGroup size="small" fill placeholder="Usage notes (optional)" value={newGroupTokNote} onValueChange={setNewGroupTokNote} />
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                        <Button size="small" minimal onClick={() => setAddingGroup(false)}>Cancel</Button>
+                        <Button size="small" intent="primary" disabled={!newGroupId.trim() || !newGroupTokName.trim() || !newGroupTokVal.trim()} onClick={() => void handleAddCustomGroup()}>
+                          Create group
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button size="small" minimal alignText="start" icon={<AppIcon name="plus" size={12} />} onClick={() => setAddingGroup(true)}>
+                      Add token group (Size, Opacity, Border width, Motion…)
+                    </Button>
+                  )}
+                </PropertySection>
               </div>
             }
           />
 
           <Tab
             id="tokens"
-            title={`Tokens (${matrixRows.length})`}
+            title="Tokens"
             panel={
               <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
                 {addingToken && (
                   <div style={{ padding: 8, borderBottom: "1px solid var(--ca-border-subtle, rgba(128,128,128,0.2))", display: "flex", flexDirection: "column", gap: 6 }}>
-                    <InputGroup size="small" placeholder="Token path (e.g. color.highlight)" value={newPath} onValueChange={setNewPath} />
+                    <InputGroup size="small" placeholder="Token path (e.g. color.highlight or size.control-md)" value={newPath} onValueChange={setNewPath} />
                     <div style={{ display: "flex", gap: 6 }}>
                       <HTMLSelect minimal value={newType} onChange={e => setNewType(e.currentTarget.value)}>
                         <option value="color">color</option>
                         <option value="dimension">dimension</option>
                         <option value="fontFamily">fontFamily</option>
                         <option value="number">number</option>
+                        <option value="duration">duration</option>
+                        <option value="shadow">shadow</option>
+                        <option value="string">string</option>
                       </HTMLSelect>
                       <InputGroup size="small" fill placeholder="Value" value={newVal} onValueChange={setNewVal} />
                     </div>
+                    <InputGroup size="small" fill placeholder="Usage notes (optional)" value={newNote} onValueChange={setNewNote} />
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
                       <Button size="small" minimal onClick={() => setAddingToken(false)}>Cancel</Button>
                       <Button size="small" intent="primary" onClick={() => void handleAddToken()}>Add</Button>
@@ -666,6 +1359,98 @@ export default function DesignSystemEditor() {
                   onDelete={path => void handleDeleteToken(path)}
                   onAddToken={() => setAddingToken(v => !v)}
                 />
+              </div>
+            }
+          />
+
+          <Tab
+            id="docs"
+            title={docs.length > 1 ? `Docs (${docs.length})` : "Docs"}
+            panel={
+              <div className="ca-ds-docs-pane">
+                <div className="ca-ds-docs-list">
+                  {docs.map(doc => (
+                    <Button
+                      key={doc.id}
+                      size="small"
+                      minimal
+                      active={activeDoc?.id === doc.id}
+                      icon={<AppIcon name="file" size={11} />}
+                      onClick={() => {
+                        setActiveDocId(doc.id);
+                        setDocDraft(doc.markdown);
+                        setDocDirty(false);
+                        setConfirmDeleteDocId(null);
+                      }}
+                    >
+                      {doc.isOverview ? "Overview" : doc.title}
+                    </Button>
+                  ))}
+                  <Tooltip content="Add Markdown guide under docs/">
+                    <Button size="small" minimal icon={<AppIcon name="plus" size={12} />} onClick={() => setAddingDoc(v => !v)}>
+                      New doc
+                    </Button>
+                  </Tooltip>
+                </div>
+
+                {addingDoc && (
+                  <div className="ca-ds-inline-add">
+                    <InputGroup
+                      size="small"
+                      autoFocus
+                      placeholder="Document title (e.g. Writing, Patterns, Accessibility)"
+                      value={newDocTitle}
+                      onValueChange={setNewDocTitle}
+                      onKeyDown={e => {
+                        if (e.key === "Enter") { e.preventDefault(); void handleCreateDoc(); }
+                        else if (e.key === "Escape") setAddingDoc(false);
+                      }}
+                    />
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                      <Button size="small" minimal onClick={() => setAddingDoc(false)}>Cancel</Button>
+                      <Button size="small" intent="primary" disabled={!newDocTitle.trim()} loading={savingDoc} onClick={() => void handleCreateDoc()}>Create</Button>
+                    </div>
+                  </div>
+                )}
+
+                {activeDoc && (
+                  <>
+                    <div style={{ fontSize: 11, opacity: 0.7, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span><code>{activeDoc.path}</code>{activeDoc.isOverview ? " · YAML token front matter syncs automatically" : ""}</span>
+                      {docDirty && <Tag minimal intent="warning">Unsaved</Tag>}
+                    </div>
+                    <textarea
+                      className="ca-ds-docs-editor"
+                      value={docDraft}
+                      aria-label={`Markdown editor for ${activeDoc.path}`}
+                      onChange={e => { setDocDraft(e.currentTarget.value); setDocDirty(true); }}
+                      onKeyDown={e => {
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                          e.preventDefault();
+                          void handleSaveDoc();
+                        }
+                      }}
+                    />
+                    <div className="ca-ds-docs-footer">
+                      {!activeDoc.isOverview ? (
+                        confirmDeleteDocId === activeDoc.id ? (
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <span style={{ fontSize: 11 }}>Delete {activeDoc.path}?</span>
+                            <Button size="small" minimal onClick={() => setConfirmDeleteDocId(null)}>Cancel</Button>
+                            <Button size="small" intent="danger" onClick={() => void handleDeleteDoc(activeDoc.id)}>Delete</Button>
+                          </div>
+                        ) : (
+                          <Button size="small" minimal intent="danger" icon={<AppIcon name="trash" size={12} />} onClick={() => setConfirmDeleteDocId(activeDoc.id)}>
+                            Delete doc…
+                          </Button>
+                        )
+                      ) : <span />}
+                      <Button size="small" intent="primary" disabled={!docDirty} loading={savingDoc} onClick={() => void handleSaveDoc()}>
+                        Save Markdown
+                      </Button>
+                    </div>
+                  </>
+                )}
               </div>
             }
           />
@@ -738,7 +1523,9 @@ export default function DesignSystemEditor() {
                       ? `${wcagFailures.length} WCAG 2.2 AA contrast failure(s) need attention.`
                       : manualReviewPairs.length > 0
                         ? `${manualReviewPairs.length} contrast pair(s) require manual review (unresolved alias or translucent color).`
-                        : `All ${model.audit.contrast.length} checked contrast pairs meet WCAG 2.2 AA.`}
+                        : model.audit.contrast.length === 0
+                          ? "Add color tokens with contrast roles to run WCAG 2.2 AA checks."
+                          : `All ${model.audit.contrast.length} checked contrast pairs meet WCAG 2.2 AA.`}
                   </Callout>
 
                   {model.modes.length > 1 && (
@@ -811,10 +1598,11 @@ export default function DesignSystemEditor() {
                 <div className="ca-ds-export-bar">
                   <HTMLSelect fill value={exportFormat} aria-label="Export format" onChange={e => setExportFormat(e.currentTarget.value)}>
                     <option value="css">CSS Custom Properties (tokens.css)</option>
-                    <option value="tailwind-v4">Tailwind CSS v4 (@theme inline)</option>
+                    <option value="tailwind">Tailwind CSS v4 (@theme inline)</option>
                     <option value="design-md">DESIGN.md Brief</option>
                     <option value="dtcg">W3C DTCG Tokens JSON</option>
                     <option value="tokens-json">Resolved Flat Tokens JSON</option>
+                    <option value="shadcn">shadcn/ui Theme JSON</option>
                   </HTMLSelect>
                   <Button
                     size="small"

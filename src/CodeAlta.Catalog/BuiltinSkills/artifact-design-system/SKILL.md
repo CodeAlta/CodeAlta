@@ -7,13 +7,14 @@ description: Create, extract, audit, and refine a reusable design-system artifac
 
 A `design-system` artifact is a first-class, reusable visual language kept as a folder of the project (`artifacts/<name>/`). It owns:
 
-- `tokens/base.tokens.json` and `tokens/modes/*.tokens.json` — canonical **W3C DTCG 2025.10** tokens with `$extensions["io.codealta"].id` stable identifiers
+- `tokens/base.tokens.json` and `tokens/modes/*.tokens.json` — canonical **W3C DTCG 2025.10** tokens with `$description` usage notes, custom token groups (`size`, `border-width`, `opacity`, `z-index`, `duration`, `easing`, `breakpoint`, etc.), and `$extensions["io.codealta"].id` stable identifiers
 - `tokens/theme.resolver.json` — local multi-mode resolver (`light`, `dark`, optional `high-contrast` or brand modes)
-- `patterns/deck.json` — 16:9 presentation slide canvas geometry, chart series order, and 6 deck master archetypes
+- `patterns/deck.json` — 16:9 presentation slide canvas geometry, chart series order, and deck master archetypes
 - `components/<id>.json` — data-only declarative UI component recipes rendered safely in Shadow DOM
-- `assets/catalog.json` — locally stored fonts/logos with explicit redistribution `rights` (`redistributable` | `internal-only` | `unknown`)
-- `DESIGN.md` — human- and agent-readable design brief (auto-synced YAML front matter + hand-authored prose guidelines below `---`)
-- `generated/` + `index.html` — deterministically compiled `tokens.css`, `slides.css`, `board.json`, spatial artboards (`generated/boards/*.html`), standalone 7-view specimen (`index.html`), and 3-way drift receipt (`generated/build.json`)
+- `assets/catalog.json` — locally stored fonts/logos/icons with explicit redistribution `rights` (`redistributable` | `internal-only` | `unknown`)
+- `DESIGN.md` and `docs/*.md` — human- and agent-readable overview brief (auto-synced YAML front matter + hand-authored prose below `---`) plus additional Markdown guides (writing, patterns, accessibility, brand rules)
+- `meta/pages.json` — optional custom pages, custom artboards, and renamed page/artboard titles
+- `generated/` + `index.html` — deterministically compiled `tokens.css`, `slides.css`, `board.json`, adaptive spatial artboards (`generated/boards/*.html`), standalone Living Specimen (`index.html`), and 3-way drift receipt (`generated/build.json`)
 
 Every `design-system` artifact offers two versioned protocols to consumers: `design.tokens/v1` and `design.deck-theme/v1`. Consumers bind it optionally via `--use theme=<ref>` (or `--use partner=<ref>`) into pinned, offline-portable `inputs/<slot>/` snapshots.
 
@@ -22,9 +23,9 @@ Every `design-system` artifact offers two versioned protocols to consumers: `des
 Before writing tokens, identify which of the 4 workflows fits the user's request:
 
 1. **Describe it (guided aesthetic direction):**
-   - If the request is open-ended, ask 1–3 concise, skippable questions (target audience, product UI vs. decks vs. editorial docs, light/dark priority, aesthetic references or anti-references).
+   - When the user asks to create a design system from scratch without naming a brand or product (e.g. *"Create a complete design system for an exhaustive example"*), ask 1–2 crisp clarifying questions first (using `alta ask` with concrete options like **SaaS / productivity**, **Developer tool / telemetry**, **Editorial / publishing**, **Consumer / e-commerce**, or **Executive deck**) so the invented brand and tone match what they want.
    - Never fall back to generic purple-on-white SaaS defaults. Commit to a coherent visual thesis: paper/surface temperature, ink contrast discipline, a single primary accent + supporting secondary, deliberate corner geometry, and clear typographic pairing.
-   - Start from the closest neutral preset (`swiss-editorial`, `technical-dark`, `warm-paper`, `high-contrast-mono`, `executive-deck`, `clean-product`) and immediately customize tokens, typography, component recipes, and `DESIGN.md` to fit the brief.
+   - New design systems start **empty** by default (showing a Getting Started onboarding artboard). Either author tokens directly with `batch-set-tokens` / `set-typography-style` / `upsert-doc` / `upsert-component`, or seed from the closest neutral preset (`apply-preset` with `swiss-editorial`, `technical-dark`, `warm-paper`, `high-contrast-mono`, `executive-deck`, or `clean-product`) and customize every role to fit the brief.
 2. **Extract from an existing repository (codebase scan):**
    - Inspect files in strict priority order: (a) existing DTCG / Figma token JSON, (b) CSS custom properties (`:root`) and Tailwind `@theme` blocks, (c) UI component styles and Storybook stories, (d) repeated literal hex/font/spacing values.
    - **Never execute repository build scripts or arbitrary config JS** during extraction.
@@ -39,10 +40,10 @@ Before writing tokens, identify which of the 4 workflows fits the user's request
 ## 2. Create and Open
 
 ```text
-alta artifact create acme-ds --type design-system --title "Acme Design System" --description "Editorial light/dark tokens and deck masters for Acme." --stdin
+alta artifact create acme-ds --type design-system --title "Acme Design System" --description "Editorial light/dark tokens and deck masters for Acme."
 ```
 
-With optional JSON on stdin:
+By default this starts **empty** with a Getting Started onboarding artboard. Pass `--stdin` with optional JSON to seed from a sample preset or import an existing `DESIGN.md`:
 ```json
 { "preset": "swiss-editorial" }
 ```
@@ -53,14 +54,16 @@ Immediately open the artifact beside the session with `alta artifact open <ref>`
 
 Use `alta artifact op <ref> <operation> --stdin` (passing `--expected-revision <rev>` when iterating) so canonical files, `DESIGN.md` front matter, CSS, artboards, and `generated/build.json` stay in sync:
 
-- **Single token edit:** `set-token` (`{"path":"color.accent","value":"#0F766E","mode":"light","provenance":"brief"}`)
-- **Bulk token edit (preferred for full themes):** `batch-set-tokens` (`{"tokens":[{"path":"color.surface","value":"#FAF8F4","mode":"light"}, ...]}`)
-- **Typography scale:** `set-typography-style` (`{"name":"display","fontFamily":"\"Newsreader\", Georgia, serif","fontSize":"44px","fontWeight":700,"lineHeight":1.1,"letterSpacing":"-0.025em"}`)
+- **Single token edit (with usage notes):** `set-token` (`{"path":"color.accent","value":"#0F766E","mode":"light","description":"Primary brand fill for main actions and active nav markers.","provenance":"brief"}`)
+- **Bulk token edit (preferred for full themes & custom groups like `size.*`, `border-width.*`, `opacity.*`, `duration.*`):** `batch-set-tokens` (`{"tokens":[{"path":"color.surface","value":"#FAF8F4","mode":"light","description":"Primary page canvas."}, ...]}`)
+- **Typography scale:** `set-typography-style` (`{"name":"display","fontFamily":"\"Newsreader\", Georgia, serif","fontSize":"44px","fontWeight":700,"lineHeight":1.1,"letterSpacing":"-0.025em","description":"Hero headlines; use once per screen."}`)
 - **Rename without breaking aliases:** `rename-token` (`{"oldPath":"color.brand","newPath":"color.accent"}`)
 - **Add custom mode:** `set-mode` (`{"mode":"high-contrast"}`)
+- **Apply a starter preset to an empty system:** `apply-preset` (`{"preset":"warm-paper"}`)
 - **Component specimens:** `upsert-component` (declarative Shadow-DOM recipe — allowlisted HTML tags, `--ds-*` CSS variables only, zero `<script>`)
-- **Presentation deck theme:** `upsert-deck-pattern` (16:9 canvas, margins, chart series order, and 6 masters)
-- **Editorial brief:** `update-guidelines` (replaces prose below `---` in `DESIGN.md` with clear Design Thesis, Color Usage Rules, Typography & Rhythm, Component Guidance, and Do's & Don'ts)
+- **Presentation deck theme:** `upsert-deck-pattern` (16:9 canvas, margins, chart series order, and masters)
+- **Markdown docs (`DESIGN.md` & `docs/*.md`):** `upsert-doc` (`{"id":"overview","markdown":"..."}` for `DESIGN.md`, or `{"id":"writing","title":"Writing & Voice","markdown":"..."}` for `docs/writing.md`), `delete-doc` (`{"id":"writing"}`), or `update-guidelines`
+- **Custom pages & artboards:** `upsert-page` (`{"name":"Brand Book"}`), `delete-page` (`{"id":"brand-book"}`), `upsert-artboard` (`{"page":"brand-book","title":"Voice & Tone","kind":"doc","docId":"writing"}` or `{"page":"foundations","title":"Control Sizes","kind":"tokens","group":"size"}`), `delete-artboard` (`{"id":"..."}`)
 - **Atomic extraction import:** `apply-import` (preserves locally overridden tokens unless `overwriteLocal: true`, writes grouped review decisions to `meta/decisions.json`)
 - **Recompile after direct token edits:** `sync` (refuses to overwrite manually modified `generated/*` files unless `force: true`)
 

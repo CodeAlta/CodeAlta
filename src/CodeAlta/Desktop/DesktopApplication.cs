@@ -1597,9 +1597,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     }, artifactContexts)
                     {
                         Projects = host.ProjectCatalog,
-                        RunAlta = async (arguments, token) =>
+                        RunAlta = async (arguments, stdin, token) =>
                         {
-                            var result = await altaCommands.InvokeAsync(arguments, caller: AltaCallerIdentity.Host, cancellationToken: token).ConfigureAwait(false);
+                            var result = await altaCommands.InvokeAsync(arguments, stdin: stdin, caller: AltaCallerIdentity.Host, cancellationToken: token).ConfigureAwait(false);
                             return (result.ExitCode, result.Stdout, result.Stderr);
                         },
                         ChooseSavePath = shell.ChooseSavePathAsync, PublishEditor = canvases is null ? null : canvases.PublishScriptOf,

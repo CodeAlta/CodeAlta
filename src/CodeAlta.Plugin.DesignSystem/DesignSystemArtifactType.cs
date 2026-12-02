@@ -51,7 +51,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 Description = "Design tokens plus 16:9 presentation slide dimensions, margins, chart series (slides.css), and deck masters (deck.json).",
             },
         ],
-        CreateInputSchema = """{"type":"object","properties":{"preset":{"type":"string","enum":["swiss-editorial","technical-dark","warm-paper","high-contrast-mono","executive-deck","clean-product"],"description":"Built-in neutral starter archetype (default: swiss-editorial)."},"designMd":{"type":"string","description":"Optional DESIGN.md content (YAML front matter and/or prose) to import as initial tokens and guidelines."}},"additionalProperties":false}""",
+        CreateInputSchema = """{"type":"object","properties":{"preset":{"type":"string","enum":["blank","swiss-editorial","technical-dark","warm-paper","high-contrast-mono","executive-deck","clean-product"],"description":"Starter template. Omit or pass 'blank' to start with an empty design system, or choose one of the 6 curated sample presets."},"designMd":{"type":"string","description":"Optional DESIGN.md content (YAML front matter and/or prose) to import as initial tokens and guidelines."}},"additionalProperties":false}""",
         Handler = new DesignSystemArtifactType(),
     };
 
@@ -91,10 +91,66 @@ public sealed class DesignSystemArtifactType : IArtifactType
         new()
         {
             Name = "export-format",
-            Description = "Renders a text export preview (css, tailwind, dtcg, design-md, shadcn) with an explicit conversion loss report.",
+            Description = "Renders a text export preview (css, tailwind, tailwind-v4, dtcg, design-md, shadcn, tokens-json) with an explicit conversion loss report.",
             ReadOnly = true,
-            InputSchema = """{"type":"object","properties":{"format":{"type":"string","enum":["css","tailwind","dtcg","design-md","shadcn"]},"mode":{"type":"string"}},"required":["format"],"additionalProperties":false}""",
+            InputSchema = """{"type":"object","properties":{"format":{"type":"string","enum":["css","tailwind","tailwind-v4","dtcg","design-md","shadcn","tokens-json"]},"mode":{"type":"string"}},"required":["format"],"additionalProperties":false}""",
             Handler = ExportFormatPreviewAsync,
+        },
+        new()
+        {
+            Name = "apply-preset",
+            Description = "Populates the design system from one of the 6 curated WCAG 2.2 AA sample presets and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"preset":{"type":"string","enum":["swiss-editorial","technical-dark","warm-paper","high-contrast-mono","executive-deck","clean-product"]},"force":{"type":"boolean"}},"required":["preset"],"additionalProperties":false}""",
+            Handler = ApplyPresetAsync,
+        },
+        new()
+        {
+            Name = "upsert-doc",
+            Description = "Creates or updates DESIGN.md (id 'overview') or a custom Markdown guide under docs/<id>.md and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"markdown":{"type":"string"},"force":{"type":"boolean"}},"required":["markdown"],"additionalProperties":false}""",
+            Handler = UpsertDocAsync,
+        },
+        new()
+        {
+            Name = "delete-doc",
+            Description = "Deletes a custom Markdown guide under docs/<id>.md (cannot delete DESIGN.md overview) and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"force":{"type":"boolean"}},"required":["id"],"additionalProperties":false}""",
+            Handler = DeleteDocAsync,
+        },
+        new()
+        {
+            Name = "upsert-page",
+            Description = "Creates a custom board page or renames an existing page in meta/pages.json and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"force":{"type":"boolean"}},"required":["name"],"additionalProperties":false}""",
+            Handler = UpsertPageAsync,
+        },
+        new()
+        {
+            Name = "delete-page",
+            Description = "Deletes a custom board page and its custom artboards from meta/pages.json and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"force":{"type":"boolean"}},"required":["id"],"additionalProperties":false}""",
+            Handler = DeletePageAsync,
+        },
+        new()
+        {
+            Name = "upsert-artboard",
+            Description = "Creates or updates a custom artboard (doc, tokens, or notes) or renames a built-in artboard in meta/pages.json and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"page":{"type":"string"},"title":{"type":"string"},"kind":{"type":"string","enum":["doc","tokens","notes"]},"docId":{"type":"string"},"group":{"type":"string"},"markdown":{"type":"string"},"width":{"type":"number"},"height":{"type":"number"},"mode":{"type":"string"},"force":{"type":"boolean"}},"required":["title"],"additionalProperties":false}""",
+            Handler = UpsertArtboardAsync,
+        },
+        new()
+        {
+            Name = "delete-artboard",
+            Description = "Deletes a custom artboard or hides a built-in artboard in meta/pages.json and recompiles.",
+            Staged = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"force":{"type":"boolean"}},"required":["id"],"additionalProperties":false}""",
+            Handler = DeleteArtboardAsync,
         },
         new()
         {
@@ -213,17 +269,30 @@ public sealed class DesignSystemArtifactType : IArtifactType
         ArgumentNullException.ThrowIfNull(context);
         var presetId = GetString(context.Input, "preset");
         var designMd = GetString(context.Input, "designMd");
-        var preset = DesignSystemPresets.Find(presetId);
         var imported = !string.IsNullOrWhiteSpace(designMd) ? DesignSystemMarkdown.ParseImport(designMd) : null;
-        var title = context.Manifest.Card?.Title ?? imported?.Title ?? preset.DisplayName;
 
-        DesignSystemPresets.Scaffold(context.Folder, title, preset, imported);
+        string title;
+        string accentHex;
+        if (DesignSystemPresets.IsBlank(presetId))
+        {
+            title = context.Manifest.Card?.Title ?? imported?.Title ?? "Design System";
+            accentHex = context.Manifest.Card?.Color ?? "#7c3aed";
+            DesignSystemPresets.ScaffoldEmpty(context.Folder, title, imported);
+        }
+        else
+        {
+            var preset = DesignSystemPresets.Find(presetId);
+            title = context.Manifest.Card?.Title ?? imported?.Title ?? preset.DisplayName;
+            accentHex = context.Manifest.Card?.Color ?? preset.AccentHex;
+            DesignSystemPresets.Scaffold(context.Folder, title, preset, imported);
+        }
+
         DesignSystemCompiler.Compile(context.Folder, title, force: true);
 
         var card = (context.Manifest.Card ?? new ArtifactCard()) with
         {
             Title = title,
-            Color = context.Manifest.Card?.Color ?? preset.AccentHex,
+            Color = accentHex,
         };
         return new(context.Manifest with { Entry = "index.html", Card = card });
     }
@@ -552,16 +621,20 @@ public sealed class DesignSystemArtifactType : IArtifactType
 
     private static ValueTask<ArtifactOperationResult> GetModelAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
     {
+        var title = context.Manifest.Card?.Title ?? "Design System";
         var model = DesignSystemTokens.LoadAndResolve(context.Folder);
         var assets = DesignSystemCompiler.LoadAssetCatalog(context.Folder);
         var deck = DesignSystemCompiler.LoadDeckPatterns(context.Folder);
         var components = DesignSystemCompiler.LoadComponents(context.Folder);
         var decisions = DesignSystemCompiler.LoadDecisions(context.Folder);
+        var pagesConfig = DesignSystemCompiler.LoadPagesConfig(context.Folder);
         var board = DesignSystemCompiler.TryLoadExistingBoard(context.Folder);
         var audit = DesignSystemAuditor.Audit(model, assets, context.Folder);
         var drift = DesignSystemCompiler.CheckDrift(context.Folder);
-        var mdPath = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
-        var prose = File.Exists(mdPath) ? DesignSystemMarkdown.StripFrontMatter(File.ReadAllText(mdPath, Utf8)) : string.Empty;
+        var docs = DesignSystemCompiler.LoadDocs(context.Folder, title);
+        var prose = docs.FirstOrDefault(static d => d.IsOverview)?.Markdown ?? string.Empty;
+        var defTokens = model.ByMode.TryGetValue(model.DefaultMode, out var d0) ? d0 : new Dictionary<string, ResolvedDesignToken>();
+        var isEmpty = defTokens.Count == 0 && components.Count == 0 && deck.Masters.Count == 0 && assets.Assets.Count == 0 && docs.Count <= 1;
 
         var byModeObj = new JsonObject();
         foreach (var (mode, dict) in model.ByMode)
@@ -591,9 +664,36 @@ public sealed class DesignSystemArtifactType : IArtifactType
             byModeObj[mode] = modeArr;
         }
 
+        var docsArr = new JsonArray();
+        foreach (var doc in docs)
+        {
+            docsArr.Add(new JsonObject
+            {
+                ["id"] = doc.Id,
+                ["title"] = doc.Title,
+                ["path"] = doc.Path,
+                ["markdown"] = doc.Markdown,
+                ["isOverview"] = doc.IsOverview,
+            });
+        }
+
+        var presetsArr = new JsonArray();
+        foreach (var preset in DesignSystemPresets.All)
+        {
+            presetsArr.Add(new JsonObject
+            {
+                ["id"] = preset.Id,
+                ["displayName"] = preset.DisplayName,
+                ["summary"] = preset.Summary,
+                ["mood"] = preset.Mood,
+                ["accentHex"] = preset.AccentHex,
+            });
+        }
+
         var root = new JsonObject
         {
-            ["title"] = context.Manifest.Card?.Title ?? "Design System",
+            ["title"] = title,
+            ["isEmpty"] = isEmpty,
             ["defaultMode"] = model.DefaultMode,
             ["modes"] = new JsonArray([.. model.Modes.Select(static m => JsonValue.Create(m))]),
             ["tokensByMode"] = byModeObj,
@@ -603,7 +703,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
             ["assets"] = JsonNode.Parse(JsonSerializer.Serialize(assets, DesignSystemJsonContext.Default.DesignSystemAssetCatalog)),
             ["decisions"] = JsonNode.Parse(JsonSerializer.Serialize(decisions, DesignSystemJsonContext.Default.DesignSystemReviewDecisionSet)),
             ["board"] = board is null ? null : JsonNode.Parse(JsonSerializer.Serialize(board, DesignSystemJsonContext.Default.DesignSystemBoardManifest)),
+            ["pagesConfig"] = JsonNode.Parse(JsonSerializer.Serialize(pagesConfig, DesignSystemJsonContext.Default.DesignSystemPagesConfig)),
             ["components"] = new JsonArray([.. components.Select(static c => JsonNode.Parse(JsonSerializer.Serialize(c, DesignSystemJsonContext.Default.DesignSystemComponentRecipe)))]),
+            ["docs"] = docsArr,
+            ["presets"] = presetsArr,
             ["guidelines"] = prose,
         };
 
@@ -684,8 +787,12 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 content = DesignSystemCompiler.EmitTokensCss(model, assets, redistributableFontsOnly: true);
                 break;
             case "tailwind":
+            case "tailwind-v4":
                 content = EmitTailwindV4Theme(model, mode);
                 if (model.Modes.Count > 1) losses.Add("Tailwind @theme snippet shows the active mode; pair with tokens.css for multi-mode switching.");
+                break;
+            case "tokens-json":
+                content = DesignSystemCompiler.EmitResolvedTokensJson(model);
                 break;
             case "dtcg":
                 var basePath = Path.Combine(context.Folder, "tokens", "base.tokens.json");
@@ -1097,6 +1204,297 @@ public sealed class DesignSystemArtifactType : IArtifactType
             Changed = written,
             Undo = new("resize-artboard", ToElement(new JsonObject { ["id"] = id, ["width"] = prev.Width, ["height"] = prev.Height, ["sizing"] = prev.Sizing, ["radius"] = prev.Radius }), $"Resize artboard {prev.Title}"),
         });
+    }
+
+    private static ValueTask<ArtifactOperationResult> ApplyPresetAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var presetId = RequireString(context.Input, "preset");
+        var force = GetBool(context.Input, "force");
+        var preset = DesignSystemPresets.Find(presetId);
+        var title = context.Manifest.Card?.Title ?? preset.DisplayName;
+        DesignSystemPresets.Scaffold(context.Folder, title, preset);
+        var compiled = DesignSystemCompiler.Compile(context.Folder, title, force: true);
+        return new(new ArtifactOperationResult
+        {
+            Changed = ["tokens/base.tokens.json", "tokens/modes/dark.tokens.json", "tokens/theme.resolver.json", "patterns/deck.json", DesignSystemMarkdown.FileName, .. compiled.WrittenFiles],
+            Output = ToElement(new JsonObject
+            {
+                ["preset"] = preset.Id,
+                ["tokens"] = compiled.Model.ByMode[compiled.Model.DefaultMode].Count,
+                ["wcagFailures"] = compiled.Audit.WcagFailureCount,
+            }),
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> UpsertDocAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var markdown = RequireString(context.Input, "markdown");
+        var rawId = GetString(context.Input, "id");
+        var title = GetString(context.Input, "title");
+        var force = GetBool(context.Input, "force");
+        var id = string.IsNullOrWhiteSpace(rawId)
+            ? Slugify(title ?? "guide", "guide")
+            : rawId.Trim().ToLowerInvariant();
+
+        if (string.Equals(id, "overview", StringComparison.Ordinal))
+        {
+            var full = Path.Combine(context.Folder, DesignSystemMarkdown.FileName);
+            var prev = File.Exists(full) ? DesignSystemMarkdown.StripFrontMatter(File.ReadAllText(full, Utf8)) : string.Empty;
+            File.WriteAllText(full, DesignSystemMarkdown.StripFrontMatter(markdown), Utf8);
+            var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
+            return new(new ArtifactOperationResult
+            {
+                Changed = [DesignSystemMarkdown.FileName, .. compiled.WrittenFiles],
+                Undo = new("upsert-doc", ToElement(new JsonObject { ["id"] = "overview", ["markdown"] = prev, ["force"] = true }), "Update DESIGN.md"),
+                Output = ToElement(new JsonObject { ["id"] = "overview", ["path"] = DesignSystemMarkdown.FileName }),
+            });
+        }
+
+        if (!ArtifactName.IsValid(id))
+            throw new ArgumentException($"Document id `{id}` must be 1 to 64 lowercase letters, digits, and hyphens.");
+
+        var rel = $"docs/{id}.md";
+        var docFull = ArtifactPath.Combine(context.Folder, rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(docFull)!);
+        var existed = File.Exists(docFull);
+        var previous = existed ? File.ReadAllText(docFull, Utf8) : null;
+        var body = markdown.Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (!string.IsNullOrWhiteSpace(title) && !body.TrimStart().StartsWith("# ", StringComparison.Ordinal))
+            body = $"# {title.Trim()}\n\n{body}";
+        File.WriteAllText(docFull, body.EndsWith('\n') ? body : body + "\n", Utf8);
+
+        var compiledDoc = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force);
+        ArtifactUndoOperation undo = existed && previous is not null
+            ? new("upsert-doc", ToElement(new JsonObject { ["id"] = id, ["markdown"] = previous, ["force"] = true }), $"Update {rel}")
+            : new("delete-doc", ToElement(new JsonObject { ["id"] = id, ["force"] = true }), $"Add {rel}");
+        return new(new ArtifactOperationResult
+        {
+            Changed = [rel, .. compiledDoc.WrittenFiles],
+            Undo = undo,
+            Output = ToElement(new JsonObject { ["id"] = id, ["path"] = rel }),
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> DeleteDocAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var id = RequireString(context.Input, "id").Trim().ToLowerInvariant();
+        if (string.Equals(id, "overview", StringComparison.Ordinal))
+            throw new ArtifactOperationException("doc.protected", "The root DESIGN.md overview document cannot be deleted.");
+        if (!ArtifactName.IsValid(id))
+            throw new ArgumentException($"Document id `{id}` must be 1 to 64 lowercase letters, digits, and hyphens.");
+
+        var rel = $"docs/{id}.md";
+        var full = ArtifactPath.Combine(context.Folder, rel);
+        if (!File.Exists(full))
+            throw new ArtifactOperationException("doc.notFound", $"Document `{rel}` was not found.");
+
+        var previous = File.ReadAllText(full, Utf8);
+        File.Delete(full);
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+        return new(new ArtifactOperationResult
+        {
+            Changed = [rel, .. compiled.WrittenFiles],
+            Undo = new("upsert-doc", ToElement(new JsonObject { ["id"] = id, ["markdown"] = previous, ["force"] = true }), $"Delete {rel}"),
+            Output = ToElement(new JsonObject { ["id"] = id, ["deleted"] = true }),
+        });
+    }
+
+    private static readonly HashSet<string> BuiltInPageIds = new(["overview", "foundations", "specimens", "guidelines"], StringComparer.Ordinal);
+
+    private static ValueTask<ArtifactOperationResult> UpsertPageAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var name = RequireString(context.Input, "name").Trim();
+        if (name.Length == 0 || name.Length > 80)
+            throw new ArgumentException("Page `name` must be 1 to 80 characters.");
+        var rawId = GetString(context.Input, "id");
+        var id = string.IsNullOrWhiteSpace(rawId) ? Slugify(name, "page") : rawId.Trim().ToLowerInvariant();
+        if (!ArtifactName.IsValid(id))
+            throw new ArgumentException($"Page id `{id}` must be 1 to 64 lowercase letters, digits, and hyphens.");
+
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var nextRenames = new Dictionary<string, string>(cfg.PageRenames, StringComparer.Ordinal);
+        var nextPages = new List<DesignSystemBoardPage>(cfg.CustomPages);
+
+        if (BuiltInPageIds.Contains(id))
+        {
+            nextRenames[id] = name;
+        }
+        else
+        {
+            var idx = nextPages.FindIndex(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+            if (idx >= 0) nextPages[idx] = new(id, name);
+            else nextPages.Add(new(id, name));
+            nextRenames.Remove(id);
+        }
+
+        var updatedCfg = cfg with { CustomPages = nextPages, PageRenames = nextRenames };
+        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, updatedCfg);
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+        return new(new ArtifactOperationResult
+        {
+            Changed = [cfgRel, .. compiled.WrittenFiles],
+            Output = ToElement(new JsonObject { ["id"] = id, ["name"] = name }),
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> DeletePageAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var id = RequireString(context.Input, "id").Trim().ToLowerInvariant();
+        if (BuiltInPageIds.Contains(id))
+            throw new ArtifactOperationException("page.protected", $"Built-in page `{id}` cannot be deleted; you can rename it with `upsert-page`.");
+
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var nextPages = cfg.CustomPages.Where(p => !string.Equals(p.Id, id, StringComparison.Ordinal)).ToList();
+        if (nextPages.Count == cfg.CustomPages.Count)
+            throw new ArtifactOperationException("page.notFound", $"Custom page `{id}` was not found.");
+
+        var nextBoards = cfg.CustomArtboards.Where(a => !string.Equals(a.Page, id, StringComparison.Ordinal)).ToList();
+        var nextRenames = new Dictionary<string, string>(cfg.PageRenames, StringComparer.Ordinal);
+        nextRenames.Remove(id);
+        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { CustomPages = nextPages, CustomArtboards = nextBoards, PageRenames = nextRenames });
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+        return new(new ArtifactOperationResult
+        {
+            Changed = [cfgRel, .. compiled.WrittenFiles],
+            Output = ToElement(new JsonObject { ["id"] = id, ["deleted"] = true }),
+        });
+    }
+
+    private static readonly HashSet<string> BuiltInArtboardIds = new(
+        ["welcome", "overview", "colors", "typography", "spacing-elevation", "components-light", "components-dark", "deck-masters", "assets", "guidelines"],
+        StringComparer.Ordinal);
+
+    private static ValueTask<ArtifactOperationResult> UpsertArtboardAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var title = RequireString(context.Input, "title").Trim();
+        if (title.Length == 0 || title.Length > 120)
+            throw new ArgumentException("Artboard `title` must be 1 to 120 characters.");
+        var rawId = GetString(context.Input, "id");
+        var id = string.IsNullOrWhiteSpace(rawId) ? Slugify(title, "board") : rawId.Trim().ToLowerInvariant();
+        if (!ArtifactName.IsValid(id))
+            throw new ArgumentException($"Artboard id `{id}` must be 1 to 64 lowercase letters, digits, and hyphens.");
+
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var changed = new List<string>();
+
+        if (BuiltInArtboardIds.Contains(id) || id.StartsWith("doc-", StringComparison.Ordinal))
+        {
+            var nextRenames = new Dictionary<string, string>(cfg.ArtboardRenames, StringComparer.Ordinal) { [id] = title };
+            changed.Add(DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { ArtboardRenames = nextRenames }));
+        }
+        else
+        {
+            var page = GetString(context.Input, "page")?.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(page))
+                page = DesignSystemCompiler.TryLoadExistingBoard(context.Folder)?.Pages.FirstOrDefault()?.Id ?? "overview";
+            if (!ArtifactName.IsValid(page))
+                throw new ArgumentException($"Page id `{page}` is invalid.");
+
+            var kind = GetString(context.Input, "kind") ?? "doc";
+            var docId = GetString(context.Input, "docId");
+            var group = GetString(context.Input, "group");
+            var markdown = GetString(context.Input, "markdown");
+
+            // When creating a "doc" custom artboard without an existing doc file, create docs/<docId>.md cleanly!
+            if (string.Equals(kind, "doc", StringComparison.OrdinalIgnoreCase))
+            {
+                docId = string.IsNullOrWhiteSpace(docId) ? id : docId.Trim().ToLowerInvariant();
+                if (!string.Equals(docId, "overview", StringComparison.Ordinal) && ArtifactName.IsValid(docId))
+                {
+                    var docRel = $"docs/{docId}.md";
+                    var docFull = ArtifactPath.Combine(context.Folder, docRel);
+                    if (!File.Exists(docFull))
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(docFull)!);
+                        var initialMd = string.IsNullOrWhiteSpace(markdown)
+                            ? $"# {title}\n\nDocument guidance, usage rules, and examples for **{title}** here.\n"
+                            : markdown;
+                        File.WriteAllText(docFull, initialMd, Utf8);
+                        changed.Add(docRel);
+                    }
+                }
+            }
+
+            var customBoard = new DesignSystemCustomArtboard
+            {
+                Id = id,
+                Page = page,
+                Title = title,
+                Kind = kind,
+                DocId = docId,
+                Group = group,
+                Markdown = markdown,
+                Width = GetNumber(context.Input, "width") is { } w ? Math.Clamp(Math.Round(w, 1), 320, 3840) : 960,
+                Height = GetNumber(context.Input, "height") is { } h ? Math.Clamp(Math.Round(h, 1), 240, 3840) : 680,
+                Mode = GetString(context.Input, "mode"),
+            };
+
+            var nextBoards = new List<DesignSystemCustomArtboard>(cfg.CustomArtboards);
+            var idx = nextBoards.FindIndex(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+            if (idx >= 0) nextBoards[idx] = customBoard;
+            else nextBoards.Add(customBoard);
+
+            var nextPages = new List<DesignSystemBoardPage>(cfg.CustomPages);
+            if (!BuiltInPageIds.Contains(page) && !nextPages.Any(p => string.Equals(p.Id, page, StringComparison.Ordinal)))
+                nextPages.Add(new(page, DesignSystemCompiler.PrettifySlug(page)));
+
+            changed.Add(DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { CustomPages = nextPages, CustomArtboards = nextBoards }));
+        }
+
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+        return new(new ArtifactOperationResult
+        {
+            Changed = [.. changed, .. compiled.WrittenFiles],
+            Output = ToElement(new JsonObject { ["id"] = id, ["title"] = title }),
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> DeleteArtboardAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var id = RequireString(context.Input, "id").Trim().ToLowerInvariant();
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var nextBoards = cfg.CustomArtboards.Where(a => !string.Equals(a.Id, id, StringComparison.Ordinal)).ToList();
+        var nextHidden = new List<string>(cfg.HiddenBuiltInArtboards);
+        var removed = nextBoards.Count != cfg.CustomArtboards.Count;
+
+        if (!removed && (BuiltInArtboardIds.Contains(id) || id.StartsWith("doc-", StringComparison.Ordinal)))
+        {
+            if (!nextHidden.Contains(id, StringComparer.Ordinal)) nextHidden.Add(id);
+            removed = true;
+        }
+
+        if (!removed)
+            throw new ArtifactOperationException("board.notFound", $"Artboard `{id}` was not found.");
+
+        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { CustomArtboards = nextBoards, HiddenBuiltInArtboards = nextHidden });
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+        return new(new ArtifactOperationResult
+        {
+            Changed = [cfgRel, .. compiled.WrittenFiles],
+            Output = ToElement(new JsonObject { ["id"] = id, ["deleted"] = true }),
+        });
+    }
+
+    private static string Slugify(string raw, string fallback)
+    {
+        var sb = new StringBuilder();
+        var prevDash = false;
+        foreach (var ch in raw.Trim().ToLowerInvariant())
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+            {
+                sb.Append(ch);
+                prevDash = false;
+            }
+            else if (!prevDash && sb.Length > 0)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+            if (sb.Length >= 48) break;
+        }
+        var slug = sb.ToString().Trim('-');
+        return ArtifactName.IsValid(slug) ? slug : fallback;
     }
 
     internal static string EmitTailwindV4Theme(DesignSystemResolvedModel model, string mode)

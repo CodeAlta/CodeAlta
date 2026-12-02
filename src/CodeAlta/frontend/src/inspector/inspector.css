@@ -731,8 +731,17 @@
 
 .ca-ds-editor-tabs > .bp6-tab-list {
   padding: 0 8px;
+  gap: 10px;
   border-bottom: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.2));
   flex: 0 0 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ca-ds-editor-tabs > .bp6-tab-list > .bp6-tab {
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ca-ds-editor-tabs > .bp6-tab-panel {
@@ -853,4 +862,188 @@
 .ca-prop-list-item {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Design System Editor authoring additions (samples, inline add, usage notes, typography cards, Docs tab) */
+.ca-ds-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ca-ds-starter-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 7px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.25));
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.ca-ds-starter-card:hover:not(:disabled) {
+  border-color: var(--bp6-intent-primary, #2d72d2);
+  background: var(--ca-hover-bg, rgba(128, 128, 128, 0.1));
+}
+
+.ca-ds-starter-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  width: 100%;
+  min-width: 0;
+}
+
+.ca-ds-starter-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.ca-ds-starter-mood {
+  font-size: 10px;
+  opacity: 0.68;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+
+.ca-ds-inline-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.28));
+  background: var(--ca-hover-bg, rgba(128, 128, 128, 0.08));
+}
+
+.ca-ds-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ca-ds-note-btn {
+  flex: none;
+  opacity: 0.45;
+}
+
+.ca-ds-note-btn.has-note,
+.ca-ds-note-btn.has-note svg {
+  opacity: 0.92;
+  color: #eab308;
+}
+
+.ca-ds-note-popover {
+  width: 248px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ca-ds-note-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.ca-ds-type-item {
+  border: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.22));
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.ca-ds-type-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  background: transparent;
+  border: 0;
+  width: 100%;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ca-ds-type-item-head:hover {
+  background: var(--ca-hover-bg, rgba(128, 128, 128, 0.1));
+}
+
+.ca-ds-type-item-body {
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.18));
+}
+
+.ca-ds-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ca-ds-docs-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ca-ds-docs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.ca-ds-docs-editor {
+  flex: 1 1 auto;
+  min-height: 240px;
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.28));
+  background: var(--ca-input-bg, transparent);
+  color: inherit;
+  font-family: var(--ca-mono-font, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ca-ds-docs-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ca-ds-color-native {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.35));
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  flex: none;
 }

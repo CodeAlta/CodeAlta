@@ -382,12 +382,116 @@ public static class DesignSystemPresets
                 """),
     ];
 
+    /// <summary>Preset id representing an empty starter design system (default when creating a new design system).</summary>
+    public const string BlankPresetId = "blank";
+
     /// <summary>Finds a starter preset by id (case-insensitive), falling back to <see cref="DefaultPresetId"/> when null.</summary>
     public static PresetDefinition Find(string? presetId)
     {
         if (string.IsNullOrWhiteSpace(presetId)) return All[0];
         return All.FirstOrDefault(p => string.Equals(p.Id, presetId.Trim(), StringComparison.OrdinalIgnoreCase))
-            ?? throw new ArgumentException($"Unknown design system preset `{presetId}`. Available presets: {string.Join(", ", All.Select(static p => $"`{p.Id}`"))}.", nameof(presetId));
+            ?? throw new ArgumentException($"Unknown design system preset `{presetId}`. Available presets: `{BlankPresetId}`, {string.Join(", ", All.Select(static p => $"`{p.Id}`"))}.", nameof(presetId));
+    }
+
+    /// <summary>Returns true when <paramref name="presetId"/> requests an empty (blank) design system.</summary>
+    public static bool IsBlank(string? presetId)
+        => string.IsNullOrWhiteSpace(presetId) || string.Equals(presetId.Trim(), BlankPresetId, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Writes a clean, empty canonical design-system skeleton (or imports only the tokens/prose parsed from
+    /// <paramref name="imported"/> without adding unwanted sample tokens or components).
+    /// </summary>
+    public static void ScaffoldEmpty(string folder, string title, DesignSystemMarkdown.ImportedDesignMarkdown? imported = null)
+    {
+        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        Directory.CreateDirectory(Path.Combine(folder, "tokens", "modes"));
+        Directory.CreateDirectory(Path.Combine(folder, "patterns"));
+        Directory.CreateDirectory(Path.Combine(folder, "components"));
+        Directory.CreateDirectory(Path.Combine(folder, "assets"));
+        Directory.CreateDirectory(Path.Combine(folder, "docs"));
+
+        // 1. tokens/base.tokens.json (empty object, or strictly imported tokens if DESIGN.md provided them)
+        var root = new JsonObject();
+        if (imported is not null)
+        {
+            if (imported.Colors.Count > 0)
+            {
+                var colorGroup = new JsonObject { ["$type"] = "color" };
+                foreach (var (fullPath, hex) in imported.Colors.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                {
+                    var key = fullPath.StartsWith("color.", StringComparison.Ordinal) ? fullPath["color.".Length..] : fullPath;
+                    AddColor(colorGroup, key, hex, null, "import:DESIGN.md");
+                }
+                root["color"] = colorGroup;
+            }
+            if (imported.Fonts.Count > 0)
+            {
+                var fontGroup = new JsonObject { ["$type"] = "fontFamily" };
+                foreach (var (fullPath, stack) in imported.Fonts.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                {
+                    var key = fullPath.StartsWith("font.", StringComparison.Ordinal) ? fullPath["font.".Length..] : fullPath;
+                    AddSimple(fontGroup, $"font.{key}", key, stack, null, "import:DESIGN.md");
+                }
+                root["font"] = fontGroup;
+            }
+            if (imported.Radii.Count > 0)
+            {
+                var radiusGroup = new JsonObject { ["$type"] = "dimension" };
+                foreach (var (fullPath, val) in imported.Radii.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                {
+                    var key = fullPath.StartsWith("radius.", StringComparison.Ordinal) ? fullPath["radius.".Length..] : fullPath;
+                    AddSimple(radiusGroup, $"radius.{key}", key, val, null, "import:DESIGN.md");
+                }
+                root["radius"] = radiusGroup;
+            }
+        }
+
+        File.WriteAllText(
+            Path.Combine(folder, "tokens", "base.tokens.json"),
+            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n",
+            utf8);
+
+        // 2. tokens/modes/dark.tokens.json (ready for dark-mode overrides)
+        File.WriteAllText(Path.Combine(folder, "tokens", "modes", "dark.tokens.json"), "{}\n", utf8);
+
+        // 3. tokens/theme.resolver.json
+        var resolver = new DesignSystemResolverFile
+        {
+            SchemaVersion = 1,
+            DefaultMode = "light",
+            BaseSets = ["tokens/base.tokens.json"],
+            Modes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+            {
+                ["light"] = [],
+                ["dark"] = ["tokens/modes/dark.tokens.json"],
+            },
+        };
+        DesignSystemTokens.WriteResolver(folder, resolver);
+
+        // 4. patterns/deck.json (empty masters until authored)
+        var deck = new DesignSystemDeckPatterns
+        {
+            SchemaVersion = 1,
+            SlideWidth = 1920,
+            SlideHeight = 1080,
+            MarginX = 96,
+            MarginY = 72,
+            ChartSeries = [],
+            Masters = [],
+        };
+        File.WriteAllText(Path.Combine(folder, "patterns", "deck.json"),
+            JsonSerializer.Serialize(deck, DesignSystemJsonContext.Default.DesignSystemDeckPatterns) + "\n", utf8);
+
+        // 5. assets/catalog.json
+        var assets = new DesignSystemAssetCatalog { SchemaVersion = 1, Assets = [] };
+        File.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
+            JsonSerializer.Serialize(assets, DesignSystemJsonContext.Default.DesignSystemAssetCatalog) + "\n", utf8);
+
+        // 6. DESIGN.md
+        var prose = imported is { ProseBody.Length: > 0 }
+            ? imported.ProseBody
+            : $"# {title}\n\nDescribe your visual direction, brand principles, color rules, and typography guidance here.\n";
+        File.WriteAllText(Path.Combine(folder, DesignSystemMarkdown.FileName), prose, utf8);
     }
 
     /// <summary>Writes all canonical source files for a new design-system artifact from <paramref name="preset"/>.</summary>
@@ -398,6 +502,7 @@ public static class DesignSystemPresets
         Directory.CreateDirectory(Path.Combine(folder, "patterns"));
         Directory.CreateDirectory(Path.Combine(folder, "components"));
         Directory.CreateDirectory(Path.Combine(folder, "assets"));
+        Directory.CreateDirectory(Path.Combine(folder, "docs"));
 
         var provenance = imported is null ? $"preset:{preset.Id}" : "import:DESIGN.md";
 

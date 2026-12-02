@@ -12,6 +12,16 @@ import { artifactNameOf, isArtifactName } from "./catalog/catalogModel";
 
 const favoriteFoldersKey = "codealta.desktop.artifactFavoriteFolders.v1";
 
+const designSystemStarters: readonly Readonly<{ id: string; label: string; hint: string }>[] = [
+  { id: "blank", label: "Empty (start from scratch)", hint: "Blank canvas with Getting Started guide" },
+  { id: "swiss-editorial", label: "Sample: Swiss Editorial", hint: "Warm paper, deep ink, vermilion accent" },
+  { id: "technical-dark", label: "Sample: Technical Dark", hint: "Deep slate obsidian, cobalt accent, tabular mono" },
+  { id: "warm-paper", label: "Sample: Warm Paper", hint: "Alabaster paper, forest sage, soft organic radii" },
+  { id: "high-contrast-mono", label: "Sample: High-Contrast Mono", hint: "Stark WCAG AAA monochrome, razor-sharp 2px grid" },
+  { id: "executive-deck", label: "Sample: Executive Deck", hint: "Boardroom navy, gold accent, 16:9 presentation focus" },
+  { id: "clean-product", label: "Sample: Clean Product", hint: "Neutral SaaS workspace, balanced indigo accent" },
+];
+
 type FavoriteFolderMap = Record<string, string[]>;
 
 function readFavoriteFolders(): FavoriteFolderMap {
@@ -131,6 +141,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedInputs, setSelectedInputs] = useState<Record<string, string>>(() => ({ ...(initialUses ?? {}) }));
+  const [designSystemStarter, setDesignSystemStarter] = useState<string>("blank");
 
   useEffect(() => {
     const timer = setTimeout(() => titleRef.current?.focus(), 30);
@@ -337,6 +348,9 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
         .filter(item => item.providerRef.length > 0);
       const tryCreate = async (slug: string) => {
         const relPath = normalizedParent ? `${normalizedParent}/${slug}` : slug;
+        const inputJson = activeType.id === "design-system" && designSystemStarter !== "blank"
+          ? JSON.stringify({ preset: designSystemStarter })
+          : null;
         return artifactsApi.create({
           expectedEpoch: epoch,
           projectId: selectedProject.id,
@@ -346,6 +360,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
           description: null,
           path: relPath,
           uses: chosenUses.length > 0 ? chosenUses : null,
+          inputJson,
         });
       };
 
@@ -397,7 +412,7 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
       </span>
       {activeType ? t("New {type}", { type: activeType.name }) : t("New artifact")}
     </span>}
-    preferredSize={viewport => ({ width: Math.min(560, viewport.width - 40), height: Math.min(folderPickerOpen ? 580 : (declaredSlots.length > 0 ? 440 : 320), viewport.height - 40) })}
+    preferredSize={viewport => ({ width: Math.min(560, viewport.width - 40), height: Math.min(folderPickerOpen ? 580 : (declaredSlots.length > 0 ? 440 : activeType?.id === "design-system" ? 390 : 320), viewport.height - 40) })}
     minimumSize={{ width: 400, height: 280 }}
     closeLabel={t("Close")} onClose={() => { if (!creating) onClose(); }}
     onCancel={event => { event.preventDefault(); dismiss(); }}
@@ -530,6 +545,20 @@ export function NewArtifactDialog({ epoch, projects, favoriteProjectIds, recentP
             </div>
           </div>}
         </div>
+
+        {activeType?.id === "design-system" && (
+          <div className="new-artifact-field">
+            <label htmlFor={`${id}-ds-starter`} className="new-artifact-label">Starting point</label>
+            <HTMLSelect id={`${id}-ds-starter`} fill value={designSystemStarter} disabled={creating}
+              onChange={event => setDesignSystemStarter(event.currentTarget.value)}>
+              {designSystemStarters.map(starter => (
+                <option key={starter.id} value={starter.id}>
+                  {starter.label} — {starter.hint}
+                </option>
+              ))}
+            </HTMLSelect>
+          </div>
+        )}
 
         {declaredSlots.length > 0 && (
           <div className="new-artifact-inputs">

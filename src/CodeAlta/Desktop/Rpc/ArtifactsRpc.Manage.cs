@@ -27,7 +27,7 @@ internal sealed partial class ArtifactsService
     /// Gets the callback that runs a host-initiated <c>alta</c> command on behalf of the user (for create, rename, and delete),
     /// returning its exit code, stdout JSONL, and stderr.
     /// </summary>
-    internal Func<IReadOnlyList<string>, CancellationToken, Task<(int ExitCode, string Stdout, string Stderr)>>? RunAlta { get; init; }
+    internal Func<IReadOnlyList<string>, string?, CancellationToken, Task<(int ExitCode, string Stdout, string Stderr)>>? RunAlta { get; init; }
 
     /// <summary>Creates a new artifact in a project, optionally at a custom project-relative path.</summary>
     [NeoRpcMethod("create")]
@@ -59,9 +59,27 @@ internal sealed partial class ArtifactsService
             }
         }
 
+        string? createStdin = null;
+        if (!string.IsNullOrWhiteSpace(request.InputJson))
+        {
+            if (request.InputJson.Length > 65536) return new("invalid");
+            try
+            {
+                using var parsed = JsonDocument.Parse(request.InputJson);
+                if (parsed.RootElement.ValueKind != JsonValueKind.Object) return new("invalid");
+            }
+            catch (JsonException)
+            {
+                return new("invalid");
+            }
+
+            createStdin = request.InputJson;
+            arguments.Add("--stdin");
+        }
+
         try
         {
-            var (exitCode, stdout, stderr) = await RunAlta(arguments, cancellationToken).ConfigureAwait(false);
+            var (exitCode, stdout, stderr) = await RunAlta(arguments, createStdin, cancellationToken).ConfigureAwait(false);
             if (exitCode != 0)
             {
                 return new("failed", Error: ExtractAltaError(stdout, stderr));
@@ -132,7 +150,7 @@ internal sealed partial class ArtifactsService
 
         try
         {
-            var (exitCode, stdout, stderr) = await RunAlta(arguments, cancellationToken).ConfigureAwait(false);
+            var (exitCode, stdout, stderr) = await RunAlta(arguments, null, cancellationToken).ConfigureAwait(false);
             return exitCode == 0
                 ? new("ok", Title: title)
                 : new("failed", Error: ExtractAltaError(stdout, stderr));
@@ -163,7 +181,7 @@ internal sealed partial class ArtifactsService
 
         try
         {
-            var (exitCode, stdout, stderr) = await RunAlta(arguments, cancellationToken).ConfigureAwait(false);
+            var (exitCode, stdout, stderr) = await RunAlta(arguments, null, cancellationToken).ConfigureAwait(false);
             if (exitCode != 0) return new("failed", Error: ExtractAltaError(stdout, stderr));
             _views?.CloseFolder(folder);
             return new("ok");
@@ -414,8 +432,8 @@ internal sealed partial class ArtifactsService
 /// <summary>One input slot binding passed when creating an artifact.</summary>
 internal sealed record ArtifactCreateUseBinding(string Slot, string ProviderRef, string? Key = null);
 
-/// <summary>Creates a new artifact in a project, optionally at a custom project-relative path and with bound input artifacts.</summary>
-internal sealed record ArtifactCreateRpcRequest(string ExpectedEpoch, string ProjectId, string Type, string Name, string? Title = null, string? Description = null, string? Path = null, IReadOnlyList<ArtifactCreateUseBinding>? Uses = null);
+/// <summary>Creates a new artifact in a project, optionally at a custom project-relative path, with bound input artifacts, and optional JSON create input.</summary>
+internal sealed record ArtifactCreateRpcRequest(string ExpectedEpoch, string ProjectId, string Type, string Name, string? Title = null, string? Description = null, string? Path = null, IReadOnlyList<ArtifactCreateUseBinding>? Uses = null, string? InputJson = null);
 
 /// <summary>Result of creating an artifact.</summary>
 internal sealed record ArtifactCreateResponse(string Status, string? Folder = null, string? Id = null, string? Title = null, string? SubProjectId = null, string? Error = null, string? SessionKind = null);

@@ -365,6 +365,70 @@ public sealed record DesignSystemArtboard
     public string? Mode { get; init; }
 }
 
+/// <summary>A Markdown documentation entry in the design system (<c>DESIGN.md</c> overview or <c>docs/&lt;id&gt;.md</c>).</summary>
+/// <param name="Id">Stable document id (<c>overview</c> for <c>DESIGN.md</c>, or slug for <c>docs/&lt;id&gt;.md</c>).</param>
+/// <param name="Title">Human-readable document title.</param>
+/// <param name="Path">Relative path inside the artifact folder.</param>
+/// <param name="Markdown">Markdown prose content (front matter stripped for <c>DESIGN.md</c>).</param>
+/// <param name="IsOverview">True for the root <c>DESIGN.md</c> brief.</param>
+public sealed record DesignSystemDocEntry(string Id, string Title, string Path, string Markdown, bool IsOverview = false);
+
+/// <summary>Persistent user/agent customizations to pages and artboards (<c>meta/pages.json</c>).</summary>
+public sealed record DesignSystemPagesConfig
+{
+    /// <summary>Gets the schema version (1).</summary>
+    public int SchemaVersion { get; init; } = 1;
+
+    /// <summary>Gets user/agent-created custom pages appended to the board manifest.</summary>
+    public IReadOnlyList<DesignSystemBoardPage> CustomPages { get; init; } = [];
+
+    /// <summary>Gets user/agent-created custom artboards placed on built-in or custom pages.</summary>
+    public IReadOnlyList<DesignSystemCustomArtboard> CustomArtboards { get; init; } = [];
+
+    /// <summary>Gets custom display names for built-in or custom pages keyed by page id.</summary>
+    public Dictionary<string, string> PageRenames { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>Gets custom display titles for built-in or custom artboards keyed by artboard id.</summary>
+    public Dictionary<string, string> ArtboardRenames { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>Gets ids of built-in artboards explicitly hidden by the author.</summary>
+    public IReadOnlyList<string> HiddenBuiltInArtboards { get; init; } = [];
+}
+
+/// <summary>A custom declarative artboard authored in <c>meta/pages.json</c> (Markdown doc or token group showcase).</summary>
+public sealed record DesignSystemCustomArtboard
+{
+    /// <summary>Gets the stable artboard id.</summary>
+    public required string Id { get; init; }
+
+    /// <summary>Gets the parent page id.</summary>
+    public required string Page { get; init; }
+
+    /// <summary>Gets the display title.</summary>
+    public required string Title { get; init; }
+
+    /// <summary>Gets the declarative kind: <c>doc</c> (renders a Markdown doc), <c>tokens</c> (renders a token group), or <c>notes</c> (inline Markdown).</summary>
+    public string Kind { get; init; } = "doc";
+
+    /// <summary>Gets the linked document id when <see cref="Kind"/> is <c>doc</c>.</summary>
+    public string? DocId { get; init; }
+
+    /// <summary>Gets the token group name when <see cref="Kind"/> is <c>tokens</c>.</summary>
+    public string? Group { get; init; }
+
+    /// <summary>Gets inline Markdown content when <see cref="Kind"/> is <c>notes</c>.</summary>
+    public string? Markdown { get; init; }
+
+    /// <summary>Gets default width in CSS px.</summary>
+    public double Width { get; init; } = 960;
+
+    /// <summary>Gets default height in CSS px.</summary>
+    public double Height { get; init; } = 680;
+
+    /// <summary>Gets optional forced theme mode.</summary>
+    public string? Mode { get; init; }
+}
+
 /// <summary>Deterministic build receipt (<c>generated/build.json</c>) tracking input and output SHA-256 digests without timestamps.</summary>
 public sealed record DesignSystemBuildReceipt
 {

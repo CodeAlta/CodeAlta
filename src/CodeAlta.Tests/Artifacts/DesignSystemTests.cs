@@ -230,7 +230,7 @@ public sealed class DesignSystemTests
         var dsFolder = Path.Combine(_root, "review1-ds");
         var pageFolder = Path.Combine(_root, "review1-page");
 
-        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Review1 Studio" }, CancellationToken.None);
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Review1 Studio", Input = Json("""{ "preset": "swiss-editorial" }""") }, CancellationToken.None);
 
         // 1. W3C DTCG 2025.10 Resolver emitted by default; invalid/unsupported resolver reports error diagnostic (never silently defaults).
         var resolverJson = File.ReadAllText(Path.Combine(dsFolder, "tokens", "theme.resolver.json"));
@@ -334,6 +334,85 @@ public sealed class DesignSystemTests
         var afterBatchUndo = DesignSystemTokens.LoadAndResolve(dsFolder);
         Assert.IsFalse(afterBatchUndo.ByMode["light"].ContainsKey("color.newly-added"), "Undoing batch-set-tokens must remove newly added tokens.");
         Assert.AreEqual("#112233", afterBatchUndo.ByMode["light"]["color.brand-test"].CssValue);
+    }
+
+    [TestMethod]
+    public async Task EmptyByDefault_OnboardingArtboard_DocsCustomGroupsPagesAndApplyPreset()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+        var dsFolder = Path.Combine(_root, "blank-ds");
+
+        // 1. Default creation (no preset) creates an empty design system with a single Overview/Getting Started onboarding artboard.
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Plinth Lab" }, CancellationToken.None);
+        Assert.IsTrue((await service.CheckAsync(dsFolder, null, CancellationToken.None)).IsValid);
+
+        var initialModel = await service.RunOperationAsync(dsFolder, "get-model", Json("""{}"""), null, null, CancellationToken.None);
+        var modelObj = initialModel.Output!.Value;
+        Assert.IsTrue(modelObj.GetProperty("isEmpty").GetBoolean());
+        Assert.AreEqual(0, modelObj.GetProperty("tokensByMode").GetProperty("light").GetArrayLength());
+        Assert.AreEqual(6, modelObj.GetProperty("presets").GetArrayLength());
+        var initialBoard = modelObj.GetProperty("board");
+        Assert.AreEqual(1, initialBoard.GetProperty("artboards").GetArrayLength());
+        Assert.AreEqual("welcome", initialBoard.GetProperty("artboards")[0].GetProperty("id").GetString());
+        var welcomeHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "boards", "welcome.html"));
+        StringAssert.Contains(welcomeHtml, "Ask CodeAlta in a Session");
+        StringAssert.Contains(welcomeHtml, "Extract from Existing Files");
+
+        // 2. Adding a custom token group (`size.control-md`) with usage notes compiles cleanly onto the Scales & Tokens board.
+        await service.RunOperationAsync(dsFolder, "set-token", Json("""
+            {
+              "path": "size.control-md",
+              "value": "36px",
+              "type": "dimension",
+              "description": "Default height of buttons, inputs, and selects."
+            }
+            """), null, null, CancellationToken.None);
+        var scalesHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "boards", "spacing-elevation.html"));
+        StringAssert.Contains(scalesHtml, "control-md");
+        StringAssert.Contains(scalesHtml, "Default height of buttons, inputs, and selects.");
+
+        // 3. Markdown docs (`upsert-doc` / `delete-doc`): creates docs/writing.md, renders formatted Markdown (HTML-escaped), and supports Undo!
+        var docRes = await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""
+            {
+              "id": "writing",
+              "title": "Writing & Voice",
+              "markdown": "# Writing & Voice\n\nWrite **plain**, direct copy. Avoid `<script>alert(1)</script>`.\n\n- Lead with the object\n- Keep sentences short\n"
+            }
+            """), null, null, CancellationToken.None);
+        Assert.IsNotNull(docRes.Undo);
+        Assert.IsTrue(File.Exists(Path.Combine(dsFolder, "docs", "writing.md")));
+        var docBoardHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "boards", "doc-writing.html"));
+        StringAssert.Contains(docBoardHtml, "<strong>plain</strong>");
+        StringAssert.Contains(docBoardHtml, "&lt;script&gt;alert(1)&lt;/script&gt;");
+        Assert.IsFalse(docBoardHtml.Contains("<script>alert(1)</script>", StringComparison.Ordinal));
+
+        // 4. Custom pages & custom artboards (`upsert-page`, `upsert-artboard`, `delete-artboard`, `delete-page`)
+        var pageRes = await service.RunOperationAsync(dsFolder, "upsert-page", Json("""{ "name": "Brand Book" }"""), null, null, CancellationToken.None);
+        var pageId = pageRes.Output!.Value.GetProperty("id").GetString()!;
+        Assert.AreEqual("brand-book", pageId);
+        var boardRes = await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "brand-book", "title": "Control Sizes", "kind": "tokens", "group": "size" }
+            """), null, null, CancellationToken.None);
+        var customBoardId = boardRes.Output!.Value.GetProperty("id").GetString()!;
+        var customBoardHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "boards", $"custom-{customBoardId}.html"));
+        StringAssert.Contains(customBoardHtml, "control-md");
+
+        await service.RunOperationAsync(dsFolder, "delete-page", Json("""{ "id": "brand-book" }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "delete-doc", Json("""{ "id": "writing" }"""), null, null, CancellationToken.None);
+        Assert.IsFalse(File.Exists(Path.Combine(dsFolder, "docs", "writing.md")));
+
+        // 5. apply-preset seeds an empty/partial system cleanly with zero WCAG failures.
+        var presetRes = await service.RunOperationAsync(dsFolder, "apply-preset", Json("""{ "preset": "warm-paper" }"""), null, null, CancellationToken.None);
+        Assert.AreEqual(0, presetRes.Output!.Value.GetProperty("wcagFailures").GetInt32());
+        Assert.IsGreaterThan(20, presetRes.Output!.Value.GetProperty("tokens").GetInt32());
+        Assert.IsTrue((await service.CheckAsync(dsFolder, null, CancellationToken.None)).IsValid);
     }
 
     private static JsonElement Json(string text)
