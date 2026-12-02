@@ -1,0 +1,834 @@
+/* CodeMirror 6 WYSIWYG ("Live Preview") Markdown Editor
+ * Styled for visual parity with CodeAlta's `.markdown-content` in both light and dark themes,
+ * while supporting Design System `--ds-*` token inheritance when embedded inside artboards.
+ */
+
+.ca-md-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--md-ed-bg, var(--bg));
+  color: var(--md-ed-text, color-mix(in srgb, var(--text) 92%, var(--muted)));
+  font-family: var(--md-ed-font, inherit);
+}
+
+/* Optional formatting toolbar */
+.ca-md-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--md-ed-line, var(--line));
+  background: var(--md-ed-surface, var(--panel));
+  user-select: none;
+}
+
+.ca-md-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.ca-md-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 5px;
+  background: var(--md-ed-line, var(--line));
+}
+
+.ca-md-toolbar-spacer {
+  flex: 1 1 auto;
+}
+
+.ca-md-toolbar .bp6-button.bp6-minimal {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px 6px;
+  font-size: 12px;
+  border-radius: 5px;
+}
+
+.ca-md-toolbar .bp6-button.bp6-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.ca-md-toolbar-style-btn {
+  min-width: 76px !important;
+  justify-content: space-between;
+}
+
+.ca-md-toolbar-text-icon {
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.ca-md-toolbar-italic {
+  font-style: italic;
+}
+
+.ca-md-toolbar-strike {
+  text-decoration: line-through;
+}
+
+.ca-md-toolbar-code {
+  font-family: var(--code-font);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Table size picker popover */
+.ca-md-table-picker {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ca-md-table-picker-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  text-align: center;
+}
+
+.ca-md-table-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 20px);
+  gap: 4px;
+}
+
+.ca-md-table-picker-cell {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--panel-2);
+  cursor: pointer;
+  transition: background 80ms ease, border-color 80ms ease;
+}
+
+.ca-md-table-picker-cell[data-lit="true"] {
+  background: color-mix(in srgb, var(--accent) 28%, var(--panel-2));
+  border-color: var(--accent);
+}
+
+/* Link authoring popover */
+.ca-md-link-popover {
+  padding: 10px;
+  width: 270px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ca-md-link-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Scrollable CodeMirror surface */
+.ca-md-surface {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ca-md-surface .cm-editor {
+  height: 100%;
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.ca-md-surface .cm-editor.cm-focused {
+  outline: none;
+}
+
+.ca-md-surface .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+  line-height: 1.65;
+  padding: 20px clamp(20px, 6%, 68px) 64px;
+}
+
+.ca-md-surface .cm-content {
+  max-width: var(--md-ed-max-width, 840px);
+  margin-inline: auto;
+  padding: 0 0 24px 44px; /* Left rail for hanging `#`..`######` markers */
+  caret-color: var(--accent);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ca-md-surface .cm-line {
+  padding: 2px 10px;
+  border-radius: 6px;
+  position: relative;
+}
+
+/* VS Code-inspired subtle rounded highlight on active line/block */
+.ca-md-surface .cm-line.cm-md-active-line {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+}
+
+.ca-md-surface .cm-cursor,
+.ca-md-surface .cm-dropCursor {
+  border-left: 2px solid var(--accent);
+}
+
+.ca-md-surface .cm-selectionBackground,
+.ca-md-surface .cm-editor.cm-focused .cm-selectionBackground,
+.ca-md-surface ::selection {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.ca-md-surface .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* Search panel styling */
+.ca-md-surface .cm-panels {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.ca-md-surface .cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.ca-md-surface .cm-search input,
+.ca-md-surface .cm-search button {
+  font-family: inherit;
+  font-size: 12px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-2);
+  color: var(--text);
+  padding: 3px 8px;
+}
+
+.ca-md-surface .cm-search button:hover {
+  border-color: var(--accent);
+}
+
+/* Headings — use padding (NEVER margin!) so CodeMirror's posAtCoords stays pixel-exact */
+.ca-md-surface .cm-line.cm-md-heading {
+  color: var(--md-ed-heading, var(--text));
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+}
+
+.ca-md-surface .cm-line.cm-md-h1 {
+  font-size: 24px;
+  padding-top: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--md-ed-line, var(--line)) 70%, transparent);
+}
+
+.ca-md-surface .cm-line.cm-md-h2 {
+  font-size: 19px;
+  padding-top: 14px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--md-ed-line, var(--line)) 45%, transparent);
+}
+
+.ca-md-surface .cm-line.cm-md-h3 {
+  font-size: 16px;
+  padding-top: 10px;
+  padding-bottom: 4px;
+}
+
+.ca-md-surface .cm-line.cm-md-h4,
+.ca-md-surface .cm-line.cm-md-h5,
+.ca-md-surface .cm-line.cm-md-h6 {
+  font-size: 14px;
+  padding-top: 8px;
+  padding-bottom: 2px;
+}
+
+.ca-md-surface .cm-line.cm-md-h6 {
+  color: var(--muted);
+}
+
+/* Hanging `#`..`######` marker in the left rail (VS Code style) */
+.ca-md-surface .cm-md-heading-mark-active {
+  color: var(--muted);
+  font-weight: 500;
+  font-family: var(--code-font);
+  font-size: 0.68em;
+  display: inline-block;
+  margin-left: -4.8ch;
+  width: 4.8ch;
+  text-align: right;
+  padding-right: 0.45ch;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.ca-md-surface .cm-line.cm-md-setext-hidden {
+  font-size: 0;
+  line-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+/* Inline formatting */
+.ca-md-surface .cm-md-strong {
+  font-weight: 700;
+  color: var(--md-ed-heading, var(--text));
+}
+
+.ca-md-surface .cm-md-em {
+  font-style: italic;
+}
+
+.ca-md-surface .cm-md-strike {
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+
+/* Inline code pill (matches CodeAlta `.markdown-content code` + VS Code backtick reveal) */
+.ca-md-surface .cm-md-inline-code {
+  font-family: var(--code-font);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border: 1px solid var(--inline-code-line);
+  border-radius: 5px;
+  color: var(--inline-code-text);
+  background: var(--inline-code-surface);
+}
+
+.ca-md-surface .cm-md-syntax-muted {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.ca-md-surface .cm-md-inline-code .cm-md-syntax-muted {
+  color: var(--muted);
+}
+
+/* Links */
+.ca-md-surface .cm-md-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ca-md-surface .cm-md-link:hover {
+  text-decoration-color: var(--accent);
+}
+
+.ca-md-surface .cm-md-link-url {
+  font-family: var(--code-font);
+  font-size: 0.88em;
+}
+
+/* Lists & task checkboxes */
+.ca-md-surface .cm-md-bullet {
+  display: inline-block;
+  width: 1.1em;
+  text-align: center;
+  color: var(--muted);
+  font-weight: 600;
+  user-select: none;
+}
+
+.ca-md-surface .cm-md-list-mark-active,
+.ca-md-surface .cm-md-ol-mark {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-md-surface .cm-md-task-box {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -0.15em;
+  margin-right: 4px;
+}
+
+.ca-md-surface .cm-md-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ca-md-surface .cm-md-task-done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+/* Blockquotes */
+.ca-md-surface .cm-line.cm-md-blockquote-line {
+  border-left: 3px solid var(--accent);
+  padding-left: 14px;
+  border-radius: 0 5px 5px 0;
+  color: var(--muted);
+}
+
+/* Raw expanded block source lines (fenced code, Mermaid, math, front matter, raw tables) */
+.ca-md-surface .cm-line.cm-md-raw-block-line {
+  font-family: var(--code-font);
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: color-mix(in srgb, var(--panel-2) 78%, transparent);
+  border-radius: 0;
+  padding: 1px 14px;
+}
+
+.ca-md-surface .cm-line.cm-md-raw-block-first {
+  border-top-left-radius: 7px;
+  border-top-right-radius: 7px;
+  padding-top: 8px;
+}
+
+.ca-md-surface .cm-line.cm-md-raw-block-last {
+  border-bottom-left-radius: 7px;
+  border-bottom-right-radius: 7px;
+  padding-bottom: 8px;
+}
+
+.ca-md-surface .cm-line.cm-md-raw-block-line.cm-md-active-line {
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel-2));
+}
+
+.ca-md-raw-table-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  border-radius: 7px 7px 0 0;
+  background: var(--panel);
+  border: 1px solid var(--md-ed-line, var(--line));
+  border-bottom: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Horizontal rule */
+.ca-md-surface .cm-md-hr {
+  display: block;
+  width: 100%;
+  height: 0;
+  border-top: 1px solid var(--md-ed-line, var(--line-strong));
+}
+
+/* Inline math & footnote refs */
+.ca-md-surface .cm-md-inline-math {
+  display: inline-block;
+  padding: 0 2px;
+  vertical-align: baseline;
+}
+
+.ca-md-surface .cm-md-math-source {
+  font-family: var(--code-font);
+  font-size: 0.92em;
+  color: var(--accent);
+}
+
+.ca-md-surface .cm-md-footnote-ref {
+  font-size: 0.78em;
+  color: var(--accent);
+  font-weight: 600;
+  padding: 0 2px;
+  vertical-align: super;
+  line-height: 0;
+}
+
+/* Rich block widgets — use flow-root + padding on portal host (ZERO margin collapse!) so CM6 posAtCoords is exact */
+.ca-md-portal-host {
+  display: flow-root;
+  padding: 8px 0;
+}
+
+.ca-md-block-widget {
+  margin: 0;
+  position: relative;
+  border-radius: 8px;
+}
+
+.ca-md-block-widget-bar {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.ca-md-block-widget:hover .ca-md-block-widget-bar,
+.ca-md-block-widget:focus-within .ca-md-block-widget-bar {
+  opacity: 1;
+}
+
+/* Fenced code block widget */
+.ca-md-code-widget {
+  border: 1px solid var(--md-ed-line, var(--line));
+  background: var(--panel-2);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: text;
+}
+
+.ca-md-code-widget-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  background: color-mix(in srgb, var(--panel) 70%, var(--panel-2));
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--code-font);
+}
+
+.ca-md-code-widget pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--code-font);
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: transparent;
+}
+
+.ca-md-code-widget pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+/* Diagram (Mermaid) & Chart (Vega-Lite) widgets */
+.ca-md-diagram-widget {
+  border: 1px solid var(--md-ed-line, var(--line));
+  background: var(--panel-2);
+  border-radius: 8px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  cursor: pointer;
+}
+
+.ca-md-diagram-widget svg {
+  display: block;
+  margin-inline: auto;
+  max-width: 100%;
+  height: auto;
+}
+
+.ca-md-diagram-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--red);
+  font-family: var(--code-font);
+}
+
+.ca-md-diagram-loading {
+  padding: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Display math widget */
+.ca-md-math-block-widget {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 10px 16px;
+  text-align: center;
+  overflow-x: auto;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.ca-md-math-block-widget .katex-display {
+  margin: 0 !important;
+}
+
+.ca-md-math-block-widget:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+}
+
+/* GFM Alert widget */
+.ca-md-alert-widget {
+  border-left: 3.5px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel-2));
+  cursor: pointer;
+}
+
+.ca-md-alert-widget[data-kind="tip"] {
+  border-left-color: var(--green);
+  background: color-mix(in srgb, var(--green) 8%, var(--panel-2));
+}
+
+.ca-md-alert-widget[data-kind="important"] {
+  border-left-color: #a371f7;
+  background: color-mix(in srgb, #a371f7 10%, var(--panel-2));
+}
+
+.ca-md-alert-widget[data-kind="warning"] {
+  border-left-color: var(--yellow);
+  background: color-mix(in srgb, var(--yellow) 10%, var(--panel-2));
+}
+
+.ca-md-alert-widget[data-kind="caution"] {
+  border-left-color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, var(--panel-2));
+}
+
+.ca-md-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12.5px;
+  margin-bottom: 4px;
+  color: var(--accent);
+}
+
+.ca-md-alert-widget[data-kind="tip"] .ca-md-alert-title { color: var(--green); }
+.ca-md-alert-widget[data-kind="important"] .ca-md-alert-title { color: #a371f7; }
+.ca-md-alert-widget[data-kind="warning"] .ca-md-alert-title { color: var(--yellow); }
+.ca-md-alert-widget[data-kind="caution"] .ca-md-alert-title { color: var(--red); }
+
+.ca-md-alert-body {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.ca-md-alert-body p {
+  margin: 0;
+}
+
+/* YAML Front matter summary pill */
+.ca-md-frontmatter-widget {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--panel-2) 70%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ca-md-frontmatter-widget:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.ca-md-frontmatter-keys {
+  font-family: var(--code-font);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Image widget */
+.ca-md-image-widget {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.ca-md-image-widget img {
+  display: block;
+  max-width: 100%;
+  max-height: 380px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.ca-md-image-caption {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Interactive React Table Editor widget */
+.ca-md-table-widget {
+  position: relative;
+  border: 1px solid var(--md-ed-line, var(--line));
+  border-radius: 8px;
+  background: var(--md-ed-bg, var(--bg));
+  overflow: visible;
+  outline: none;
+}
+
+.ca-md-table-toolbar {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border: 1px solid var(--md-ed-line, var(--line));
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  font-size: 11.5px;
+}
+
+.ca-md-table-scroll {
+  overflow-x: auto;
+  width: 100%;
+  border-radius: 7px;
+}
+
+.ca-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  table-layout: auto;
+}
+
+.ca-md-table th,
+.ca-md-table td {
+  border: 1px solid var(--md-ed-line, var(--line));
+  padding: 0;
+  min-width: 84px;
+  vertical-align: top;
+  position: relative;
+}
+
+.ca-md-table tr:first-child th {
+  border-top: 0;
+}
+
+.ca-md-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.ca-md-table th:first-child,
+.ca-md-table td:first-child {
+  border-left: 0;
+}
+
+.ca-md-table th:last-child,
+.ca-md-table td:last-child {
+  border-right: 0;
+}
+
+.ca-md-table th {
+  background: var(--panel-2);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ca-md-table-cell-view {
+  padding: 7px 10px;
+  min-height: 32px;
+  cursor: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ca-md-table-cell-view:hover {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.ca-md-table-cell-view[data-selected="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.ca-md-table-cell-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 7px 10px;
+  border: 0;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: inherit;
+  box-sizing: border-box;
+}
+
+.ca-md-table-add-row {
+  display: flex;
+  justify-content: center;
+  padding: 3px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+  border-radius: 0 0 7px 7px;
+}
+
+/* Read mode: pure Markdown-to-HTML feel (no cursor/active line chrome) */
+.ca-md-editor[data-mode="read"] .cm-cursor,
+.ca-md-editor[data-mode="read"] .cm-activeLine {
+  display: none;
+}
+
+.ca-md-editor[data-mode="read"] .cm-content {
+  padding-left: 0;
+}
+
+.ca-md-editor[data-mode="read"] .ca-md-table-toolbar,
+.ca-md-editor[data-mode="read"] .ca-md-table-add-row {
+  display: none;
+}
+
+.ca-md-editor[data-mode="read"] .ca-md-table-cell-view {
+  cursor: default;
+}
+
+.ca-md-editor[data-mode="read"] .ca-md-table-cell-view:hover {
+  background: transparent;
+}
+
+/* Narrow viewport adjustments */
+@media (max-width: 680px) {
+  .ca-md-surface .cm-scroller {
+    padding: 14px 12px 48px;
+  }
+  .ca-md-surface .cm-content {
+    padding-left: 18px;
+  }
+}

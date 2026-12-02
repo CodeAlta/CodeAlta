@@ -464,6 +464,7 @@ import "./spaces/spaces.css";
 import "./canvases/canvases.css";
 import "./artifacts/artifacts.css";
 import "./stage/stage.css";
+import "./markdownEditor/markdownEditor.css";
 import "./inspector/inspector.css";
 import "./landing/landing.css";
 import "./mobile/canvas/canvas.css";

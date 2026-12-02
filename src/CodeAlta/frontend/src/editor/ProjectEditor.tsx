@@ -12,6 +12,7 @@ import { findKeyLabel, useFindInPage } from "../findInPage/useFindInPage";
 import { fileTabKey, isFolderTab, isReadOnlyTab, type FileTab } from "../fileTabs";
 import type { MessageKey } from "../localization";
 import { MarkdownContent, MarkdownLinkScopeContext } from "../MarkdownContent";
+import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import { MarkdownPreviewBox } from "./MarkdownPreviewBox";
 import { SessionTabMenu, type SessionMenuEntry } from "../SessionTabMenu";
 import { useShellLanguage } from "../shellLanguage";
@@ -105,7 +106,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   const [files, setFiles] = useState<EditorFiles>(() => ({ open: restored.editor.files.map(path => ({ path, preview: false })), active: restored.editor.active,
     recent: restored.editor.active ? [restored.editor.active] : [] }));
   const [documents, setDocuments] = useState<ReadonlyMap<string, EditorDocument>>(() => new Map());
-  const [modes, setModes] = useState<ReadonlyMap<string, "source" | "preview">>(() => new Map());
+  const [modes, setModes] = useState<ReadonlyMap<string, "source" | "preview" | "rich">>(() => new Map());
   const [tree, setTree] = useState<FileTree>(() => expandTreeFolders(emptyFileTree, restored.editor.expanded));
   const [treeFailure, setTreeFailure] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState({ trash: false, reveal: false });
@@ -119,6 +120,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   const [info, setInfo] = useState<SurfaceInfo | null>(null);
   const [imageSize, setImageSize] = useState<Readonly<{ path: string; width: number; height: number }> | null>(null);
   const [previewText, setPreviewText] = useState<Readonly<{ path: string; generation: number; text: string }> | null>(null);
+  const markdownEditor = useRef<MarkdownEditorHandle | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [closing, setClosing] = useState<Readonly<{ paths: readonly string[]; busy: boolean }> | null>(null);
   // A new file is being given a name: the question, and who waits for its answer (a save, a close, an exit).
@@ -352,18 +354,19 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
 
   const activePath = files.active;
   const shownDocument = activePath === null ? undefined : documents.get(activePath);
-  const previewKind = activePath === null ? null : documentPreview(activePath);
+  const previewKind = activePath === null ? null : documentPreview(activePath) ?? (shownDocument?.language === "markdown" ? "markdown" : null);
   // A file opens in the view last chosen for its kind: at first a drawing for SVG, the text for a page.
   const mode = activePath !== null && previewKind ? modes.get(activePath) ?? (preferences.previews.includes(previewKind) ? "preview" : "source") : "source";
-  function view(path: string, next: "source" | "preview") {
+  function view(path: string, next: "source" | "preview" | "rich") {
     const kind = documentPreview(path);
     setModes(current => new Map(current).set(path, next));
-    if (kind && preferences.previews.includes(kind) !== (next === "preview"))
+    if (kind && next !== "rich" && preferences.previews.includes(kind) !== (next === "preview"))
       prefer({ previews: next === "preview" ? [...preferences.previews, kind] : preferences.previews.filter(value => value !== kind) });
     focusEditor();
   }
   const textReady = shownDocument?.kind === "text" && shownDocument.phase === "ready";
   const showSurface = textReady && mode === "source";
+  const showRichMarkdown = activePath !== null && textReady && mode === "rich" && previewKind === "markdown";
   const surfaceDocuments = useMemo(() => [...documents].filter(([, document]) => document.kind === "text" && document.phase === "ready")
     .map(([path, document]) => ({ id: document.id, path, text: document.text, generation: document.generation, language: document.language })), [documents]);
   const rows = useMemo(() => treeRows(tree, edit), [tree, edit]);
@@ -396,13 +399,18 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   // Ctrl+F in the preview of a Markdown file finds in it; in the text, the text editor finds.
   const previewFind = useFindInPage({ page: () => markdownBox, available: textReady && mode === "preview" && previewKind === "markdown" && !!markdownBox });
   function revealReview(thread: ReviewThread) {
+    if (showRichMarkdown && activePath !== null) {
+      view(activePath, "preview");
+      requestAnimationFrame(() => { blockLayer.reveal(thread.id); });
+      return;
+    }
     if (mode === "preview" && previewKind === "markdown" ? blockLayer.reveal(thread.id) : lineLayer.reveal(thread.id)) return;
     showToast({ message: t("This comment is not on a line of the file."), timeout: 4000 });
   }
 
-  // A drawing or a page is made from the text as the editor holds it, unsaved edits included.
+  // A drawing, a preview page, or the rich Markdown editor is seeded from the text as the editor holds it, unsaved edits included.
   useEffect(() => {
-    if (activePath === null || !textReady || mode !== "preview") return;
+    if (activePath === null || !textReady || (mode !== "preview" && mode !== "rich")) return;
     const text = surface.current?.read(shownDocument.id)?.text ?? shownDocument.text;
     setPreviewText({ path: activePath, generation: shownDocument.generation, text });
   }, [activePath, textReady, mode, shownDocument?.generation, shownDocument?.id]);
@@ -445,16 +453,18 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   }
   useEffect(() => {
     // The page of the preview of the file before it may still be there for a moment: the keyboard waits for the one of this file.
-    if (!focusWanted.current || !showSurface && !markdownBox?.isConnected) return;
+    if (!focusWanted.current || !showSurface && !showRichMarkdown && !markdownBox?.isConnected) return;
     // The request is kept until its frame runs: the page of the preview that goes away after the text is shown
     // cancels the frame asked for the text, and the next one keeps the request.
     const frame = requestAnimationFrame(() => {
       focusWanted.current = false;
       if (modalOpen()) return;
-      if (showSurface) surface.current?.focus(); else markdownBox?.focus({ preventScroll: true });
+      if (showSurface) surface.current?.focus();
+      else if (showRichMarkdown) markdownEditor.current?.focus();
+      else markdownBox?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusAsked, showSurface, activePath, markdownBox]);
+  }, [focusAsked, showSurface, showRichMarkdown, activePath, markdownBox]);
   const focusFiles = () => requestAnimationFrame(() => { if (!modalOpen()) explorer.current?.focus(); });
   function open(path: string, options: Readonly<{ keep?: boolean; focus?: boolean; line?: number; column?: number; length?: number }> = {}) {
     setFiles(current => openEditorFile(current, path, !options.keep, held));
@@ -484,9 +494,11 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   useEffect(() => {
     // On the editor itself the keyboard is nowhere yet: its text, or its files, take it.
     if (!active || modalOpen() || root.current?.contains(document.activeElement) && document.activeElement !== root.current) return;
-    if (showSurface) surface.current?.focus(); else if (markdownBox?.isConnected) markdownBox.focus({ preventScroll: true });
+    if (showSurface) surface.current?.focus();
+    else if (showRichMarkdown) markdownEditor.current?.focus();
+    else if (markdownBox?.isConnected) markdownBox.focus({ preventScroll: true });
     else if (side === "files") explorer.current?.focus(); else root.current?.focus();
-  }, [active, showSurface, markdownBox]);
+  }, [active, showSurface, showRichMarkdown, markdownBox]);
 
   // A new file, in memory until it is saved: it opens at once, and takes the keyboard.
   function newFile(language: EditorLanguage | null = null) {
@@ -549,6 +561,9 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   }
 
   async function save(path: string, overwrite = false): Promise<boolean> {
+    if (path === activePath && showRichMarkdown) {
+      markdownEditor.current?.flush();
+    }
     const current = latest.current.documents.get(path), host = latest.current.epoch;
     if (!current || !host) return false;
     if (current.untitled) return saveAs(path);
@@ -749,23 +764,24 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (previewFind.keyDown(event)) { event.stopPropagation(); return; }
     const key = event.key.toLowerCase(), control = (event.ctrlKey || event.metaKey) && !event.altKey;
+    const inRichEditor = showRichMarkdown && event.target instanceof Element && !!event.target.closest(".ca-md-editor");
     // The second key of Ctrl+K M. The text editor has chords of its own on Ctrl+K: the first key is left to it.
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && key === "m" && Date.now() - chord.current < 3000) {
+    if (!inRichEditor && !event.ctrlKey && !event.metaKey && !event.altKey && key === "m" && Date.now() - chord.current < 3000) {
       // The key still reaches the text editor, which ends its own chord with it; it types nothing.
       chord.current = 0; event.preventDefault();
       if (showSurface) setChoosingLanguage(true);
       return;
     }
     // Ctrl+K C comments the line of the caret, or the lines of the selection.
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && key === "c" && Date.now() - chord.current < 3000 && showSurface && reviewPath !== null) {
+    if (!inRichEditor && !event.ctrlKey && !event.metaKey && !event.altKey && key === "c" && Date.now() - chord.current < 3000 && showSurface && reviewPath !== null) {
       chord.current = 0; event.preventDefault();
       lineLayer.comment();
       return;
     }
-    if (control && !event.shiftKey && key === "k") { chord.current = Date.now(); return; }
+    if (control && !event.shiftKey && key === "k") { if (inRichEditor) return; chord.current = Date.now(); return; }
     else if (control && key === "s") { if (event.shiftKey) void saveAll(); else if (activePath !== null) void save(activePath); }
     else if (control && !event.shiftKey && key === "n") newFile();
-    else if (control && !event.shiftKey && key === "b") show(side === null ? "files" : null);
+    else if (control && !event.shiftKey && key === "b") { if (inRichEditor) return; show(side === null ? "files" : null); }
     else if (control && event.shiftKey && key === "e") show("files");
     else if (control && event.shiftKey && key === "f") {
       const picked = surface.current?.selection() ?? "";
@@ -793,7 +809,9 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   const onDisk = activePath !== null && !isUntitledPath(activePath);
   const look = activePath === null ? null : fileAppearance(activePath, false);
   const busy = !!shownDocument && (shownDocument.saving || shownDocument.phase === "loading");
-  const preview = previewText && previewText.path === activePath ? previewText.text : shownDocument?.text ?? "";
+  const preview = shownDocument && previewText && previewText.path === activePath && previewText.generation === shownDocument.generation
+    ? previewText.text
+    : (shownDocument && textReady ? (surface.current?.read(shownDocument.id)?.text ?? shownDocument.text) : shownDocument?.text ?? "");
 
   const size = imageSize && imageSize.path === activePath ? imageSize : null;
   const closingNames = closing ? closing.paths.filter(held).map(documentName).join(", ") : "";
@@ -803,6 +821,8 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     onClick={() => newFile()} />;
   const fileActions = activePath !== null && <span className="editor-tab-actions">
     {previewKind && textReady && <ButtonGroup className="editor-mode">
+      {previewKind === "markdown" && <Button variant="minimal" size="small" active={mode === "rich"} aria-pressed={mode === "rich"} icon={<AppIcon name="edit" size={14} />}
+        aria-label={t("Editor")} title="WYSIWYG Markdown Editor" onClick={() => view(activePath, "rich")} />}
       <Button variant="minimal" size="small" active={mode === "preview"} aria-pressed={mode === "preview"} icon={<AppIcon name="eye" size={14} />}
         aria-label={t("Preview")} title={t("Preview")} onClick={() => view(activePath, "preview")} />
       <Button variant="minimal" size="small" active={mode === "source"} aria-pressed={mode === "source"} icon={<AppIcon name="code" size={14} />}
@@ -810,8 +830,8 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     </ButtonGroup>}
     <PopoverNext placement="bottom-end" content={<Menu className="editor-options">
       <MenuItem icon={<AppIcon name="goto" size={15} />} text={`${t("Go to line")}…`} label="Ctrl+G" disabled={!showSurface} onClick={() => surface.current?.run("editor.action.gotoLine")} />
-      <MenuItem icon={<AppIcon name="search" size={15} />} text={`${t("Find")}…`} label={showSurface ? "Ctrl+F" : findKeyLabel} disabled={!showSurface && !previewFind.available}
-        onClick={() => { if (showSurface) surface.current?.run("actions.find"); else previewFind.open(); }} />
+      <MenuItem icon={<AppIcon name="search" size={15} />} text={`${t("Find")}…`} label={showSurface || showRichMarkdown ? "Ctrl+F" : findKeyLabel} disabled={!showSurface && !showRichMarkdown && !previewFind.available}
+        onClick={() => { if (showSurface) surface.current?.run("actions.find"); else if (showRichMarkdown) markdownEditor.current?.openSearch(); else previewFind.open(); }} />
       <MenuItem icon={<AppIcon name="replace" size={15} />} text={`${t("Replace")}…`} label="Ctrl+H" disabled={!showSurface || !!shownDocument?.readOnly}
         onClick={() => surface.current?.run("editor.action.startFindReplaceAction")} />
       <MenuDivider />
@@ -933,6 +953,20 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
               onSize={value => setImageSize(value && { path: activePath, ...value })} />
           : mode === "preview" && previewKind === "svg" ? <ImageView vector url={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(preview)}`} label={activePath}
               onSize={value => setImageSize(value && { path: activePath, ...value })} />
+          : showRichMarkdown ? <MarkdownEditor
+              key={`${activePath}:${shownDocument.id}`}
+              value={preview}
+              readOnly={!!shownDocument.readOnly || !!shownDocument.saving}
+              ariaLabel={activePath}
+              linkScope={{ projectId: tab.projectId, directory: activePath.includes("/") ? activePath.slice(0, activePath.lastIndexOf("/")) : undefined }}
+              handleRef={markdownEditor}
+              onCursorChange={setCursor}
+              onChange={next => {
+                setPreviewText({ path: activePath, generation: shownDocument.generation, text: next });
+                surface.current?.write(shownDocument.id, next);
+              }}
+              onSave={() => void save(activePath)}
+            />
           : mode === "preview" ? <MarkdownPreviewBox label={activePath} review={reviewPath !== null} boxRef={setMarkdownBox}>
               {blockLayer.gutter}
               {/* A relative link of the document starts from its folder, as it does where the file is published. */}
@@ -948,7 +982,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
             {(busy || shownDocument.reloading) && <ActivitySpinner size={12} />}{t(documentStatus(shownDocument))}</span>
           {onDisk ? <EditorStatusPath icon={look!.icon} tone={look!.tone} text={activePath} fullPath={absolute(activePath)} />
             : <span className="editor-status-path" title={name!}><span className="file-tab-icon" data-file-tone={look!.tone}><AppIcon name={look!.icon} size={13} /></span><span>{name}</span></span>}
-          {showSurface && <button type="button" className="editor-status-item" title={`${t("Go to line")} (Ctrl+G)`} onClick={() => surface.current?.run("editor.action.gotoLine")}>
+          {(showSurface || showRichMarkdown) && <button type="button" className="editor-status-item" title={`${t("Go to line")} (Ctrl+G)`} onClick={() => { if (showSurface) surface.current?.run("editor.action.gotoLine"); }}>
             {t("Ln {line}, Col {column}", cursor)}{cursor.selected > 0 && ` (${t("{count} selected", { count: cursor.selected.toLocaleString(locale) })})`}</button>}
           {showSurface && info && <span className="editor-status-item">{info.spaces ? t("Spaces: {count}", { count: info.tabSize }) : t("Tab size: {count}", { count: info.tabSize })}</span>}
           {showSurface && info && <span className="editor-status-item">{info.eol}</span>}
