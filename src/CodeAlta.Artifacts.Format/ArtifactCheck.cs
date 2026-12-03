@@ -5,13 +5,19 @@ namespace CodeAlta.Artifacts;
 /// <summary>What checking an artifact folder gave.</summary>
 /// <param name="Manifest">What reading its manifest gave.</param>
 /// <param name="Trust">What of it needs trust; null when its manifest could not be read.</param>
-/// <param name="Problems">Everything that is wrong with it, the problems of the manifest and of the trust included.</param>
+/// <param name="Problems">Every static diagnostic found in the artifact (errors, warnings, and info), the manifest and trust included.</param>
 /// <param name="Files">The files of its content tree.</param>
 /// <param name="Bytes">Their size together.</param>
 public sealed record ArtifactCheckResult(ArtifactManifestReadResult Manifest, ArtifactTrustSubject? Trust, IReadOnlyList<ArtifactProblem> Problems, int Files, long Bytes)
 {
-    /// <summary>Gets a value indicating whether nothing is wrong with the artifact.</summary>
-    public bool IsValid => Problems.Count == 0;
+    /// <summary>Gets a value indicating whether the artifact has no blocking errors (warnings and info do not invalidate it).</summary>
+    public bool IsValid => Problems.All(static problem => !problem.IsError);
+
+    /// <summary>Gets the blocking error diagnostics.</summary>
+    public IReadOnlyList<ArtifactProblem> Errors => [.. Problems.Where(static problem => problem.IsError)];
+
+    /// <summary>Gets the non-blocking warning and informational diagnostics.</summary>
+    public IReadOnlyList<ArtifactProblem> Warnings => [.. Problems.Where(static problem => !problem.IsError)];
 }
 
 /// <summary>

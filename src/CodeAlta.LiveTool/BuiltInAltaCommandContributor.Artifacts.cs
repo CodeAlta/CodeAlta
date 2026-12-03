@@ -498,7 +498,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         command.Add(async (_, _) => await HandleArtifactCheckAsync(context, reference).ConfigureAwait(false));
         AddHelpText(command,
-            "The command succeeds when the check ran: `valid` says whether the artifact is one, and `errors` what is wrong, each with a `code`, a `message` and the `path` of the file.",
+            "The command succeeds when the check ran: `valid` says whether the artifact has no blocking errors, `errors` holds blocking failures, and `warnings` holds non-blocking static issues (layout overlaps, accessibility, broken links, drift) — each with a `code`, `severity`, `message`, `path`, and optional `hint`.",
             "Run it after editing the files of an artifact. Example: `alta artifact check q4-metrics`.");
         return command;
     }
@@ -1005,12 +1005,25 @@ internal sealed partial class BuiltInAltaCommandContributor
         _ => "invalid",
     };
 
+    private static string SeverityName(ArtifactProblemSeverity severity) => severity switch
+    {
+        ArtifactProblemSeverity.Warning => "warning",
+        ArtifactProblemSeverity.Info => "info",
+        _ => "error",
+    };
+
     private static object?[] ProblemRecords(IReadOnlyList<ArtifactProblem> problems)
-        => [.. problems.Select(static problem => new Dictionary<string, object?>(StringComparer.Ordinal)
+        => [.. problems.Select(static problem =>
         {
-            ["code"] = problem.Code,
-            ["message"] = problem.Message,
-            ["path"] = problem.Path,
+            var rec = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["code"] = problem.Code,
+                ["severity"] = SeverityName(problem.Severity),
+                ["message"] = problem.Message,
+                ["path"] = problem.Path,
+            };
+            if (!string.IsNullOrWhiteSpace(problem.Hint)) rec["hint"] = problem.Hint;
+            return rec;
         })];
 
     // What every record of an artifact says of it: what its manifest holds, and where it is.
@@ -2097,7 +2110,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             var check = await artifacts.CheckAsync(target.Folder, target.Scope, context.CancellationToken).ConfigureAwait(false);
             var record = ArtifactRecord(context, "alta.artifact.check", target, check.Manifest);
             record["valid"] = check.IsValid;
-            record["errors"] = ProblemRecords(check.Problems);
+            record["errors"] = ProblemRecords(check.Errors);
+            record["warnings"] = ProblemRecords(check.Warnings);
             record["files"] = check.Files;
             record["bytes"] = check.Bytes;
             if (check.Trust is { NeedsTrust: true } trust)

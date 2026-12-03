@@ -22,11 +22,35 @@ public enum ArtifactManifestState
     Invalid,
 }
 
-/// <summary>A reason a manifest, or a file of an artifact, is refused.</summary>
-/// <param name="Code">A stable code, such as <c>manifest.id</c>.</param>
-/// <param name="Message">What is wrong, for a person.</param>
-/// <param name="Path">The member of the manifest, or the file of the artifact, it is about.</param>
-public sealed record ArtifactProblem(string Code, string Message, string? Path = null);
+/// <summary>How severe a static diagnostic found in an artifact is.</summary>
+public enum ArtifactProblemSeverity
+{
+    /// <summary>Prevents the artifact from being valid (blocks open, pack, or save).</summary>
+    Error,
+
+    /// <summary>Non-blocking static quality, layout, accessibility, or portability issue that should be fixed.</summary>
+    Warning,
+
+    /// <summary>Informational diagnostic.</summary>
+    Info,
+}
+
+/// <summary>A static diagnostic found in an artifact: a blocking error, a warning, or an informational note.</summary>
+/// <param name="Code">A stable code, such as <c>manifest.id</c> or <c>board.overlap</c>.</param>
+/// <param name="Message">What is wrong, for a person or agent.</param>
+/// <param name="Path">The member of the manifest, file, or logical target it is about.</param>
+/// <param name="Severity">Whether this diagnostic blocks validity (<see cref="ArtifactProblemSeverity.Error"/>) or advises a fix.</param>
+/// <param name="Hint">Optional concrete remediation hint an agent or user can act on immediately.</param>
+public sealed record ArtifactProblem(
+    string Code,
+    string Message,
+    string? Path = null,
+    ArtifactProblemSeverity Severity = ArtifactProblemSeverity.Error,
+    string? Hint = null)
+{
+    /// <summary>Gets a value indicating whether this diagnostic prevents the artifact from being valid.</summary>
+    public bool IsError => Severity == ArtifactProblemSeverity.Error;
+}
 
 /// <summary>What reading a manifest gave.</summary>
 /// <param name="Manifest">The manifest, or null when it could not be read at all.</param>

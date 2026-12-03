@@ -133,6 +133,26 @@ public sealed class ArtifactCheckTests
             check.Problems.Select(static problem => problem.Code + " " + problem.Path).ToArray());
     }
 
+    [TestMethod]
+    public void WarningsAndInfo_DoNotInvalidateAnArtifact_AndSeparateCleanlyFromErrors()
+    {
+        var warning = new ArtifactProblem("board.overlap", "Artboards overlap.", "generated/board.json", ArtifactProblemSeverity.Warning, "Call move-artboard.");
+        var info = new ArtifactProblem("ds.asset.internalOnly", "Internal-only asset.", "assets/font.woff2", ArtifactProblemSeverity.Info);
+        var validWithWarnings = new ArtifactCheckResult(new(null, ArtifactManifestState.Current, []), null, [warning, info], 1, 10);
+
+        Assert.IsTrue(validWithWarnings.IsValid);
+        Assert.AreEqual(0, validWithWarnings.Errors.Count);
+        Assert.AreEqual(2, validWithWarnings.Warnings.Count);
+        Assert.AreEqual("Call move-artboard.", validWithWarnings.Warnings[0].Hint);
+
+        var error = new ArtifactProblem("check.missing", "Missing file.", "index.html");
+        Assert.AreEqual(ArtifactProblemSeverity.Error, error.Severity);
+        var invalid = validWithWarnings with { Problems = [.. validWithWarnings.Problems, error] };
+        Assert.IsFalse(invalid.IsValid);
+        Assert.AreEqual(1, invalid.Errors.Count);
+        Assert.AreEqual(2, invalid.Warnings.Count);
+    }
+
     private void Write(string path, string content)
     {
         var full = Path.Combine(_folder, path.Replace('/', Path.DirectorySeparatorChar));
