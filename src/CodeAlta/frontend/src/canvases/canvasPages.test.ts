@@ -5,7 +5,7 @@ import { canvasTab, canvasesTab, changesTab, editorTab, emptyFileTabs, fileTabKe
 import { defaultSpace, type Space } from "../spaces/spaces";
 import {
   abandonedCanvas, addCanvasTabToSpace, bringCanvasTab, canvasCommandName, canvasCommands, canvasMenuItems, canvasPlacement, canvasRef, canvasRequestSpace, canvasScope, canvasStatusKey, canvasTabOf, closedCanvasTab,
-  defaultCanvasTarget, matchesCanvasCommand, newCanvasPrompt, openCanvases, pluginSettingsPage, pluginSettingsPages, pluginSettingsTab, removeCanvasTabFromSpace, samePluginSettingsPage, sessionCanvasMenuEntries,
+  defaultCanvasTarget, explorerCanvases, explorerCanvasTab, matchesCanvasCommand, newCanvasPrompt, openCanvases, pluginSettingsPage, pluginSettingsPages, pluginSettingsTab, removeCanvasTabFromSpace, samePluginSettingsPage, sessionCanvasMenuEntries,
   sessionCanvasTarget, showsCanvas, tabCanvases, withCanvasStatus,
 } from "./canvasPages";
 
@@ -17,6 +17,19 @@ const space = (id: string, projectIds: string[]): Space => ({ ...defaultSpace, i
 test("a canvas has a scope, and a ref that names its plugin", () => {
   assert.deepEqual(["Application", "Project", "Session", "Odd"].map(scope => canvasScope({ scope })), ["Application", "Project", "Session", "Application"]);
   assert.equal(canvasRef(item("board", "Session")), "global:tools/board");
+});
+
+test("a canvas of placement Explorer is a view of the Explorer: the Explorer offers it, and the tabs, the search and the menus do not", () => {
+  assert.deepEqual(["Explorer", "explorer"].map(placement => canvasPlacement({ placement })), ["Explorer", "Tab"]);
+  const aside = item("mobile-sessions", "Application", { pluginKey: "builtin:mobile", package: null, title: "Sessions", icon: "smartphone", placement: "Explorer" });
+  const declared = [item("board", "Application"), aside, item("prefs", "Application", { placement: "Settings" })];
+  assert.deepEqual(tabCanvases(declared).map(value => value.id), ["board"]);
+  assert.deepEqual(canvasCommands(tabCanvases(declared), title => title, plugin => plugin).map(command => command.item.id), ["board"]);
+  assert.deepEqual(explorerCanvases(declared), [aside]);
+  assert.deepEqual(explorerCanvases([item("board", "Application")]), [], "a plugin that is not enabled offers no view");
+  const tab = explorerCanvasTab(aside);
+  assert.deepEqual([tab.view, tab.pluginKey, tab.canvasId, tab.projectId, tab.sessionId ?? null, tab.key ?? null, tab.name, tab.icon], ["canvas", "builtin:mobile", "mobile-sessions", "", null, null, "Sessions", "smartphone"],
+    "its instance is the one of the application, in the space the window shows");
 });
 
 test("a canvas of placement Settings is the settings page of its plugin: Extensions lists it, and the tabs, the search and the menus do not", () => {

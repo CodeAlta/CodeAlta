@@ -6,7 +6,7 @@ namespace CodeAlta.Plugins.Tests;
 public sealed class PluginCanvasRegistrationTests
 {
     [TestMethod]
-    public async Task Activation_KeepsOneSettingsPageOfTheApplication_AndLeavesOutTheOthersWithAWarning()
+    public async Task Activation_KeepsOneSettingsPageAndOneExplorerViewOfTheApplication_AndLeavesOutTheOthersWithAWarning()
     {
         var registry = new PluginContributionRegistry();
         var activator = new PluginRuntimeActivator(registry);
@@ -16,11 +16,13 @@ public sealed class PluginCanvasRegistrationTests
 
         Assert.IsTrue(result.Succeeded, "a canvas that is left out is a warning, not a failure of the plugin");
         var kept = registry.GetSnapshot().Where(static item => item.Handle.Point == PluginPoint.Canvas).Select(static item => ((PluginCanvasContribution)item.Contribution).Id).ToArray();
-        CollectionAssert.AreEquivalent(new[] { "board", "notes", "settings" }, kept);
+        CollectionAssert.AreEquivalent(new[] { "board", "notes", "settings", "aside" }, kept);
         var warnings = result.Diagnostics.Where(static diagnostic => diagnostic.Severity == PluginDiagnosticSeverity.Warning).Select(static diagnostic => diagnostic.Message).ToArray();
-        Assert.AreEqual(2, warnings.Length, string.Join(Environment.NewLine, warnings));
+        Assert.AreEqual(4, warnings.Length, string.Join(Environment.NewLine, warnings));
         Assert.IsTrue(warnings.Any(static message => message.Contains("'of-project'", StringComparison.Ordinal) && message.Contains("scope Application", StringComparison.Ordinal)));
         Assert.IsTrue(warnings.Any(static message => message.Contains("'second'", StringComparison.Ordinal) && message.Contains("'settings'", StringComparison.Ordinal)), "a plugin has one settings page");
+        Assert.IsTrue(warnings.Any(static message => message.Contains("'aside-of-session'", StringComparison.Ordinal) && message.Contains("scope Application", StringComparison.Ordinal)));
+        Assert.IsTrue(warnings.Any(static message => message.Contains("'aside-again'", StringComparison.Ordinal) && message.Contains("'aside'", StringComparison.Ordinal)), "and one view of the Explorer");
 
         await result.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
     }
@@ -42,6 +44,9 @@ public sealed class PluginCanvasRegistrationTests
             yield return Canvas("of-project", PluginCanvasScope.Project, PluginCanvasPlacement.Settings);
             yield return Canvas("settings", placement: PluginCanvasPlacement.Settings);
             yield return Canvas("second", placement: PluginCanvasPlacement.Settings);
+            yield return Canvas("aside-of-session", PluginCanvasScope.Session, PluginCanvasPlacement.Explorer);
+            yield return Canvas("aside", placement: PluginCanvasPlacement.Explorer);
+            yield return Canvas("aside-again", placement: PluginCanvasPlacement.Explorer);
         }
     }
 }

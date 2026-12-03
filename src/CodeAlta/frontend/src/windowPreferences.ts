@@ -4,6 +4,7 @@ import { colorSchemeIds, colorSchemeOf, colorSchemeStorageKey, customSchemeIdOf,
 import type { PreferenceIssue } from "./localization";
 import { readRecentSessionCount, readSubAgentCount, recentSessionCountKey, subAgentCountKey, validRecentSessionCount } from "./recentSessions";
 import { persistProjectSort, projectGroupingStorageKey, projectSortStorageKey, type ProjectGrouping, type ProjectSort } from "./explorer/projectRail";
+import { explorerViewStorageKey, readExplorerView, type ExplorerView } from "./explorer/explorerView";
 import { persistProjectRailCollapsed, projectRailVisibilityKey, resetNarrowRail, toggleProjectRail, type ProjectRailState } from "./explorer/projectRailVisibility";
 
 /** The theme the user picked; "system" follows the operating system. */
@@ -116,6 +117,7 @@ export function useWindowPreferences() {
     confirm: Object.fromEntries(confirmations.map(value => [value, readPreference(confirmationStorageKey(value), ["ask", "skip"], "ask").value === "ask"])) as Record<Confirmation, boolean>,
     singleTab: readPreference(singleSessionTabStorageKey, ["on", "off"], "off").value === "on",
     grouping: readPreference(projectGroupingStorageKey, ["labels", "flat"], "labels").value as ProjectGrouping,
+    explorerView: (() => { try { return readExplorerView(localStorage.getItem(explorerViewStorageKey)); } catch { return "projects"; } })(),
   }));
   const [theme, updateTheme] = useState<Theme>(initial.theme.value);
   const [darker, updateDarker] = useState(initial.darker.value === "on");
@@ -207,6 +209,12 @@ export function useWindowPreferences() {
     updateGrouping(value);
     try { localStorage.setItem(projectGroupingStorageKey, value); } catch { /* Grouped again at the next start. */ }
   }
+  // What the Explorer shows: the projects, or the view of a plugin. A choice that could not be kept still stands until the window is closed.
+  const [explorerView, updateExplorerView] = useState<ExplorerView>(initial.explorerView);
+  function setExplorerView(value: ExplorerView) {
+    updateExplorerView(value);
+    try { localStorage.setItem(explorerViewStorageKey, value); } catch { /* The projects again at the next start. */ }
+  }
   function setProjectSort(value: ProjectSort) {
     updateSort(value);
     save("sort", () => persistProjectSort(value => localStorage.setItem(projectSortStorageKey, value), value));
@@ -226,5 +234,5 @@ export function useWindowPreferences() {
   const appearance: ShownAppearance = useMemo(() => ({ theme: shownTheme, scheme: colorScheme, palette: schemePalette(shownScheme, variant) }), [shownTheme, colorScheme, shownScheme, variant]);
   return { theme, shownTheme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes,
     projectSort, setProjectSort, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
-    singleSessionTab, setSingleSessionTab, projectGrouping, setProjectGrouping };
+    singleSessionTab, setSingleSessionTab, projectGrouping, setProjectGrouping, explorerView, setExplorerView };
 }

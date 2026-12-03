@@ -51,7 +51,7 @@ public sealed class CanvasesRpcTests
         var response = fixture.Service.List(new(Epoch));
 
         Assert.AreEqual("ok", response.Status);
-        CollectionAssert.AreEqual(new[] { "board", "notes", "run", "broken", "scripted", "scriptfile", "plain", "calls", "gated", "prefs" }, response.Canvases.Select(static canvas => canvas.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { "board", "notes", "run", "broken", "scripted", "scriptfile", "plain", "calls", "gated", "prefs", "aside" }, response.Canvases.Select(static canvas => canvas.Id).ToArray());
         var board = response.Canvases[0];
         Assert.AreEqual((Plugin, "Canvas fixture", "Board", "A board.", "list-checks", "Application", true, 2, true),
             (board.PluginKey, board.Plugin, board.Title, board.Description, board.Icon, board.Scope, board.Input, board.Actions, board.Describes));
@@ -61,6 +61,42 @@ public sealed class CanvasesRpcTests
         Assert.IsFalse(response.Canvases[6].Describes);
         Assert.IsTrue(response.Canvases.Take(9).All(static canvas => canvas.Placement == "Tab"));
         Assert.AreEqual(("prefs", "Settings", "Application"), (response.Canvases[9].Id, response.Canvases[9].Placement, response.Canvases[9].Scope), "a settings page is listed with its placement");
+        Assert.AreEqual(("aside", "Explorer", "Application"), (response.Canvases[10].Id, response.Canvases[10].Placement, response.Canvases[10].Scope), "and so is a view of the Explorer");
+    }
+
+    [TestMethod]
+    public async Task ACanvasItsPluginDoesNotOffer_IsNotListed_UntilThePluginSaysItChanged()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        Assert.AreEqual("plugins", (await fixture.NextAsync("plugins")).Kind, "the page lists the canvases when it starts");
+
+        fixture.Plugin.AsideOffered = false;
+        Assert.IsFalse(fixture.Service.List(new(Epoch)).Canvases.Any(static canvas => canvas.Id == "aside"), "a view of the Explorer that is not turned on has no button");
+
+        fixture.Plugin.AsideOffered = true;
+        fixture.PluginServices.Canvases.InvalidateOffers();
+        Assert.AreEqual("plugins", (await fixture.NextAsync("plugins")).Kind, "the page is told to list them again");
+        Assert.IsTrue(fixture.Service.List(new(Epoch)).Canvases.Any(static canvas => canvas.Id == "aside"));
+    }
+
+    [TestMethod]
+    public async Task AViewOfTheExplorer_HasAnInstancePerSpace_AndOpensInTheExplorer()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Shown = "work";
+
+        var work = await fixture.OpenAsync("aside", space: "work");
+        var play = await fixture.OpenAsync("aside", space: "play");
+
+        Assert.AreEqual(("ok", "<p>aside</p>"), (work.Status, work.Html));
+        Assert.AreNotEqual(work.InstanceId, play.InstanceId, "each space has its own, as its Explorer lists its own sessions");
+        Assert.AreEqual("work", fixture.Plugin.Contexts[work.InstanceId!].SpaceId);
+        var opened = await fixture.PluginServices.Canvases.OpenAsync("aside");
+        var request = await fixture.NextAsync("open");
+        Assert.AreEqual(("aside", "explorer", "work", work.InstanceId), (request.CanvasId, request.Placement, request.SpaceId, request.InstanceId),
+            "a plugin that opens it asks the window to show it in the Explorer of the space it shows");
+        Assert.AreEqual(work.InstanceId, opened.InstanceId);
+        Assert.AreEqual(AltaCanvasPlacements.Explorer, new DesktopAltaCanvases(fixture.Broker).List().Single(static canvas => canvas.Id == "aside").Placement);
     }
 
     [TestMethod]
@@ -1270,7 +1306,7 @@ public sealed class NotesPlugin : PluginBase
 
         var declared = view.List();
 
-        CollectionAssert.AreEqual(new[] { "board", "notes", "run", "broken", "scripted", "scriptfile", "plain", "calls", "gated", "prefs" }, declared.Select(static canvas => canvas.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { "board", "notes", "run", "broken", "scripted", "scriptfile", "plain", "calls", "gated", "prefs", "aside" }, declared.Select(static canvas => canvas.Id).ToArray());
         var board = declared[0];
         Assert.AreEqual((Plugin, "Canvas fixture", "Board", "A board.", "list-checks", "application", "{\"type\":\"object\"}", true),
             (board.PluginKey, board.Plugin, board.Title, board.Description, board.Icon, board.Scope, board.InputSchema, board.Describes));
@@ -1624,6 +1660,9 @@ public sealed class NotesPlugin : PluginBase
 
         public ConcurrentDictionary<string, PluginCanvasContext> Contexts { get; } = new();
 
+        /// <summary>Whether the plugin offers its view of the Explorer now.</summary>
+        public bool AsideOffered { get; set; } = true;
+
         public TaskCompletionSource SlowStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource SlowCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1742,6 +1781,15 @@ public sealed class NotesPlugin : PluginBase
                     Contexts[canvas.InstanceId] = canvas;
                     canvas.Rpc.Handle<JsonElement, JsonElement>("echo", (request, _) => ValueTask.FromResult(request));
                     return ValueTask.FromResult(PluginCanvasView.Html("<p>prefs</p>") with { ScriptSource = ScriptText });
+                },
+            };
+            yield return new PluginCanvasContribution
+            {
+                Id = "aside", Title = "Aside", Icon = "smartphone", Placement = PluginCanvasPlacement.Explorer, IsOffered = () => AsideOffered,
+                Open = (canvas, _) =>
+                {
+                    Contexts[canvas.InstanceId] = canvas;
+                    return ValueTask.FromResult(PluginCanvasView.Html("<p>aside</p>"));
                 },
             };
         }

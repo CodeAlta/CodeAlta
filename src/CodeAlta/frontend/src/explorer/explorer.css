@@ -88,3 +88,8 @@ body.session-row-dragging, body.session-row-dragging * { cursor: grabbing !impor
 .ide-shell .session-row[data-family] { background: color-mix(in srgb, var(--agent-accent) 12%, transparent); box-shadow: inset 2px 0 0 var(--agent-accent); }
 .ide-shell .project-action-row > button[data-family] > strong::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-start: 6px;
   border-radius: 50%; background: var(--agent-accent); vertical-align: middle; }
+
+/* A view a plugin gives the Explorer, in place of the projects: it fills the rest of the pane and scrolls itself. */
+.ide-shell .explorer-canvas { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; margin: 0 -4px -4px; }
+.ide-shell .explorer-canvas > .canvas-panel { flex: 1 1 auto; overflow: hidden; }
+.ide-shell .explorer-canvas > .canvas-panel > .canvas-html { height: 100%; max-width: none; padding: 0; }

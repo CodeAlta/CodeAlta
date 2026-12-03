@@ -24,7 +24,12 @@ internal sealed class DesktopAltaCanvases(DesktopCanvases canvases) : IAltaCanva
                 string.IsNullOrWhiteSpace(canvas.InputSchema) ? null : canvas.InputSchema, canvas.Describe is not null,
                 [.. canvas.Actions.Select(static action => new AltaCanvasAction(action.Name, string.IsNullOrWhiteSpace(action.Description) ? null : action.Description,
                     string.IsNullOrWhiteSpace(action.InputSchema) ? null : action.InputSchema))],
-                canvas.Placement == PluginCanvasPlacement.Settings ? AltaCanvasPlacements.Settings : AltaCanvasPlacements.Tab);
+                canvas.Placement switch
+                {
+                    PluginCanvasPlacement.Settings => AltaCanvasPlacements.Settings,
+                    PluginCanvasPlacement.Explorer => AltaCanvasPlacements.Explorer,
+                    _ => AltaCanvasPlacements.Tab,
+                });
         })];
 
     /// <inheritdoc />

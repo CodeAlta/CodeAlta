@@ -474,7 +474,7 @@ import { PluginHostBridgeContext, type PluginHostBridge } from "./pluginScript/h
 import { createCanvasHub, type CanvasClosedInstance, type CanvasOpenRequest } from "./canvases/canvasHub";
 import { createCanvasInstances } from "./canvases/canvasInstances";
 import { CanvasesPanel } from "./canvases/CanvasesPanel";
-import { addCanvasTabToSpace, bringCanvasTab, canvasMenuItems, canvasPlacement, canvasRequestSpace, canvasStatusKey, canvasTabOf, closedCanvasTab, defaultCanvasTarget, newCanvasPrompt, pluginSettingsPage, pluginSettingsPages, pluginSettingsTab, removeCanvasTabFromSpace, samePluginSettingsPage, sessionCanvasMenuEntries, showsCanvas, tabCanvases, withCanvasStatus, type CanvasScopeProject, type CanvasSelection, type CanvasTarget, type PluginSettingsPage } from "./canvases/canvasPages";
+import { addCanvasTabToSpace, bringCanvasTab, canvasMenuItems, canvasPlacement, canvasRef, canvasRequestSpace, explorerCanvases, explorerCanvasTab, canvasStatusKey, canvasTabOf, closedCanvasTab, defaultCanvasTarget, newCanvasPrompt, pluginSettingsPage, pluginSettingsPages, pluginSettingsTab, removeCanvasTabFromSpace, samePluginSettingsPage, sessionCanvasMenuEntries, showsCanvas, tabCanvases, withCanvasStatus, type CanvasScopeProject, type CanvasSelection, type CanvasTarget, type PluginSettingsPage } from "./canvases/canvasPages";
 import { createCanvasPluginControl, type CanvasPluginControl } from "./canvases/canvasPlugin";
 import { PluginButtons } from "./pluginButtons/PluginButtons";
 import { SessionRowMenu } from "./pluginButtons/pluginMenu";
@@ -948,7 +948,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     else if (scope.kind === "project") { closeSettings(); selectProject(scope.id); }
   }
   const { projectSort, setProjectSort, theme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices: preferenceNotices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
-    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping } = useWindowPreferences();
+    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping, explorerView, setExplorerView } = useWindowPreferences();
   // With a single tab for the sessions, whatever opens a session shows it in that tab, in the place of the one that
   // was there, and the tabs the window keeps are the one of the session shown.
   const tabMode = (mode: SessionTabMode): SessionTabMode => singleTab ? "single" : mode;
@@ -2100,6 +2100,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         : { pluginKey: request.pluginKey, canvasId: request.canvasId, title: request.title ?? request.canvasId, description: null, icon: request.icon, plugin: request.plugin });
       return;
     }
+    // A view of the Explorer is shown there, in place of the projects.
+    if (request.placement === "explorer" || declared && canvasPlacement(declared) === "Explorer") {
+      if (!secondary) setExplorerView(canvasRef({ pluginKey: request.pluginKey, id: request.canvasId }));
+      return;
+    }
     const full = catalog.current ?? currentSnapshot.current;
     if (!full) return;
     const session = request.sessionId ? full.sessions.find(candidate => candidate.id === request.sessionId) : undefined;
@@ -2148,6 +2153,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const declaredCanvases = useSyncExternalStore(canvasHub.subscribeCatalog, canvasHub.getCatalog);
   const canvasCatalog = useMemo(() => tabCanvases(declaredCanvases), [declaredCanvases]);
   const pluginPages = useMemo(() => pluginSettingsPages(declaredCanvases), [declaredCanvases]);
+  // The views plugins give the Explorer (a button each in its header), and the one it shows in place of the projects: none while the plugin of
+  // the chosen one is not enabled. Its instance is the one of the space the window shows; leaving the view or the space closes it.
+  const explorerViews = useMemo(() => explorerCanvases(declaredCanvases), [declaredCanvases]);
+  const explorerCanvas = explorerViews.find(item => canvasRef(item) === explorerView) ?? null;
+  const explorerTab = useMemo(() => explorerCanvas ? explorerCanvasTab(explorerCanvas) : null, [explorerCanvas]);
+  const shownExplorerTab = useRef<Readonly<{ tab: FileTab; space: string }> | null>(null);
+  shownExplorerTab.current = explorerTab ? { tab: explorerTab, space: spaceId } : null;
+  const [explorerCanvasInstances] = useState(() => createCanvasInstances(canvasHub, space => shownExplorerTab.current?.space === space ? [shownExplorerTab.current.tab] : []));
   const fleetCanvas = useMemo(() => fleetCanvasOf(canvasCatalog), [canvasCatalog]);
   // Discover models, the second canvas of the built-in Fleet plugin.
   const modelsCanvas = useMemo(() => canvasCatalog.find(item => item.pluginKey === "builtin:fleet" && item.id === "models") ?? null, [canvasCatalog]);
@@ -6474,11 +6487,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         <WindowControls snapshot={windowSnapshot} />
         <SessionContentLayout sessionsHidden={!railVisible}
           projects={sessions => { const railHead = <>
-          <div className="panel-title"><span title={projectListing?.evidenceNotice ?? undefined}>{t("Projects")}<span className="count">{snapshot?.projects.length ?? 0}</span>
+          <div className="panel-title"><span title={projectListing?.evidenceNotice ?? undefined}>{explorerCanvas ? explorerCanvas.title : <>{t("Projects")}<span className="count">{snapshot?.projects.length ?? 0}</span></>}
             {newLabel && <span className="label-new-anchor"><LabelFormPopover heading={t("New label")} submitLabel={t("Create")} labels={labelsState.labels} parent={null} ownId={null}
               initial={{ name: "", icon: "", color: "" }} busy={newLabel.busy} error={newLabel.error}
               onSubmit={look => void createTopLabel(look.name, look.icon, look.color)} onCancel={() => setNewLabel(null)} /></span>}</span><span>
-            {snapshot && <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="collapseAll" size={16} />} aria-label={t("Collapse all")} title={t("Collapse all")}
+            {explorerViews.map(item => <Button key={canvasRef(item)} variant="minimal" size="small" className="rail-action explorer-view-toggle" icon={<CanvasIcon name={item.icon} pluginKey={item.pluginKey} size={16} />}
+              active={item === explorerCanvas} aria-pressed={item === explorerCanvas} aria-label={item.title} title={item.title}
+              onClick={() => setExplorerView(item === explorerCanvas ? "projects" : canvasRef(item))} />)}
+            {snapshot && !explorerCanvas && <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="collapseAll" size={16} />} aria-label={t("Collapse all")} title={t("Collapse all")}
               disabled={!projectTree.expanded.length} onClick={() => setProjectTree(collapseAllScopes)} />}
             {snapshot && <PopoverNext placement="bottom-end" content={<Menu aria-label={t("Project actions")}>
               <MenuDivider title={t("Sort projects")} />
@@ -6520,8 +6536,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           return <aside id="project-rail" className="project-rail" aria-label={t("Projects")} ref={projectRail} hidden={!railVisible}
             {...sessionFamilyHover(() => currentSnapshot.current?.sessions ?? [])}><SessionFamilyContext.Provider value={sessionFamily}>
           <LabelDragGhost view={railDrag.view} />
-          {!snapshot && railHead}
-          {snapshot && <ProjectRailRows head={railHead} projects={projectListing?.projects ?? []} favorites={projectListing?.favorites ?? 0} selectedId={projectId} onSelect={(id, focusPrompt) => showScopeDraft(id, false, focusPrompt)} onKeep={id => showScopeDraft(id, true)} children={sessions}
+          {(!snapshot || explorerTab) && railHead}
+          {explorerTab && <div className="explorer-canvas"><CanvasPanel key={`${spaceId}\n${canvasRef(explorerCanvas!)}`} tab={explorerTab} spaceId={spaceId} hub={canvasHub} visible={railVisible} active
+            onActivate={() => { }} onLook={() => { }} onClose={() => setExplorerView("projects")} control={canvasControl(explorerTab)}
+            onInstance={instance => instance ? explorerCanvasInstances.opened(explorerTab, spaceId, instance) : explorerCanvasInstances.released(explorerTab, spaceId)}
+            onAbandoned={(instance, space) => explorerCanvasInstances.abandoned(explorerTab, space ?? spaceId, instance)}
+            onOpenSource={folder => openPluginEditor(folder, { path: "plugin.cs", line: null, column: null, explorer: true })} /></div>}
+          {snapshot && !explorerTab && <ProjectRailRows head={railHead} projects={projectListing?.projects ?? []} favorites={projectListing?.favorites ?? 0} selectedId={projectId} onSelect={(id, focusPrompt) => showScopeDraft(id, false, focusPrompt)} onKeep={id => showScopeDraft(id, true)} children={sessions}
             drop={owned ? projectDropTarget : undefined} footer={claudeCodeConfigured ? claudeCodeGroup(null) : undefined}
             labels={labelsState.available ? {
               groups: railGroups,

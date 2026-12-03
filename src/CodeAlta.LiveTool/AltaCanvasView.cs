@@ -77,6 +77,9 @@ public static class AltaCanvasPlacements
 
     /// <summary>The settings page of its plugin, in the Extensions group of Settings: opening it opens Settings on that page.</summary>
     public const string Settings = "settings";
+
+    /// <summary>A view of the Explorer, in place of the projects: opening it shows it there.</summary>
+    public const string Explorer = "explorer";
 }
 
 /// <summary>A canvas that an active plugin declares.</summary>

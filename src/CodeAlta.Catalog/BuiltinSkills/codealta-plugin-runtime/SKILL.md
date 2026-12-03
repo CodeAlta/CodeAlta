@@ -477,6 +477,8 @@ yield return new PluginCanvasContribution
 - It is not on the Canvases page, in the search or in the menus. `alta canvas list` names it with `placement: settings`, and `alta canvas open <id>` (or `Services.Canvases.OpenAsync`, `alta.host.openCanvas`) opens Settings on it.
 - A second settings page of the plugin, or one of another scope, is left out with a warning.
 
+**A view of the Explorer.** A canvas with `Placement = PluginCanvasPlacement.Explorer` (scope Application, one instance per space, one per plugin) gets a button in the header of the Explorer while the plugin is enabled, with the icon and title of the canvas; the button shows it in place of the projects. It is drawn as a tab is, about the space the window shows (`canvas.SpaceId`). `alta canvas list` names it with `placement: explorer`, and `alta canvas open <id>` shows it in the Explorer. A view the user turns on in the plugin's settings sets `IsOffered = () => _settings.ShowIt` (the window does not list a canvas that answers `false`) and calls `Services.Canvases.InvalidateOffers()` when the setting changes.
+
 ## Agent tools
 
 A tool has a name, a description, a JSON schema of its arguments and a handler. See `samples/agent-tool`.

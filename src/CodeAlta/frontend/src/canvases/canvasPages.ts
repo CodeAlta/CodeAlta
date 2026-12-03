@@ -14,11 +14,12 @@ export const canvasScope = (item: Pick<CanvasItem, "scope">): CanvasScope => ite
 /** What `alta canvas` calls a canvas: the plugin and the canvas. */
 export const canvasRef = (item: Pick<CanvasItem, "pluginKey" | "id">) => `${item.pluginKey}/${item.id}`;
 
-/** Where the window shows a canvas: in a tab, or as the settings page of its plugin. */
-export type CanvasPlacement = "Tab" | "Settings";
+/** Where the window shows a canvas: in a tab, as the settings page of its plugin, or as a view of the Explorer. */
+export type CanvasPlacement = "Tab" | "Settings" | "Explorer";
 
 /** The placement a canvas declares; a name the host does not say is a tab. */
-export const canvasPlacement = (item: Pick<CanvasItem, "placement">): CanvasPlacement => item.placement === "Settings" ? "Settings" : "Tab";
+export const canvasPlacement = (item: Pick<CanvasItem, "placement">): CanvasPlacement =>
+  item.placement === "Settings" ? "Settings" : item.placement === "Explorer" ? "Explorer" : "Tab";
 
 /** The canvases that are tabs: what the Canvases page, the search, the palette and the menus list. */
 export const tabCanvases = (items: readonly CanvasItem[]): readonly CanvasItem[] => items.some(item => canvasPlacement(item) !== "Tab") ? items.filter(item => canvasPlacement(item) === "Tab") : items;
@@ -44,6 +45,13 @@ export const samePluginSettingsPage = (left: Pick<PluginSettingsPage, "pluginKey
 /** The tab a settings page draws its canvas as: its one instance has no project, session or key, and no space. */
 export const pluginSettingsTab = (page: PluginSettingsPage): FileTab =>
   canvasTab({ pluginKey: page.pluginKey, canvasId: page.canvasId, project: null, sessionId: null }, { title: page.title, icon: page.icon, plugin: page.plugin });
+
+/** The views of the Explorer: the canvases of placement Explorer that the plugins of the space the window shows declare, in their order. */
+export const explorerCanvases = (items: readonly CanvasItem[]): readonly CanvasItem[] => items.filter(item => canvasPlacement(item) === "Explorer");
+
+/** The tab a view of the Explorer draws its canvas as: the instance of the application in the space the window shows. */
+export const explorerCanvasTab = (item: Pick<CanvasItem, "pluginKey" | "id" | "title" | "icon" | "package">): FileTab =>
+  canvasTab({ pluginKey: item.pluginKey, canvasId: item.id, project: null, sessionId: null }, { title: item.title, icon: item.icon, plugin: item.package });
 
 /** The project a canvas is about, as a tab names it. */
 export type CanvasProject = Readonly<{ id: string; path: string }>;

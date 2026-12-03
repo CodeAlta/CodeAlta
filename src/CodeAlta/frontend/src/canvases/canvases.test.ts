@@ -59,6 +59,7 @@ test("an open event is a request for a tab when it is well formed, and nothing o
     { pluginKey: "k", canvasId: "c", spaceId: null, projectId: null, sessionId: null, key: null, plugin: null, focus: false, title: null, icon: null });
   // The settings page of a plugin is asked for as Settings, not as a tab; an unknown placement is a tab.
   assert.equal(readOpenRequest(event("open", { pluginKey: "k", canvasId: "c", placement: "settings" }))?.placement, "settings");
+  assert.equal(readOpenRequest(event("open", { pluginKey: "k", canvasId: "c", placement: "explorer" }))?.placement, "explorer", "a view of the Explorer is shown there");
   assert.equal(readOpenRequest(event("open", { pluginKey: "k", canvasId: "c", placement: "elsewhere" }))?.placement, undefined);
   for (const bad of [{ kind: "update" }, { pluginKey: null }, { pluginKey: "" }, { pluginKey: "x\ny" }, { canvasId: null }, { canvasId: "bad id" }, { canvasId: "x".repeat(65) },
     { projectId: "x".repeat(257) }, { sessionId: "a\u0000" }, { key: "x".repeat(129) }, { spaceId: "x".repeat(257) }]) {

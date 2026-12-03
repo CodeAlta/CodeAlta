@@ -295,7 +295,9 @@ restores the tab and asks the plugin again, and an agent can describe it or run 
 space, scope subject and an optional key, so opening the same identity twice focuses one tab. `Open` returns a view
 (fixed HTML, or a renderer called again on invalidation), and the plugin pushes updates through its context. A
 rebuilt plugin reopens its instances; a stopped one leaves its tabs waiting, offering to rebuild. A canvas with
-`Placement = Settings` is the settings page of its plugin instead of a tab. Buttons (title bar, rail, project and
+`Placement = Settings` is the settings page of its plugin instead of a tab; one with `Placement = Explorer` is a view of the
+Explorer, shown in place of the projects by a button of its header while its plugin is enabled and offers it (`IsOffered`, which a
+setting of the plugin can turn off; `InvalidateOffers` has the window list the canvases again). Buttons (title bar, rail, project and
 session menus) and landing cards name a command or a canvas of the same plugin; their limits per place keep the window
 the user's.
 

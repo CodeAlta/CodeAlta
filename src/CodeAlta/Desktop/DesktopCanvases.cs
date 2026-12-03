@@ -208,8 +208,8 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
     }
 
     /// <summary>
-    /// Gets the canvases that the plugins of a space declare: a canvas follows its plugin, which a space that does not
-    /// have it leaves out.
+    /// Gets the canvases that the plugins of a space declare and offer now: a canvas follows its plugin, which a space that does not
+    /// have it leaves out, and one its plugin does not offer (<see cref="PluginCanvasContribution.IsOffered"/>) is left out too.
     /// </summary>
     /// <param name="spaceId">The space; <see langword="null"/> for every canvas.</param>
     /// <returns>The canvases, in the order of their contributions.</returns>
@@ -217,7 +217,26 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
     {
         PluginRuntimeManager? runtime;
         lock (_gate) runtime = _runtime;
-        return runtime is null ? [] : [.. Declarations().Where(declaration => InSpace(runtime, declaration.Plugin, spaceId))];
+        return runtime is null ? [] : [.. Declarations().Where(declaration => InSpace(runtime, declaration.Plugin, spaceId) && Offered(declaration.Canvas))];
+    }
+
+    // Whether a plugin offers a canvas now. What the plugin says is read on each list: a check that throws offers nothing.
+    private static bool Offered(PluginCanvasContribution canvas)
+    {
+        try
+        {
+            return canvas.IsOffered?.Invoke() != false;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    // A plugin changed what it offers: the page lists the canvases again, as after plugins changed.
+    private void OffersChanged()
+    {
+        lock (_gate) _outbox?.Add(new CanvasEvent("plugins"));
     }
 
     private static bool InSpace(PluginRuntimeManager runtime, ActivePluginInstance plugin, string? spaceId)
@@ -270,8 +289,13 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
             ? identity with { SpaceId = null, ProjectId = null, SessionId = null, Key = null }
             : Normalize(identity, canvas.Scope);
 
-    /// <summary>The name of a placement for the page: <c>settings</c> for the settings page of a plugin, null for a tab.</summary>
-    internal static string? PlacementName(PluginCanvasContribution canvas) => canvas.Placement == PluginCanvasPlacement.Settings ? "settings" : null;
+    /// <summary>The name of a placement for the page: <c>settings</c> for the settings page of a plugin, <c>explorer</c> for a view of the Explorer, null for a tab.</summary>
+    internal static string? PlacementName(PluginCanvasContribution canvas) => canvas.Placement switch
+    {
+        PluginCanvasPlacement.Settings => "settings",
+        PluginCanvasPlacement.Explorer => "explorer",
+        _ => null,
+    };
 
     /// <summary>Whether a text is a well-formed identifier of a canvas or of an action: 1 to 64 letters, digits, <c>-</c>, <c>_</c> or <c>.</c>.</summary>
     internal static bool ValidCanvasId(string? id)
@@ -1345,6 +1369,8 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
         }
 
         public IReadOnlyList<PluginCanvasInstanceInfo> GetOpen() => owner.List(pluginKey);
+
+        public void InvalidateOffers() => owner.OffersChanged();
     }
 }
 

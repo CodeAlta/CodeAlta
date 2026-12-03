@@ -22,7 +22,7 @@ public enum PluginCanvasScope
 }
 
 /// <summary>
-/// Says where the window shows a canvas: in a tab, or as a page of its Settings.
+/// Says where the window shows a canvas: in a tab, as a page of its Settings, or in its Explorer.
 /// </summary>
 public enum PluginCanvasPlacement
 {
@@ -35,6 +35,14 @@ public enum PluginCanvasPlacement
     /// one that is not, with a warning. It is drawn as a tab is, and opening it opens Settings on its page.
     /// </summary>
     Settings,
+
+    /// <summary>
+    /// The canvas is a view of the Explorer of CodeAlta Desktop, shown in place of the projects: a button of the header of the Explorer, with the
+    /// icon of the canvas, shows it while its plugin is enabled, and the projects come back when it is pressed again. It is of scope
+    /// <see cref="PluginCanvasScope.Application"/>, has one instance in each space, and a plugin has at most one such canvas: the runtime leaves out
+    /// one that is not, with a warning. It is drawn as a tab is, and opening it shows it in the Explorer.
+    /// </summary>
+    Explorer,
 }
 
 /// <summary>Opens an instance of a canvas.</summary>
@@ -128,6 +136,14 @@ public sealed record PluginCanvasContribution
 
     /// <summary>Gets the order among the canvases of the plugins; the lower comes first.</summary>
     public int Order { get; init; }
+
+    /// <summary>
+    /// Gets what says whether the window offers the canvas now, or <see langword="null"/> when it always does: a canvas the user did not turn on
+    /// (a view of the Explorer that a setting of its plugin shows) is not listed by the window, so it has no button, no card and no menu line.
+    /// The window reads it when it lists the canvases, so it must be cheap (read a field); after a change, the plugin calls
+    /// <see cref="IPluginCanvasService.InvalidateOffers"/>. One that throws offers nothing.
+    /// </summary>
+    public Func<bool>? IsOffered { get; init; }
 }
 
 /// <summary>
@@ -450,6 +466,15 @@ public interface IPluginCanvasService
     /// <summary>Lists the open instances of the canvases of the calling plugin.</summary>
     /// <returns>The instances, in the order they were opened.</returns>
     IReadOnlyList<PluginCanvasInstanceInfo> GetOpen();
+
+    /// <summary>
+    /// Tells the window that what <see cref="PluginCanvasContribution.IsOffered"/> says of a canvas of the calling plugin may have changed, so it
+    /// lists the canvases again: a view of the Explorer that is turned on gets its button, and one turned off leaves the Explorer.
+    /// </summary>
+    /// <remarks>A host without a window ignores it. It is cheap: the window lists once for a burst.</remarks>
+    void InvalidateOffers()
+    {
+    }
 }
 
 /// <summary>

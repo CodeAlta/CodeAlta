@@ -348,4 +348,13 @@ yield return new PluginCanvasContribution
 - It is listed while the plugin runs, and not on the Canvases page, in the search or in menus.
 - `Services.Canvases.OpenAsync("settings")`, `alta.host.openCanvas("settings")` and `alta canvas open` open Settings on it.
 
+## Explorer view
+
+A plugin can also give the Explorer a view of its own: a canvas with `Placement = PluginCanvasPlacement.Explorer`. While the plugin is enabled, the header of the Explorer has a button with the icon and the title of the canvas; it shows the canvas in place of the projects, and the projects come back when it is pressed again. The view is drawn like a tab, fills the rest of the Explorer and scrolls itself. The Mobile plugin's phone button is one.
+
+- A view of the Explorer has the `Application` scope and one instance in each space: it is about the space the window shows (`canvas.SpaceId`).
+- A plugin has at most one: a second one, or one of another scope, is left out with a warning in the log.
+- It is not on the Canvases page, in the search or in menus. `Services.Canvases.OpenAsync`, `alta.host.openCanvas` and `alta canvas open` show it in the Explorer.
+- A view the user turns on in the settings of the plugin says so with `IsOffered = () => _settings.ShowInExplorer`: while it answers `false`, the window does not list the canvas, so the Explorer has no button for it. After the setting changes, call `Services.Canvases.InvalidateOffers()` and the window lists the canvases again.
+
 The [Mobile](mobile.md) plugin has one: **Settings > Extensions > Mobile**.
