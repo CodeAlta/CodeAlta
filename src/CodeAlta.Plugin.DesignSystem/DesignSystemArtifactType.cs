@@ -329,20 +329,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
     public ValueTask<IReadOnlyList<ArtifactProblem>> ValidateAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var problems = new List<ArtifactProblem>();
-        var model = DesignSystemTokens.LoadAndResolve(context.Folder);
-        foreach (var diag in model.Diagnostics.Where(static d => string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase)))
-        {
-            problems.Add(new(diag.Code, diag.Message, diag.Path));
-        }
-
-        if (!File.Exists(Path.Combine(context.Folder, DesignSystemMarkdown.FileName)))
-            problems.Add(new("ds.guidelines.missing", "`DESIGN.md` is missing at the root of the design system artifact.", DesignSystemMarkdown.FileName));
-
-        if (!File.Exists(Path.Combine(context.Folder, "generated", "tokens.css")))
-            problems.Add(new("ds.generated.missing", "`generated/tokens.css` is missing. Run `alta artifact op <ref> sync` to compile it.", "generated/tokens.css"));
-
-        return new(problems);
+        return new(DesignSystemValidator.Validate(context.Folder));
     }
 
     /// <inheritdoc />

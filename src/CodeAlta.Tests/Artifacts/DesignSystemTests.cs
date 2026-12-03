@@ -645,6 +645,146 @@ public sealed class DesignSystemTests
         Assert.AreEqual("guidelines", afterCustomMove.Artboards.Single(a => a.Id == customId).Page);
     }
 
+    [TestMethod]
+    public async Task CustomArtboardAutoLayout_AvoidsOverlapsOnFoundationsAndMixedHeightCustomPages()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+
+        var dsFolder = Path.Combine(_root, "autolayout-ds");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "AutoLayout", Input = Json("""{ "preset": "warm-paper" }""") }, CancellationToken.None);
+
+        // Starter preset must pass static check with zero blocking errors and zero warning-severity problems.
+        var initialCheck = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsTrue(initialCheck.IsValid);
+        var initialWarnings = initialCheck.Warnings.Where(static w => w.Severity == ArtifactProblemSeverity.Warning).ToList();
+        Assert.AreEqual(0, initialWarnings.Count, $"Unexpected initial warnings: {string.Join("; ", initialWarnings.Select(static w => $"{w.Code}: {w.Message}"))}");
+
+        // Adding custom artboards to `foundations` (whose row 1 ends at y=1500) must place them below y=1580 with zero overlaps.
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "foundations", "title": "High-Contrast Palette", "kind": "notes", "width": 980, "height": 660, "markdown": "# High Contrast\n\nNotes." }
+            """), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "foundations", "title": "Elevation Rules", "kind": "notes", "width": 980, "height": 660, "markdown": "# Elevation\n\nNotes." }
+            """), null, null, CancellationToken.None);
+
+        // Adding mixed-width/height artboards to a custom page must never overlap.
+        await service.RunOperationAsync(dsFolder, "upsert-page", Json("""{ "name": "Showcase" }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "showcase", "title": "Tall Left", "kind": "notes", "width": 1120, "height": 900, "markdown": "# Tall" }
+            """), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "showcase", "title": "Narrow Right", "kind": "notes", "width": 640, "height": 540, "markdown": "# Narrow" }
+            """), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "showcase", "title": "Second Row", "kind": "notes", "width": 800, "height": 500, "markdown": "# Row 2" }
+            """), null, null, CancellationToken.None);
+
+        var check = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsTrue(check.IsValid);
+        var warnings = check.Warnings.Where(static w => w.Severity == ArtifactProblemSeverity.Warning).ToList();
+        Assert.AreEqual(0, warnings.Count, $"Expected zero layout/static warnings, got: {string.Join("; ", warnings.Select(static w => $"{w.Code}: {w.Message}"))}");
+
+        var board = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var hc = board.Artboards.Single(static a => a.Title == "High-Contrast Palette");
+        Assert.IsTrue(hc.Y >= 1580, $"Expected custom board on foundations at y >= 1580, got y={hc.Y}.");
+        var narrowRight = board.Artboards.Single(static a => a.Title == "Narrow Right");
+        Assert.IsTrue(narrowRight.X >= 1184, $"Expected right sibling past wide left board (x >= 1184), got x={narrowRight.X}.");
+        var secondRow = board.Artboards.Single(static a => a.Title == "Second Row");
+        Assert.IsTrue(secondRow.Y >= 980, $"Expected row 2 below tall left board (y >= 980), got y={secondRow.Y}.");
+    }
+
+    [TestMethod]
+    public async Task StaticDiagnostics_ReportContrastDriftEmptyGroupMissingDocAndComponentIssuesAsWarnings()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+
+        var dsFolder = Path.Combine(_root, "diag-ds");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Diagnostics DS", Input = Json("""{ "preset": "warm-paper" }""") }, CancellationToken.None);
+
+        // 1. Trigger a WCAG 2.2 AA contrast failure (light gray text on light paper surface).
+        await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "color.ink-muted", "value": "#D8D2C8", "mode": "light" }"""), null, null, CancellationToken.None);
+
+        // 2. Trigger an empty custom tokens artboard and a broken doc reference in meta/pages.json.
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""{ "page": "foundations", "title": "Empty Scale", "kind": "tokens", "group": "nonexistent-scale" }"""), null, null, CancellationToken.None);
+        var pagesConfig = DesignSystemCompiler.LoadPagesConfig(dsFolder);
+        pagesConfig = pagesConfig with
+        {
+            CustomArtboards =
+            [
+                .. pagesConfig.CustomArtboards,
+                new DesignSystemCustomArtboard
+                {
+                    Id = "broken-doc-board",
+                    Page = "guidelines",
+                    Title = "Missing Guide",
+                    Kind = "doc",
+                    DocId = "does-not-exist",
+                },
+            ],
+        };
+        DesignSystemCompiler.SavePagesConfig(dsFolder, pagesConfig);
+
+        // 3. Trigger component warnings: undefined --ds-* variable, disallowed tag (<iframe>), disallowed attribute (onclick),
+        //    while verifying a locally declared --ds-local-pad variable is NOT flagged.
+        await service.RunOperationAsync(dsFolder, "upsert-component", Json("""
+            {
+              "recipe": {
+                "id": "alert-banner",
+                "name": "Alert Banner",
+                "category": "Feedback",
+                "css": ":host { --ds-local-pad: 12px; padding: var(--ds-local-pad); color: var(--ds-color-ink); background: var(--ds-color-nonexistent); }",
+                "variants": [
+                  {
+                    "id": "default",
+                    "label": "Default",
+                    "root": {
+                      "tag": "div",
+                      "children": [
+                        { "tag": "iframe", "text": "Nope", "attributes": { "onclick": "alert(1)", "role": "status" } }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+            """), null, null, CancellationToken.None);
+
+        // 4. Trigger drift (manual edit to generated/tokens.css).
+        File.AppendAllText(Path.Combine(dsFolder, "generated", "tokens.css"), "\n/* manual edit */\n");
+
+        var check = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsTrue(check.IsValid, "Warnings must keep IsValid == true.");
+        Assert.AreEqual(0, check.Errors.Count);
+
+        var warningCodes = check.Warnings.Select(static w => w.Code).ToHashSet(StringComparer.Ordinal);
+        Assert.IsTrue(warningCodes.Contains("ds.contrast.wcagFail"), "Expected ds.contrast.wcagFail warning.");
+        Assert.IsTrue(warningCodes.Contains("ds.artboard.emptyTokenGroup"), "Expected ds.artboard.emptyTokenGroup warning.");
+        Assert.IsTrue(warningCodes.Contains("ds.artboard.missingDoc"), "Expected ds.artboard.missingDoc warning.");
+        Assert.IsTrue(warningCodes.Contains("ds.component.undefinedVar"), "Expected ds.component.undefinedVar warning.");
+        Assert.IsTrue(warningCodes.Contains("ds.component.disallowedTag"), "Expected ds.component.disallowedTag warning.");
+        Assert.IsTrue(warningCodes.Contains("ds.component.disallowedAttribute"), "Expected ds.component.disallowedAttribute warning.");
+        Assert.IsTrue(warningCodes.Contains("ds.drift.manualEdits"), "Expected ds.drift.manualEdits warning.");
+
+        // Locally declared --ds-local-pad must NOT be flagged as undefined.
+        Assert.IsFalse(check.Warnings.Any(static w => w.Code == "ds.component.undefinedVar" && w.Message.Contains("--ds-local-pad", StringComparison.Ordinal)));
+        // Every warning must include an actionable hint.
+        Assert.IsTrue(check.Warnings.All(static w => !string.IsNullOrWhiteSpace(w.Hint)));
+    }
+
     private static JsonElement Json(string text)
     {
         using var doc = JsonDocument.Parse(text);

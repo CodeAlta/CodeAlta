@@ -8,6 +8,12 @@ namespace CodeAlta.Plugin.DesignSystem;
 
 public static partial class DesignSystemCompiler
 {
+    internal static bool IsAllowedRecipeTag(string? tag)
+        => !string.IsNullOrWhiteSpace(tag) && AllowedRecipeTags.Contains(tag);
+
+    internal static bool IsAllowedRecipeAttribute(string? attribute)
+        => !string.IsNullOrWhiteSpace(attribute) && AllowedRecipeAttributes.Contains(attribute);
+
     private static readonly FrozenSet<string> AllowedRecipeTags = FrozenSet.ToFrozenSet(
     [
         "div", "span", "button", "input", "label", "p", "h1", "h2", "h3", "h4", "h5", "h6",

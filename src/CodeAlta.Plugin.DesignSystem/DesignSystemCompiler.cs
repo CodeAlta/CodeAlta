@@ -704,19 +704,16 @@ public static partial class DesignSystemCompiler
                 pages.Add(new(cp.Id, PageName(cp.Id, cp.Name)));
         }
 
-        var countByPage = artboards.GroupBy(static a => a.Page, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
+        var customDocById = customDocs.ToDictionary(static d => d.Id, StringComparer.Ordinal);
         foreach (var ca in pagesConfig.CustomArtboards)
         {
-            if (!pageIds.Contains(ca.Page))
+            var effectivePage = EffectivePage(ca.Id, ca.Page);
+            if (!pageIds.Contains(effectivePage))
             {
-                pageIds.Add(ca.Page);
-                pages.Add(new(ca.Page, PageName(ca.Page, PrettifySlug(ca.Page))));
+                pageIds.Add(effectivePage);
+                pages.Add(new(effectivePage, PageName(effectivePage, PrettifySlug(effectivePage))));
             }
-            var idx = countByPage.TryGetValue(ca.Page, out var cur) ? cur : 0;
-            countByPage[ca.Page] = idx + 1;
-            var col = idx % 2;
-            var row = idx / 2;
-            var customDocById = customDocs.ToDictionary(static d => d.Id, StringComparer.Ordinal);
+
             string? caDocId = null;
             string? caDocPath = null;
             string? caDocKind = null;
@@ -735,7 +732,8 @@ public static partial class DesignSystemCompiler
                 caDocKind = "notes";
             }
 
-            artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", col * (ca.Width + 64), row * (ca.Height + 80), ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind));
+            var (placeX, placeY) = PlaceCustomArtboard(artboards, effectivePage, ca.Width, ca.Height);
+            artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", placeX, placeY, ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind));
         }
 
         // Ensure any target page referenced by an artboard page override exists in pages.
@@ -822,6 +820,53 @@ public static partial class DesignSystemCompiler
             Sections = sections,
             Artboards = artboards,
         };
+    }
+
+    /// <summary>
+    /// Computes a non-overlapping 2-column canvas position for a new custom artboard on <paramref name="page"/>,
+    /// respecting the actual bottoms and widths of existing artboards plus the 40px header-bar headroom.
+    /// </summary>
+    private static (double X, double Y) PlaceCustomArtboard(
+        IReadOnlyList<DesignSystemArtboard> existingArtboards,
+        string page,
+        double width,
+        double height)
+    {
+        const double columnGap = 64.0;
+        const double rowGap = 80.0;
+        const double headerHeadroom = 40.0;
+
+        var onPage = new List<DesignSystemArtboard>();
+        for (var i = 0; i < existingArtboards.Count; i++)
+        {
+            if (string.Equals(existingArtboards[i].Page, page, StringComparison.Ordinal))
+                onPage.Add(existingArtboards[i]);
+        }
+
+        if (onPage.Count == 0)
+            return (0.0, 0.0);
+
+        var lastRowY = onPage.Max(static b => b.Y);
+        var lastRow = onPage.Where(b => Math.Abs(b.Y - lastRowY) <= 1.0).OrderBy(static b => b.X).ToList();
+        if (lastRow.Count == 1)
+        {
+            var left = lastRow[0];
+            var candidateX = Math.Round(left.X + left.Width + columnGap, 1);
+            var candidateY = Math.Round(lastRowY, 1);
+            var collides = onPage.Any(b =>
+            {
+                var horiz = Math.Min(b.X + b.Width, candidateX + width) - Math.Max(b.X, candidateX);
+                if (horiz <= 0) return false;
+                var upperBottom = b.Y <= candidateY ? b.Y + b.Height : candidateY + height;
+                var lowerTop = b.Y <= candidateY ? candidateY : b.Y;
+                return lowerTop < upperBottom + headerHeadroom;
+            });
+            if (!collides)
+                return (candidateX, candidateY);
+        }
+
+        var nextY = Math.Round(onPage.Max(static b => b.Y + b.Height) + rowGap, 1);
+        return (0.0, nextY);
     }
 
     private static void EmitTokenDeclarations(StringBuilder sb, IReadOnlyDictionary<string, ResolvedDesignToken> tokens, string? slotKey)
