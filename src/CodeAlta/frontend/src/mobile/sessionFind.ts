@@ -13,6 +13,12 @@ export const timelineFindScope: FindScope = Object.freeze({
   skipped: "button:not(.act-toggle, .tool-row, .host-head, .wf-head), .msg-label, .day-mark, .act-facts, .tool-phase, .tool-detail, .wf-progress, .pending-actions, script, style, [aria-hidden='true']",
 });
 
+/** What is searched unless the reader asks for the work between the messages: the activities (their line, calls and script cards) are not. */
+export const conversationFindScope: FindScope = Object.freeze({
+  blocks: timelineFindScope.blocks,
+  skipped: `${timelineFindScope.skipped}, .activity`,
+});
+
 /** The fewest characters of a text for which the folded activities that hold it open. */
 export const findOpensFrom = 2;
 /** How many pages of older messages a tap on "Search older messages" reads at most. */
@@ -28,7 +34,8 @@ export function activityHolds(block: ActivityBlock, pattern: RegExp): boolean {
  * The search in the timeline of a session, on the pages it holds: its bar at the top of the screen, in place of the
  * composer, which comes back once it closes. The folded activities that hold what is looked for open while it is, in a set
  * of their own that leaves those the user opened as they are, and fold again when it closes. The older pages are read on
- * request, a few at a time.
+ * request, a few at a time. The work between the messages (the thoughts and calls of the activities) is searched, and its
+ * folds opened, only once the reader turns it on in the menu of the bar.
  */
 export function createSessionFind(options: Readonly<{
   window: Window & typeof globalThis;
@@ -45,7 +52,8 @@ export function createSessionFind(options: Readonly<{
   layout: () => void;
 }>) {
   const { window } = options, document = window.document;
-  let looked: RegExp | null = null;
+  // What is typed, and what opens the folds: the same while the work is searched, nothing otherwise.
+  let typed: RegExp | null = null, looked: RegExp | null = null, inWork = false;
   // The activities that hold what is looked for that the user folded while it is.
   let folded = new Set<string>();
   const bar = createFindBar({
@@ -56,16 +64,21 @@ export function createSessionFind(options: Readonly<{
       const viewport = window.visualViewport;
       return { top: element.getBoundingClientRect().bottom, bottom: viewport ? viewport.offsetTop + viewport.height : window.innerHeight };
     },
-    scope: timelineFindScope, endFirst: true, refreshDelay: 200,
+    scope: () => inWork ? timelineFindScope : conversationFindScope, endFirst: true, refreshDelay: 200,
+    extra: {
+      label: "Search in reasoning and tool calls",
+      changed: on => { inWork = on; looked = inWork ? typed : null; folded = new Set(); options.redraw(); },
+    },
     partial: options.hasOlder,
     more: { label: "Search older messages", busy: "Reading older messages…", available: options.hasOlder, run: readOlder },
     onPattern: (pattern, text) => {
-      looked = pattern && text.trim().length >= findOpensFrom ? pattern : null;
+      typed = pattern && text.trim().length >= findOpensFrom ? pattern : null;
+      looked = inWork ? typed : null;
       folded = new Set();
       options.redraw();
     },
     onOpen: () => { document.body.classList.add("session-finding"); place(); options.layout(); },
-    onClose: () => { document.body.classList.remove("session-finding"); looked = null; folded = new Set(); options.redraw(); options.layout(); },
+    onClose: () => { document.body.classList.remove("session-finding"); typed = looked = null; folded = new Set(); options.redraw(); options.layout(); },
   });
   document.body.append(bar.element);
 

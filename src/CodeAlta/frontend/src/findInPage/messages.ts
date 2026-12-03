@@ -8,6 +8,8 @@ export const findInSessionMessages = {
     "Recherche un texte dans le fil de cette session et marque chaque occurrence.", "Sucht einen Text im Verlauf dieser Sitzung und markiert jeden Treffer.",
     "このセッションのタイムラインでテキストを検索し、一致箇所をすべてマークします。", "在此会话的时间线中查找文本，并标记所有匹配项。"],
   "Find in this session": ["Buscar en esta sesión", "Rechercher dans cette session", "In dieser Sitzung suchen", "このセッション内を検索", "在此会话中查找"],
+  "Search in reasoning and tool calls": ["Buscar en el razonamiento y las llamadas a herramientas", "Rechercher dans le raisonnement et les appels d'outils", "In Überlegungen und Tool-Aufrufen suchen",
+    "推論とツール呼び出し内を検索", "在推理和工具调用中查找"],
   "Only the loaded messages are searched. Load all messages to search them too.": ["Solo se buscan los mensajes cargados. Carga todos los mensajes para buscar también en ellos.",
     "Seuls les messages chargés sont recherchés. Chargez tous les messages pour les rechercher aussi.", "Nur geladene Nachrichten werden durchsucht. Lade alle Nachrichten, um auch diese zu durchsuchen.",
     "読み込み済みのメッセージのみ検索されます。すべて検索するには、すべてのメッセージを読み込んでください。", "仅搜索已加载的消息。加载全部消息后可一并搜索。"],

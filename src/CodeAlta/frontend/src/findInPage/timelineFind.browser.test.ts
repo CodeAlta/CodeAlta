@@ -86,9 +86,16 @@ test("Ctrl+F in a session finds in its timeline: every match marked and counted,
     await page.until(`${count}.startsWith('0 of 0')`, "the time is not searched");
     await page.until(`!${strip}`, "nothing found marks nothing along the scrollbar");
 
-    // A word in folded work opens the fold while it is looked for, and it folds again after.
+    // The work between the messages is not searched, and nothing opens, until the reader asks for it.
+    const workToggle = `${bar}.querySelector('button[aria-label="Search in reasoning and tool calls"]')`;
     assert.equal(await page.evaluate(`document.querySelector('.timeline-activity').dataset.expanded`), "false");
     await typed(page, "foldedword");
+    await page.until(`${count}.startsWith('0 of 0')`, "folded work is not searched");
+    assert.equal(await page.evaluate(`document.querySelector('.timeline-activity').dataset.expanded`), "false", "Nothing opens.");
+    assert.equal(await page.evaluate(`${workToggle}.getAttribute('aria-pressed')`), "false");
+
+    // Asked for, a word in folded work opens the fold while it is looked for, and it folds again after.
+    await page.evaluate(`${workToggle}.click()`);
     await page.until(`${count} === '1 of 1+' && document.querySelector('.timeline-activity').dataset.expanded === 'true'`, "the fold opened and its place counted");
     await page.until(currentSeen, "the place in the fold in view");
     await typed(page, "needle");

@@ -82,10 +82,21 @@ test("the phone finds in the timeline of a session and in a file it shows, with 
     assert.equal(await countOf(bar), "2 of 2+");
     assert.notEqual(await evaluate("document.activeElement?.className"), "find-bar-query", "the keyboard stays closed");
 
-    // ---- A folded activity that holds the text opens while it is looked for; the user's own folds stay theirs ----
+    // ---- The work between the messages is not searched, and nothing opens, until the menu turns it on ----
     assert.equal(await openActivities(), 0);
+    await type(bar, "haystack");
+    await waitFor(`document.querySelector("${bar} .find-bar-count").textContent === "0 of 0+"`, "the thought is not searched");
+    assert.equal(await openActivities(), 0, "nothing opens");
+    await click(`${bar} .find-bar-options`);
+    await click(`${bar} .find-bar-toggle[data-option=extra]`);
+    await evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
+    await waitFor(`document.querySelector("${bar} .find-bar-count").textContent === "1 of 1+"`, "the thought found once it is asked for");
+    assert.equal(await openActivities(), 1);
+    await evaluate(`document.querySelector("${bar} .find-bar-query").blur()`);
+
+    // ---- A folded activity that holds the text opens while it is looked for; the user's own folds stay theirs ----
     await type(bar, "h");
-    await waitFor(`document.querySelector("${bar} .find-bar-count").textContent.includes("of")`, "searched");
+    await waitFor(`!["", "1 of 1+"].includes(document.querySelector("${bar} .find-bar-count").textContent)`, "searched");
     assert.equal(await openActivities(), 0, "one letter opens nothing");
     await type(bar, "haystack");
     await waitFor(`document.querySelector("${bar} .find-bar-count").textContent === "1 of 1+"`, "the thought found");
@@ -131,7 +142,7 @@ test("the phone finds in the timeline of a session and in a file it shows, with 
     await click(`${bar} .find-bar-options`);
     assert.equal(await evaluate(`document.querySelector("${bar} .find-bar-menu").hidden`), false);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll("${bar} .find-bar-toggle")].map(e => e.textContent + ":" + e.getAttribute("aria-checked"))`),
-      ["Match case:false", "Match whole word:false", "Use regular expression:false"]);
+      ["Match case:false", "Match whole word:false", "Use regular expression:false", "Search in reasoning and tool calls:true"]);
     await click(`${bar} .find-bar-toggle[data-option=matchCase]`);
     await type(bar, "Needle");
     await waitFor(`document.querySelector("${bar} .find-bar-count").textContent === "0 of 0"`, "no Needle with a capital");
