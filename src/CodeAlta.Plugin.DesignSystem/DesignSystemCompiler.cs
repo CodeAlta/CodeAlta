@@ -547,9 +547,14 @@ public static partial class DesignSystemCompiler
     {
         var byId = existing?.Artboards.ToDictionary(static b => b.Id, StringComparer.Ordinal) ?? new Dictionary<string, DesignSystemArtboard>(StringComparer.Ordinal);
         var hidden = new HashSet<string>(pagesConfig.HiddenBuiltInArtboards, StringComparer.Ordinal);
+        var artboardPages = pagesConfig.ArtboardPages ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        var movedInPages = new HashSet<string>(artboardPages.Values, StringComparer.Ordinal);
 
         string PageName(string id, string defaultName)
             => pagesConfig.PageRenames.TryGetValue(id, out var renamed) && !string.IsNullOrWhiteSpace(renamed) ? renamed : defaultName;
+
+        string EffectivePage(string id, string defaultPage)
+            => artboardPages.TryGetValue(id, out var overridePage) && !string.IsNullOrWhiteSpace(overridePage) ? overridePage : defaultPage;
 
         DesignSystemArtboard Board(
             string id,
@@ -565,16 +570,17 @@ public static partial class DesignSystemCompiler
             string? docPath = null,
             string? docKind = null)
         {
+            var effectivePage = EffectivePage(id, page);
             var title = pagesConfig.ArtboardRenames.TryGetValue(id, out var renamed) && !string.IsNullOrWhiteSpace(renamed) ? renamed : defaultTitle;
             if (byId.TryGetValue(id, out var prev))
             {
-                return prev with { Page = page, Title = title, File = file, Mode = mode ?? prev.Mode, DocId = docId, DocPath = docPath, DocKind = docKind };
+                return prev with { Page = effectivePage, Title = title, File = file, Mode = mode ?? prev.Mode, DocId = docId, DocPath = docPath, DocKind = docKind };
             }
 
             return new DesignSystemArtboard
             {
                 Id = id,
-                Page = page,
+                Page = effectivePage,
                 Title = title,
                 File = file,
                 X = x,
@@ -627,7 +633,7 @@ public static partial class DesignSystemCompiler
         if (hasScales && !hidden.Contains("spacing-elevation"))
             foundationBoards.Add(Board("spacing-elevation", "foundations", "Spacing, Radius & Scales", "generated/boards/spacing-elevation.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 740));
 
-        if (foundationBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "foundations"))
+        if (foundationBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "foundations") || movedInPages.Contains("foundations"))
         {
             pages.Add(new("foundations", PageName("foundations", "Foundations")));
             sections.Add(new("sec-foundations", "foundations", "Core Foundations", 0, -56));
@@ -660,7 +666,7 @@ public static partial class DesignSystemCompiler
             sections.Add(new("sec-assets", "specimens", "Brand Assets & Fonts", 0, nextSpecY - 56));
             specimenBoards.Add(Board("assets", "specimens", "Assets & Media", "generated/boards/assets.html", 0, nextSpecY, 1120, 680));
         }
-        if (specimenBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "specimens"))
+        if (specimenBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "specimens") || movedInPages.Contains("specimens"))
         {
             pages.Add(new("specimens", PageName("specimens", "UI & Deck Specimens")));
             artboards.AddRange(specimenBoards);
@@ -683,7 +689,7 @@ public static partial class DesignSystemCompiler
             var row = guidelineBoards.Count / 2;
             guidelineBoards.Add(Board(id, "guidelines", doc.Title, $"generated/boards/{id}.html", col * 1184, row * 820, 1120, 760, docId: doc.Id, docPath: doc.Path, docKind: "doc"));
         }
-        if (guidelineBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "guidelines"))
+        if (guidelineBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "guidelines") || movedInPages.Contains("guidelines"))
         {
             pages.Add(new("guidelines", PageName("guidelines", "Guidelines & Audit")));
             sections.Add(new("sec-guidelines", "guidelines", "Editorial Brief & Docs", 0, -56));
@@ -732,11 +738,75 @@ public static partial class DesignSystemCompiler
             artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", col * (ca.Width + 64), row * (ca.Height + 80), ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind));
         }
 
+        // Ensure any target page referenced by an artboard page override exists in pages.
+        foreach (var b in artboards)
+        {
+            if (pageIds.Add(b.Page))
+                pages.Add(new(b.Page, PageName(b.Page, PrettifySlug(b.Page))));
+        }
+
         // Guarantee at least one page and artboard so board.json is always valid.
         if (artboards.Count == 0)
         {
             if (pages.Count == 0) pages.Add(new("overview", PageName("overview", "Overview")));
             artboards.Add(Board("welcome", pages[0].Id, "Getting Started", "generated/boards/welcome.html", 0, 0, 1020, 700));
+        }
+
+        // Apply non-overlapping placement for artboards that just moved to a different page.
+        for (var i = 0; i < artboards.Count; i++)
+        {
+            var b = artboards[i];
+            if (byId.TryGetValue(b.Id, out var prev) && !string.Equals(prev.Page, b.Page, StringComparison.Ordinal))
+            {
+                var peers = artboards.Where(other => other.Id != b.Id && string.Equals(other.Page, b.Page, StringComparison.Ordinal)).ToList();
+                var nextX = peers.Count == 0 ? 0.0 : Math.Round(peers.Max(static p => p.X + p.Width) + 64, 1);
+                var nextY = peers.Count == 0 ? 0.0 : Math.Round(peers.Min(static p => p.Y), 1);
+                artboards[i] = b with { X = nextX, Y = nextY };
+            }
+        }
+
+        // Apply explicit PageOrder from meta/pages.json.
+        if (pagesConfig.PageOrder is { Count: > 0 })
+        {
+            var orderIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < pagesConfig.PageOrder.Count; i++)
+                orderIndex.TryAdd(pagesConfig.PageOrder[i], i);
+            pages = [.. pages
+                .Select((p, idx) => (Page: p, Order: orderIndex.TryGetValue(p.Id, out var o) ? o : int.MaxValue, Original: idx))
+                .OrderBy(static item => item.Order)
+                .ThenBy(static item => item.Original)
+                .Select(static item => item.Page)];
+        }
+
+        // Apply explicit per-page ArtboardOrder from meta/pages.json.
+        if (pagesConfig.ArtboardOrder is { Count: > 0 })
+        {
+            var orderedArtboards = new List<DesignSystemArtboard>(artboards.Count);
+            var handled = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in pages)
+            {
+                var pageItems = artboards.Where(b => string.Equals(b.Page, p.Id, StringComparison.Ordinal)).ToList();
+                if (pagesConfig.ArtboardOrder.TryGetValue(p.Id, out var desired) && desired is { Count: > 0 })
+                {
+                    var orderIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+                    for (var i = 0; i < desired.Count; i++)
+                        orderIndex.TryAdd(desired[i], i);
+                    pageItems = [.. pageItems
+                        .Select((b, idx) => (Board: b, Order: orderIndex.TryGetValue(b.Id, out var o) ? o : int.MaxValue, Original: idx))
+                        .OrderBy(static item => item.Order)
+                        .ThenBy(static item => item.Original)
+                        .Select(static item => item.Board)];
+                }
+                foreach (var b in pageItems)
+                {
+                    if (handled.Add(b.Id)) orderedArtboards.Add(b);
+                }
+            }
+            foreach (var b in artboards)
+            {
+                if (handled.Add(b.Id)) orderedArtboards.Add(b);
+            }
+            artboards = orderedArtboards;
         }
 
         var cover = existing?.CoverArtboard is { Length: > 0 } prevCover && artboards.Any(a => string.Equals(a.Id, prevCover, StringComparison.Ordinal))

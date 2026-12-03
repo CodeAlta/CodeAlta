@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import {
+  alignArtboards,
+  autoArrangeArtboards,
+  computeSnapDrag,
+  distributeArtboards,
+  intersectingArtboards,
+  type ArtboardRect,
+} from "./boardLayout";
 import { boundsOfArtboards, isArtboardVisible, parseBoardManifest, resolveFocusedArtboard, type BoardArtboard } from "./boardModel";
 import { clampCameraZoom, fitCameraToBounds, panCameraBy, screenToWorld, worldToScreen, zoomCameraAt } from "./useCanvasCamera";
 
@@ -139,4 +147,92 @@ test("StageNavigatorRail distinguishes editable Markdown docs on the left rail a
   assert.ok(railSource.includes('name={isDoc ? "notes" : "file"}'), "Expected distinct notes icon for editable Markdown docs in left rail.");
   assert.ok(railSource.includes("onEditArtboard"), "Expected inline edit action for Markdown docs in left rail.");
   assert.equal(/id="docs"/.test(editorSource), false, "Right-hand DesignSystemEditor must not render the redundant Docs tab.");
+});
+
+test("boardLayout aligns, distributes, auto-arranges, snaps, and marquee-intersects artboards", () => {
+  const rects: ArtboardRect[] = [
+    { id: "a", x: 100, y: 40, width: 400, height: 300 },
+    { id: "b", x: 600, y: 120, width: 200, height: 200 },
+    { id: "c", x: 1100, y: 200, width: 300, height: 400 },
+  ];
+
+  // Align left, center-h, right, top, center-v, bottom
+  assert.deepEqual(alignArtboards(rects, "left"), [
+    { id: "b", x: 100, y: 120 },
+    { id: "c", x: 100, y: 200 },
+  ]);
+  assert.deepEqual(alignArtboards(rects, "right"), [
+    { id: "a", x: 1000, y: 40 },
+    { id: "b", x: 1200, y: 120 },
+  ]);
+  assert.deepEqual(alignArtboards(rects, "top"), [
+    { id: "b", x: 600, y: 40 },
+    { id: "c", x: 1100, y: 40 },
+  ]);
+  assert.deepEqual(alignArtboards(rects, "bottom"), [
+    { id: "a", x: 100, y: 300 },
+    { id: "b", x: 600, y: 400 },
+  ]);
+  // Center H: group is [100, 1400], midX = 750 -> a: 550, b: 650, c: 600
+  assert.deepEqual(alignArtboards(rects, "center-h"), [
+    { id: "a", x: 550, y: 40 },
+    { id: "b", x: 650, y: 120 },
+    { id: "c", x: 600, y: 200 },
+  ]);
+  // Center V: group is [40, 600], midY = 320 -> a: 170, b: 220, c: 120
+  assert.deepEqual(alignArtboards(rects, "center-v"), [
+    { id: "a", x: 100, y: 170 },
+    { id: "b", x: 600, y: 220 },
+    { id: "c", x: 1100, y: 120 },
+  ]);
+
+  // Distribute horizontally: span [100, 1400] = 1300, totalWidth = 900, gap = 200 -> a=100, b=700, c=1100
+  assert.deepEqual(distributeArtboards(rects, "horizontal"), [
+    { id: "b", x: 700, y: 120 },
+  ]);
+  assert.deepEqual(distributeArtboards(rects.slice(0, 2), "horizontal"), []);
+
+  // Auto-arrange 3 artboards -> 2 cols, row 1: a (0,0), b (464,0); row 2: c (0,396)
+  const arranged = autoArrangeArtboards(rects);
+  assert.deepEqual(arranged, [
+    { id: "a", x: 0, y: 0 },
+    { id: "b", x: 464, y: 0 },
+    { id: "c", x: 0, y: 396 },
+  ]);
+
+  // Snap drag aligns moving edge to static edge within threshold and emits guide
+  const moving: ArtboardRect[] = [{ id: "m", x: 0, y: 0, width: 300, height: 200 }];
+  const statics: ArtboardRect[] = [{ id: "s", x: 400, y: 50, width: 300, height: 200 }];
+  const snapped = computeSnapDrag(moving, statics, 394, 46, 10);
+  assert.equal(snapped.dx, 400);
+  assert.equal(snapped.dy, 50);
+  assert.equal(snapped.guides.length, 2);
+  // Threshold 0 disables snapping (Alt key bypass)
+  const unsnapped = computeSnapDrag(moving, statics, 394, 46, 0);
+  assert.equal(unsnapped.dx, 394);
+  assert.equal(unsnapped.dy, 46);
+  assert.equal(unsnapped.guides.length, 0);
+
+  // Marquee intersection works regardless of drag direction
+  assert.deepEqual(
+    intersectingArtboards(rects, { minX: 700, minY: 250, maxX: 450, maxY: 80 }),
+    ["a", "b"],
+  );
+});
+
+test("ArtboardCanvas and StageNavigatorRail support drag-move, multi-select align bar, F2 rename, and cross-page organization", () => {
+  const canvasSource = readFileSync(new URL("./ArtboardCanvas.tsx", import.meta.url), "utf8");
+  const railSource = readFileSync(new URL("./StageNavigatorRail.tsx", import.meta.url), "utf8");
+  const stageCss = readFileSync(new URL("./stage.css", import.meta.url), "utf8");
+
+  assert.ok(canvasSource.includes("SelectionAlignBar"), "Expected multi-selection alignment bar in ArtboardCanvas.");
+  assert.ok(canvasSource.includes("onArtboardMove"), "Expected artboard move callback in ArtboardCanvas.");
+  assert.ok(canvasSource.includes("startMarquee"), "Expected marquee multi-select in ArtboardCanvas.");
+  const alignBarMatch = /\.stage-align-bar\.bp6-card\s*\{[^}]*z-index:\s*(\d+)/u.exec(stageCss);
+  assert.ok(alignBarMatch && Number(alignBarMatch[1]) < 20, "Selection align bar z-index must stay below Blueprint portal z-index (20).");
+
+  assert.ok(railSource.includes("onReorderPages"), "Expected page reordering support in StageNavigatorRail.");
+  assert.ok(railSource.includes("onOrganizeArtboard"), "Expected cross-page/within-page artboard organization in StageNavigatorRail.");
+  assert.ok(railSource.includes("Move to page"), "Expected accessible Move to page menu in StageNavigatorRail.");
+  assert.ok(railSource.includes('e.key === "F2"'), "Expected F2 inline rename shortcut in StageNavigatorRail.");
 });

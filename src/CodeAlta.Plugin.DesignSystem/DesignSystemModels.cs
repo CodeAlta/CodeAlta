@@ -402,6 +402,15 @@ public sealed record DesignSystemPagesConfig
 
     /// <summary>Gets ids of built-in artboards explicitly hidden by the author.</summary>
     public IReadOnlyList<string> HiddenBuiltInArtboards { get; init; } = [];
+
+    /// <summary>Gets explicit display order of page ids; unlisted pages preserve their default relative order.</summary>
+    public IReadOnlyList<string> PageOrder { get; init; } = [];
+
+    /// <summary>Gets explicit parent page overrides keyed by artboard id (supports moving any artboard between pages).</summary>
+    public Dictionary<string, string> ArtboardPages { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>Gets per-page explicit artboard ordering keyed by page id.</summary>
+    public Dictionary<string, IReadOnlyList<string>> ArtboardOrder { get; init; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>A custom declarative artboard authored in <c>meta/pages.json</c> (Markdown doc or token group showcase).</summary>

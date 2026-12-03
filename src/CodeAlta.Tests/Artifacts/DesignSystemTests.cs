@@ -524,6 +524,127 @@ public sealed class DesignSystemTests
         Assert.AreEqual(540, notesBoard.Height);
     }
 
+    [TestMethod]
+    public async Task MoveArtboards_BatchMovesAndUndoesAtomically()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+        var dsFolder = Path.Combine(_root, "batch-move-test");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Batch Move", Input = Json("""{ "preset": "warm-paper" }""") }, CancellationToken.None);
+
+        var initial = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var first = initial.Artboards[0];
+        var second = initial.Artboards[1];
+
+        var moveRes = await service.RunOperationAsync(dsFolder, "move-artboards", Json($$"""
+            { "moves": [{ "id": "{{first.Id}}", "x": 120, "y": 240 }, { "id": "{{second.Id}}", "x": 1400, "y": 240 }] }
+            """), null, null, CancellationToken.None);
+        Assert.IsTrue(moveRes.HotApplied);
+        Assert.IsNotNull(moveRes.Undo);
+        Assert.AreEqual("move-artboards", moveRes.Undo.Operation);
+
+        var afterMove = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var firstMoved = afterMove.Artboards.Single(a => a.Id == first.Id);
+        var secondMoved = afterMove.Artboards.Single(a => a.Id == second.Id);
+        Assert.AreEqual(120, firstMoved.X);
+        Assert.AreEqual(240, firstMoved.Y);
+        Assert.AreEqual(1400, secondMoved.X);
+        Assert.AreEqual(240, secondMoved.Y);
+
+        var undoRes = await service.RunOperationAsync(dsFolder, moveRes.Undo.Operation, moveRes.Undo.Input, moveRes.Revision, null, CancellationToken.None);
+        Assert.IsTrue(undoRes.HotApplied);
+        var afterUndo = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        Assert.AreEqual(first.X, afterUndo.Artboards.Single(a => a.Id == first.Id).X);
+        Assert.AreEqual(first.Y, afterUndo.Artboards.Single(a => a.Id == first.Id).Y);
+        Assert.AreEqual(second.X, afterUndo.Artboards.Single(a => a.Id == second.Id).X);
+        Assert.AreEqual(second.Y, afterUndo.Artboards.Single(a => a.Id == second.Id).Y);
+    }
+
+    [TestMethod]
+    public async Task ReorderPagesAndOrganizeArtboard_PersistsOrderCrossPageMovesAndCustomRename()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+        var dsFolder = Path.Combine(_root, "organize-test");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Organize", Input = Json("""{ "preset": "warm-paper" }""") }, CancellationToken.None);
+
+        var initial = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var originalPageIds = initial.Pages.Select(static p => p.Id).ToList();
+        var reversedPageIds = originalPageIds.AsEnumerable().Reverse().ToList();
+
+        // 1. Reorder pages and verify Undo restores original order.
+        var reorderInput = JsonSerializer.Serialize(new { pageIds = reversedPageIds });
+        var reorderRes = await service.RunOperationAsync(dsFolder, "reorder-pages", Json(reorderInput), null, null, CancellationToken.None);
+        Assert.IsTrue(reorderRes.HotApplied);
+        Assert.IsNotNull(reorderRes.Undo);
+        var afterReorder = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        CollectionAssert.AreEqual(reversedPageIds, afterReorder.Pages.Select(static p => p.Id).ToList());
+
+        var undoReorderRes = await service.RunOperationAsync(dsFolder, reorderRes.Undo.Operation, reorderRes.Undo.Input, reorderRes.Revision, null, CancellationToken.None);
+        var afterUndoReorder = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        CollectionAssert.AreEqual(originalPageIds, afterUndoReorder.Pages.Select(static p => p.Id).ToList());
+
+        // 2. Reorder artboards within Foundations.
+        var foundationsBoards = afterUndoReorder.Artboards.Where(static a => a.Page == "foundations").Select(static a => a.Id).ToList();
+        Assert.IsTrue(foundationsBoards.Count >= 2);
+        var moveWithinRes = await service.RunOperationAsync(dsFolder, "organize-artboard", Json($$"""
+            { "id": "{{foundationsBoards[1]}}", "targetPage": "foundations", "beforeId": "{{foundationsBoards[0]}}" }
+            """), undoReorderRes.Revision, null, CancellationToken.None);
+        Assert.IsTrue(moveWithinRes.HotApplied);
+        var afterWithin = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var foundationsAfter = afterWithin.Artboards.Where(static a => a.Page == "foundations").Select(static a => a.Id).ToList();
+        Assert.AreEqual(foundationsBoards[1], foundationsAfter[0]);
+        Assert.AreEqual(foundationsBoards[0], foundationsAfter[1]);
+
+        // 3. Move a built-in artboard across pages and verify non-overlapping placement + Undo.
+        var moveAcrossRes = await service.RunOperationAsync(dsFolder, "organize-artboard", Json($$"""
+            { "id": "{{foundationsBoards[0]}}", "targetPage": "guidelines" }
+            """), moveWithinRes.Revision, null, CancellationToken.None);
+        var afterAcross = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var movedBoard = afterAcross.Artboards.Single(a => a.Id == foundationsBoards[0]);
+        var guidelinesBoard = afterAcross.Artboards.Single(static a => a.Id == "guidelines");
+        Assert.AreEqual("guidelines", movedBoard.Page);
+        Assert.IsTrue(movedBoard.X >= guidelinesBoard.X + guidelinesBoard.Width, "Moved artboard should be placed without overlapping existing artboards on target page.");
+
+        Assert.IsNotNull(moveAcrossRes.Undo);
+        var undoAcrossRes = await service.RunOperationAsync(dsFolder, moveAcrossRes.Undo.Operation, moveAcrossRes.Undo.Input, moveAcrossRes.Revision, null, CancellationToken.None);
+        var afterUndoAcross = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        Assert.AreEqual("foundations", afterUndoAcross.Artboards.Single(a => a.Id == foundationsBoards[0]).Page);
+
+        // 4. Rename a custom doc artboard with only { id, title } and verify page/kind/docId are preserved, then move it across pages.
+        var addCustomRes = await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""
+            { "page": "foundations", "title": "Token Notes", "kind": "doc" }
+            """), undoAcrossRes.Revision, null, CancellationToken.None);
+        var customId = addCustomRes.Output!.Value.GetProperty("id").GetString()!;
+        var renameRes = await service.RunOperationAsync(dsFolder, "upsert-artboard", Json($$"""
+            { "id": "{{customId}}", "title": "Token Rules" }
+            """), addCustomRes.Revision, null, CancellationToken.None);
+        var afterRename = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var renamedCustom = afterRename.Artboards.Single(a => a.Id == customId);
+        Assert.AreEqual("Token Rules", renamedCustom.Title);
+        Assert.AreEqual("foundations", renamedCustom.Page);
+        Assert.AreEqual("doc", renamedCustom.DocKind);
+        Assert.AreEqual(customId, renamedCustom.DocId);
+
+        await service.RunOperationAsync(dsFolder, "organize-artboard", Json($$"""
+            { "id": "{{customId}}", "targetPage": "guidelines" }
+            """), renameRes.Revision, null, CancellationToken.None);
+        var afterCustomMove = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        Assert.AreEqual("guidelines", afterCustomMove.Artboards.Single(a => a.Id == customId).Page);
+    }
+
     private static JsonElement Json(string text)
     {
         using var doc = JsonDocument.Parse(text);

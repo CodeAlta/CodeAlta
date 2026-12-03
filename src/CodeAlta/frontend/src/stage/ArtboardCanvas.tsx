@@ -5,8 +5,19 @@ import { ArtifactBridge, originOfView, pageOfPath, type ArtifactPick, type Artif
 import { threadMarks } from "../artifacts/ArtifactComments";
 import type { ArtifactThread } from "../artifacts/artifactHost";
 import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
+import {
+  alignArtboards,
+  autoArrangeArtboards,
+  computeSnapDrag,
+  distributeArtboards,
+  intersectingArtboards,
+  type AlignKind,
+  type ArtboardMove,
+  type DistributeAxis,
+  type SnapGuide,
+} from "./boardLayout";
 import { boundsOfArtboards, isArtboardVisible, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
-import { useCanvasCamera } from "./useCanvasCamera";
+import { screenToWorld, useCanvasCamera } from "./useCanvasCamera";
 
 export type ArtboardCanvasProps = Readonly<{
   board: BoardManifest;
@@ -28,6 +39,8 @@ export type ArtboardCanvasProps = Readonly<{
   onSelect: (ids: readonly string[]) => void;
   onArtboardResizeStart?: () => void;
   onArtboardResize?: (id: string, width: number, height: number) => void;
+  onArtboardMoveStart?: () => void;
+  onArtboardMove?: (moves: readonly ArtboardMove[]) => void;
   onRegisterPreviewForwarder?: (fn: ((patch: ArtifactPreviewPatch) => void) | null) => void;
   /** Inline commenting state wired from ArtifactTab so pointing & pin badges work on every artboard. */
   commenting?: boolean;
@@ -92,6 +105,8 @@ export function ArtboardCanvas({
   onSelect,
   onArtboardResizeStart,
   onArtboardResize,
+  onArtboardMoveStart,
+  onArtboardMove,
   onRegisterPreviewForwarder,
   commenting = false,
   pointing = false,
@@ -121,7 +136,10 @@ export function ArtboardCanvas({
   const panStart = useRef<{ x: number; y: number } | null>(null);
   const prevPageRef = useRef<string>(activePage);
   const [resizing, setResizing] = useState<{ id: string; width: number; height: number } | null>(null);
+  const [dragging, setDragging] = useState<{ ids: ReadonlySet<string>; dx: number; dy: number; guides: readonly SnapGuide[] } | null>(null);
+  const [marquee, setMarquee] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
   const userInteractedRef = useRef(false);
+  const suppressClickRef = useRef(false);
 
   // Per-artboard iframe refs & ArtifactBridge connections for live preview patching and element selection!
   // Ref callbacks are cached per key so ordinary React re-renders (selecting, zooming, panning) never detach/stop live bridges.
@@ -150,10 +168,27 @@ export function ArtboardCanvas({
   const pageBoards = useMemo(() => board.artboards.filter(b => b.page === activePage), [board.artboards, activePage]);
   const pageSections = useMemo(() => board.sections.filter(s => s.page === activePage), [board.sections, activePage]);
 
-  const selectedBoardId = useMemo(() => {
-    const hit = selection.find(s => s.startsWith("board:"));
-    return hit ? hit.slice("board:".length) : null;
-  }, [selection]);
+  const selectedBoardIds = useMemo(
+    () => selection.filter(s => s.startsWith("board:")).map(s => s.slice("board:".length)),
+    [selection],
+  );
+  const selectedBoardIdSet = useMemo(() => new Set(selectedBoardIds), [selectedBoardIds]);
+  const selectedBoardId = selectedBoardIds[0] ?? null;
+  const selectedPageBoards = useMemo(
+    () => pageBoards.filter(b => selectedBoardIdSet.has(b.id)),
+    [pageBoards, selectedBoardIdSet],
+  );
+
+  const selectArtboard = useCallback((id: string, additive: boolean) => {
+    if (!additive) {
+      onSelect([`board:${id}`]);
+      return;
+    }
+    const next = selectedBoardIdSet.has(id)
+      ? selectedBoardIds.filter(existing => existing !== id)
+      : [...selectedBoardIds, id];
+    onSelect(next.map(existing => `board:${existing}`));
+  }, [onSelect, selectedBoardIdSet, selectedBoardIds]);
 
   const [lastFocusedBoardId, setLastFocusedBoardId] = useState<string | null>(selectedBoardId);
   useEffect(() => {
@@ -190,10 +225,45 @@ export function ArtboardCanvas({
   }, [pageBoards, viewport.width, viewport.height, fitBounds]);
 
   const fitSelection = useCallback(() => {
-    const target = selectedBoardId ? pageBoards.filter(b => b.id === selectedBoardId) : pageBoards;
-    const bounds = boundsOfArtboards(target.length > 0 ? target : pageBoards);
+    const target = selectedPageBoards.length > 0 ? selectedPageBoards : pageBoards;
+    const bounds = boundsOfArtboards(target);
     if (bounds && viewport.width > 0 && viewport.height > 0) fitBounds(bounds, viewport.width, viewport.height, 36, 2.0);
-  }, [selectedBoardId, pageBoards, viewport.width, viewport.height, fitBounds]);
+  }, [selectedPageBoards, pageBoards, viewport.width, viewport.height, fitBounds]);
+
+  const applyMoves = useCallback((moves: readonly ArtboardMove[]) => {
+    if (!onArtboardMove || moves.length === 0) return;
+    onArtboardMoveStart?.();
+    onArtboardMove(moves);
+  }, [onArtboardMove, onArtboardMoveStart]);
+
+  const handleAlign = useCallback((kind: AlignKind) => {
+    applyMoves(alignArtboards(selectedPageBoards, kind));
+  }, [selectedPageBoards, applyMoves]);
+
+  const handleDistribute = useCallback((axis: DistributeAxis) => {
+    applyMoves(distributeArtboards(selectedPageBoards, axis));
+  }, [selectedPageBoards, applyMoves]);
+
+  const handleAutoArrange = useCallback((targetBoards?: readonly BoardArtboard[]) => {
+    const targets = targetBoards ?? (selectedPageBoards.length >= 2 ? selectedPageBoards : pageBoards);
+    if (targets.length === 0) return;
+    const arrangingSubset = targets.length < pageBoards.length;
+    const originX = arrangingSubset ? Math.min(...targets.map(b => b.x)) : 0;
+    const originY = arrangingSubset ? Math.min(...targets.map(b => b.y)) : 0;
+    const moves = autoArrangeArtboards(targets, { originX, originY });
+    if (moves.length > 0) {
+      applyMoves(moves);
+      if (!arrangingSubset && viewport.width > 0 && viewport.height > 0) {
+        const moveMap = new Map(moves.map(m => [m.id, m] as const));
+        const nextBoards = pageBoards.map(b => {
+          const moved = moveMap.get(b.id);
+          return moved ? { ...b, x: moved.x, y: moved.y } : b;
+        });
+        const bounds = boundsOfArtboards(nextBoards);
+        if (bounds) fitBounds(bounds, viewport.width, viewport.height, 28, 1.0);
+      }
+    }
+  }, [selectedPageBoards, pageBoards, applyMoves, viewport.width, viewport.height, fitBounds]);
 
   // When entering inline Edit mode on a zoomed-out Board canvas, auto-zoom to frame that artboard legibly.
   const lastFittedEditIdRef = useRef<string | null>(null);
@@ -376,10 +446,29 @@ export function ArtboardCanvas({
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
       if (event.key === "v" || event.key === "V") { onToolChange("select"); return; }
       if (event.key === "h" || event.key === "H") { onToolChange("hand"); return; }
+      if (event.key === "Escape" && selectedBoardIds.length > 0) { event.preventDefault(); onSelect([]); return; }
       if (event.shiftKey && (event.key === "!" || event.code === "Digit1")) { event.preventDefault(); fitAll(); return; }
       if (event.shiftKey && (event.key === "@" || event.code === "Digit2")) { event.preventDefault(); fitSelection(); return; }
+      if (
+        (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown")
+        && selectedPageBoards.length > 0
+        && onArtboardMove
+        && !editingBoardId
+      ) {
+        event.preventDefault();
+        const step = event.shiftKey ? 16 : 4;
+        const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+        const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+        applyMoves(selectedPageBoards.map(b => ({ id: b.id, x: Math.round(b.x + dx), y: Math.round(b.y + dy) })));
+        return;
+      }
     }
     if (event.ctrlKey || event.metaKey) {
+      if (event.key.toLowerCase() === "a" && !event.shiftKey && !event.altKey && pageBoards.length > 0) {
+        event.preventDefault();
+        onSelect(pageBoards.map(b => `board:${b.id}`));
+        return;
+      }
       if (event.key === "0") { event.preventDefault(); userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); return; }
       if (event.key === "=" || event.key === "+") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1.2, viewport.width / 2, viewport.height / 2); return; }
       if (event.key === "-") { event.preventDefault(); userInteractedRef.current = true; zoomByFactor(1 / 1.2, viewport.width / 2, viewport.height / 2); return; }
@@ -417,7 +506,144 @@ export function ArtboardCanvas({
   }, [viewMode, zoomByFactor, panBy]);
 
   const effectiveHand = tool === "hand" || spacePanning;
-  const shieldActive = effectiveHand || panning || resizing !== null || (tool === "select" && !pointing);
+  const shieldActive = effectiveHand || panning || resizing !== null || dragging !== null || marquee !== null || (tool === "select" && !pointing);
+
+  const marqueeCleanupRef = useRef<(() => void) | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    marqueeCleanupRef.current?.();
+    dragCleanupRef.current?.();
+    resizeCleanupRef.current?.();
+  }, []);
+
+  const startMarquee = (event: React.PointerEvent<HTMLDivElement>) => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    marqueeCleanupRef.current?.();
+    const pointerId = event.pointerId;
+    const rect = stageEl.getBoundingClientRect();
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const startWorld = screenToWorld(cameraRef.current, startClientX - rect.left, startClientY - rect.top);
+    const additive = event.shiftKey;
+    const baseSelection = additive ? [...selectedBoardIds] : [];
+    const boardsSnapshot = pageBoards;
+    let dragged = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      marqueeCleanupRef.current = null;
+      setMarquee(null);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      if (!dragged && Math.hypot(e.clientX - startClientX, e.clientY - startClientY) < 4) return;
+      dragged = true;
+      const curRect = stageEl.getBoundingClientRect();
+      const curWorld = screenToWorld(cameraRef.current, e.clientX - curRect.left, e.clientY - curRect.top);
+      setMarquee({ startX: startWorld.x, startY: startWorld.y, curX: curWorld.x, curY: curWorld.y });
+      const hits = intersectingArtboards(boardsSnapshot, {
+        minX: startWorld.x,
+        minY: startWorld.y,
+        maxX: curWorld.x,
+        maxY: curWorld.y,
+      });
+      const merged = additive ? Array.from(new Set([...baseSelection, ...hits])) : hits;
+      onSelect(merged.map(id => `board:${id}`));
+    };
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      cleanup();
+      if (!dragged && !additive) onSelect([]);
+    };
+    const onCancel = () => { cleanup(); };
+    marqueeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const startArtboardDrag = (artboard: BoardArtboard, event: React.PointerEvent) => {
+    if (event.button !== 0 || effectiveHand || pointing || !onArtboardMove || editingBoardId === artboard.id) return;
+    if (event.target instanceof Element && event.target.closest("button, input, textarea, select, a")) return;
+    event.stopPropagation();
+    stageRef.current?.focus({ preventScroll: true });
+    dragCleanupRef.current?.();
+    suppressClickRef.current = false;
+
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const additive = event.shiftKey;
+    const alreadySelected = selectedBoardIdSet.has(artboard.id);
+
+    if (!additive && !alreadySelected) {
+      onSelect([`board:${artboard.id}`]);
+    }
+
+    const movingBoards: readonly BoardArtboard[] =
+      !additive && alreadySelected
+        ? selectedPageBoards
+        : additive && !alreadySelected
+          ? [...selectedPageBoards, artboard]
+          : [artboard];
+    const movingIdSet = new Set(movingBoards.map(b => b.id));
+    const staticBoards = pageBoards.filter(b => !movingIdSet.has(b.id));
+
+    let moved = false;
+    let latestDx = 0;
+    let latestDy = 0;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      dragCleanupRef.current = null;
+      setDragging(null);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 4) return;
+      if (!moved) {
+        moved = true;
+        suppressClickRef.current = true;
+        userInteractedRef.current = true;
+        onArtboardMoveStart?.();
+        if (additive && !alreadySelected) {
+          onSelect(movingBoards.map(b => `board:${b.id}`));
+        }
+      }
+      const z = cameraRef.current.zoom;
+      const rawDx = (e.clientX - startX) / z;
+      const rawDy = (e.clientY - startY) / z;
+      const threshold = e.altKey ? 0 : 10 / Math.max(0.25, z);
+      const snapped = computeSnapDrag(movingBoards, staticBoards, rawDx, rawDy, threshold);
+      latestDx = snapped.dx;
+      latestDy = snapped.dy;
+      setDragging({ ids: movingIdSet, dx: snapped.dx, dy: snapped.dy, guides: snapped.guides });
+    };
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      cleanup();
+      if (moved) {
+        if (latestDx !== 0 || latestDy !== 0) {
+          onArtboardMove(movingBoards.map(b => ({ id: b.id, x: Math.round(b.x + latestDx), y: Math.round(b.y + latestDy) })));
+        }
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      }
+    };
+    const onCancel = () => {
+      cleanup();
+      suppressClickRef.current = false;
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
 
   const onStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (viewMode !== "board") return;
@@ -434,8 +660,17 @@ export function ArtboardCanvas({
       userInteractedRef.current = true;
       setPanning(true);
       panStart.current = { x: event.clientX, y: event.clientY };
-    } else if (event.button === 0 && event.target === event.currentTarget) {
-      onSelect([]);
+    } else if (
+      event.button === 0
+      && !pointing
+      && (event.target === event.currentTarget || (event.target instanceof Element && event.target.classList.contains("stage-world")))
+    ) {
+      if (tool === "select") {
+        event.preventDefault();
+        startMarquee(event);
+      } else {
+        onSelect([]);
+      }
     }
   };
 
@@ -453,9 +688,6 @@ export function ArtboardCanvas({
     setPanning(false);
     panStart.current = null;
   };
-
-  const resizeCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => { resizeCleanupRef.current?.(); }, []);
 
   const startResize = (artboard: BoardArtboard, event: React.PointerEvent) => {
     event.stopPropagation();
@@ -686,11 +918,14 @@ export function ArtboardCanvas({
           </div>
         ))}
         {pageBoards.map(b => {
+          const isDraggingBoard = dragging?.ids.has(b.id) ?? false;
+          const x = isDraggingBoard ? b.x + dragging!.dx : b.x;
+          const y = isDraggingBoard ? b.y + dragging!.dy : b.y;
           const w = resizing?.id === b.id ? resizing.width : b.width;
           const h = resizing?.id === b.id ? resizing.height : b.height;
-          const isSelected = selectedBoardId === b.id;
+          const isSelected = selectedBoardIdSet.has(b.id);
           const isEditingBoard = editingBoardId === b.id;
-          const mounted = isEditingBoard || isArtboardVisible(b, camera, viewport);
+          const mounted = isEditingBoard || isDraggingBoard || isArtboardVisible(b, camera, viewport);
           const boardCommentCount = commenting && threads
             ? threads.filter(th => th.status === "open" && th.page === b.file && !th.selector && th.kind !== "area").length
             : 0;
@@ -700,21 +935,25 @@ export function ArtboardCanvas({
               className="stage-artboard"
               data-artboard-id={b.id}
               data-selected={isSelected || undefined}
+              data-dragging={isDraggingBoard || undefined}
               data-editing={isEditingBoard || undefined}
-              style={{ left: b.x, top: b.y, width: w }}
+              style={{ left: x, top: y, width: w }}
             >
               <div
                 className="stage-artboard-head"
                 data-commenting={pointing || undefined}
-                title={pointing ? `Click to comment on "${b.title}"` : undefined}
+                data-movable={(Boolean(onArtboardMove) && !effectiveHand && !pointing && !isEditingBoard) || undefined}
+                title={pointing ? `Click to comment on "${b.title}"` : onArtboardMove && !effectiveHand ? `${b.title} · Drag to move · Shift+click to multi-select · Double-click to focus` : undefined}
+                onPointerDown={e => startArtboardDrag(b, e)}
                 onClick={e => {
                   e.stopPropagation();
+                  if (suppressClickRef.current) return;
                   if (pointing && onCommentPick) {
                     const rect = e.currentTarget.getBoundingClientRect();
                     onCommentPick({ page: b.file, selector: "", tag: "", text: b.title, rect: null, seen: null }, frameMapRef.current.get(b.id) ?? null, b, rect);
                     return;
                   }
-                  onSelect([`board:${b.id}`]);
+                  selectArtboard(b.id, e.shiftKey);
                 }}
                 onDoubleClick={e => {
                   if (pointing) return;
@@ -784,10 +1023,15 @@ export function ArtboardCanvas({
                 {shieldActive && !isEditingBoard && (
                   <div
                     className="stage-iframe-shield"
+                    data-movable={(Boolean(onArtboardMove) && tool === "select" && !effectiveHand && !pointing) || undefined}
+                    onPointerDown={e => {
+                      if (tool === "select" && !effectiveHand && !pointing) startArtboardDrag(b, e);
+                    }}
                     onClick={e => {
                       if (effectiveHand) return;
                       e.stopPropagation();
-                      onSelect([`board:${b.id}`]);
+                      if (suppressClickRef.current) return;
+                      selectArtboard(b.id, e.shiftKey);
                     }}
                     onDoubleClick={e => {
                       e.stopPropagation();
@@ -795,7 +1039,7 @@ export function ArtboardCanvas({
                     }}
                   />
                 )}
-                {isSelected && !effectiveHand && (
+                {isSelected && selectedPageBoards.length === 1 && !effectiveHand && (
                   <div
                     className="stage-resize-handle"
                     title="Drag to resize artboard"
@@ -806,7 +1050,40 @@ export function ArtboardCanvas({
             </div>
           );
         })}
+        {dragging?.guides.map((g, index) => (
+          <div
+            key={`guide-${g.axis}-${g.value}-${index}`}
+            className="stage-snap-guide"
+            data-axis={g.axis}
+            style={
+              g.axis === "x"
+                ? { left: g.value, top: g.start, height: Math.max(1, g.end - g.start) }
+                : { left: g.start, top: g.value, width: Math.max(1, g.end - g.start) }
+            }
+          />
+        ))}
+        {marquee && (
+          <div
+            className="stage-marquee"
+            style={{
+              left: Math.min(marquee.startX, marquee.curX),
+              top: Math.min(marquee.startY, marquee.curY),
+              width: Math.abs(marquee.curX - marquee.startX),
+              height: Math.abs(marquee.curY - marquee.startY),
+            }}
+          />
+        )}
       </div>
+
+      {onArtboardMove && selectedPageBoards.length >= 2 && (
+        <SelectionAlignBar
+          count={selectedPageBoards.length}
+          canDistribute={selectedPageBoards.length >= 3}
+          onAlign={handleAlign}
+          onDistribute={handleDistribute}
+          onAutoArrange={() => handleAutoArrange(selectedPageBoards)}
+        />
+      )}
 
       <FloatingStageToolbar
         tool={effectiveHand ? "hand" : tool}
@@ -815,6 +1092,8 @@ export function ArtboardCanvas({
         onFitAll={() => { userInteractedRef.current = false; fitAll(); }}
         onZoomStep={dir => { userInteractedRef.current = true; zoomByFactor(dir > 0 ? 1.2 : 1 / 1.2, viewport.width / 2, viewport.height / 2); }}
         onResetZoom={() => { userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); }}
+        onAutoArrange={onArtboardMove && pageBoards.length > 1 ? () => handleAutoArrange() : undefined}
+        autoArrangeTooltip={selectedPageBoards.length >= 2 ? `Auto-arrange ${selectedPageBoards.length} selected artboards` : "Auto-arrange artboards on this page"}
       />
     </div>
   );
@@ -847,6 +1126,127 @@ function GridCardThumb({ artboard, src, sandbox }: Readonly<{ artboard: BoardArt
   );
 }
 
+function AlignGlyph({ kind }: Readonly<{ kind: AlignKind | DistributeAxis }>) {
+  switch (kind) {
+    case "left":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M2 1.5v11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="4" y="3" width="8" height="3" rx="0.8" fill="currentColor" />
+          <rect x="4" y="8" width="5" height="3" rx="0.8" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+    case "center-h":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M7 1.5v11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="2.5" y="3" width="9" height="3" rx="0.8" fill="currentColor" />
+          <rect x="4" y="8" width="6" height="3" rx="0.8" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+    case "right":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M12 1.5v11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="2" y="3" width="8" height="3" rx="0.8" fill="currentColor" />
+          <rect x="5" y="8" width="5" height="3" rx="0.8" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+    case "top":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M1.5 2h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="3" y="4" width="3" height="8" rx="0.8" fill="currentColor" />
+          <rect x="8" y="4" width="3" height="5" rx="0.8" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+    case "center-v":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M1.5 7h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="3" y="2.5" width="3" height="9" rx="0.8" fill="currentColor" />
+          <rect x="8" y="4" width="3" height="6" rx="0.8" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+    case "bottom":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M1.5 12h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="3" y="2" width="3" height="8" rx="0.8" fill="currentColor" />
+          <rect x="8" y="5" width="3" height="5" rx="0.8" fill="currentColor" opacity="0.7" />
+        </svg>
+      );
+    case "horizontal":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M1.8 2v10M12.2 2v10" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          <rect x="5" y="3.5" width="4" height="7" rx="0.9" fill="currentColor" />
+        </svg>
+      );
+    case "vertical":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M2 1.8h10M2 12.2h10" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          <rect x="3.5" y="5" width="7" height="4" rx="0.9" fill="currentColor" />
+        </svg>
+      );
+  }
+}
+
+/** Contextual floating bar shown when 2+ artboards are selected for quick alignment, distribution, and grid arrangement. */
+function SelectionAlignBar({
+  count,
+  canDistribute,
+  onAlign,
+  onDistribute,
+  onAutoArrange,
+}: Readonly<{
+  count: number;
+  canDistribute: boolean;
+  onAlign: (kind: AlignKind) => void;
+  onDistribute: (axis: DistributeAxis) => void;
+  onAutoArrange: () => void;
+}>) {
+  return (
+    <Card elevation={2} compact className="stage-align-bar" role="toolbar" aria-label="Align selected artboards" onPointerDown={e => e.stopPropagation()}>
+      <span className="stage-align-count">{count} selected</span>
+      <Divider />
+      <ButtonGroup minimal>
+        <Tooltip content="Align left edges" placement="top">
+          <Button size="small" icon={<AlignGlyph kind="left" />} aria-label="Align left" onClick={() => onAlign("left")} />
+        </Tooltip>
+        <Tooltip content="Align horizontal centers" placement="top">
+          <Button size="small" icon={<AlignGlyph kind="center-h" />} aria-label="Align horizontal center" onClick={() => onAlign("center-h")} />
+        </Tooltip>
+        <Tooltip content="Align right edges" placement="top">
+          <Button size="small" icon={<AlignGlyph kind="right" />} aria-label="Align right" onClick={() => onAlign("right")} />
+        </Tooltip>
+        <Divider />
+        <Tooltip content="Align top edges" placement="top">
+          <Button size="small" icon={<AlignGlyph kind="top" />} aria-label="Align top" onClick={() => onAlign("top")} />
+        </Tooltip>
+        <Tooltip content="Align vertical centers" placement="top">
+          <Button size="small" icon={<AlignGlyph kind="center-v" />} aria-label="Align vertical center" onClick={() => onAlign("center-v")} />
+        </Tooltip>
+        <Tooltip content="Align bottom edges" placement="top">
+          <Button size="small" icon={<AlignGlyph kind="bottom" />} aria-label="Align bottom" onClick={() => onAlign("bottom")} />
+        </Tooltip>
+        <Divider />
+        <Tooltip content={canDistribute ? "Distribute horizontally" : "Select 3+ artboards to distribute horizontally"} placement="top">
+          <Button size="small" disabled={!canDistribute} icon={<AlignGlyph kind="horizontal" />} aria-label="Distribute horizontally" onClick={() => onDistribute("horizontal")} />
+        </Tooltip>
+        <Tooltip content={canDistribute ? "Distribute vertically" : "Select 3+ artboards to distribute vertically"} placement="top">
+          <Button size="small" disabled={!canDistribute} icon={<AlignGlyph kind="vertical" />} aria-label="Distribute vertically" onClick={() => onDistribute("vertical")} />
+        </Tooltip>
+        <Divider />
+        <Tooltip content="Auto-arrange selected artboards" placement="top">
+          <Button size="small" icon={<AppIcon name="grid" size={13} />} text="Arrange" aria-label="Auto-arrange selected artboards" onClick={onAutoArrange} />
+        </Tooltip>
+      </ButtonGroup>
+    </Card>
+  );
+}
+
 /** Host-owned bottom pill toolbar (`FloatingCanvasToolbar`) styled in trusted Desktop Blueprint chrome. */
 export function FloatingStageToolbar({
   tool,
@@ -855,6 +1255,8 @@ export function FloatingStageToolbar({
   onFitAll,
   onZoomStep,
   onResetZoom,
+  onAutoArrange,
+  autoArrangeTooltip,
 }: Readonly<{
   tool: StageTool;
   zoom: number;
@@ -862,11 +1264,13 @@ export function FloatingStageToolbar({
   onFitAll: () => void;
   onZoomStep: (dir: 1 | -1) => void;
   onResetZoom: () => void;
+  onAutoArrange?: () => void;
+  autoArrangeTooltip?: string;
 }>) {
   return (
     <Card elevation={2} compact className="stage-floating-toolbar" onPointerDown={e => e.stopPropagation()}>
       <ButtonGroup minimal>
-        <Tooltip content="Select artboards (V)" placement="top">
+        <Tooltip content="Select & move artboards (V · Shift+click or drag canvas to multi-select)" placement="top">
           <Button size="small" active={tool === "select"} icon={<AppIcon name="arrowRight" size={13} />} aria-label="Select tool" onClick={() => onToolChange("select")} />
         </Tooltip>
         <Tooltip content="Hand pan tool (H · or hold Space)" placement="top">
@@ -888,6 +1292,14 @@ export function FloatingStageToolbar({
         <Tooltip content="Fit all artboards (Shift+1)" placement="top">
           <Button size="small" text="Fit" onClick={onFitAll} />
         </Tooltip>
+        {onAutoArrange && (
+          <>
+            <Divider />
+            <Tooltip content={autoArrangeTooltip ?? "Auto-arrange artboards"} placement="top">
+              <Button size="small" icon={<AppIcon name="grid" size={13} />} text="Arrange" aria-label="Auto-arrange artboards" onClick={onAutoArrange} />
+            </Tooltip>
+          </>
+        )}
       </ButtonGroup>
     </Card>
   );

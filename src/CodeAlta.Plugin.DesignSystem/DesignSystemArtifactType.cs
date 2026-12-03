@@ -255,6 +255,33 @@ public sealed class DesignSystemArtifactType : IArtifactType
         },
         new()
         {
+            Name = "move-artboards",
+            Description = "Moves one or more artboards on generated/board.json to new world-space X/Y coordinates in a single atomic undoable step.",
+            Staged = true,
+            HotApply = true,
+            InputSchema = """{"type":"object","properties":{"moves":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"required":["id","x","y"],"additionalProperties":false}}},"required":["moves"],"additionalProperties":false}""",
+            Handler = MoveArtboardsAsync,
+        },
+        new()
+        {
+            Name = "reorder-pages",
+            Description = "Persists the display order of pages in meta/pages.json and updates generated/board.json.",
+            Staged = true,
+            HotApply = true,
+            InputSchema = """{"type":"object","properties":{"pageIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}},"required":["pageIds"],"additionalProperties":false}""",
+            Handler = ReorderPagesAsync,
+        },
+        new()
+        {
+            Name = "organize-artboard",
+            Description = "Reorders an artboard within a page or moves it to another page in meta/pages.json and recompiles generated/board.json.",
+            Staged = true,
+            HotApply = true,
+            InputSchema = """{"type":"object","properties":{"id":{"type":"string"},"targetPage":{"type":"string"},"beforeId":{"type":"string"},"index":{"type":"integer"},"force":{"type":"boolean"}},"required":["id","targetPage"],"additionalProperties":false}""",
+            Handler = OrganizeArtboardAsync,
+        },
+        new()
+        {
             Name = "resize-artboard",
             Description = "Resizes or updates sizing/radius/mode properties of an artboard in generated/board.json.",
             Staged = true,
@@ -1179,6 +1206,162 @@ public sealed class DesignSystemArtifactType : IArtifactType
         });
     }
 
+    private static ValueTask<ArtifactOperationResult> MoveArtboardsAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        if (context.Input is not { ValueKind: JsonValueKind.Object } inputObj
+            || !inputObj.TryGetProperty("moves", out var movesEl)
+            || movesEl.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("`moves` array is required.");
+
+        var board = DesignSystemCompiler.TryLoadExistingBoard(context.Folder)
+            ?? throw new ArtifactOperationException("board.missing", "generated/board.json does not exist.");
+        var byId = board.Artboards.ToDictionary(static b => b.Id, StringComparer.Ordinal);
+        var updates = new Dictionary<string, (double X, double Y)>(StringComparer.Ordinal);
+        var undoMoves = new JsonArray();
+
+        foreach (var item in movesEl.EnumerateArray())
+        {
+            var id = RequireString(item, "id");
+            var x = GetNumber(item, "x") ?? throw new ArgumentException("`x` is required for each move.");
+            var y = GetNumber(item, "y") ?? throw new ArgumentException("`y` is required for each move.");
+            if (!byId.TryGetValue(id, out var prev))
+                throw new ArtifactOperationException("board.notFound", $"Artboard `{id}` was not found.");
+            if (updates.TryAdd(id, (Math.Round(x, 1), Math.Round(y, 1))))
+                undoMoves.Add(new JsonObject { ["id"] = id, ["x"] = prev.X, ["y"] = prev.Y });
+        }
+
+        if (updates.Count == 0)
+            return new(new ArtifactOperationResult { Changed = [] });
+
+        var updatedBoard = board with
+        {
+            Artboards = [.. board.Artboards.Select(b => updates.TryGetValue(b.Id, out var pos) ? b with { X = pos.X, Y = pos.Y } : b)],
+        };
+        var written = DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedBoard);
+        return new(new ArtifactOperationResult
+        {
+            Changed = written,
+            Undo = new("move-artboards", ToElement(new JsonObject { ["moves"] = undoMoves }), updates.Count == 1 ? "Move artboard" : $"Move {updates.Count} artboards"),
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> ReorderPagesAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        if (context.Input is not { ValueKind: JsonValueKind.Object } inputObj
+            || !inputObj.TryGetProperty("pageIds", out var pageIdsEl)
+            || pageIdsEl.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("`pageIds` array is required.");
+
+        var nextOrder = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in pageIdsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) continue;
+            var id = item.GetString()?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(id) && ArtifactName.IsValid(id) && seen.Add(id))
+                nextOrder.Add(id);
+        }
+
+        var existingBoard = DesignSystemCompiler.TryLoadExistingBoard(context.Folder);
+        var prevOrder = existingBoard?.Pages.Select(static p => p.Id).ToList() ?? [];
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { PageOrder = nextOrder });
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+
+        var undoArray = new JsonArray();
+        foreach (var p in prevOrder) undoArray.Add(p);
+
+        return new(new ArtifactOperationResult
+        {
+            Changed = [cfgRel, .. compiled.WrittenFiles],
+            Undo = prevOrder.Count > 0 ? new("reorder-pages", ToElement(new JsonObject { ["pageIds"] = undoArray }), "Reorder pages") : null,
+            Output = ToElement(new JsonObject { ["pageIds"] = new JsonArray(nextOrder.Select(static p => JsonValue.Create(p)).ToArray()) }),
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> OrganizeArtboardAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
+    {
+        var id = RequireString(context.Input, "id").Trim().ToLowerInvariant();
+        var targetPage = RequireString(context.Input, "targetPage").Trim().ToLowerInvariant();
+        if (!ArtifactName.IsValid(targetPage))
+            throw new ArgumentException($"Target page id `{targetPage}` is invalid.");
+
+        var board = DesignSystemCompiler.TryLoadExistingBoard(context.Folder)
+            ?? throw new ArtifactOperationException("board.missing", "generated/board.json does not exist.");
+        var moving = board.Artboards.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.Ordinal))
+            ?? throw new ArtifactOperationException("board.notFound", $"Artboard `{id}` was not found.");
+        if (!board.Pages.Any(p => string.Equals(p.Id, targetPage, StringComparison.Ordinal)))
+            throw new ArtifactOperationException("page.notFound", $"Page `{targetPage}` was not found.");
+
+        var beforeId = GetString(context.Input, "beforeId")?.Trim().ToLowerInvariant();
+        int? explicitIndex = null;
+        if (context.Input is { ValueKind: JsonValueKind.Object } inputObj
+            && inputObj.TryGetProperty("index", out var indexEl)
+            && indexEl.ValueKind == JsonValueKind.Number
+            && indexEl.TryGetInt32(out var idxVal))
+            explicitIndex = idxVal;
+
+        var sourcePage = moving.Page;
+        var sourcePeers = board.Artboards.Where(b => string.Equals(b.Page, sourcePage, StringComparison.Ordinal)).Select(static b => b.Id).ToList();
+        var prevIndex = sourcePeers.IndexOf(id);
+
+        var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
+        var nextArtboardPages = new Dictionary<string, string>(cfg.ArtboardPages ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        var nextCustomBoards = new List<DesignSystemCustomArtboard>(cfg.CustomArtboards);
+
+        var customIdx = nextCustomBoards.FindIndex(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+        if (customIdx >= 0)
+        {
+            nextCustomBoards[customIdx] = nextCustomBoards[customIdx] with { Page = targetPage };
+            nextArtboardPages.Remove(id);
+        }
+        else
+        {
+            nextArtboardPages[id] = targetPage;
+        }
+
+        var nextArtboardOrder = new Dictionary<string, IReadOnlyList<string>>(cfg.ArtboardOrder ?? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal), StringComparer.Ordinal);
+
+        // Remove from source page order
+        var sourceList = sourcePeers.Where(b => !string.Equals(b, id, StringComparison.Ordinal)).ToList();
+        if (!string.Equals(sourcePage, targetPage, StringComparison.Ordinal))
+            nextArtboardOrder[sourcePage] = sourceList;
+
+        // Build target page order with `id` inserted at requested position
+        var targetList = string.Equals(sourcePage, targetPage, StringComparison.Ordinal)
+            ? sourceList
+            : board.Artboards.Where(b => string.Equals(b.Page, targetPage, StringComparison.Ordinal) && !string.Equals(b.Id, id, StringComparison.Ordinal)).Select(static b => b.Id).ToList();
+
+        var insertAt = targetList.Count;
+        if (!string.IsNullOrWhiteSpace(beforeId))
+        {
+            var foundIdx = targetList.FindIndex(b => string.Equals(b, beforeId, StringComparison.Ordinal));
+            if (foundIdx >= 0) insertAt = foundIdx;
+        }
+        else if (explicitIndex.HasValue)
+        {
+            insertAt = Math.Clamp(explicitIndex.Value, 0, targetList.Count);
+        }
+        targetList.Insert(insertAt, id);
+        nextArtboardOrder[targetPage] = targetList;
+
+        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with
+        {
+            CustomArtboards = nextCustomBoards,
+            ArtboardPages = nextArtboardPages,
+            ArtboardOrder = nextArtboardOrder,
+        });
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+
+        var undoInput = new JsonObject { ["id"] = id, ["targetPage"] = sourcePage, ["index"] = Math.Max(0, prevIndex) };
+        return new(new ArtifactOperationResult
+        {
+            Changed = [cfgRel, .. compiled.WrittenFiles],
+            Undo = new("organize-artboard", ToElement(undoInput), $"Move {moving.Title} back to {sourcePage}"),
+            Output = ToElement(new JsonObject { ["id"] = id, ["page"] = targetPage, ["index"] = insertAt }),
+        });
+    }
+
     private static ValueTask<ArtifactOperationResult> ResizeArtboardAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
     {
         var id = RequireString(context.Input, "id");
@@ -1370,7 +1553,21 @@ public sealed class DesignSystemArtifactType : IArtifactType
         var nextBoards = cfg.CustomArtboards.Where(a => !string.Equals(a.Page, id, StringComparison.Ordinal)).ToList();
         var nextRenames = new Dictionary<string, string>(cfg.PageRenames, StringComparer.Ordinal);
         nextRenames.Remove(id);
-        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { CustomPages = nextPages, CustomArtboards = nextBoards, PageRenames = nextRenames });
+        var nextPageOrder = (cfg.PageOrder ?? []).Where(p => !string.Equals(p, id, StringComparison.Ordinal)).ToList();
+        var nextArtboardOrder = new Dictionary<string, IReadOnlyList<string>>(cfg.ArtboardOrder ?? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal), StringComparer.Ordinal);
+        nextArtboardOrder.Remove(id);
+        var nextArtboardPages = new Dictionary<string, string>(cfg.ArtboardPages ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (var movedKey in nextArtboardPages.Where(kv => string.Equals(kv.Value, id, StringComparison.Ordinal)).Select(static kv => kv.Key).ToList())
+            nextArtboardPages.Remove(movedKey);
+        var cfgRel = DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with
+        {
+            CustomPages = nextPages,
+            CustomArtboards = nextBoards,
+            PageRenames = nextRenames,
+            PageOrder = nextPageOrder,
+            ArtboardOrder = nextArtboardOrder,
+            ArtboardPages = nextArtboardPages,
+        });
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
         return new(new ArtifactOperationResult
         {
@@ -1403,16 +1600,20 @@ public sealed class DesignSystemArtifactType : IArtifactType
         }
         else
         {
+            var nextBoards = new List<DesignSystemCustomArtboard>(cfg.CustomArtboards);
+            var existingIdx = nextBoards.FindIndex(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+            var existingCustom = existingIdx >= 0 ? nextBoards[existingIdx] : null;
+
             var page = GetString(context.Input, "page")?.Trim().ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(page))
-                page = DesignSystemCompiler.TryLoadExistingBoard(context.Folder)?.Pages.FirstOrDefault()?.Id ?? "overview";
+                page = existingCustom?.Page ?? DesignSystemCompiler.TryLoadExistingBoard(context.Folder)?.Pages.FirstOrDefault()?.Id ?? "overview";
             if (!ArtifactName.IsValid(page))
                 throw new ArgumentException($"Page id `{page}` is invalid.");
 
-            var kind = GetString(context.Input, "kind") ?? "doc";
-            var docId = GetString(context.Input, "docId");
-            var group = GetString(context.Input, "group");
-            var markdown = GetString(context.Input, "markdown");
+            var kind = GetString(context.Input, "kind") ?? existingCustom?.Kind ?? "doc";
+            var docId = GetString(context.Input, "docId") ?? existingCustom?.DocId;
+            var group = GetString(context.Input, "group") ?? existingCustom?.Group;
+            var markdown = GetString(context.Input, "markdown") ?? existingCustom?.Markdown;
 
             // When creating a "doc" custom artboard without an existing doc file, create docs/<docId>.md cleanly!
             if (string.Equals(kind, "doc", StringComparison.OrdinalIgnoreCase))
@@ -1443,14 +1644,12 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 DocId = docId,
                 Group = group,
                 Markdown = markdown,
-                Width = GetNumber(context.Input, "width") is { } w ? Math.Clamp(Math.Round(w, 1), 320, 3840) : 960,
-                Height = GetNumber(context.Input, "height") is { } h ? Math.Clamp(Math.Round(h, 1), 240, 3840) : 680,
-                Mode = GetString(context.Input, "mode"),
+                Width = GetNumber(context.Input, "width") is { } w ? Math.Clamp(Math.Round(w, 1), 320, 3840) : (existingCustom?.Width ?? 960),
+                Height = GetNumber(context.Input, "height") is { } h ? Math.Clamp(Math.Round(h, 1), 240, 3840) : (existingCustom?.Height ?? 680),
+                Mode = GetString(context.Input, "mode") ?? existingCustom?.Mode,
             };
 
-            var nextBoards = new List<DesignSystemCustomArtboard>(cfg.CustomArtboards);
-            var idx = nextBoards.FindIndex(a => string.Equals(a.Id, id, StringComparison.Ordinal));
-            if (idx >= 0) nextBoards[idx] = customBoard;
+            if (existingIdx >= 0) nextBoards[existingIdx] = customBoard;
             else nextBoards.Add(customBoard);
 
             var nextPages = new List<DesignSystemBoardPage>(cfg.CustomPages);

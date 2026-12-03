@@ -607,6 +607,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const redoStackRef = useRef<UndoEntry[]>([]);
   const undoBusyRef = useRef(false);
   const resizeBaseRevRef = useRef<string | null>(null);
+  const moveBaseRevRef = useRef<string | null>(null);
   const [undoCounts, setUndoCounts] = useState({ undo: 0, redo: 0 });
   useEffect(() => { undoStackRef.current = []; redoStackRef.current = []; setUndoCounts({ undo: 0, redo: 0 }); }, [folder]);
   useEffect(() => {
@@ -699,8 +700,27 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       revisionOf.current = reply.revision;
       if (reply.stamp && reply.hotApplied && (operation === "set-token" || operation === "batch-set-tokens")) {
         stampOf.current = reply.stamp;
-      } else if ((operation === "resize-artboard" || operation === "move-artboard") && host.board) {
+      } else if (
+        (operation === "resize-artboard"
+          || operation === "move-artboard"
+          || operation === "move-artboards"
+          || operation === "reorder-pages"
+          || operation === "organize-artboard")
+        && host.board
+      ) {
         if (reply.stamp && reply.hotApplied) stampOf.current = reply.stamp;
+        void host.board(sent).then(data => {
+          const parsed = parseBoardManifest(data);
+          if (parsed && viewShown.current?.token === sent.token) setBoard(parsed);
+        }).catch(() => undefined);
+      } else if (
+        (operation === "upsert-page"
+          || operation === "delete-page"
+          || operation === "upsert-artboard"
+          || operation === "delete-artboard"
+          || operation === "delete-doc")
+        && host.board
+      ) {
         void host.board(sent).then(data => {
           const parsed = parseBoardManifest(data);
           if (parsed && viewShown.current?.token === sent.token) setBoard(parsed);
@@ -1236,10 +1256,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }, 1200);
     return () => clearTimeout(timer);
   }, [host, view, visible, plain, kept, errors.length, ran]);
-  const selectedBoardId = useMemo(
-    () => selection.find(s => s.startsWith("board:"))?.slice("board:".length) ?? null,
+  const selectedBoardIds = useMemo(
+    () => selection.filter(s => s.startsWith("board:")).map(s => s.slice("board:".length)),
     [selection],
   );
+  const selectedBoardId = selectedBoardIds[0] ?? null;
   useEffect(() => {
     if (selectedBoardId) setLastFocusedBoardId(selectedBoardId);
   }, [selectedBoardId]);
@@ -1467,6 +1488,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               board={board}
               activePage={activePageId}
               selectedBoardId={selectedBoardId ?? (stageViewMode === "focused" ? focusedBoard?.id ?? null : null)}
+              selectedBoardIds={selectedBoardIds}
               editingBoardId={editingBoardId}
               collapsed={railCollapsed}
               width={railWidth}
@@ -1481,7 +1503,14 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                   }
                 }
               }}
-              onSelectArtboard={(boardId, pageId) => {
+              onSelectArtboard={(boardId, pageId, additive) => {
+                if (additive && pageId === activePageId) {
+                  const next = selectedBoardIds.includes(boardId)
+                    ? selectedBoardIds.filter(id => id !== boardId)
+                    : [...selectedBoardIds, boardId];
+                  setSelection(next.map(id => `board:${id}`));
+                  return;
+                }
                 setActiveBoardPage(pageId);
                 setSelection([`board:${boardId}`]);
               }}
@@ -1519,6 +1548,17 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                   await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-artboard", input: { id: boardId }, expectedRevision: revisionOf.current }).catch(() => undefined);
                 }
               } : undefined}
+              onReorderPages={editorCalls && view.typeId === "design-system" ? async pageIds => {
+                await editorCalls.rpc.invoke("artifact.operate", { operation: "reorder-pages", input: { pageIds }, expectedRevision: revisionOf.current }).catch(() => undefined);
+              } : undefined}
+              onOrganizeArtboard={editorCalls && view.typeId === "design-system" ? async (boardId, targetPageId, beforeBoardId) => {
+                const input = beforeBoardId
+                  ? { id: boardId, targetPage: targetPageId, beforeId: beforeBoardId }
+                  : { id: boardId, targetPage: targetPageId };
+                await editorCalls.rpc.invoke("artifact.operate", { operation: "organize-artboard", input, expectedRevision: revisionOf.current }).catch(() => undefined);
+                setActiveBoardPage(targetPageId);
+                setSelection([`board:${boardId}`]);
+              } : undefined}
             />
             {!railCollapsed && (
               <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize pages rail"
@@ -1552,6 +1592,21 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                   resizeBaseRevRef.current = null;
                   if (editorCalls) void editorCalls.rpc.invoke("artifact.operate", { operation: "resize-artboard", input: { id, width, height }, expectedRevision: baseRev }).catch(() => undefined);
                 }}
+                onArtboardMoveStart={() => { moveBaseRevRef.current = revisionOf.current; }}
+                onArtboardMove={editorCalls && view.typeId === "design-system" ? moves => {
+                  if (moves.length === 0) return;
+                  const baseRev = moveBaseRevRef.current || revisionOf.current;
+                  moveBaseRevRef.current = null;
+                  const moveMap = new Map(moves.map(m => [m.id, m] as const));
+                  setBoard(prev => prev ? {
+                    ...prev,
+                    artboards: prev.artboards.map(b => {
+                      const moved = moveMap.get(b.id);
+                      return moved ? { ...b, x: moved.x, y: moved.y } : b;
+                    }),
+                  } : prev);
+                  void editorCalls.rpc.invoke("artifact.operate", { operation: "move-artboards", input: { moves }, expectedRevision: baseRev }).catch(() => undefined);
+                } : undefined}
                 onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
                 commenting={commenting}
                 pointing={pointing}

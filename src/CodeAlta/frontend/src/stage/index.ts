@@ -23,5 +23,18 @@ export {
   useCanvasCamera,
   type CameraState,
 } from "./useCanvasCamera";
+export {
+  alignArtboards,
+  autoArrangeArtboards,
+  computeSnapDrag,
+  distributeArtboards,
+  intersectingArtboards,
+  type AlignKind,
+  type ArtboardMove,
+  type ArtboardRect,
+  type DistributeAxis,
+  type SnapGuide,
+  type WorldBox,
+} from "./boardLayout";
 export { ArtboardCanvas, FloatingStageToolbar, type ArtboardCanvasProps } from "./ArtboardCanvas";
 export { StageNavigatorRail, type StageNavigatorRailProps } from "./StageNavigatorRail";

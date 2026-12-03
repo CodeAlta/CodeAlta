@@ -43,8 +43,49 @@
   border-bottom: 0;
 }
 
+.stage-rail-page {
+  position: relative;
+  border-radius: 6px;
+}
+
+.stage-rail-page[data-dragging],
+.stage-rail-board-row[data-dragging] {
+  opacity: 0.45;
+}
+
+.stage-rail-page[data-drop-into] {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.stage-rail-page[data-drop-position="before"]::before,
+.stage-rail-page[data-drop-position="after"]::after,
+.stage-rail-board-row[data-drop-position="before"]::before,
+.stage-rail-board-row[data-drop-position="after"]::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.stage-rail-page[data-drop-position="before"]::before,
+.stage-rail-board-row[data-drop-position="before"]::before {
+  top: -1px;
+}
+
+.stage-rail-page[data-drop-position="after"]::after,
+.stage-rail-board-row[data-drop-position="after"]::after {
+  bottom: -1px;
+}
+
 .stage-rail-page-row,
 .stage-rail-board-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -58,18 +99,33 @@
   flex: none;
 }
 
+.stage-rail-row-actions .bp6-button.bp6-small {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 2px;
+}
+
 .stage-rail-page-row:hover .stage-rail-row-actions,
 .stage-rail-page-row:focus-within .stage-rail-row-actions,
+.stage-rail-page-row[data-menu-open] .stage-rail-row-actions,
 .stage-rail-board-row:hover .stage-rail-row-actions,
 .stage-rail-board-row:focus-within .stage-rail-row-actions,
+.stage-rail-board-row[data-menu-open] .stage-rail-row-actions,
 .stage-rail-board-row[data-doc][data-selected] .stage-rail-row-actions,
 .stage-rail-board-row[data-editing] .stage-rail-row-actions {
   display: flex;
 }
 
+.stage-rail-page-row:hover .stage-rail-page-count,
+.stage-rail-page-row:focus-within .stage-rail-page-count,
+.stage-rail-page-row[data-menu-open] .stage-rail-page-count,
 .stage-rail-board-row:hover .stage-rail-board-doc-badge,
 .stage-rail-board-row:focus-within .stage-rail-board-doc-badge,
-.stage-rail-board-row[data-doc][data-selected] .stage-rail-board-doc-badge {
+.stage-rail-board-row[data-menu-open] .stage-rail-board-doc-badge,
+.stage-rail-board-row[data-doc][data-selected] .stage-rail-board-doc-badge,
+.stage-rail-board-row:hover .stage-rail-board-mode,
+.stage-rail-board-row:focus-within .stage-rail-board-mode,
+.stage-rail-board-row[data-menu-open] .stage-rail-board-mode {
   display: none;
 }
 
@@ -286,6 +342,10 @@
   flex-direction: column;
 }
 
+.stage-artboard[data-dragging] {
+  z-index: 8;
+}
+
 .stage-artboard-head {
   position: absolute;
   left: 0;
@@ -297,6 +357,15 @@
   gap: 10px;
   padding: 0 2px;
   cursor: pointer;
+}
+
+.stage-artboard-head[data-movable] {
+  cursor: grab;
+}
+
+.stage-artboard[data-dragging] .stage-artboard-head,
+.stage-artboard[data-dragging] .stage-iframe-shield {
+  cursor: grabbing;
 }
 
 .stage-artboard-head[data-commenting] {
@@ -365,6 +434,12 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent), 0 12px 32px -8px rgba(0, 0, 0, 0.3);
 }
 
+.stage-artboard[data-dragging] .stage-artboard-body {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 44%, transparent), 0 18px 42px -10px rgba(0, 0, 0, 0.42);
+  transition: none;
+}
+
 .stage-artboard-frame {
   display: block;
   border: 0;
@@ -385,6 +460,37 @@
   inset: 0;
   z-index: 4;
   background: transparent;
+}
+
+.stage-iframe-shield[data-movable] {
+  cursor: grab;
+}
+
+.stage-snap-guide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 9;
+  background: var(--accent);
+  opacity: 0.9;
+}
+
+.stage-snap-guide[data-axis="x"] {
+  width: calc(1.5px * var(--stage-inv-zoom, 1));
+  transform: translateX(-50%);
+}
+
+.stage-snap-guide[data-axis="y"] {
+  height: calc(1.5px * var(--stage-inv-zoom, 1));
+  transform: translateY(-50%);
+}
+
+.stage-marquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 9;
+  border: calc(1.5px * var(--stage-inv-zoom, 1)) solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: calc(2px * var(--stage-inv-zoom, 1));
 }
 
 .stage-resize-handle {
@@ -643,6 +749,35 @@
   flex: 0 0 auto;
 }
 
+/* Contextual multi-selection alignment & arrange bar above the bottom toolbar. */
+.stage-align-bar.bp6-card {
+  position: absolute;
+  left: 50%;
+  bottom: 56px;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 3px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 95%, transparent);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+
+.stage-align-count {
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Floating bottom canvas pill toolbar — stays below Blueprint's .bp6-portal overlay z-index (20) so tooltips render above it. */
 .stage-floating-toolbar.bp6-card {
   position: absolute;
@@ -651,6 +786,8 @@
   transform: translateX(-50%);
   z-index: 15;
   max-width: calc(100% - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
   padding: 3px 6px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--panel) 94%, transparent);
