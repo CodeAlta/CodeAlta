@@ -78,6 +78,11 @@ public static class ArtifactCheck
         var trust = ArtifactTrust.Describe(root, manifest);
         // What the content tree already said of a file of the plugin is not said twice.
         problems.AddRange(trust.Problems.Where(problem => !problems.Contains(problem)));
+
+        // Non-blocking shared static analyzers (spatial board layout & offline HTML/CSS portability).
+        var pathSet = new HashSet<string>(paths, StringComparer.Ordinal);
+        ArtifactBoardCheck.Run(root, pathSet, problems);
+        ArtifactWebCheck.Run(root, manifest, pathSet, problems);
         return new(read, trust, problems, paths.Count, bytes);
     }
 }

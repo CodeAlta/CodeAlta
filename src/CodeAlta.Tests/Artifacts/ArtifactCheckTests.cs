@@ -153,6 +153,82 @@ public sealed class ArtifactCheckTests
         Assert.AreEqual(2, invalid.Warnings.Count);
     }
 
+    [TestMethod]
+    public void BoardManifestChecks_WarnOnOverlapsHeaderCollisionsSectionCollisionsAndMissingFiles()
+    {
+        Write("artifact.json", """{ "schemaVersion": 1, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "card": { "title": "Board" } }""");
+        Write("index.html", "<!doctype html><html><body>ok</body></html>");
+        Write("generated/boards/a.html", "<p>A</p>");
+        Write("generated/boards/b.html", "<p>B</p>");
+        Write("generated/boards/c.html", "<p>C</p>");
+        Write("generated/board.json", """
+            {
+              "schemaVersion": 1,
+              "pages": [{ "id": "p1", "name": "Page 1" }],
+              "sections": [{ "id": "sec1", "page": "p1", "title": "Header", "x": 0, "y": 10 }],
+              "artboards": [
+                { "id": "a", "page": "p1", "title": "Board A", "file": "generated/boards/a.html", "x": 0, "y": 0, "width": 960, "height": 680 },
+                { "id": "b", "page": "p1", "title": "Board B", "file": "generated/boards/b.html", "x": 400, "y": 300, "width": 960, "height": 680 },
+                { "id": "c", "page": "p1", "title": "Board C", "file": "generated/boards/c.html", "x": 0, "y": 700, "width": 350, "height": 400 },
+                { "id": "missing", "page": "unknown-page", "title": "Missing", "file": "generated/boards/missing.html", "x": 0, "y": 0, "width": 400, "height": 400 }
+              ]
+            }
+            """);
+
+        var check = ArtifactCheck.Run(_folder);
+
+        Assert.IsTrue(check.IsValid, "Board warnings must not mark the artifact invalid.");
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "board.overlap" && w.Message.Contains("`a`") && w.Message.Contains("`b`") && w.Hint is not null));
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "board.overlap" && w.Message.Contains("`c`") && w.Message.Contains("header collides")));
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("`a`")));
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "board.missingFile" && w.Path == "generated/boards/missing.html"));
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "board.unknownPage" && w.Message.Contains("unknown-page")));
+    }
+
+    [TestMethod]
+    public void WebPortabilityChecks_WarnOnExternalResourcesAndMissingLocalAssets_WithoutFalsePositives()
+    {
+        Write("artifact.json", """
+            {
+              "schemaVersion": 1,
+              "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112",
+              "type": "page",
+              "card": { "title": "Web checks" },
+              "capabilities": { "network": ["https://allowed.example.com"] }
+            }
+            """);
+        Write("styles/ok.css", "@import 'https://cdn.example.net/theme.css';");
+        Write("index.html", """
+            <!doctype html>
+            <html>
+            <head>
+              <link rel="stylesheet" href="styles/ok.css">
+              <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+              <link rel="stylesheet" href="https://allowed.example.com/ok.css">
+              <script src="_codealta/lib/echarts@6/echarts.min.js"></script>
+              <script>const html = '<img src="not-a-real-file.png"><script src="https://ignored-in-js.example/x.js">';</script>
+            </head>
+            <body>
+              <a href="https://docs.example.org">External link is allowed</a>
+              <img src="img/missing.png" alt="Missing">
+            </body>
+            </html>
+            """);
+
+        var check = ArtifactCheck.Run(_folder);
+
+        Assert.IsTrue(check.IsValid);
+        var codes = check.Warnings.Select(static w => (w.Code, w.Path)).ToArray();
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "web.externalResource" && w.Path == "index.html" && w.Message.Contains("fonts.googleapis.com")));
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "web.externalResource" && w.Path == "styles/ok.css" && w.Message.Contains("cdn.example.net")));
+        Assert.IsTrue(check.Warnings.Any(w => w.Code == "web.missingAsset" && w.Path == "index.html" && w.Message.Contains("img/missing.png")));
+        Assert.IsFalse(check.Warnings.Any(w => w.Message.Contains("allowed.example.com")), "Declared network origin must not warn.");
+        Assert.IsFalse(check.Warnings.Any(w => w.Message.Contains("docs.example.org")), "Regular hyperlinks must not warn.");
+        Assert.IsFalse(check.Warnings.Any(w => w.Message.Contains("_codealta/lib")), "Host-served libraries must not warn.");
+        Assert.IsFalse(check.Warnings.Any(w => w.Message.Contains("not-a-real-file.png")), "Inline script strings must not warn.");
+        Assert.AreEqual(3, codes.Length, string.Join("; ", check.Warnings));
+    }
+
     private void Write(string path, string content)
     {
         var full = Path.Combine(_folder, path.Replace('/', Path.DirectorySeparatorChar));
