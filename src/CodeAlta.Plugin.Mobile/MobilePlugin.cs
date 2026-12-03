@@ -45,6 +45,13 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     /// <summary>The HTTPS port of this computer on the tailnet, unless the state of the plugin says another.</summary>
     internal const int DefaultHttpsPort = 2584;
 
+    /// <summary>
+    /// The port the developer instance serves the page on, and publishes on the tailnet: beside the normal instance (2584), the
+    /// nodes and servers of the same computer (2585 to 2587), which may hold their port on every address, and with it the one Tailscale
+    /// Serve needs on the address of the tailnet.
+    /// </summary>
+    internal const int DefaultDeveloperPort = 2588;
+
     /// <summary>The lowest port the settings page accepts: the ones below are the system's.</summary>
     internal const int MinimumPort = 1024;
 
@@ -132,7 +139,14 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     // What a network is given to publish: the port of the view, and the port of the network for a network that takes one.
     private PrivateNetworkPublication Publication(IPrivateNetworkProvider network)
-        => new(_settings.Port, network.Capabilities.HasFlag(PrivateNetworkCapabilities.PublicPort) ? _settings.HttpsPort : null);
+        => new(Served(_settings.Port), network.Capabilities.HasFlag(PrivateNetworkCapabilities.PublicPort) ? Served(_settings.HttpsPort) : null);
+
+    /// <summary>Gets the port a developer instance serves on, whatever the settings say; the tests give a free one.</summary>
+    internal int DeveloperPort { get; init; } = DefaultDeveloperPort;
+
+    // A port of the settings as this instance serves it. The developer instance shares the settings file with the normal instance, which
+    // holds the saved ports: it serves its own port, and never writes it to the file.
+    private int Served(int port) => Context.Host.IsDeveloper ? DeveloperPort : port;
 
     /// <summary>Gets what the plugin serves now.</summary>
     internal MobileState State => _state;
@@ -234,7 +248,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
             return;
         }
 
-        var port = _settings.Port;
+        var port = Served(_settings.Port);
         var sessions = new MobileSessions(Services.Alta, Services.Spaces, _live);
         var attachments = Path.Combine(Context.Host.UserDataDirectory, "plugin-data", "mobile");
         Directory.CreateDirectory(attachments);
@@ -508,8 +522,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
                 _settings = next;
                 _machines?.ReconcileScope();
                 await Services.State.WriteJsonAsync(PluginStateScope.User, SettingsName, _settings, CancellationToken.None).ConfigureAwait(false);
-                Logger.Info($"Mobile: phones now connect through {chosen.Id}, to port {next.Port} of this computer.");
-                if (_server is null || next.Port != _listeningPort)
+                Logger.Info($"Mobile: phones now connect through {chosen.Id}, to port {Served(next.Port)} of this computer.");
+                if (_server is null || Served(next.Port) != _listeningPort)
                 {
                     // The phones that were connected reconnect to the new address once they scan it.
                     await StopServerAsync().ConfigureAwait(false);
@@ -652,7 +666,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         // at once. That network carries every request of the phone, the sign-in with the token too, so it learns nothing more.
         var mark = _network?.Capabilities.HasFlag(PrivateNetworkCapabilities.BrowserSignIn) == true ? '?' : '#';
         var connect = url is not null && _access?.PairingToken is { } token ? $"{url}/{mark}k={token}" : null;
-        return new MobileStatus(state.Server, _listeningPort ?? _settings.Port, state.ServerDetail, View(state), connect, connect is null ? null : url,
+        return new MobileStatus(state.Server, _listeningPort ?? Served(_settings.Port), state.ServerDetail, View(state), connect, connect is null ? null : url,
             connect is null ? null : MobileQr.Rows(connect))
         {
             Served = url, Phones = _access?.PhoneCount ?? 0, PairsOnce = _access?.PairsOnce == true,
@@ -843,7 +857,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     {
         var state = _state;
         var text = new StringBuilder($"# Mobile\n\nThe sessions of this computer on a phone: a page served by CodeAlta and published through the private network {_network?.DisplayName ?? _settings.Mode}.\n\n");
-        text.Append(CultureInfo.InvariantCulture, $"- Server: {state.Server} on port {_listeningPort ?? _settings.Port}{(state.ServerDetail is { } detail ? $" ({detail})" : "")}\n");
+        text.Append(CultureInfo.InvariantCulture, $"- Server: {state.Server} on port {_listeningPort ?? Served(_settings.Port)}{(state.ServerDetail is { } detail ? $" ({detail})" : "")}\n");
         text.Append(CultureInfo.InvariantCulture, $"- Provider: {state.Provider.State}: {state.Provider.Detail}\n");
         if (ServedUrl(state) is { } url) text.Append(CultureInfo.InvariantCulture, $"- Address: {url} (the QR code adds the access token)\n");
         return text.ToString();

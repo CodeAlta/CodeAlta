@@ -291,6 +291,36 @@ public sealed class MobileSettingsTests
         Assert.AreEqual("failed", settings.Provider.State, "nothing is published without a server, and nothing waits");
     }
 
+    [TestMethod]
+    public async Task ADeveloperInstance_ServesItsOwnPort_BesideTheNormalInstance_AndNeverSavesIt()
+    {
+        var (port, httpsPort, developerPort) = (FreePort.Next(), 4443, FreePort.Next());
+        var state = new MemoryState();
+        await using var normal = new Fixture(new FakeTailscaleCli(installed: false), state);
+        await normal.StartAsync(port, httpsPort);
+        Assert.AreEqual("listening", normal.Plugin.Settings().Server);
+
+        // The developer instance reads the file the normal instance wrote, and publishes its own port on the tailnet, for both.
+        var cli = new FakeTailscaleCli()
+            .Answer("status --json", FakeTailscaleCli.Running)
+            .Answer("serve status --json", "{}")
+            .Answer($"serve --bg --https={developerPort} http://127.0.0.1:{developerPort}", "");
+        await using var developer = new Fixture(cli, state, plugin: MobileFakes.Plugin(cli, developerPort: developerPort)) { IsDeveloper = true };
+        await developer.StartAsync(port, httpsPort, write: false);
+
+        var settings = developer.Plugin.Settings();
+        Assert.AreEqual("listening", settings.Server, settings.ServerDetail);
+        Assert.IsTrue(await ListensAsync(developerPort), "the developer instance listens on its own port");
+        Assert.AreEqual(developerPort, developer.Plugin.ListeningPort);
+        Assert.AreEqual(port, normal.Plugin.ListeningPort, "the normal instance keeps its port");
+        Assert.AreEqual((port, httpsPort), (settings.Port, settings.HttpsPort), "the page shows the saved ports, which both instances share");
+        await WaitAsync(() => developer.Plugin.Settings().Provider.State == "serving", "Tailscale serves the port of the developer instance");
+        Assert.AreEqual($"https://desk.tail1234.ts.net:{developerPort}", developer.Plugin.Settings().Address);
+        Assert.AreEqual(developerPort, developer.Plugin.Status().Port, "the tab says the port it listens on");
+        var saved = state.Read();
+        Assert.AreEqual((port, httpsPort), (saved.Port, saved.HttpsPort), "the file the normal instance reads is left as it is");
+    }
+
     // What `tailscale serve status --json` says when the HTTPS port serves the server of the plugin on its local port.
     private static string Served(int httpsPort, int localPort)
         => """{"Web":{"desk.tail1234.ts.net:HTTPS":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:LOCAL"}}}}}"""
@@ -328,6 +358,9 @@ public sealed class MobileSettingsTests
 
         internal MemoryState State { get; } = state ?? new();
 
+        /// <summary>Gets whether the plugin runs in a developer instance, beside the normal one.</summary>
+        internal bool IsDeveloper { get; init; }
+
         /// <summary>Gets the application the plugin runs in: the desktop, unless a test says a node.</summary>
         internal PluginFrontends Frontend { get; init; } = PluginFrontends.Desktop;
 
@@ -341,7 +374,7 @@ public sealed class MobileSettingsTests
             Plugin.AttachRuntimeContext(new PluginRuntimeContext
             {
                 Plugin = PluginDescriptorFactory.FromType(typeof(MobilePlugin)),
-                Host = new PluginHostInfo { ApplicationName = "CodeAlta", Version = "test", HostApiVersion = "1", UserDataDirectory = Path.GetTempPath(), Frontend = Frontend, HasInteractiveUi = Frontend == PluginFrontends.Desktop },
+                Host = new PluginHostInfo { ApplicationName = "CodeAlta", Version = "test", HostApiVersion = "1", UserDataDirectory = Path.GetTempPath(), Frontend = Frontend, HasInteractiveUi = Frontend == PluginFrontends.Desktop, IsDeveloper = IsDeveloper },
                 Logger = services.Logger,
                 Services = services,
                 PackageDirectory = Path.GetTempPath(),

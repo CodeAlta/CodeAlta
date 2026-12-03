@@ -26,6 +26,9 @@ public sealed record PluginRuntimeManagerOptions
     /// <summary>Gets a value indicating whether the host is running without an interactive UI.</summary>
     public bool IsHeadless { get; init; }
 
+    /// <summary>Gets a value indicating whether the host is the developer instance, which runs beside the normal one (see <see cref="PluginHostInfo.IsDeveloper"/>).</summary>
+    public bool IsDeveloper { get; init; }
+
     /// <summary>
     /// Gets the CodeAlta application of the host; the default is <see cref="PluginFrontends.None"/>, a host
     /// without a user interface.
@@ -534,6 +537,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             UserDataDirectory = options.GlobalRoot,
             IsHeadless = options.IsHeadless,
             HasInteractiveUi = !options.IsHeadless,
+            IsDeveloper = options.IsDeveloper,
             Frontend = options.Frontend,
         };
 
