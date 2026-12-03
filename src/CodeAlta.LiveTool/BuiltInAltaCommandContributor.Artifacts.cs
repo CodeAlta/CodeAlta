@@ -2010,7 +2010,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             // became since, an operation that was one of its type builds nothing.
             var outcome = await artifacts.RunOperationAsync(target.Folder, name, input, NormalizeOptionalText(expectedRevision), target.Scope, ofProject, allowCode: operation is null,
                 context.CancellationToken).ConfigureAwait(false);
-            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            var record = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["type"] = "alta.artifact.operation",
                 ["version"] = 1,
@@ -2020,7 +2020,26 @@ internal sealed partial class BuiltInAltaCommandContributor
                 ["revision"] = outcome.Revision,
                 ["changed"] = outcome.Changed,
                 ["output"] = outcome.Output,
-            });
+            };
+            if (outcome.Diagnostics is { Count: > 0 } diagnostics)
+            {
+                const int MaxOperationDiagnostics = 20;
+                var opErrors = diagnostics.Where(static p => p.IsError).ToArray();
+                var opWarnings = diagnostics.Where(static p => !p.IsError).ToArray();
+                if (opErrors.Length > 0)
+                {
+                    record["errors"] = ProblemRecords(opErrors.Take(MaxOperationDiagnostics).ToArray());
+                    if (opErrors.Length > MaxOperationDiagnostics) record["errorCount"] = opErrors.Length;
+                }
+
+                if (opWarnings.Length > 0)
+                {
+                    record["warnings"] = ProblemRecords(opWarnings.Take(MaxOperationDiagnostics).ToArray());
+                    if (opWarnings.Length > MaxOperationDiagnostics) record["warningCount"] = opWarnings.Length;
+                }
+            }
+
+            AltaJsonlWriter.WriteRecord(context.Stdout, record);
             if (operation is not { ReadOnly: true }) NotifyArtifactsChanged(context);
             return AltaExitCodes.Success;
         }

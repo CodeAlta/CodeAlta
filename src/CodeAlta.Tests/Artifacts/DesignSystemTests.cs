@@ -783,6 +783,14 @@ public sealed class DesignSystemTests
         Assert.IsFalse(check.Warnings.Any(static w => w.Code == "ds.component.undefinedVar" && w.Message.Contains("--ds-local-pad", StringComparison.Ordinal)));
         // Every warning must include an actionable hint.
         Assert.IsTrue(check.Warnings.All(static w => !string.IsNullOrWhiteSpace(w.Hint)));
+
+        // 5. Moving an artboard onto another artboard surfaces board.overlap immediately in outcome.Diagnostics, and moving it clear removes it.
+        var overlapMove = await service.RunOperationAsync(dsFolder, "move-artboard", Json("""{ "id": "colors", "x": 100, "y": 100 }"""), null, null, CancellationToken.None);
+        Assert.IsNotNull(overlapMove.Diagnostics);
+        Assert.IsTrue(overlapMove.Diagnostics.Any(static d => d.Code == "board.overlap" && d.Hint is { Length: > 0 } && d.Hint.Contains("move-artboard", StringComparison.Ordinal)));
+
+        var fixedMove = await service.RunOperationAsync(dsFolder, "move-artboard", Json("""{ "id": "colors", "x": 1044, "y": 0 }"""), overlapMove.Revision, null, CancellationToken.None);
+        Assert.IsFalse(fixedMove.Diagnostics?.Any(static d => d.Code == "board.overlap") ?? false);
     }
 
     private static JsonElement Json(string text)

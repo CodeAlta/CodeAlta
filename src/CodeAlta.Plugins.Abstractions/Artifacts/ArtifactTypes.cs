@@ -351,6 +351,9 @@ public sealed record ArtifactOperationResult
     /// operation cleanly in the Desktop host's per-tab undo stack.
     /// </summary>
     public ArtifactUndoOperation? Undo { get; init; }
+
+    /// <summary>Gets optional non-fatal diagnostics produced by the operation itself.</summary>
+    public IReadOnlyList<ArtifactProblem> Diagnostics { get; init; } = [];
 }
 
 /// <summary>An inverse operation that reverts an <see cref="ArtifactOperation"/> in an interactive editing session.</summary>

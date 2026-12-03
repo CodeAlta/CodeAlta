@@ -71,14 +71,17 @@ Use `alta artifact op <ref> <operation> --stdin` (passing `--expected-revision <
   ```
 - **Markdown docs (`DESIGN.md` & `docs/*.md`):** `upsert-doc` (`{"id":"overview","markdown":"..."}` for `DESIGN.md`, or `{"id":"writing","title":"Writing & Voice","markdown":"..."}` for `docs/writing.md`), `delete-doc` (`{"id":"writing"}`), or `update-guidelines`
 - **Custom pages & artboards:** `upsert-page` (`{"name":"Brand Book"}`), `delete-page` (`{"id":"brand-book"}`), `upsert-artboard` (`{"page":"brand-book","title":"Voice & Tone","kind":"doc","docId":"writing"}` or `{"page":"foundations","title":"Control Sizes","kind":"tokens","group":"size"}` or `{"page":"brand-book","title":"High Contrast","kind":"tokens","group":"color","mode":"high-contrast"}`), `delete-artboard` (`{"id":"..."}`)
+- **Board layout & ordering:** `move-artboard` (`{"id":"...","x":0,"y":1580}`), `move-artboards` (`{"moves":[{"id":"...","x":0,"y":1580}]}`), `resize-artboard` (`{"id":"...","width":980,"height":720}`), `organize-artboard` (`{"id":"...","targetPage":"foundations","beforeId":"colors"}`), `reorder-pages` (`{"pageIds":["foundations","specimens","guidelines"]}`)
 - **Atomic extraction import:** `apply-import` (preserves locally overridden tokens unless `overwriteLocal: true`, writes grouped review decisions to `meta/decisions.json`)
 - **Recompile after direct token edits:** `sync` (refuses to overwrite manually modified `generated/*` files unless `force: true`)
+
+Every mutating `alta artifact op` automatically runs static checks and includes any `warnings` (each with `code`, `severity`, `message`, and actionable `hint`) directly in its JSONL response so you can fix layout overlaps, contrast failures, or undefined component variables immediately.
 
 Run `alta artifact show <ref> --detailed` whenever you need the full list of available operations and input schemas.
 
 ## 4. Craft & Quality Bar (Verify Before Handing Back)
 
-Run `alta artifact op <ref> audit` and `alta artifact check <ref>` before finishing:
+Run `alta artifact check <ref>` (and `alta artifact op <ref> audit` for full contrast metrics) before finishing. `alta artifact check` is the unified static gate: it reports blocking `errors` (`valid: false`) and non-blocking `warnings` (each with `code`, `severity: "warning" | "info"`, `path`, `message`, and `hint` — covering overlapping artboards `board.overlap`, WCAG 2.2 AA contrast `ds.contrast.wcagFail`, advisory APCA `ds.contrast.apcaLow`, undefined `--ds-*` variables `ds.component.undefinedVar`, disallowed recipe tags/attributes, empty token groups `ds.artboard.emptyTokenGroup`, missing docs/assets, external CDN URLs `web.externalResource`, and compiler drift `ds.drift.*`). **Resolve every `error` and every `warning` (and calibrate `ds.contrast.apcaLow` `info` items to `|Lc| >= 60`) before handing back:**
 
 1. **Zero WCAG 2.2 AA failures AND APCA readability in EVERY mode (`light`, `dark`, and optional `high-contrast`):**
    - Normal text (`color.ink` / `color.ink-muted` on `color.surface`, `color.on-accent` on `color.accent`, `color.on-danger` on `color.danger`, status ink on status-subtle tints) MUST meet `>= 4.5:1` (aim for `>= 7:1` on primary ink and `>= 5.0:1` on muted ink).

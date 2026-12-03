@@ -851,4 +851,39 @@ public sealed partial class AltaSpaceCommandsTests
 
         Assert.AreEqual("untrusted", fixture.Single(await fixture.OkAsync(["artifact", "show", Path.Combine(tree, "linked")], caller: session, cwd: tree), "alta.artifact.detail").GetProperty("trust").GetString());
     }
+
+    [TestMethod]
+    public async Task ArtifactOpAndCheck_SurfaceStaticWarningsWithHints()
+    {
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        await fixture.OkAsync("artifact", "create", "status-page", "--type", "page", "--project", contoso.Slug, "--title", "Status Page");
+
+        // Writing HTML with an external CDN stylesheet and a missing local script surfaces warnings right in `alta artifact op`.
+        var op = fixture.Single(
+            await fixture.OkAsync(
+                ["artifact", "op", "status-page", "write-file", "--stdin"],
+                stdin: """{"path":"index.html","content":"<!doctype html><html><head><link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter\"></head><body><script src=\"app.js\"></script></body></html>"}"""),
+            "alta.artifact.operation");
+
+        Assert.IsTrue(op.TryGetProperty("warnings", out var opWarnings), "Mutating op should emit post-op static warnings.");
+        var opCodes = opWarnings.EnumerateArray().Select(static w => w.GetProperty("code").GetString()).ToHashSet(StringComparer.Ordinal);
+        Assert.IsTrue(opCodes.Contains("web.externalResource"), "Expected web.externalResource warning from op.");
+        Assert.IsTrue(opCodes.Contains("web.missingAsset"), "Expected web.missingAsset warning from op.");
+        Assert.IsTrue(opWarnings.EnumerateArray().All(static w => w.GetProperty("severity").GetString() == "warning" && !string.IsNullOrWhiteSpace(w.GetProperty("hint").GetString())));
+
+        // `alta artifact check` keeps valid=true (warnings are non-blocking) and returns the same warnings with hints.
+        var check = fixture.Single(await fixture.OkAsync("artifact", "check", "status-page"), "alta.artifact.check");
+        Assert.IsTrue(check.GetProperty("valid").GetBoolean());
+        Assert.AreEqual(0, check.GetProperty("errors").GetArrayLength());
+        Assert.AreEqual(2, check.GetProperty("warnings").GetArrayLength());
+
+        // Fixing the HTML clears warnings on the next mutating op.
+        var cleanOp = fixture.Single(
+            await fixture.OkAsync(
+                ["artifact", "op", "status-page", "write-file", "--stdin"],
+                stdin: """{"path":"index.html","content":"<!doctype html><html><body><h1>Offline</h1></body></html>"}"""),
+            "alta.artifact.operation");
+        Assert.IsFalse(cleanOp.TryGetProperty("warnings", out _), "Clean op should omit warnings.");
+    }
 }

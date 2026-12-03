@@ -183,7 +183,14 @@ public sealed record ArtifactCreateRequest
 /// <param name="Output">What the operation answers; null for nothing.</param>
 /// <param name="HotApplied">Whether the host may apply the update live without remounting the artifact viewer iframe.</param>
 /// <param name="Undo">An optional inverse operation payload the host may invoke to undo this mutation.</param>
-public sealed record ArtifactOperationOutcome(string Revision, IReadOnlyList<string> Changed, JsonElement? Output, bool HotApplied = false, ArtifactUndoOperation? Undo = null);
+/// <param name="Diagnostics">Optional post-operation static diagnostics (errors, warnings, and info); null when clean.</param>
+public sealed record ArtifactOperationOutcome(
+    string Revision,
+    IReadOnlyList<string> Changed,
+    JsonElement? Output,
+    bool HotApplied = false,
+    ArtifactUndoOperation? Undo = null,
+    IReadOnlyList<ArtifactProblem>? Diagnostics = null);
 
 /// <summary>
 /// Thrown when an artifact is not the one its caller read: the revision the caller names is not the revision the
@@ -668,7 +675,48 @@ public sealed partial class ArtifactService
         }
 
         IReadOnlyList<string> changedFiles = result.Manifest is null ? result.Changed : [.. result.Changed, ArtifactManifest.FileName];
-        return new(ArtifactArchive.ContentHash(full, includeReview: true), changedFiles, result.Output, HotApplied: declared.HotApply && !declared.ReadOnly, Undo: declared.ReadOnly ? null : result.Undo);
+        IReadOnlyList<ArtifactProblem>? diagnostics;
+        if (declared.ReadOnly)
+        {
+            diagnostics = result.Diagnostics.Count > 0 ? result.Diagnostics : null;
+        }
+        else
+        {
+            var check = await CheckUnlockedAsync(full, projectPath, cancellationToken).ConfigureAwait(false);
+            diagnostics = MergeDiagnostics(result.Diagnostics, check.Problems);
+        }
+
+        return new(
+            ArtifactArchive.ContentHash(full, includeReview: true),
+            changedFiles,
+            result.Output,
+            HotApplied: declared.HotApply && !declared.ReadOnly,
+            Undo: declared.ReadOnly ? null : result.Undo,
+            Diagnostics: diagnostics);
+    }
+
+    private static IReadOnlyList<ArtifactProblem>? MergeDiagnostics(
+        IReadOnlyList<ArtifactProblem> operationDiagnostics,
+        IReadOnlyList<ArtifactProblem> checkProblems)
+    {
+        if (operationDiagnostics.Count == 0 && checkProblems.Count == 0)
+            return null;
+
+        var merged = new List<ArtifactProblem>(operationDiagnostics.Count + checkProblems.Count);
+        var seen = new HashSet<(string Code, string? Path, string Message)>();
+        void AddAll(IReadOnlyList<ArtifactProblem> source)
+        {
+            foreach (var p in source)
+            {
+                if (seen.Add((p.Code, p.Path, p.Message)))
+                    merged.Add(p);
+            }
+        }
+
+        AddAll(operationDiagnostics);
+        AddAll(checkProblems);
+        merged.Sort(static (a, b) => a.Severity.CompareTo(b.Severity));
+        return merged;
     }
 
     /// <summary>Changes the card and the labels of an artifact.</summary>
@@ -756,6 +804,11 @@ public sealed partial class ArtifactService
     {
         var full = FullPath(folder);
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        return await CheckUnlockedAsync(full, projectPath, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<ArtifactCheckResult> CheckUnlockedAsync(string full, string? projectPath, CancellationToken cancellationToken)
+    {
         var artifact = Read(full, projectPath);
         var check = ArtifactCheck.Run(full);
         // A library the page names, that the artifact does not carry and this host does not have, is not served.
