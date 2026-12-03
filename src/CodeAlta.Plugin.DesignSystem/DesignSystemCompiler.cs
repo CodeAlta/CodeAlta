@@ -624,14 +624,31 @@ public static partial class DesignSystemCompiler
 
         // 1. Foundations page
         var foundationBoards = new List<DesignSystemArtboard>();
+        var occupiedFoundations = new List<DesignSystemArtboard>();
+        foreach (var candidateId in new[] { "overview", "colors", "typography", "spacing-elevation" })
+        {
+            if (!hidden.Contains(candidateId) && byId.TryGetValue(candidateId, out var saved))
+                occupiedFoundations.Add(saved with { Page = EffectivePage(candidateId, "foundations") });
+        }
+
+        void AddFoundation(string id, string title, string file, double w, double h)
+        {
+            var effectivePage = EffectivePage(id, "foundations");
+            var isExisting = byId.ContainsKey(id);
+            var (px, py) = isExisting ? (0.0, 0.0) : PlaceArtboard(occupiedFoundations, effectivePage, w, h);
+            var board = Board(id, "foundations", title, file, px, py, w, h);
+            foundationBoards.Add(board);
+            if (!isExisting) occupiedFoundations.Add(board);
+        }
+
         if (!hidden.Contains("overview"))
-            foundationBoards.Add(Board("overview", "foundations", "System Overview", "generated/boards/overview.html", 0, 0, 980, 680));
+            AddFoundation("overview", "System Overview", "generated/boards/overview.html", 980, 680);
         if (hasColors && !hidden.Contains("colors"))
-            foundationBoards.Add(Board("colors", "foundations", "Colors & Contrast", "generated/boards/colors.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 680));
+            AddFoundation("colors", "Colors & Contrast", "generated/boards/colors.html", 980, 680);
         if (hasTypography && !hidden.Contains("typography"))
-            foundationBoards.Add(Board("typography", "foundations", "Typography Scale", "generated/boards/typography.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 740));
+            AddFoundation("typography", "Typography Scale", "generated/boards/typography.html", 980, 740);
         if (hasScales && !hidden.Contains("spacing-elevation"))
-            foundationBoards.Add(Board("spacing-elevation", "foundations", "Spacing, Radius & Scales", "generated/boards/spacing-elevation.html", foundationBoards.Count % 2 == 1 ? 1044 : 0, (foundationBoards.Count / 2) * 760, 980, 740));
+            AddFoundation("spacing-elevation", "Spacing, Radius & Scales", "generated/boards/spacing-elevation.html", 980, 740);
 
         if (foundationBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "foundations") || movedInPages.Contains("foundations"))
         {
@@ -677,17 +694,44 @@ public static partial class DesignSystemCompiler
             pagesConfig.CustomArtboards.Where(static a => a.Kind == "doc" && !string.IsNullOrWhiteSpace(a.DocId)).Select(static a => a.DocId!),
             StringComparer.Ordinal);
         var guidelineBoards = new List<DesignSystemArtboard>();
+        // Reserve all surviving saved positions on the guidelines page first so adding a new doc whose filename sorts
+        // before existing docs never collides with a previously placed or hand-positioned guideline board.
+        var occupiedGuidelines = new List<DesignSystemArtboard>(artboards);
+        if (!hidden.Contains("guidelines") && byId.TryGetValue("guidelines", out var savedGuidelines))
+            occupiedGuidelines.Add(savedGuidelines with { Page = EffectivePage("guidelines", "guidelines") });
+        foreach (var doc in customDocs)
+        {
+            if (explicitlyMountedDocs.Contains(doc.Id)) continue;
+            var id = $"doc-{doc.Id}";
+            if (!hidden.Contains(id) && byId.TryGetValue(id, out var savedDoc))
+                occupiedGuidelines.Add(savedDoc with { Page = EffectivePage(id, "guidelines") });
+        }
+
+        foreach (var ca in pagesConfig.CustomArtboards)
+        {
+            if (byId.TryGetValue(ca.Id, out var savedCustom))
+                occupiedGuidelines.Add(savedCustom with { Page = EffectivePage(ca.Id, ca.Page) });
+        }
+
+        void AddGuideline(string id, string title, string file, string docId, string docPath)
+        {
+            var effectivePage = EffectivePage(id, "guidelines");
+            var isExisting = byId.ContainsKey(id);
+            var (px, py) = isExisting ? (0.0, 0.0) : PlaceArtboard(occupiedGuidelines, effectivePage, 1120, 760);
+            var board = Board(id, "guidelines", title, file, px, py, 1120, 760, docId: docId, docPath: docPath, docKind: "doc");
+            guidelineBoards.Add(board);
+            if (!isExisting) occupiedGuidelines.Add(board);
+        }
+
         if (!hidden.Contains("guidelines"))
-            guidelineBoards.Add(Board("guidelines", "guidelines", "Guidelines, Decisions & WCAG Audit", "generated/boards/guidelines.html", 0, 0, 1120, 760, docId: "overview", docPath: DesignSystemMarkdown.FileName, docKind: "doc"));
+            AddGuideline("guidelines", "Guidelines, Decisions & WCAG Audit", "generated/boards/guidelines.html", "overview", DesignSystemMarkdown.FileName);
         for (var i = 0; i < customDocs.Count; i++)
         {
             var doc = customDocs[i];
             if (explicitlyMountedDocs.Contains(doc.Id)) continue;
             var id = $"doc-{doc.Id}";
             if (hidden.Contains(id)) continue;
-            var col = guidelineBoards.Count % 2;
-            var row = guidelineBoards.Count / 2;
-            guidelineBoards.Add(Board(id, "guidelines", doc.Title, $"generated/boards/{id}.html", col * 1184, row * 820, 1120, 760, docId: doc.Id, docPath: doc.Path, docKind: "doc"));
+            AddGuideline(id, doc.Title, $"generated/boards/{id}.html", doc.Id, doc.Path);
         }
         if (guidelineBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "guidelines") || movedInPages.Contains("guidelines"))
         {
@@ -742,7 +786,7 @@ public static partial class DesignSystemCompiler
             }
 
             var isExisting = byId.ContainsKey(ca.Id);
-            var (placeX, placeY) = isExisting ? (0.0, 0.0) : PlaceCustomArtboard(occupied, effectivePage, ca.Width, ca.Height);
+            var (placeX, placeY) = isExisting ? (0.0, 0.0) : PlaceArtboard(occupied, effectivePage, ca.Width, ca.Height);
             var placed = Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", placeX, placeY, ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind);
             artboards.Add(placed);
             if (!isExisting) occupied.Add(placed);
@@ -835,10 +879,10 @@ public static partial class DesignSystemCompiler
     }
 
     /// <summary>
-    /// Computes a non-overlapping 2-column canvas position for a new custom artboard on <paramref name="page"/>,
-    /// respecting the actual bottoms and widths of existing artboards plus the 40px header-bar headroom.
+    /// Computes a non-overlapping 2-column canvas position for a newly added artboard on <paramref name="page"/>,
+    /// respecting the actual bottoms and widths of occupied artboards plus the 40px header-bar headroom.
     /// </summary>
-    private static (double X, double Y) PlaceCustomArtboard(
+    private static (double X, double Y) PlaceArtboard(
         IReadOnlyList<DesignSystemArtboard> existingArtboards,
         string page,
         double width,

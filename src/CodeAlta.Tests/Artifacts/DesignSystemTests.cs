@@ -833,6 +833,80 @@ public sealed class DesignSystemTests
     }
 
     [TestMethod]
+    public async Task OutOfOrderDocsAndFoundations_PreserveSavedPositionsAndNeverOverlap()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+
+        var dsFolder = Path.Combine(_root, "nv83-ds");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Guideline Order" }, CancellationToken.None);
+
+        // 1. Out-of-order foundations: add a scale first, then add color (which sorts before spacing-elevation).
+        await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "space.md", "value": "16px", "type": "dimension" }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "set-token", Json("""{ "path": "color.surface", "value": "#FAF8F4", "type": "color" }"""), null, null, CancellationToken.None);
+        var foundationsCheck = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsFalse(foundationsCheck.Warnings.Any(static w => w.Code == "board.overlap"), "Adding colors after scales must not overlap saved foundation artboards.");
+
+        // 2. Out-of-order guideline docs: add brand & writing, hand-position doc-brand, then add accessibility (sorts before brand), layout, and data-visualization.
+        await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""{ "id": "brand", "title": "Brand", "markdown": "# Brand\n\nIdentity." }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""{ "id": "writing", "title": "Writing", "markdown": "# Writing\n\nVoice." }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "move-artboard", Json("""{ "id": "doc-brand", "x": 1400, "y": 100 }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""{ "id": "accessibility", "title": "Accessibility", "markdown": "# Accessibility\n\nWCAG." }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""{ "id": "layout", "title": "Layout", "markdown": "# Layout\n\nGrid." }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-doc", Json("""{ "id": "data-visualization", "title": "Data Visualization", "markdown": "# Data Viz\n\nCharts." }"""), null, null, CancellationToken.None);
+
+        var board = DesignSystemCompiler.TryLoadExistingBoard(dsFolder)!;
+        var docBrand = board.Artboards.Single(static a => a.Id == "doc-brand");
+        Assert.AreEqual(1400, docBrand.X, "Hand-positioned doc-brand X must be preserved.");
+        Assert.AreEqual(100, docBrand.Y, "Hand-positioned doc-brand Y must be preserved.");
+
+        var check = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsFalse(
+            check.Warnings.Any(static w => w.Code == "board.overlap"),
+            $"Expected zero board.overlap warnings after out-of-order doc additions, got: {string.Join("; ", check.Warnings.Where(static w => w.Code == "board.overlap").Select(static w => w.Message))}");
+    }
+
+    [TestMethod]
+    public async Task LivingSpecimenToolbar_ExposesEveryDeclaredModeAndInitializesFromDefaultMode()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+        });
+
+        var dsFolder = Path.Combine(_root, "modes-specimen-ds");
+        await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Modes Specimen", Input = Json("""{ "preset": "warm-paper" }""") }, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "set-mode", Json("""{ "mode": "high-contrast" }"""), null, null, CancellationToken.None);
+
+        var indexHtml = File.ReadAllText(Path.Combine(dsFolder, "index.html"));
+        StringAssert.Contains(indexHtml, """data-ds-mode-btn="light" aria-pressed="true">Light</button>""");
+        StringAssert.Contains(indexHtml, """data-ds-mode-btn="dark" aria-pressed="false">Dark</button>""");
+        StringAssert.Contains(indexHtml, """data-ds-mode-btn="high-contrast" aria-pressed="false">High Contrast</button>""");
+        StringAssert.Contains(indexHtml, """<html lang="en" data-ds-mode="light">""");
+
+        // Switch default mode in theme.resolver.json to "dark" and verify specimen initializes dark as pressed and active.
+        var resolverPath = Path.Combine(dsFolder, "tokens", "theme.resolver.json");
+        File.WriteAllText(resolverPath, File.ReadAllText(resolverPath).Replace("\"default\": \"light\"", "\"default\": \"dark\"", StringComparison.Ordinal));
+        await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
+
+        var darkDefaultHtml = File.ReadAllText(Path.Combine(dsFolder, "index.html"));
+        StringAssert.Contains(darkDefaultHtml, """<html lang="en" data-ds-mode="dark">""");
+        StringAssert.Contains(darkDefaultHtml, """data-ds-mode-btn="dark" aria-pressed="true">Dark</button>""");
+        StringAssert.Contains(darkDefaultHtml, """data-ds-mode-btn="light" aria-pressed="false">Light</button>""");
+        StringAssert.Contains(darkDefaultHtml, """data-ds-mode-btn="high-contrast" aria-pressed="false">High Contrast</button>""");
+    }
+
+    [TestMethod]
     public async Task RunOperation_ReturnsCommittedOutcomeWhenValidatorThrowsOrCancels_AndNeverDowngradesSeverity()
     {
         var throwOnValidate = false;

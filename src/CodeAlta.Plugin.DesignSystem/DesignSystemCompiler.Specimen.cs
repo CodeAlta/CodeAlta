@@ -325,8 +325,21 @@ public static partial class DesignSystemCompiler
                 <button type="button" data-ds-tab="guidelines" aria-pressed="false">Docs &amp; Audit</button>
               </nav>
               <div style="display:flex;gap:6px;align-items:center;">
-                <button type="button" class="ds-pill-btn" data-ds-mode-btn="light" aria-pressed="true">Light</button>
-                <button type="button" class="ds-pill-btn" data-ds-mode-btn="dark" aria-pressed="false">Dark</button>
+            """);
+        var specimenModes = model.Modes.Count > 0 ? model.Modes : [model.DefaultMode];
+        foreach (var mode in specimenModes)
+        {
+            var isDefault = string.Equals(mode, model.DefaultMode, StringComparison.Ordinal);
+            sb.Append("    <button type=\"button\" class=\"ds-pill-btn\" data-ds-mode-btn=\"")
+                .Append(Html(mode))
+                .Append("\" aria-pressed=\"")
+                .Append(isDefault ? "true" : "false")
+                .Append("\">")
+                .Append(Html(PrettifySlug(mode)))
+                .Append("</button>\n");
+        }
+
+        sb.Append("""
                 <button type="button" class="ds-pill-btn" data-ds-interact-toggle aria-pressed="false">Interact</button>
               </div>
             </header>
