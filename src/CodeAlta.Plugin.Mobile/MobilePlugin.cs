@@ -39,6 +39,12 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     /// <summary>The name of the module of the application's build that draws the settings page.</summary>
     internal const string SettingsModule = "mobile-settings";
 
+    /// <summary>The id of the view of the Explorer: the sessions as the phone page lists them.</summary>
+    internal const string ExplorerCanvasId = "mobile-sessions";
+
+    /// <summary>The name of the module of the application's build that draws the view of the Explorer.</summary>
+    internal const string ExplorerModule = "mobile-sessions";
+
     /// <summary>The port of the server on this computer, unless the state of the plugin says another.</summary>
     internal const int DefaultPort = 2584;
 
@@ -462,6 +468,13 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     internal async Task<MobileSettingsView> SetAsync(MobileSettingsChange request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // The switch of the Explorer names nothing of the phones: what is published stays as it is.
+        if (request.ShowInExplorer is { } shown)
+        {
+            var explorer = await ShowInExplorerAsync(shown, cancellationToken).ConfigureAwait(false);
+            if (request is { Provider: null, Port: null, HttpsPort: null, ShowOtherMachines: null }) return explorer;
+        }
+
         // The switch of the other machines, on the tab, names nothing else: the port in use is kept.
         var scopeAlone = request is { Provider: null, Port: null, HttpsPort: null, ShowOtherMachines: not null };
         if (!scopeAlone && !IsPort(request.Port)) return Settings() with { Error = $"The port on this computer must be a number from {MinimumPort} to {MaximumPort}." };
@@ -531,6 +544,28 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         if (!scopeOnly) _ = Tasks.Run("mobile-publish", async ct => await RetryAsync(ct, startServer: false).ConfigureAwait(false), new PluginTaskOptions { SessionRetentionIndependent = true, Description = "Publishes the mobile view." });
         await ChangedAsync().ConfigureAwait(false);
         return view;
+    }
+
+    // Turns the view of the Explorer on or off: the window lists the canvases again, and its phone button comes or goes. Only a desktop has an Explorer.
+    private async Task<MobileSettingsView> ShowInExplorerAsync(bool shown, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_stopped) return Settings() with { Error = "The plugin is stopped." };
+            var next = _settings with { ShowInExplorer = shown && Context.Host.Frontend == PluginFrontends.Desktop };
+            if (next == _settings) return Settings();
+            _settings = next;
+            await Services.State.WriteJsonAsync(PluginStateScope.User, SettingsName, _settings, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        Services.Canvases.InvalidateOffers();
+        await ChangedAsync().ConfigureAwait(false);
+        return Settings();
     }
 
     // Pushes what changed four times a second, and a comment every 15 s so that proxies keep the streams open.
@@ -720,6 +755,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         {
             HasOtherMachines = Services.Machines.HasMachines,
             ShowOtherMachines = settings.ShowOtherMachines,
+            HasExplorer = Context.Host.Frontend == PluginFrontends.Desktop,
+            ShowInExplorer = settings.ShowInExplorer,
             Providers = [.. Networks().Select(static network => new MobileNetworkView(network.Id, network.DisplayName, network.Description,
                 network.Capabilities.HasFlag(PrivateNetworkCapabilities.PublicPort)))],
         };
@@ -829,6 +866,46 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
             },
             Describe = (_, _) => ValueTask.FromResult<string?>(DescribeTab()),
         };
+        yield return new PluginCanvasContribution
+        {
+            Id = ExplorerCanvasId,
+            Title = "Sessions",
+            Description = "The sessions of the space, in the Explorer of the window, as the phone page lists them: a card each, the latest activity first, with what it does now and its sub-agents under it.",
+            Icon = "smartphone",
+            Scope = PluginCanvasScope.Application,
+            Placement = PluginCanvasPlacement.Explorer,
+            // Its button is in the Explorer only once the user turns it on in the settings of the plugin.
+            IsOffered = () => _settings.ShowInExplorer,
+            Open = (canvas, _) =>
+            {
+                canvas.Rpc.JsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { TypeInfoResolver = MobileJsonContext.Default };
+                // The sessions of the space the window shows, read as the phone reads its own, with no server: the view needs no phone set up.
+                var sessions = new MobileSessions(Services.Alta, canvas.SpaceId is { } space ? new MobileSpaceScope(space) : Services.Spaces, _live);
+                canvas.Rpc.Handle<MobileSessionsPage, JsonObject>("mobile.sessions.list",
+                    async (request, ct) => await sessions.ListAsync(request.Offset, request.Limit, null, ct).ConfigureAwait(false));
+                canvas.Rpc.Stream<MobileEmpty, JsonObject>("mobile.sessions.live", (_, ct) => LiveAsync(sessions, ct));
+                return ValueTask.FromResult(new PluginCanvasView { Script = PluginScript.App(ExplorerModule) });
+            },
+        };
+    }
+
+    // The live state of the sessions a list finds, as the phone's stream gives it: every session seen so far, then each change.
+    private async IAsyncEnumerable<JsonObject> LiveAsync(MobileSessions sessions, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var channel = _live.Subscribe();
+        try
+        {
+            await foreach (var frame in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (MobileLive.SessionState(frame) is not { } state || !await sessions.SeesAsync(state, cancellationToken).ConfigureAwait(false)) continue;
+                state["machineId"] ??= MobileMachines.Local;
+                yield return state;
+            }
+        }
+        finally
+        {
+            _live.Unsubscribe(channel);
+        }
     }
 
     // An open page hears the changes until it closes.
@@ -927,6 +1004,9 @@ internal sealed record MobileSettings
     /// <summary>Gets whether phones may act through this computer on its other machines. Existing phones remain local-only by default.</summary>
     public bool ShowOtherMachines { get; init; }
 
+    /// <summary>Gets whether the Explorer of the window offers the sessions as the phone lists them (its phone button). Off until the user turns it on.</summary>
+    public bool ShowInExplorer { get; init; }
+
     /// <summary>
     /// Gets the access token a file of before kept itself. It is read once, its hash taken over by <see cref="MobileAccess"/>,
     /// and never written again: the file keeps no secret.
@@ -950,6 +1030,18 @@ internal sealed record MobileAction(string Action);
 
 /// <summary>The input of a call that takes none.</summary>
 internal sealed record MobileEmpty;
+
+/// <summary>A page of the sessions a view of the Explorer asks for.</summary>
+/// <param name="Offset">The sessions to skip.</param>
+/// <param name="Limit">The sessions of the page.</param>
+internal sealed record MobileSessionsPage(int Offset, int Limit);
+
+/// <summary>The spaces of a view of the Explorer: the one its window shows.</summary>
+internal sealed class MobileSpaceScope(string space) : IPluginSpaceService
+{
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetAssignedSpaces() => [space];
+}
 
 /// <summary>What the provider does, as the pages show it.</summary>
 /// <param name="Id">The id of the provider.</param>
@@ -1038,7 +1130,8 @@ public interface IMobileHostControl
 /// <param name="Port">The port of the server on this computer.</param>
 /// <param name="HttpsPort">The HTTPS port on the tailnet, for Tailscale; null keeps the one of now.</param>
 /// <param name="ShowOtherMachines">Whether to lend phones this computer's remote access; null keeps the explicit choice.</param>
-internal sealed record MobileSettingsChange(string? Provider, int? Port, int? HttpsPort, bool? ShowOtherMachines = null);
+/// <param name="ShowInExplorer">Whether the Explorer of the window lists the sessions as the phone does; null keeps the choice of now.</param>
+internal sealed record MobileSettingsChange(string? Provider, int? Port, int? HttpsPort, bool? ShowOtherMachines = null, bool? ShowInExplorer = null);
 
 /// <summary>What the settings page shows.</summary>
 /// <param name="Port">The port of the server on this computer.</param>
@@ -1055,6 +1148,12 @@ internal sealed record MobileSettingsView(int Port, int HttpsPort, string? Addre
     /// <summary>Gets whether the user explicitly lent the phone this computer's remote access.</summary>
     public bool ShowOtherMachines { get; init; }
 
+    /// <summary>Gets whether this host has an Explorer that can show the sessions as the phone lists them: a desktop does, a node does not.</summary>
+    public bool HasExplorer { get; init; }
+
+    /// <summary>Gets whether the Explorer of the window offers the sessions as the phone lists them.</summary>
+    public bool ShowInExplorer { get; init; }
+
     /// <summary>Gets why the settings that were asked for are refused, or null.</summary>
     public string? Error { get; init; }
 
@@ -1063,6 +1162,8 @@ internal sealed record MobileSettingsView(int Port, int HttpsPort, string? Addre
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(MobileEmpty))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(MobileSessionsPage))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(JsonObject))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(MobileStatus))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(MobileSettings))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(MobileAccessFile))]

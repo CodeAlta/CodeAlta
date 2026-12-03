@@ -278,6 +278,13 @@ internal sealed class MobileLive
         });
     }
 
+    /// <summary>The state of a session that a frame of the listeners carries; null for another event (a ping).</summary>
+    internal static JsonObject? SessionState(string frame)
+    {
+        const string Prefix = "event: session\ndata: ";
+        return frame.StartsWith(Prefix, StringComparison.Ordinal) ? JsonNode.Parse(frame[Prefix.Length..].Trim()) as JsonObject : null;
+    }
+
     internal void Broadcast(string eventName, string json)
     {
         var frame = $"event: {eventName}\ndata: {json}\n\n";

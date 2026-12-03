@@ -97,11 +97,12 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
     catch { setConfirming(false); say("The access could not be reset.", "danger"); }
     finally { setBusy(false); }
   }
-  async function otherMachines(showOtherMachines: boolean) {
+  // A switch saves at once: the other machines lent to the phones, or the sessions shown in the Explorer.
+  async function toggle(change: Readonly<{ showOtherMachines: boolean } | { showInExplorer: boolean }>) {
     if (!settings || busy) return;
     setBusy(true); setNotice(null);
     try {
-      const answer = await api.set({ provider: settings.provider.id, port: settings.port, showOtherMachines });
+      const answer = await api.set({ provider: settings.provider.id, port: settings.port, ...change });
       setSettings(answer);
       if (answer.error) setNotice({ text: answer.error, intent: "danger" });
       else say("Saved.", "success");
@@ -158,11 +159,18 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
         : <><p className="mobile-settings-address" data-unserved="true">{t(page.unserved)}</p>
           <p className="settings-field-help">{applied ? settings.serverDetail ?? settings.provider.detail : t(page.apply)}</p></>}
     </Card>
+    {settings.hasExplorer && <Card className="appearance-settings" aria-labelledby="mobile-settings-explorer">
+      <h2 id="mobile-settings-explorer">{t("In the Explorer")}</h2>
+      <Field label={t("Sessions")} notice={<p className="settings-field-help">{t("A phone button in the header of the Explorer lists the sessions as the phone does, in place of the projects. No phone is needed.")}</p>}>
+        <Switch label={t("Show the sessions in the Explorer, as on the phone")} checked={settings.showInExplorer === true} disabled={busy}
+          onChange={event => void toggle({ showInExplorer: event.currentTarget.checked })} />
+      </Field>
+    </Card>}
     <Card className="appearance-settings" aria-labelledby="mobile-settings-access">
       <h2 id="mobile-settings-access">{t("Access")}</h2>
       {settings.hasOtherMachines && <Field label={t("Other machines")} notice={<p className="settings-field-help">{t("Every connected phone can use the machines this computer reaches, with this computer's permissions.")}</p>}>
         <Switch label={t("Show my other machines on the phone")} checked={settings.showOtherMachines === true} disabled={busy}
-          onChange={event => void otherMachines(event.currentTarget.checked)} />
+          onChange={event => void toggle({ showOtherMachines: event.currentTarget.checked })} />
       </Field>}
       <Field label={t("Access of the phones")}>
         <span className="mobile-settings-reset">

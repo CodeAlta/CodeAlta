@@ -168,6 +168,10 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         return status;
     }
 
+    /// <summary>Whether the live state of a session is of a session this list finds: in its spaces, not archived.</summary>
+    internal async Task<bool> SeesAsync(JsonObject state, CancellationToken cancellationToken)
+        => MobileAlta.Text(state, "id") is { } id && await FindAsync(id, cancellationToken).ConfigureAwait(false) is not null;
+
     /// <summary>Whether a session is in the spaces of the phone, by the rule its own read follows.</summary>
     internal bool IsVisible(JsonObject item) => VisibleSpace(item, Spaces);
 

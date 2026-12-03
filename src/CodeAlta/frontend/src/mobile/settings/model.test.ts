@@ -22,6 +22,9 @@ test("the settings of the plugin are read for what they say, and anything else i
 test("other machines require an explicit opt-in, including for phones already connected", () => {
   assert.equal(readMobileSettings({ ...answer, hasOtherMachines: true })?.showOtherMachines, false);
   assert.equal(readMobileSettings({ ...answer, hasOtherMachines: true, showOtherMachines: true })?.showOtherMachines, true);
+  // The switch of the Explorer is offered by a desktop alone, and is off until it is turned on.
+  assert.equal(readMobileSettings(answer)?.hasExplorer, undefined);
+  assert.deepEqual([readMobileSettings({ ...answer, hasExplorer: true })?.showInExplorer, readMobileSettings({ ...answer, hasExplorer: true, showInExplorer: true })?.showInExplorer], [false, true]);
   assert.equal(readMobileSettings({ ...answer, hasOtherMachines: false })?.hasOtherMachines, false);
 });
 

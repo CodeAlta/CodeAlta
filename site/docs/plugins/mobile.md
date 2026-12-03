@@ -34,6 +34,10 @@ The phone opens the page of the sessions and stays signed in. Add it to the home
 
 When something keeps a phone from connecting, the Mobile tab says what it is and how to fix it: Tailscale is not installed, not signed in, Serve is not enabled on the tailnet, or the port is used by something else. **Try again** asks Tailscale again once it is fixed. If you install Tailscale while CodeAlta is open, choose **Try again** without restarting CodeAlta.
 
+## In the Explorer
+
+Turn on **Show the sessions in the Explorer, as on the phone** in **Settings > Extensions > Mobile**: the header of the Explorer gets a phone button, which shows the sessions of the space as the phone lists them, in place of the projects: a card each, the latest activity first, with its project, its model and what it does now, and its sub-agents under it. Its long titles fit a narrow window, beside a document or a plan. Click a card to open its session; click the button again for the projects. Turned off, the button leaves the Explorer. It needs no phone, no Tailscale and no Dev Tunnel: it lists the sessions of this computer.
+
 ## Notifications
 
 In the installed app, tap **⋯** at the top, then **Notifications**, and allow them. CodeAlta notifies you when a turn completes or fails, or a session needs your answer, review or permission, even while the app is in the background. Tap a notification to open that session. Tap **Notifications** again to turn them off. If you blocked them, allow notifications in the app's settings on your phone first. Notifications require a browser with Web Push support; on iPhone and iPad, open CodeAlta from the home screen.

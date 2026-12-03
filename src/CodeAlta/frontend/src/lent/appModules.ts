@@ -20,6 +20,7 @@ export const appModules: readonly AppModule[] = [
   { name: "models", entry: "src/modelServers/discover/canvas.tsx" },
   { name: "mobile", entry: "src/mobile/canvas/canvas.tsx" },
   { name: "mobile-settings", entry: "src/mobile/settings/settings.tsx" },
+  { name: "mobile-sessions", entry: "src/mobile/explorer/explorer.tsx" },
   { name: "browser-settings", entry: "src/browser/settings/settings.tsx" },
 ];
 

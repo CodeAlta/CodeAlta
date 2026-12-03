@@ -13,16 +13,18 @@ namespace CodeAlta.Plugin.Mobile.Tests;
 public sealed class MobileSettingsTests
 {
     [TestMethod]
-    public void ThePlugin_DeclaresItsTab_AndItsSettingsPage()
+    public void ThePlugin_DeclaresItsTab_ItsSettingsPage_AndItsViewOfTheExplorer()
     {
         var canvases = MobileFakes.Plugin(new FakeTailscaleCli()).GetCanvases().ToArray();
 
-        Assert.AreEqual(2, canvases.Length);
+        Assert.AreEqual(3, canvases.Length);
         var tab = canvases.Single(static canvas => canvas.Id == MobilePlugin.CanvasId);
         Assert.AreEqual(PluginCanvasPlacement.Tab, tab.Placement);
         var settings = canvases.Single(static canvas => canvas.Id == MobilePlugin.SettingsCanvasId);
         Assert.AreEqual(("Mobile", "smartphone", PluginCanvasScope.Application, PluginCanvasPlacement.Settings), (settings.Title, settings.Icon, settings.Scope, settings.Placement));
         Assert.IsFalse(string.IsNullOrWhiteSpace(settings.Description));
+        var explorer = canvases.Single(static canvas => canvas.Id == MobilePlugin.ExplorerCanvasId);
+        Assert.AreEqual(("smartphone", PluginCanvasScope.Application, PluginCanvasPlacement.Explorer), (explorer.Icon, explorer.Scope, explorer.Placement), "its button has the icon of the plugin");
     }
 
     [TestMethod]
@@ -337,7 +339,7 @@ public sealed class MobileSettingsTests
         internal async Task StartAsync(int port, int httpsPort, bool write = true)
         {
             if (write) await State.WriteJsonAsync(PluginStateScope.User, "mobile.json", new MobileSettings { Port = port, HttpsPort = httpsPort });
-            var services = new Services(State) { Asks = asks ?? NoopPluginAskService.Instance };
+            var services = Services = new Services(State) { Asks = asks ?? NoopPluginAskService.Instance };
             Plugin.AttachRuntimeContext(new PluginRuntimeContext
             {
                 Plugin = PluginDescriptorFactory.FromType(typeof(MobilePlugin)),
@@ -349,10 +351,13 @@ public sealed class MobileSettingsTests
             await Plugin.StartAsync(CancellationToken.None);
         }
 
-        internal async Task<(RecordingRpc Rpc, PluginCanvasView View)> OpenAsync(string canvasId)
+        /// <summary>The services the plugin was started with; null before <see cref="StartAsync"/>.</summary>
+        internal Services? Services { get; private set; }
+
+        internal async Task<(RecordingRpc Rpc, PluginCanvasView View)> OpenAsync(string canvasId, string? space = null)
         {
             var rpc = new RecordingRpc();
-            var view = await Plugin.GetCanvases().Single(canvas => canvas.Id == canvasId).Open(new TestCanvas(rpc, canvasId), CancellationToken.None);
+            var view = await Plugin.GetCanvases().Single(canvas => canvas.Id == canvasId).Open(new TestCanvas(rpc, canvasId, space), CancellationToken.None);
             return (rpc, view);
         }
 
@@ -448,6 +453,10 @@ public sealed class MobileSettingsTests
             return ValueTask.CompletedTask;
         }
 
+        /// <summary>Reads a stream as the script does.</summary>
+        internal IAsyncEnumerable<TItem> StreamAsync<TRequest, TItem>(string name, TRequest request, CancellationToken cancellationToken)
+            => ((PluginRpcStreamHandler<TRequest, TItem>)_handlers[name])(request, cancellationToken);
+
         /// <summary>Calls a handler with a request that went through JSON, as the one a script sends does.</summary>
         internal async Task<TResult> InvokeAsync<TRequest, TResult>(string name, TRequest request)
         {
@@ -464,7 +473,7 @@ public sealed class MobileSettingsTests
     }
 
     /// <summary>An instance of a page that is open.</summary>
-    private sealed class TestCanvas(RecordingRpc rpc, string canvasId) : PluginCanvasContext
+    private sealed class TestCanvas(RecordingRpc rpc, string canvasId, string? space) : PluginCanvasContext
     {
         private readonly CancellationTokenSource _closed = new();
 
@@ -472,7 +481,7 @@ public sealed class MobileSettingsTests
 
         public override string CanvasId => canvasId;
 
-        public override string? SpaceId => null;
+        public override string? SpaceId => space;
 
         public override string? ProjectId => null;
 

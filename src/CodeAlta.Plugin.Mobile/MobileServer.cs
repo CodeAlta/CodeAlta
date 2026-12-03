@@ -299,11 +299,10 @@ internal sealed partial class MobileServer : IAsyncDisposable
                 var frame = original;
                 if (frame.StartsWith("event: session\ndata: ", StringComparison.Ordinal))
                 {
-                    var state = JsonNode.Parse(frame["event: session\ndata: ".Length..].Trim()) as JsonObject;
-                    if (state is null) continue;
+                    if (MobileLive.SessionState(frame) is not { } state) continue;
                     var visible = _options.Machines is { } router
                         ? await router.MayReadFrameAsync(state, context.RequestAborted).ConfigureAwait(false)
-                        : MobileAlta.Text(state, "id") is { } id && await _options.Sessions.FindAsync(id, context.RequestAborted).ConfigureAwait(false) is not null;
+                        : await _options.Sessions.SeesAsync(state, context.RequestAborted).ConfigureAwait(false);
                     if (!visible) continue;
                     state["machineId"] ??= MobileMachines.Local;
                     frame = $"event: session\ndata: {state.ToJsonString()}\n\n";
