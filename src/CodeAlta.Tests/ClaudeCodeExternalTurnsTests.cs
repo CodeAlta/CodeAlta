@@ -239,6 +239,62 @@ public sealed class ClaudeCodeExternalTurnsTests
     }
 
     [TestMethod]
+    public void ALastAnswerTheCliNeverWrote_IsNotAChangeMadeOutsideCodeAlta()
+    {
+        using var directory = TestTempDirectory.Create();
+        var transcript = Transcript.For(directory, "c1");
+        transcript.Write(
+            transcript.User("u1", null, "first", "sdk-cli"),
+            transcript.Assistant("a1", "u1", "msg_1", Text("Answer."), "sdk-cli"));
+        var first = ClaudeCodeExternalTurns.Read(directory.Path, new ClaudeCodeProviderState("c1", 1, 1, Leaf: "a1", Anchor: "a1"), directory.Path, CancellationToken.None);
+        var positioned = ClaudeCodeProviderState.Read(first.ProviderStateAfter!(0, 0, 0))!;
+
+        // CodeAlta's next turn ran a tool and answered, but the CLI wrote everything but that answer (a3), which the
+        // session recorded as its leaf and its anchor.
+        transcript.Append(
+            transcript.User("u2", "a1", "Read the file.", "sdk-cli"),
+            transcript.Assistant("a2", "u2", "msg_2", ToolUse("toolu_1", "Read", new JsonObject()), "sdk-cli"),
+            transcript.ToolResult("r2", "a2", "toolu_1", "contents", "sdk-cli"));
+        var state = positioned with { Users = 2, Assistants = 3, Leaf = "a3", Anchor = "a3" };
+
+        var read = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, CancellationToken.None);
+
+        Assert.AreEqual(AgentExternalTurnsStatus.Read, read.Status, "The conversation is not reported as changed elsewhere.");
+        Assert.AreEqual(0, read.Turns.Count, "The turns of the session are in its journal already.");
+        var after = ClaudeCodeProviderState.Read(read.ProviderStateAfter!(0, 0, 0))!;
+        Assert.AreEqual((2, 3, "r2"), (after.Users, after.Assistants, after.Leaf), "It goes on from the last entry the CLI wrote.");
+        Assert.AreEqual(AgentExternalTurnsStatus.Unchanged,
+            ClaudeCodeExternalTurns.Read(directory.Path, after, directory.Path, CancellationToken.None).Status);
+    }
+
+    [TestMethod]
+    public void ALastAnswerTheCliNeverWrote_DoesNotHideTheTurnsMadeAfterIt()
+    {
+        using var directory = TestTempDirectory.Create();
+        var transcript = Transcript.For(directory, "c1");
+        transcript.Write(
+            transcript.User("u1", null, "first", "sdk-cli"),
+            transcript.Assistant("a1", "u1", "msg_1", Text("Answer."), "sdk-cli"));
+        var first = ClaudeCodeExternalTurns.Read(directory.Path, new ClaudeCodeProviderState("c1", 1, 1, Leaf: "a1", Anchor: "a1"), directory.Path, CancellationToken.None);
+        var positioned = ClaudeCodeProviderState.Read(first.ProviderStateAfter!(0, 0, 0))!;
+        transcript.Append(
+            transcript.User("u2", "a1", "Go on.", "sdk-cli"),
+            transcript.Assistant("a2", "u2", "msg_2", Text("Went on."), "sdk-cli"),
+            // VS Code resumed the conversation at the last entry the CLI wrote.
+            transcript.User("u3", "a2", "From VS Code."),
+            transcript.Assistant("a4", "u3", "msg_4", Text("Answered there.")));
+
+        var read = ClaudeCodeExternalTurns.Read(
+            directory.Path, positioned with { Users = 2, Assistants = 2, Leaf = "a3", Anchor = "a3" }, directory.Path, CancellationToken.None);
+
+        Assert.AreEqual(AgentExternalTurnsStatus.Read, read.Status);
+        var turn = read.Turns.Single();
+        Assert.AreEqual(AgentExternalTurnOrigin.VsCode, turn.Origin);
+        var after = ClaudeCodeProviderState.Read(read.ProviderStateAfter!(1, 1, 1))!;
+        Assert.AreEqual((3, 3, "a4"), (after.Users, after.Assistants, after.Leaf));
+    }
+
+    [TestMethod]
     public void NothingNew_IsUnchanged_AndAMissingTranscript_IsMissing()
     {
         using var directory = TestTempDirectory.Create();

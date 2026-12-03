@@ -21,10 +21,13 @@ internal static class ClaudeCodeExternalTurns
     /// The transcript is looked for only where the CLI started in <paramref name="workingDirectory"/> looks for it with
     /// <c>--resume</c>: one it does not find there is not the conversation the next turn resumes.
     /// <para>
-    /// The CLI may not write the result of a tool under the identifier it streamed, which the session records as its
-    /// leaf when a run ended on a tool result. When nothing in the transcript names that leaf, the turns are followed
-    /// from the last assistant entry the session recorded (<see cref="ClaudeCodeProviderState.Anchor"/>), which the CLI
-    /// writes; the results of the calls of that entry, which the session holds already, are left out.
+    /// The CLI may not write the entry of the leaf the session recorded: the result of a tool under the identifier it
+    /// streamed, or the last answer of a turn, which it sometimes leaves out altogether. When nothing in the transcript
+    /// holds that leaf, the turns are followed from the last assistant entry the session recorded
+    /// (<see cref="ClaudeCodeProviderState.Anchor"/>); the results of the calls of that entry, which the session holds
+    /// already, are left out. When the anchor is not written either, they are followed from the last entry the previous
+    /// read found (<see cref="ClaudeCodeTranscriptPosition.Leaf"/>), and the turns the CLI of CodeAlta wrote since, which
+    /// the session holds, are left out.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
@@ -79,6 +82,7 @@ internal static class ClaudeCodeExternalTurns
         var position = positions?.Choose(persisted.SessionId, persisted.Position, leaf) ?? persisted.Position;
         var result = ClaudeCodeTranscriptReader.ReadAfter(path, leaf, position, cancellationToken);
         var fromAnchor = false;
+        var fromWritten = false;
         if (result.Status == ClaudeCodeTranscriptReadStatus.LeafNotFound &&
             persisted.Anchor is { } anchor && !string.Equals(anchor, leaf, StringComparison.Ordinal))
         {
@@ -90,12 +94,25 @@ internal static class ClaudeCodeExternalTurns
             }
         }
 
+        // Neither the leaf nor the anchor was written (the CLI left out the last answer of a turn): nothing was changed
+        // outside CodeAlta when only the CLI of CodeAlta wrote after the last entry a read found.
+        if (result.Status == ClaudeCodeTranscriptReadStatus.LeafNotFound && persisted.Position is { Leaf: { } written } recorded &&
+            !string.Equals(written, leaf, StringComparison.Ordinal) && !string.Equals(written, persisted.Anchor, StringComparison.Ordinal))
+        {
+            var followed = ClaudeCodeTranscriptReader.ReadAfter(path, written, recorded, cancellationToken);
+            if (followed.Status is ClaudeCodeTranscriptReadStatus.Read or ClaudeCodeTranscriptReadStatus.Unchanged)
+            {
+                result = followed;
+                fromWritten = true;
+            }
+        }
+
         positions?.Note(persisted.SessionId, result.Position);
         switch (result.Status)
         {
             case ClaudeCodeTranscriptReadStatus.Missing:
                 return AgentExternalTurns.Missing;
-            case ClaudeCodeTranscriptReadStatus.Unchanged when !fromAnchor:
+            case ClaudeCodeTranscriptReadStatus.Unchanged when !fromAnchor && !fromWritten:
                 return AgentExternalTurns.Unchanged;
             case ClaudeCodeTranscriptReadStatus.CannotFollow or ClaudeCodeTranscriptReadStatus.LeafNotFound:
                 // Nothing is appended: the conversation goes on from where the transcript is now, and what is written
@@ -108,8 +125,17 @@ internal static class ClaudeCodeExternalTurns
 
         var turns = new List<AgentExternalTurn>(result.Turns.Count);
         var entries = new List<string>(result.Turns.Count);
+        var ownTurnsFirst = fromWritten;
         foreach (var turn in result.Turns)
         {
+            if (ownTurnsFirst && turn.Entrypoint is null or ClaudeCodeSession.OwnEntrypoint)
+            {
+                // A turn of the session, which the journal holds: the turns made elsewhere are read after it.
+                persisted = persisted with { Leaf = turn.LastUuid, Anchor = turn.LastUuid };
+                continue;
+            }
+
+            ownTurnsFirst = false;
             IReadOnlyList<AgentConversationMessage> messages = turn.Messages;
             if (fromAnchor && turns.Count == 0 && turn.Compaction is null && messages.FirstOrDefault()?.Role is AgentConversationRole.Tool)
             {

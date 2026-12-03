@@ -95,12 +95,13 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     private string? _pendingPreamble;
 
     // The last entry of the transcript of the CLI: an assistant message or the result of a tool. The last assistant
-    // message, which the CLI always writes (it may not write the result of a tool under the identifier it streamed).
+    // message, which the CLI writes unless it leaves out the last answer of a turn (it may not write the result of a
+    // tool under the identifier it streamed either).
     private string? _leaf;
     private string? _anchor;
 
     // The entrypoint the CLI started by CodeAlta writes on its lines of the transcript.
-    private const string OwnEntrypoint = "sdk-cli";
+    internal const string OwnEntrypoint = "sdk-cli";
 
     // Where the last catch-up of the turns made outside CodeAlta stopped reading the transcript: kept for the next one,
     // which then reads only what was written after it. Null for another transcript. The reads of the executor keep
@@ -1452,8 +1453,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
 /// reads only what was written after it; null before the first one, and for another transcript.
 /// </param>
 /// <param name="Anchor">
-/// The identifier of the last assistant entry when the state was recorded: an entry the CLI writes, from which turns
-/// made outside CodeAlta are followed when <paramref name="Leaf"/> is one it did not write.
+/// The identifier of the last assistant entry when the state was recorded: an entry the CLI usually writes, from which
+/// turns made outside CodeAlta are followed when <paramref name="Leaf"/> is one it did not write.
 /// </param>
 /// <param name="Imported">
 /// Whether the conversation was started outside CodeAlta (in VS Code or a terminal) and imported, and was never given
