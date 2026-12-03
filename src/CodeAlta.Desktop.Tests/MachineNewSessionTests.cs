@@ -119,6 +119,52 @@ public sealed class MachineNewSessionTests
         Assert.AreEqual(machine.DeviceId, row.MachineId);
     }
 
+    // A session this computer starts on a machine can be deleted from here: the node is headless, nothing there could do it.
+    [TestMethod]
+    public async Task DeleteSession_OnAMachine_IsDoneByTheNode_ForTheTitleShown_WhenItIsIdle_AndToADeviceThatMayStartSessions()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartAsync(token);
+        var project = await fixture.Host.ProjectCatalog.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(fixture.Root, "notes")).FullName, token);
+        var registry = new SessionHostRegistry(new SessionHostRegistryTests.RecordingSessionHost(null));
+        await using var fleet = new DesktopFleet(Path.Combine(fixture.Root, "desktop-fleet"), registry.TakeMembership(), "desktop",
+            static (machine, identity) => new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, identity, cancellation), Quick,
+                localDeviceId: identity.DeviceId));
+        var machine = await fleet.PairAsync(fixture.CreatePairingLink(), token);
+        var host = fleet.Find(machine.DeviceId)!;
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        var epoch = Guid.NewGuid().ToString("D");
+        var service = new MachinesService(fleet, epoch);
+
+        var created = await service.NewSessionAsync(new MachineNewSessionRequest(epoch, machine.DeviceId, "new-1", project.Id, "Hello from the desktop",
+            "scripted", ScriptedFleetProvider.Model), token);
+        Assert.AreEqual("ok", created.Status, created.Message);
+        var id = created.SessionId!;
+        await WaitForAsync(() => host.Listing.Sessions.SingleOrDefault(session => session.Id == id) is { State: "idle", ProjectId: not null }, "the session to be idle", token);
+        var title = host.Listing.Sessions.Single(session => session.Id == id).Title;
+        MachineDeleteSessionRequest Ask(string key, string sessionId, string shown) => new(epoch, machine.DeviceId, key, sessionId, shown);
+
+        Assert.AreEqual("stale_epoch", (await service.DeleteSessionAsync(Ask("d-0", id, title) with { ExpectedEpoch = "other" }, token)).Status);
+        Assert.AreEqual("not_found", (await service.DeleteSessionAsync(Ask("d-0", id, title) with { MachineId = "unknown" }, token)).Status);
+        Assert.AreEqual("invalid_request", (await service.DeleteSessionAsync(Ask("d-0", id, ""), token)).Status);
+        Assert.AreEqual("session_missing", (await service.DeleteSessionAsync(Ask("d-1", id, "Another title"), token)).Status, "What is deleted is what the user saw.");
+        Assert.AreEqual("session_missing", (await service.DeleteSessionAsync(Ask("d-2", "no-such-session", title), token)).Status);
+        Assert.IsTrue(host.Lists(id), "Nothing was deleted by those.");
+
+        // A device that may drive sessions but not start them does not delete them.
+        fixture.Service.TrustedDevices.SetPermissions(fleet.DeviceId, CodeAlta.Fleet.Identity.DevicePermissions.View | CodeAlta.Fleet.Identity.DevicePermissions.Drive);
+        Assert.AreNotEqual("ok", (await service.DeleteSessionAsync(Ask("d-3", id, title), token)).Status);
+        Assert.IsTrue(host.Lists(id));
+        fixture.Service.TrustedDevices.SetPermissions(fleet.DeviceId, CodeAlta.Fleet.Identity.DevicePermissions.View | CodeAlta.Fleet.Identity.DevicePermissions.Start);
+
+        var deleted = await service.DeleteSessionAsync(Ask("d-4", id, title), token);
+        Assert.AreEqual("ok", deleted.Status, deleted.Message);
+        Assert.IsFalse(host.Lists(id), "The answer comes once the machine no longer lists the session: the next list of the page has none.");
+        Assert.IsNull(await fixture.Host.RuntimeService.TryGetRecoverableSessionAsync(id, token), "The node removed its journal.");
+        Assert.AreEqual("ok", (await service.DeleteSessionAsync(Ask("d-4", id, title), token)).Status, "A retry of the same key gets the first answer, not a session already gone.");
+        Assert.AreEqual("session_missing", (await service.DeleteSessionAsync(Ask("d-5", id, title), token)).Status);
+    }
+
     // A session started on a machine is given what a session started here is: the effort of its model, its agent prompt,
     // its permission mode, its sandbox and its options, among what that machine offers, never what asks less than it would.
     [TestMethod]

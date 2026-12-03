@@ -353,6 +353,7 @@ import { SpaceDialog } from "./spaces/SpaceDialog";
 import { SpaceSettings } from "./spaces/SpaceSettings";
 import { MoveToSpaceDialog } from "./spaces/MoveToSpaceDialog";
 import { SessionChildrenDialog } from "./sessionChildren/SessionChildrenDialog";
+import { deleteRemoteSession, remoteDeletionMessage, remoteDeletionRecovery } from "./machines/remoteSessionDeletion";
 import { deleteSessionTree, readSessionChildren, type SessionChildren, type SessionTreeDeletion } from "./sessionChildren/sessionChildren";
 import { moveSessionToSpace, spaceMoveMessage } from "./spaces/sessionSpaceMove";
 import { archivableDescendants, newRestoredNotices, sessionArchiveMessage, setSessionArchived } from "./sessionArchive/sessionArchive";
@@ -4879,12 +4880,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setDeletingMessage("");
     setDeletingWorktree(false);
     // A session that others come from is not deleted alone: what is below it is shown, with the choice to delete it all.
-    if (knownChildren(row.id)) { showSessionChildren(row, true); return; }
+    if (!row.machineId && knownChildren(row.id)) { showSessionChildren(row, true); return; }
     setDeletingWorktreeCheck(null);
     if (!confirms.sessionDelete) { setDeletingId(null); void deleteSessionRow(row, false); return; }
     setDeletingId(row.id);
     // The window may not list every session that works in the worktree: the host is asked while the question is open.
-    const worktree = selectedProject && !selectedProject.archived ? deletedSessionWorktree(catalog.current?.sessions ?? [], row) : null;
+    const worktree = selectedProject && !selectedProject.archived && !row.machineId ? deletedSessionWorktree(catalog.current?.sessions ?? [], row) : null;
     if (!worktree || worktree.shared || !selectedProject) return;
     setDeletingWorktreeCheck({ id: row.id, shared: null });
     void checkDeletedWorktrees([{ projectId: selectedProject.id, name: worktree.name, path: worktree.path, shared: false, sessionIds: [row.id] }], [row.id])
@@ -5029,7 +5030,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     deletingPending.current = true;
     setDeletingBusy(true);
     try {
-      const result = await deleteSessionTree(workspace.deleteSessionTree, status?.hostEpoch, target, tree);
+      const result = await deleteSessionTree(workspace.deleteSessionTree, status?.hostEpoch, target, tree,
+        session => deleteRemoteSession(machinesApi.deleteSession, status?.hostEpoch, session, crypto.randomUUID()));
       if (!creationAlive.current) return result;
       if (result.deleted.length > 0 || result.kind === "error" && result.code === "delete_unconfirmed") {
         const fresh = await refreshProjects(creationRefresh.current.signal);
@@ -5037,7 +5039,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         if (fresh?.configured && selectedSessionId.current && result.deleted.includes(selectedSessionId.current))
           setSessionId(sessionsForProject(fresh, selectedScope.current)[0]?.id ?? null);
       }
-      if (result.kind === "deleted") showToast({ message: t("Deleted {count} sessions.", { count: result.deleted.length }), intent: "success", icon: "tick", timeout: 4000 });
+      if (result.kind === "deleted") {
+        showToast({ message: t("Deleted {count} sessions.", { count: result.deleted.length }), intent: "success", icon: "tick", timeout: 4000 });
+        if (result.kept.length > 0) showToast({ message: t("{count} sessions on machines that cannot delete from here were kept. Update those machines to delete them.", { count: result.kept.length }),
+          intent: "warning", icon: "warning-sign", timeout: 12000 });
+      }
       const left = worktreesLeft(worktrees, result.deleted);
       if (left.length > 0 && status?.hostEpoch) void removeDeletedWorktrees(status.hostEpoch, left);
       return result;
@@ -6154,7 +6160,40 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
 
   // Deletes the selected session. What went wrong is told in the question that was answered, or in a notice when
   // nothing was asked.
+  // A session of a paired machine is deleted by that machine, which refuses one that works or has children: this computer's
+  // catalog, its scopes and its locks are not involved. A reply that does not come is not retried; the user asks again.
+  async function deleteRemoteSessionRow(session: WorkspaceSession, asked: boolean) {
+    const epoch = status?.hostEpoch;
+    if (!epoch || selectedSessionId.current !== session.id || deletingPending.current || uncertainDelete.current
+      || !sessionActionAccess(session, { id: session.id, projectId: projectId, hostEpoch: epoch }, selectedSessionId.current, selectedScope.current,
+        selectedProject, currentHostEpoch.current ?? null, owned, mutation?.capability.canMutate() ?? false,
+        deletingBusy || renamingBusy || renamingPending.current, renameLocked || deleteLocked || !!uncertainRename.current).delete) return;
+    const index = sessionRows().findIndex(row => row.parentElement?.dataset.sessionId === session.id);
+    const failed = (message: string) => {
+      if (!asked) showToast({ message, intent: "danger", icon: "error", timeout: 8000 });
+      else if (selectedSessionId.current === session.id) setDeletingMessage(message);
+    };
+    deletingPending.current = true;
+    setDeletingBusy(true);
+    setDeletingMessage("");
+    try {
+      const result = await deleteRemoteSession(machinesApi.deleteSession, epoch, session, crypto.randomUUID());
+      if (!creationAlive.current) return;
+      if (result.kind !== "deleted") {
+        failed(`${t(remoteDeletionMessage(result.code))}${result.message ? ` ${result.message}` : ""}`);
+        return;
+      }
+      const fresh = await refreshProjects(creationRefresh.current.signal);
+      if (!creationAlive.current) return;
+      setDeletingId(null);
+      const recovered = fresh && remoteDeletionRecovery(fresh, session);
+      if (!recovered) return;
+      if (selectedScope.current === recovered.projectId && selectedSessionId.current === session.id) setSessionId(recovered.sessionId);
+      if (index >= 0) setDeletedRow({ index });
+    } finally { deletingPending.current = false; if (creationAlive.current) setDeletingBusy(false); }
+  }
   async function deleteSessionRow(session: WorkspaceSession, asked: boolean, worktree: Readonly<{ name: string; path: string }> | null = null) {
+    if (session.machineId) { await deleteRemoteSessionRow(session, asked); return; }
     if (selectedSessionId.current !== session.id
       || selectedScope.current !== (selectedProject?.id ?? null) || deletingPending.current || uncertainDelete.current
       || !owned || !mutation?.capability.canMutate() || !session.workspacePath || selectedProject?.archived) return;
@@ -6724,7 +6763,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onSubmit={() => void renameSelectedSession()} onCancel={() => setRenamingId(null)} />}
               {deletingId === session.id && (() => {
                 // A session that works in a worktree leaves it, with its branch: the question says where, and can remove it.
-                const found = selectedProject && !selectedProject.archived ? deletedSessionWorktree(catalog.current?.sessions ?? [], session) : null;
+                const found = selectedProject && !selectedProject.archived && !session.machineId ? deletedSessionWorktree(catalog.current?.sessions ?? [], session) : null;
                 const check = deletingWorktreeCheck?.id === session.id ? deletingWorktreeCheck : null;
                 const worktree = found && check?.shared ? { ...found, shared: true } : found;
                 const checking = !!found && !found.shared && check?.shared === null;

@@ -55,6 +55,9 @@ public static class FleetNodeMethods
     /// <summary>Stops a send, or the exact run of a session.</summary>
     public const string SessionsAbort = "sessions.abort";
 
+    /// <summary>Deletes an idle session with its history.</summary>
+    public const string SessionsDelete = "sessions.delete";
+
     /// <summary>The permission requests of a session that wait for a person.</summary>
     public const string SessionsPermissionsList = "sessions.permissions.list";
 
@@ -836,6 +839,18 @@ public sealed record FleetAbortParams(string SessionId, Guid? OperationId = null
     public Guid? ScriptOperationId { get; init; }
 }
 
+/// <summary>The parameters of <c>sessions.delete</c>.</summary>
+/// <param name="SessionId">The session.</param>
+/// <param name="ConfirmedTitle">The title the caller showed when asking, as <c>sessions.list</c> gave it: the node refuses a session that was renamed since.</param>
+public sealed record FleetDeleteSessionParams(string SessionId, string ConfirmedTitle);
+
+/// <summary>The result of <c>sessions.delete</c>.</summary>
+/// <param name="Status"><c>ok</c>, or why nothing was deleted: <c>session_missing</c> (it is gone, renamed or of another place),
+/// <c>scope_missing</c> (its project is archived or gone), <c>has_children</c>, <c>busy</c>, <c>closed</c>, or what the runtime
+/// holds the session for (<c>run_active</c>, <c>queue_draining</c>, <c>held_elsewhere</c>...); <c>delete_unconfirmed</c> when
+/// the node cannot tell whether its journal was removed.</param>
+public sealed record FleetDeleteSessionResult(string Status);
+
 /// <summary>
 /// The admission of an owned command: <c>accepted</c>, <c>replay</c> (a retry of the same key: the first receipt),
 /// <c>conflict</c> (the key was used for another command), <c>busy</c>, <c>capacity</c>, <c>closed</c>,
@@ -1254,6 +1269,8 @@ public sealed record FleetAgentDeliveryAckParams(IReadOnlyList<string> Ids);
 [JsonSerializable(typeof(FleetQueueParams))]
 [JsonSerializable(typeof(FleetSteerParams))]
 [JsonSerializable(typeof(FleetAbortParams))]
+[JsonSerializable(typeof(FleetDeleteSessionParams))]
+[JsonSerializable(typeof(FleetDeleteSessionResult))]
 [JsonSerializable(typeof(FleetCommandResult))]
 [JsonSerializable(typeof(FleetQueueResult))]
 [JsonSerializable(typeof(FleetPermissionList))]

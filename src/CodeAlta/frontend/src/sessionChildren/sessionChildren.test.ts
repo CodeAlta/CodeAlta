@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceDeleteSessionTreeRequest, WorkspaceDeleteSessionTreeResponse, WorkspaceSession, WorkspaceSessionChildrenResponse } from "#neoastra";
 import { translate } from "../localization";
-import { deleteSessionTree, readSessionChildren, sessionsAtWork, sessionTreeMessage, treeDeletable, treeSessions, type SessionChildren } from "./sessionChildren";
+import type { RemoteSessionDeletion } from "../machines/remoteSessionDeletion";
+import { deleteSessionTree, localDescendantCount, readSessionChildren, remoteChildren, sessionsAtWork, sessionTreeMessage, treeDeletable, treeSessions, type SessionChildren } from "./sessionChildren";
 
 const epoch = "12345678-1234-1234-1234-123456789abc";
+// No session of another machine is below the trees of most tests: a call would be a failure of the test.
+const noRemote = async (): Promise<RemoteSessionDeletion> => { throw new Error("unexpected"); };
 const fixtureSession = (id: string, changes: Partial<WorkspaceSession> = {}): WorkspaceSession => ({
   id, title: id, fullTitle: id, fullTitleTruncated: false, workspacePath: "/chats", providerKey: "codex", updatedAt: "2026-10-14T10:00:00Z",
   createdAt: "2026-10-14T09:00:00Z", parentSessionId: null, scopeKind: "global", projectId: null, lineageIssue: null, messageCount: 2,
@@ -58,6 +61,27 @@ test("a tree is deleted in one go only when the host listed it all and nothing i
   assert.equal(treeDeletable({ ...tree, children: [], descendantIds: [], direct: 0, total: 0 }), false);
 });
 
+test("children on other machines are counted and shown, and deleted with the tree", async () => {
+  const remote = { session: fixtureSession("remote", { machineId: "mac" }), parentSessionId: "parent", depth: 1, atWork: false };
+  // The host counts the remote child in the totals and gives no identity for it: its machine deletes it.
+  const mixed = await readSessionChildren(async () => reply({ children: [...reply().children, remote], directCount: 3, totalCount: 4 }), epoch, "parent");
+  if (mixed.kind !== "read") throw new Error("unread");
+  assert.equal(mixed.value.total, 4);
+  assert.equal(localDescendantCount(mixed.value), 3);
+  assert.deepEqual(remoteChildren(mixed.value).map(child => child.session.id), ["remote"]);
+  assert.equal(treeDeletable(mixed.value), true);
+
+  // Only remote children: the tree is theirs to delete, and the host has nothing else to confirm.
+  const only = await readSessionChildren(async () => reply({ children: [remote], descendantIds: [], directCount: 1, totalCount: 1 }), epoch, "parent");
+  if (only.kind !== "read") throw new Error("unread");
+  assert.equal(localDescendantCount(only.value), 0);
+  assert.equal(treeDeletable(only.value), true);
+  assert.equal(treeDeletable({ ...only.value, total: 0, children: [] }), false);
+
+  // A run is never cut, wherever it is: a remote child at work still makes the deletion wait.
+  assert.equal(treeDeletable({ ...mixed.value, children: mixed.value.children.map(child => child.session.id === "remote" ? { ...child, atWork: true } : child) }), false);
+});
+
 test("the deletion confirms the title of the session and the descendants the user saw", async () => {
   const read = await readSessionChildren(async () => reply(), epoch, "parent");
   if (read.kind !== "read") throw new Error("unread");
@@ -65,24 +89,57 @@ test("the deletion confirms the title of the session and the descendants the use
   let answer: WorkspaceDeleteSessionTreeResponse = { status: "ok", hostEpoch: epoch, sessionId: "parent", deleted: ["grandchild", "child", "second", "parent"], blockingSessionId: null };
   const invoke = async (request: WorkspaceDeleteSessionTreeRequest) => { requests.push(request); return answer; };
 
-  assert.deepEqual(await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value),
-    { kind: "deleted", deleted: ["grandchild", "child", "second", "parent"] });
+  assert.deepEqual(await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value, noRemote),
+    { kind: "deleted", deleted: ["grandchild", "child", "second", "parent"], kept: [] });
   assert.deepEqual(requests[0], { expectedHostEpoch: epoch, scope: "global", projectId: null, projectPath: "/chats", sessionId: "parent",
     confirmedTitle: "parent", descendants: ["child", "grandchild", "second"] });
-  await deleteSessionTree(invoke, epoch, { scope: "project", projectId: "p1", projectPath: "/p1" }, read.value);
+  await deleteSessionTree(invoke, epoch, { scope: "project", projectId: "p1", projectPath: "/p1" }, read.value, noRemote);
   assert.deepEqual([requests[1].scope, requests[1].projectId, requests[1].projectPath], ["project", "p1", "/p1"]);
 
   answer = { status: "session_in_use", hostEpoch: epoch, sessionId: "parent", deleted: [], blockingSessionId: "grandchild" };
-  assert.deepEqual(await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value),
+  assert.deepEqual(await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value, noRemote),
     { kind: "error", code: "session_in_use", deleted: [], blocking: "grandchild" });
   answer = { status: "delete_partial", hostEpoch: epoch, sessionId: "parent", deleted: ["grandchild"], blockingSessionId: "child" };
-  assert.deepEqual(await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value),
+  assert.deepEqual(await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value, noRemote),
     { kind: "error", code: "delete_partial", deleted: ["grandchild"], blocking: "child" });
   // An answer about another session confirms nothing; a failed call may have deleted something.
   answer = { status: "ok", hostEpoch: epoch, sessionId: "other", deleted: [], blockingSessionId: null };
-  assert.equal((await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value)).kind, "error");
-  assert.deepEqual(await deleteSessionTree(async () => { throw new Error("lost"); }, epoch, { scope: "global", projectPath: "/chats" }, read.value),
+  assert.equal((await deleteSessionTree(invoke, epoch, { scope: "global", projectPath: "/chats" }, read.value, noRemote)).kind, "error");
+  assert.deepEqual(await deleteSessionTree(async () => { throw new Error("lost"); }, epoch, { scope: "global", projectPath: "/chats" }, read.value, noRemote),
     { kind: "error", code: "delete_unconfirmed", deleted: [], blocking: null });
+});
+
+test("the sessions of other machines are deleted by their machines first, and a refusal leaves the rest whole", async () => {
+  const mac = (id: string) => ({ session: fixtureSession(id, { machineId: "mac" }), parentSessionId: "parent", depth: 1, atWork: false });
+  const read = await readSessionChildren(async () => reply({ children: [...reply().children, mac("r1"), mac("r2")], directCount: 4, totalCount: 5 }), epoch, "parent");
+  if (read.kind !== "read") throw new Error("unread");
+  const calls: string[] = [];
+  const invoke = async (request: WorkspaceDeleteSessionTreeRequest): Promise<WorkspaceDeleteSessionTreeResponse> => {
+    calls.push(`local:${request.descendants.join(",")}`);
+    return { status: "ok", hostEpoch: epoch, sessionId: "parent", deleted: ["grandchild", "child", "second", "parent"], blockingSessionId: null };
+  };
+  const target = { scope: "global", projectPath: "/chats" } as const;
+
+  assert.deepEqual(await deleteSessionTree(invoke, epoch, target, read.value, async session => { calls.push(`remote:${session.id}`); return { kind: "deleted" }; }),
+    { kind: "deleted", deleted: ["r1", "r2", "grandchild", "child", "second", "parent"], kept: [] });
+  assert.deepEqual(calls, ["remote:r1", "remote:r2", "local:child,grandchild,second"]);
+
+  // A machine that does not answer, or refuses: nothing of this computer is deleted, and the session is named.
+  calls.length = 0;
+  const refuse = (code: string) => async (session: WorkspaceSession): Promise<RemoteSessionDeletion> => session.id === "r2" ? { kind: "error", code, message: null } : { kind: "deleted" };
+  assert.deepEqual(await deleteSessionTree(invoke, epoch, target, read.value, refuse("machine_offline")),
+    { kind: "error", code: "machine_offline", deleted: ["r1"], blocking: "r2", remote: true });
+  assert.deepEqual(calls, []);
+
+  // A machine on a version without the call cannot delete: its session stays there, and the rest is deleted.
+  assert.deepEqual(await deleteSessionTree(invoke, epoch, target, read.value, refuse("method_not_found")),
+    { kind: "deleted", deleted: ["r1", "grandchild", "child", "second", "parent"], kept: ["r2"] });
+  assert.deepEqual(calls, ["local:child,grandchild,second"]);
+
+  // The deletion on this computer fails after the machines deleted theirs: what they deleted is told too.
+  const failing = async (): Promise<WorkspaceDeleteSessionTreeResponse> => ({ status: "descendants_changed", hostEpoch: epoch, sessionId: "parent", deleted: [], blockingSessionId: null });
+  assert.deepEqual(await deleteSessionTree(failing, epoch, target, read.value, async () => ({ kind: "deleted" })),
+    { kind: "error", code: "descendants_changed", deleted: ["r1", "r2"], blocking: null });
 });
 
 test("every refusal is told in the words of the window, in every language", () => {

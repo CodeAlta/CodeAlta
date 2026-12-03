@@ -557,6 +557,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(MachineActionResult))]
 [JsonSerializable(typeof(MachineNewSessionRequest))]
 [JsonSerializable(typeof(MachineNewSessionResult))]
+[JsonSerializable(typeof(MachineDeleteSessionRequest))]
+[JsonSerializable(typeof(MachineDeleteSessionResult))]
 [JsonSerializable(typeof(MachineNewSessionChoicesRequest))]
 [JsonSerializable(typeof(MachineNewSessionChoices))]
 [JsonSerializable(typeof(MachinesEvent))]

@@ -33,9 +33,17 @@ test("a session in the cloud is renamed, archived and deleted, but neither forke
   assert.deepEqual([back.fork, back.move, back["remote-control"]], [true, true, true]);
 });
 
-test("a session of a paired machine opens, and is changed only on its machine", () => {
-  assert.deepEqual(access({ ...row, machineId: "m1", machineName: "mac-mini" }), { open: true, rename: false, fork: false, delete: false, archive: false,
+test("a session of a paired machine opens and is deleted by its machine, and is changed only on its machine", () => {
+  const remote = { ...row, machineId: "m1", machineName: "mac-mini" };
+  assert.deepEqual(access(remote), { open: true, rename: false, fork: false, delete: true, archive: false,
     "remote-control": false, move: false, space: false, "open-vs-code": false, "copy-resume-command": false, "run-in-terminal": false });
+  // The catalog of this computer is not involved: its rights and its scope do not matter, its other deletions in flight do.
+  assert.equal(access(remote, target, "s", "p", project, "epoch", true, false).delete, true);
+  assert.equal(access({ ...remote, projectId: "q", workspacePath: "/q" }).delete, true);
+  assert.equal(access(remote, target, "s", "p", project, "epoch", true, true, true).delete, false);
+  assert.equal(access(remote, target, "s", "p", project, "epoch", true, true, false, true).delete, false);
+  assert.equal(access(remote, target, "other").delete, false);
+  assert.equal(access(remote, target, "s", "p", project, "epoch", false).delete, false);
 });
 
 test("project/global headers are exact; unmatched, archived, stale, read-only and locked rows cannot mutate", () => {

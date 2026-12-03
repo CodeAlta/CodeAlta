@@ -39,6 +39,12 @@ export const sessionChildrenMessages = {
     "Diese Sitzung und die {count} Sitzungen darunter werden mit ihrem Verlauf gelöscht. Projekte und ihre Dateien bleiben erhalten.",
     "このセッションとその下の {count} 件のセッションは履歴ごと削除されます。プロジェクトとそのファイルは残ります。",
     "此会话及其下方的 {count} 个会话将连同历史记录一起删除。项目及其文件会保留。"],
+  "Sessions below it that run on other machines are deleted by those machines.": ["Las sesiones que tiene debajo y se ejecutan en otras máquinas las eliminan esas máquinas.",
+    "Les sessions en dessous qui s'exécutent sur d'autres machines sont supprimées par ces machines.", "Untergeordnete Sitzungen, die auf anderen Maschinen laufen, werden von diesen Maschinen gelöscht.",
+    "その下で他のマシン上で動作しているセッションは、そのマシンが削除します。", "其下在其他机器上运行的会话由这些机器删除。"],
+  "{count} sessions on machines that cannot delete from here were kept. Update those machines to delete them.": ["Se conservaron {count} sesiones en máquinas que no pueden eliminar desde aquí. Actualiza esas máquinas para eliminarlas.",
+    "{count} sessions sur des machines qui ne peuvent pas supprimer depuis ici ont été conservées. Mettez ces machines à jour pour les supprimer.", "{count} Sitzungen auf Maschinen, die von hier aus nicht löschen können, wurden behalten. Aktualisiere diese Maschinen, um sie zu löschen.",
+    "ここから削除できないマシン上の {count} 件のセッションは残されました。削除するには、それらのマシンを更新してください。", "在无法从这里删除的机器上的 {count} 个会话已保留。请更新这些机器后再删除。"],
   "Deleted {count} sessions.": ["Se eliminaron {count} sesiones.", "{count} sessions supprimées.", "{count} Sitzungen gelöscht.", "{count} 件のセッションを削除しました。", "已删除 {count} 个会话。"],
   // Why the child sessions could not be read or deleted.
   "The child sessions changed. Check them again before deleting.": ["Las sesiones hijas cambiaron. Revísalas antes de eliminar.",

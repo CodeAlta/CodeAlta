@@ -632,6 +632,16 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
         => CallAsync(FleetNodeMethods.SessionsAbort, parameters, FleetNodeJsonContext.Default.FleetAbortParams,
             FleetNodeJsonContext.Default.FleetCommandResult, retryKey ?? NewRetryKey(), cancellationToken);
 
+    /// <summary>Deletes an idle session of the node with its history; never its project or files.</summary>
+    /// <param name="parameters">The session and the title the caller showed.</param>
+    /// <param name="retryKey">The retry key of the command; null for a new key.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What the node did; see <see cref="FleetDeleteSessionResult"/>.</returns>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public Task<FleetDeleteSessionResult> DeleteSessionAsync(FleetDeleteSessionParams parameters, string? retryKey = null, CancellationToken cancellationToken = default)
+        => CallAsync(FleetNodeMethods.SessionsDelete, parameters, FleetNodeJsonContext.Default.FleetDeleteSessionParams,
+            FleetNodeJsonContext.Default.FleetDeleteSessionResult, retryKey ?? NewRetryKey(), cancellationToken);
+
     /// <summary>Lists the permission requests of a session that wait for a person.</summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
