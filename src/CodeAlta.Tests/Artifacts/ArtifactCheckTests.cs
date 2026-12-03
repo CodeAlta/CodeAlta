@@ -257,7 +257,9 @@ public sealed class ArtifactCheckTests
               "sections": [
                 { "id": "sec-clear", "page": "p1", "title": "Clear Header", "x": 0, "y": -56 },
                 { "id": "sec-title", "page": "p1", "title": "Hits Title", "x": 0, "y": -10 },
-                { "id": "sec-bottom", "page": "p1", "title": "Hits Bottom", "x": 0, "y": 690 }
+                { "id": "sec-bottom", "page": "p1", "title": "Hits Bottom", "x": 0, "y": 690 },
+                { "id": "sec-fit-zoom", "page": "p1", "title": "Hits Fit Zoom", "x": 0, "y": 710 },
+                { "id": "sec-below-clear", "page": "p1", "title": "Clear Below", "x": 0, "y": 760 }
               ],
               "artboards": [
                 { "id": "", "page": "p1", "title": "No ID", "file": "generated/boards/a.html", "x": 0, "y": 0, "width": 400, "height": 400 },
@@ -277,7 +279,9 @@ public sealed class ArtifactCheckTests
         Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.overlap" && w.Message.Contains("`a`") && w.Message.Contains("`b`")));
         Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Hits Title")));
         Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Hits Bottom")));
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Hits Fit Zoom")));
         Assert.IsFalse(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Clear Header")));
+        Assert.IsFalse(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Clear Below")));
 
         // 3. Board > 256 KiB emits board.tooLarge.
         Write("generated/board.json", "{\"padding\":\"" + new string('x', 270 * 1024) + "\"}");

@@ -26,11 +26,12 @@ internal static partial class ArtifactBoardCheck
     private const double RecommendedVerticalGap = 80.0;
     private const double RecommendedHorizontalGap = 64.0;
 
-    // In stage.css, `.stage-section-label` sits above its anchor via `transform: translateY(-20px - 6px)` at zoom 1.0:
-    // its rendered box spans vertically [sec.Y - 26, sec.Y - 6].
+    // In stage.css, `.stage-section-label` sits immediately above its anchor (`transform: translateY(calc(-100% - 4px))`)
+    // with font-size capped at `14px * 1.8` (~30.2px tall -> max 34.2px above sec.Y even in zoomed-out Fit view).
+    // Reserve 40px above sec.Y (matching HeaderHeadroom) so labels never clip into an upper artboard at any zoom level.
     private const double SectionLabelWidth = 320.0;
-    private const double SectionLabelTopOffset = 26.0;
-    private const double SectionLabelBottomOffset = 6.0;
+    private const double SectionLabelTopOffset = 40.0;
+    private const double SectionLabelBottomOffset = 4.0;
 
     private static readonly string[] CandidateBoardPaths = ["generated/board.json", "board.json"];
 

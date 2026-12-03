@@ -327,13 +327,14 @@
 
 .stage-section-label {
   position: absolute;
-  font-size: calc(14px * var(--stage-inv-zoom, 1));
+  font-size: calc(14px * min(var(--stage-inv-zoom, 1), 1.8));
+  line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--muted);
   white-space: nowrap;
   pointer-events: none;
-  transform: translateY(calc(-20px * var(--stage-inv-zoom, 1) - 6px));
+  transform: translateY(calc(-100% - 4px));
 }
 
 .stage-artboard {
