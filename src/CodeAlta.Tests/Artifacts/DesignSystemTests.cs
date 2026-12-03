@@ -787,10 +787,145 @@ public sealed class DesignSystemTests
         // 5. Moving an artboard onto another artboard surfaces board.overlap immediately in outcome.Diagnostics, and moving it clear removes it.
         var overlapMove = await service.RunOperationAsync(dsFolder, "move-artboard", Json("""{ "id": "colors", "x": 100, "y": 100 }"""), null, null, CancellationToken.None);
         Assert.IsNotNull(overlapMove.Diagnostics);
-        Assert.IsTrue(overlapMove.Diagnostics.Any(static d => d.Code == "board.overlap" && d.Hint is { Length: > 0 } && d.Hint.Contains("move-artboard", StringComparison.Ordinal)));
+        Assert.IsTrue(overlapMove.Diagnostics.Any(static d => d.Code == "board.overlap" && d.Hint is { Length: > 0 } && d.Hint.Contains("Move artboard", StringComparison.Ordinal)));
 
         var fixedMove = await service.RunOperationAsync(dsFolder, "move-artboard", Json("""{ "id": "colors", "x": 1044, "y": 0 }"""), overlapMove.Revision, null, CancellationToken.None);
         Assert.IsFalse(fixedMove.Diagnostics?.Any(static d => d.Code == "board.overlap") ?? false);
+
+        // 6. Prepending a new custom artboard in meta/pages.json reserves existing saved custom positions so zero overlap occurs on sync.
+        await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-page", Json("""{ "name": "Prepend Page" }"""), null, null, CancellationToken.None);
+        await service.RunOperationAsync(dsFolder, "upsert-artboard", Json("""{ "page": "prepend-page", "title": "Existing First", "kind": "notes", "markdown": "# First" }"""), null, null, CancellationToken.None);
+        var prependPages = DesignSystemCompiler.LoadPagesConfig(dsFolder);
+        prependPages = prependPages with
+        {
+            CustomArtboards =
+            [
+                new DesignSystemCustomArtboard
+                {
+                    Id = "prepended-board",
+                    Page = "prepend-page",
+                    Title = "Prepended Board",
+                    Kind = "notes",
+                    Markdown = "# Prepended",
+                },
+                .. prependPages.CustomArtboards,
+            ],
+        };
+        DesignSystemCompiler.SavePagesConfig(dsFolder, prependPages);
+        await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
+        var prependCheck = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsFalse(prependCheck.Warnings.Any(static w => w.Code == "board.overlap"), "Prepended custom artboard must not collide with existing saved custom artboard.");
+
+        // 7. Malformed component recipe (null variant) and slide-only var (--ds-chart-1) in component CSS report warnings without throwing.
+        File.WriteAllText(Path.Combine(dsFolder, "components", "broken-variant.json"), """
+            {
+              "id": "broken-variant",
+              "name": "Broken",
+              "category": "Test",
+              "css": ".x { color: var(--ds-chart-1); }",
+              "variants": [null]
+            }
+            """);
+        var recipeCheck = await service.CheckAsync(dsFolder, null, CancellationToken.None);
+        Assert.IsTrue(recipeCheck.Warnings.Any(static w => w.Code == "ds.component.invalid" && w.Path == "components/broken-variant.json"));
+        Assert.IsTrue(recipeCheck.Warnings.Any(static w => w.Code == "ds.component.undefinedVar" && w.Message.Contains("--ds-chart-1", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task RunOperation_ReturnsCommittedOutcomeWhenValidatorThrowsOrCancels_AndNeverDowngradesSeverity()
+    {
+        var throwOnValidate = false;
+        var emitErrorFromValidate = false;
+        var validateInvoked = false;
+        var customType = new CodeAlta.Plugins.Abstractions.ArtifactTypeContribution
+        {
+            Id = "diag-test-type",
+            DisplayName = "Diagnostic Test Type",
+            Description = "Test type for post-op diagnostic resilience and severity merging.",
+            Handler = new DiagnosticTestArtifactType(
+                () =>
+                {
+                    validateInvoked = true;
+                    if (throwOnValidate) throw new InvalidOperationException("validator boom");
+                    return emitErrorFromValidate
+                        ? [new ArtifactProblem("dup.code", "Same finding", "index.html", ArtifactProblemSeverity.Error, "Error hint")]
+                        : [];
+                }),
+        };
+
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = () => [new(customType, "test-plugin")],
+        });
+
+        var folder = Path.Combine(_root, "resilience-artifact");
+        await service.CreateAsync(new() { Folder = folder, Type = "diag-test-type", Title = "Resilience" }, CancellationToken.None);
+
+        // 1. Committed staged mutation still returns Revision, Undo, and check.incomplete warning if validator throws.
+        throwOnValidate = true;
+        var res = await service.RunOperationAsync(folder, "mutate", null, null, null, CancellationToken.None);
+        Assert.AreEqual("mutated", File.ReadAllText(Path.Combine(folder, "state.txt")));
+        Assert.IsNotNull(res.Undo);
+        Assert.IsTrue(res.Diagnostics?.Any(static d => d.Code == "check.incomplete" && d.Severity == ArtifactProblemSeverity.Warning) ?? false);
+
+        // 2. Operation emits Warning, validator emits Error for the same finding -> merged outcome preserves Error severity!
+        throwOnValidate = false;
+        emitErrorFromValidate = true;
+        var merged = await service.RunOperationAsync(folder, "mutate", null, res.Revision, null, CancellationToken.None);
+        var dup = merged.Diagnostics!.Single(static d => d.Code == "dup.code");
+        Assert.AreEqual(ArtifactProblemSeverity.Error, dup.Severity, "Error must never be downgraded to Warning.");
+        Assert.AreEqual("Error hint", dup.Hint);
+
+        // 3. Unsafe tree (symlink) skips calling plugin ValidateAsync altogether.
+        emitErrorFromValidate = false;
+        validateInvoked = false;
+        var outside = Path.Combine(_root, "outside-secret.txt");
+        File.WriteAllText(outside, "secret");
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(folder, "linked.txt"), outside);
+            var linkCheck = await service.CheckAsync(folder, null, CancellationToken.None);
+            Assert.IsFalse(linkCheck.IsValid);
+            Assert.IsTrue(linkCheck.Errors.Any(static e => e.Code == "archive.link"));
+            Assert.IsFalse(validateInvoked, "Plugin ValidateAsync must not run on an artifact tree containing symlinks.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Symlink creation may require Developer Mode on some Windows hosts; skip only the symlink sub-check.
+        }
+    }
+
+    private sealed class DiagnosticTestArtifactType(Func<IReadOnlyList<ArtifactProblem>> onValidate) : CodeAlta.Plugins.Abstractions.IArtifactType
+    {
+        public IReadOnlyList<CodeAlta.Plugins.Abstractions.ArtifactOperation> Operations =>
+        [
+            new()
+            {
+                Name = "mutate",
+                Description = "Mutates state.txt",
+                Staged = true,
+                Handler = static (ctx, _) =>
+                {
+                    File.WriteAllText(Path.Combine(ctx.Folder, "state.txt"), "mutated");
+                    return new ValueTask<CodeAlta.Plugins.Abstractions.ArtifactOperationResult>(new CodeAlta.Plugins.Abstractions.ArtifactOperationResult
+                    {
+                        Changed = ["state.txt"],
+                        Undo = new("mutate"),
+                        Diagnostics = [new ArtifactProblem("dup.code", "Same finding", "index.html", ArtifactProblemSeverity.Warning, "Warning hint")],
+                    });
+                },
+            },
+        ];
+
+        public ValueTask<ArtifactManifest> CreateAsync(CodeAlta.Plugins.Abstractions.ArtifactCreateContext context, CancellationToken cancellationToken)
+        {
+            File.WriteAllText(Path.Combine(context.Folder, "index.html"), "<!doctype html><html><body>ok</body></html>");
+            return new(context.Manifest with { Entry = "index.html" });
+        }
+
+        public ValueTask<IReadOnlyList<ArtifactProblem>> ValidateAsync(CodeAlta.Plugins.Abstractions.ArtifactTypeContext context, CancellationToken cancellationToken)
+            => new(onValidate());
     }
 
     private static JsonElement Json(string text)

@@ -39,15 +39,27 @@ public enum ArtifactProblemSeverity
 /// <param name="Code">A stable code, such as <c>manifest.id</c> or <c>board.overlap</c>.</param>
 /// <param name="Message">What is wrong, for a person or agent.</param>
 /// <param name="Path">The member of the manifest, file, or logical target it is about.</param>
-/// <param name="Severity">Whether this diagnostic blocks validity (<see cref="ArtifactProblemSeverity.Error"/>) or advises a fix.</param>
-/// <param name="Hint">Optional concrete remediation hint an agent or user can act on immediately.</param>
-public sealed record ArtifactProblem(
-    string Code,
-    string Message,
-    string? Path = null,
-    ArtifactProblemSeverity Severity = ArtifactProblemSeverity.Error,
-    string? Hint = null)
+public sealed record ArtifactProblem(string Code, string Message, string? Path = null)
 {
+    /// <summary>Creates a static diagnostic with an explicit severity and optional remediation hint.</summary>
+    /// <param name="code">A stable code, such as <c>board.overlap</c> or <c>ds.contrast.wcagFail</c>.</param>
+    /// <param name="message">What is wrong, for a person or agent.</param>
+    /// <param name="path">The member of the manifest, file, or logical target it is about.</param>
+    /// <param name="severity">Whether this diagnostic blocks validity (<see cref="ArtifactProblemSeverity.Error"/>) or advises a fix.</param>
+    /// <param name="hint">Optional concrete remediation hint an agent or user can act on immediately.</param>
+    public ArtifactProblem(string code, string message, string? path, ArtifactProblemSeverity severity, string? hint = null)
+        : this(code, message, path)
+    {
+        Severity = severity;
+        Hint = hint;
+    }
+
+    /// <summary>Gets whether this diagnostic blocks validity (<see cref="ArtifactProblemSeverity.Error"/>) or advises a fix.</summary>
+    public ArtifactProblemSeverity Severity { get; init; } = ArtifactProblemSeverity.Error;
+
+    /// <summary>Gets an optional concrete remediation hint an agent or user can act on immediately.</summary>
+    public string? Hint { get; init; }
+
     /// <summary>Gets a value indicating whether this diagnostic prevents the artifact from being valid.</summary>
     public bool IsError => Severity == ArtifactProblemSeverity.Error;
 }

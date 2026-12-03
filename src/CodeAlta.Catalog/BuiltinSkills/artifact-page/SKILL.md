@@ -49,7 +49,7 @@ Some folders have a meaning: `card/` holds the pictures of the card (an icon, a 
 alta artifact check q4-metrics
 ```
 
-The answer has `valid`, blocking `errors`, and non-blocking `warnings`, each with `code`, `severity`, `message`, `path`, and an actionable `hint` (covering forbidden/oversized files, external CDN URLs blocked by the offline CSP, missing local asset links, and overlapping spatial artboards). Mutating `alta artifact op` calls also return `warnings` immediately. Fix all `errors` and actionable `warnings`, then check again until `valid` is `true` and `warnings` is clean. Read the page once more as its reader would: every link and every file it names exists in the folder.
+The answer has `valid`, blocking `errors`, and non-blocking `warnings` (each with `code`, `severity: "warning" | "info"`, `message`, optional `path`, and optional `hint` — covering forbidden/oversized files, external CDN URLs blocked by the offline CSP, missing local asset links, and overlapping spatial artboards). Mutating `alta artifact op` calls also include `warnings` (and `errors` if any) when issues are present, capped at 20 per severity group with `warningCount`/`errorCount` when truncated (clean operations omit them; run `alta artifact check` for the full list). Fix all `errors` and `warning`-severity items (and review any advisory `info` items), then check again until `valid` is `true` and `warnings` is clean. Read the page once more as its reader would: every link and every file it names exists in the folder.
 
 ## 4. Answer its review
 

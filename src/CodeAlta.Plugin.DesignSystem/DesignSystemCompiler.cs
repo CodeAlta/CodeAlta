@@ -705,6 +705,15 @@ public static partial class DesignSystemCompiler
         }
 
         var customDocById = customDocs.ToDictionary(static d => d.Id, StringComparer.Ordinal);
+        // Reserve all surviving saved positions before placing brand-new custom artboards so prepending a new entry
+        // in meta/pages.json never takes the origin occupied by a later existing custom artboard.
+        var occupied = new List<DesignSystemArtboard>(artboards);
+        foreach (var ca in pagesConfig.CustomArtboards)
+        {
+            if (byId.TryGetValue(ca.Id, out var saved))
+                occupied.Add(saved with { Page = EffectivePage(ca.Id, ca.Page) });
+        }
+
         foreach (var ca in pagesConfig.CustomArtboards)
         {
             var effectivePage = EffectivePage(ca.Id, ca.Page);
@@ -732,8 +741,11 @@ public static partial class DesignSystemCompiler
                 caDocKind = "notes";
             }
 
-            var (placeX, placeY) = PlaceCustomArtboard(artboards, effectivePage, ca.Width, ca.Height);
-            artboards.Add(Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", placeX, placeY, ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind));
+            var isExisting = byId.ContainsKey(ca.Id);
+            var (placeX, placeY) = isExisting ? (0.0, 0.0) : PlaceCustomArtboard(occupied, effectivePage, ca.Width, ca.Height);
+            var placed = Board(ca.Id, ca.Page, ca.Title, $"generated/boards/custom-{ca.Id}.html", placeX, placeY, ca.Width, ca.Height, ca.Mode, caDocId, caDocPath, caDocKind);
+            artboards.Add(placed);
+            if (!isExisting) occupied.Add(placed);
         }
 
         // Ensure any target page referenced by an artboard page override exists in pages.

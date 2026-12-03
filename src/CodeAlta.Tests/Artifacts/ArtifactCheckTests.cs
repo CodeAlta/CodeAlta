@@ -229,6 +229,83 @@ public sealed class ArtifactCheckTests
         Assert.AreEqual(3, codes.Length, string.Join("; ", check.Warnings));
     }
 
+    [TestMethod]
+    public void ReviewFixes_BinaryCompat_BoardParity_SectionGeometry_AndWebCssUrls()
+    {
+        // 1. Binary compatibility: 3-arg ArtifactProblem ctor/deconstruct and 5-arg ArtifactOperationOutcome ctor/deconstruct remain intact.
+        Assert.IsNotNull(typeof(ArtifactProblem).GetConstructor([typeof(string), typeof(string), typeof(string)]));
+        var (pCode, pMsg, pPath) = new ArtifactProblem("x.code", "msg", "p");
+        Assert.AreEqual(("x.code", "msg", "p"), (pCode, pMsg, pPath));
+
+        Assert.IsNotNull(typeof(ArtifactOperationOutcome).GetConstructor(
+            [typeof(string), typeof(IReadOnlyList<string>), typeof(System.Text.Json.JsonElement?), typeof(bool), typeof(CodeAlta.Plugins.Abstractions.ArtifactUndoOperation)]));
+        var (rev, changed, output, hot, undo) = new ArtifactOperationOutcome("r1", ["a.txt"], null, true, null);
+        Assert.AreEqual(("r1", true), (rev, hot));
+        Assert.AreEqual(1, changed.Count);
+        Assert.IsNull(output);
+        Assert.IsNull(undo);
+
+        // 2. Board parity: invalid id, unsafe file, clamped size, section above title & just below bottom vs clear above (-56).
+        Write("artifact.json", """{ "schemaVersion": 1, "id": "019a2f7c-3e18-7b20-9a14-8d2f41c0e112", "type": "page", "card": { "title": "Board parity" } }""");
+        Write("index.html", "<!doctype html><html><body>ok</body></html>");
+        Write("generated/boards/a.html", "<p>A</p>");
+        Write("generated/boards/b.html", "<p>B</p>");
+        Write("generated/board.json", """
+            {
+              "schemaVersion": 1,
+              "pages": [{ "id": "p1", "name": "Page 1" }],
+              "sections": [
+                { "id": "sec-clear", "page": "p1", "title": "Clear Header", "x": 0, "y": -56 },
+                { "id": "sec-title", "page": "p1", "title": "Hits Title", "x": 0, "y": -10 },
+                { "id": "sec-bottom", "page": "p1", "title": "Hits Bottom", "x": 0, "y": 690 }
+              ],
+              "artboards": [
+                { "id": "", "page": "p1", "title": "No ID", "file": "generated/boards/a.html", "x": 0, "y": 0, "width": 400, "height": 400 },
+                { "id": "bad-file", "page": "p1", "title": "Bad File", "file": "../escape.html", "x": 2000, "y": 0, "width": 400, "height": 400 },
+                { "id": "a", "page": "p1", "title": "Board A", "file": "generated/boards/a.html", "x": 0, "y": 0, "width": 80, "height": 680 },
+                { "id": "b", "page": "p1", "title": "Board B", "file": "generated/boards/b.html", "x": 150, "y": 0, "width": 400, "height": 400 }
+              ]
+            }
+            """);
+
+        var boardCheck = ArtifactCheck.Run(_folder);
+        Assert.IsTrue(boardCheck.IsValid);
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.invalidArtboard"));
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.invalidFile"));
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.invalidSize" && w.Message.Contains("`a`")));
+        // Because `a` is clamped to width=200 by the viewer, `b` at x=150 overlaps `a`!
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.overlap" && w.Message.Contains("`a`") && w.Message.Contains("`b`")));
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Hits Title")));
+        Assert.IsTrue(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Hits Bottom")));
+        Assert.IsFalse(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Clear Header")));
+
+        // 3. Board > 256 KiB emits board.tooLarge.
+        Write("generated/board.json", "{\"padding\":\"" + new string('x', 270 * 1024) + "\"}");
+        var hugeCheck = ArtifactCheck.Run(_folder);
+        Assert.IsTrue(hugeCheck.Warnings.Any(w => w.Code == "board.tooLarge"));
+        File.Delete(Path.Combine(_folder, "generated", "board.json"));
+
+        // 4. Web check: <style> inside <script> string literal does NOT warn; CSS url(...) catches external bg & missing local font!
+        Write("styles/theme.css", """
+            @font-face { font-family: "Custom"; src: url("../fonts/missing.woff2") format("woff2"); }
+            .hero { background-image: url("https://cdn.example.invalid/hero.png"); mask: url(#clip); }
+            """);
+        Write("index.html", """
+            <!doctype html>
+            <html>
+            <head>
+              <link rel="stylesheet" href="styles/theme.css">
+              <script>const example = "<style>@import url('https://ignored-script-style.example/a.css');</style>";</script>
+            </head>
+            <body><p>Test</p></body>
+            </html>
+            """);
+        var webCheck = ArtifactCheck.Run(_folder);
+        Assert.IsFalse(webCheck.Warnings.Any(w => w.Message.Contains("ignored-script-style.example")), "<style> inside <script> must not warn.");
+        Assert.IsTrue(webCheck.Warnings.Any(w => w.Code == "web.externalResource" && w.Path == "styles/theme.css" && w.Message.Contains("hero.png")));
+        Assert.IsTrue(webCheck.Warnings.Any(w => w.Code == "web.missingAsset" && w.Path == "styles/theme.css" && w.Message.Contains("fonts/missing.woff2")));
+    }
+
     private void Write(string path, string content)
     {
         var full = Path.Combine(_folder, path.Replace('/', Path.DirectorySeparatorChar));

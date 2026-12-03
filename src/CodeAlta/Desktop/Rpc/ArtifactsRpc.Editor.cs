@@ -139,7 +139,7 @@ internal sealed partial class ArtifactsService
                 // What the view was given an editor for is judged again: the copy, its manifest and its type as they are now.
                 if (EditedBy(Of(view).Open(view.Folder, place.Repository?.ProjectPath), place) is null) return new("read_only");
                 var outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
-                    allowCode: false, cancellationToken).ConfigureAwait(false);
+                    allowCode: false, includeDiagnostics: false, cancellationToken).ConfigureAwait(false);
                 var output = outcome.Output?.GetRawText();
                 var nextStamp = EditorStampOf(StampOf(ArtifactService.GetStamp(view.Folder), Of(view).GetTrust(view.Folder, place.OfProject)), view);
                 var undo = outcome.Undo is { } u ? new ArtifactUndoPayload(u.Operation, u.Input?.GetRawText(), u.Label) : null;

@@ -17,6 +17,7 @@ internal static partial class DesignSystemValidator
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
     private const double AdvisoryApcaNormalTextThreshold = 60.0;
     private const int MaximumComponentVarWarnings = 24;
+    private const int MaximumRecipeBytes = 1024 * 1024;
 
     private static readonly HashSet<string> BuiltInFallbackVariables = new(StringComparer.Ordinal)
     {
@@ -41,7 +42,6 @@ internal static partial class DesignSystemValidator
 
         var model = DesignSystemTokens.LoadAndResolve(folder);
         var assets = DesignSystemCompiler.LoadAssetCatalog(folder);
-        var deck = DesignSystemCompiler.LoadDeckPatterns(folder);
         var audit = DesignSystemAuditor.Audit(model, assets, folder);
 
         // 1. Model + asset diagnostics from resolver and auditor (errors block; warnings/info advise).
@@ -72,7 +72,7 @@ internal static partial class DesignSystemValidator
                 "`DESIGN.md` is missing at the root of the design system artifact.",
                 DesignSystemMarkdown.FileName,
                 ArtifactProblemSeverity.Error,
-                "Create `DESIGN.md` or run `alta artifact op <ref> set-doc` to write the design system overview."));
+                "Create `DESIGN.md` or run `alta artifact op <ref> upsert-doc` with `{\"id\":\"overview\",\"markdown\":\"...\"}`."));
         }
 
         var hasTokensCss = File.Exists(Path.Combine(folder, "generated", "tokens.css"));
@@ -157,7 +157,7 @@ internal static partial class DesignSystemValidator
         ValidateCustomArtboards(folder, model, problems);
 
         // 6. Shadow-DOM component recipe checks (JSON validity, defined --ds-* variables, allowlisted tags & attributes).
-        ValidateComponents(folder, model, deck, problems);
+        ValidateComponents(folder, model, problems);
 
         return problems;
     }
@@ -211,22 +211,45 @@ internal static partial class DesignSystemValidator
     private static void ValidateComponents(
         string folder,
         DesignSystemResolvedModel model,
-        DesignSystemDeckPatterns deck,
         List<ArtifactProblem> problems)
     {
         var dir = Path.Combine(folder, "components");
-        if (!Directory.Exists(dir)) return;
+        var dirInfo = new DirectoryInfo(dir);
+        if (!dirInfo.Exists || dirInfo.LinkTarget is not null || (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            return;
 
-        var definedVars = CollectDefinedCssVariables(model, deck);
+        var definedVars = CollectDefinedComponentCssVariables(model);
         var varWarningCount = 0;
 
-        foreach (var file in Directory.GetFiles(dir, "*.json").Order(StringComparer.Ordinal))
+        foreach (var fileInfo in dirInfo.EnumerateFiles("*.json").OrderBy(static f => f.Name, StringComparer.Ordinal))
         {
-            var relPath = $"components/{Path.GetFileName(file)}";
+            var relPath = $"components/{fileInfo.Name}";
+            if (fileInfo.LinkTarget is not null || (fileInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                problems.Add(new(
+                    "ds.component.invalid",
+                    $"Component recipe `{relPath}` is a symbolic link and was skipped.",
+                    relPath,
+                    ArtifactProblemSeverity.Warning,
+                    $"Replace `{relPath}` with a regular JSON file inside `components/`."));
+                continue;
+            }
+
+            if (fileInfo.Length > MaximumRecipeBytes)
+            {
+                problems.Add(new(
+                    "ds.component.invalid",
+                    $"Component recipe `{relPath}` exceeds the {MaximumRecipeBytes / 1024} KiB limit and was skipped.",
+                    relPath,
+                    ArtifactProblemSeverity.Warning,
+                    $"Reduce the size of `{relPath}` below {MaximumRecipeBytes / 1024} KiB."));
+                continue;
+            }
+
             DesignSystemComponentRecipe? recipe;
             try
             {
-                recipe = JsonSerializer.Deserialize(File.ReadAllText(file, Utf8), DesignSystemJsonContext.Default.DesignSystemComponentRecipe);
+                recipe = JsonSerializer.Deserialize(File.ReadAllText(fileInfo.FullName, Utf8), DesignSystemJsonContext.Default.DesignSystemComponentRecipe);
             }
             catch (JsonException ex)
             {
@@ -239,9 +262,18 @@ internal static partial class DesignSystemValidator
                 continue;
             }
 
-            if (recipe is null) continue;
+            if (recipe is null || string.IsNullOrWhiteSpace(recipe.Id) || recipe.Variants is null)
+            {
+                problems.Add(new(
+                    "ds.component.invalid",
+                    $"Component recipe `{relPath}` is missing required `id` or `variants` fields.",
+                    relPath,
+                    ArtifactProblemSeverity.Warning,
+                    $"Rewrite `{relPath}` via `upsert-component` with a valid `id` and `variants` array."));
+                continue;
+            }
 
-            // Check var(--ds-...) references against defined token/slide/fallback/local variables.
+            // Check var(--ds-...) references against variables actually loaded on component boards (tokens.css + fallbacks + local CSS).
             if (!string.IsNullOrWhiteSpace(recipe.Css) && varWarningCount < MaximumComponentVarWarnings)
             {
                 var strippedCss = StripCssComments(recipe.Css);
@@ -269,12 +301,29 @@ internal static partial class DesignSystemValidator
                 }
             }
 
-            // Check declarative variant nodes for disallowed HTML tags or attributes that the compiler silently strips/downgrades.
+            // Check declarative variant nodes for null entries and disallowed HTML tags or attributes that the compiler silently strips/downgrades.
             var disallowedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var disallowedAttrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var hasMalformedVariant = false;
             foreach (var variant in recipe.Variants)
             {
+                if (variant is null || variant.Root is null)
+                {
+                    hasMalformedVariant = true;
+                    continue;
+                }
+
                 WalkRecipeNode(variant.Root, disallowedTags, disallowedAttrs);
+            }
+
+            if (hasMalformedVariant)
+            {
+                problems.Add(new(
+                    "ds.component.invalid",
+                    $"Component `{recipe.Id}` contains a null variant or a variant missing a `root` node.",
+                    relPath,
+                    ArtifactProblemSeverity.Warning,
+                    $"Ensure every entry in `variants` has a valid `root` node in `{relPath}`."));
             }
 
             foreach (var tag in disallowedTags.Order(StringComparer.OrdinalIgnoreCase))
@@ -321,18 +370,10 @@ internal static partial class DesignSystemValidator
         }
     }
 
-    private static HashSet<string> CollectDefinedCssVariables(DesignSystemResolvedModel model, DesignSystemDeckPatterns deck)
+    private static HashSet<string> CollectDefinedComponentCssVariables(DesignSystemResolvedModel model)
     {
-        var defined = new HashSet<string>(BuiltInFallbackVariables, StringComparer.Ordinal)
-        {
-            "--ds-slide-width",
-            "--ds-slide-height",
-            "--ds-slide-margin-x",
-            "--ds-slide-margin-y",
-        };
-
-        for (var i = 0; i < deck.ChartSeries.Count; i++)
-            defined.Add($"--ds-chart-{i + 1}");
+        // Component boards load `generated/tokens.css` + shared fallback variables (NOT `slides.css`).
+        var defined = new HashSet<string>(BuiltInFallbackVariables, StringComparer.Ordinal);
 
         foreach (var modeTokens in model.ByMode.Values)
         {

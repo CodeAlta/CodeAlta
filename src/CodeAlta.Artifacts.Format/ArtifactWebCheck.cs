@@ -51,7 +51,9 @@ internal static partial class ArtifactWebCheck
             if (emitted >= MaximumWebWarnings) break;
             var full = Path.Combine(root, relPath.Replace('/', Path.DirectorySeparatorChar));
             var info = new FileInfo(full);
-            if (!info.Exists || info.Length > MaximumFileBytes) continue;
+            if (!info.Exists || info.Length > MaximumFileBytes || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+
             var bytes = SafeFile.ReadAllBytes(full);
             if (bytes is null || bytes.Length == 0) continue;
 
@@ -62,7 +64,7 @@ internal static partial class ArtifactWebCheck
             }
             else
             {
-                ScanCssImports(relPath, text, paths, allowedOrigins, seen, problems, ref emitted);
+                ScanCss(relPath, text, paths, allowedOrigins, seen, problems, ref emitted);
             }
         }
     }
@@ -76,39 +78,93 @@ internal static partial class ArtifactWebCheck
         List<ArtifactProblem> problems,
         ref int emitted)
     {
-        // Strip comments first so commented-out examples do not produce warnings.
-        var withoutComments = HtmlCommentRegex().Replace(html, string.Empty);
-
-        // Scan <style> blocks for CSS @import URLs before stripping script bodies.
-        foreach (Match styleMatch in StyleBlockRegex().Matches(withoutComments))
+        // Tokenize HTML raw-text elements (comments, <script>, <style>) in a single sequential pass so a JavaScript
+        // string literal containing `<style>` or `<img src=...>` is never misparsed as markup or CSS.
+        var pos = 0;
+        var len = html.Length;
+        while (pos < len && emitted < MaximumWebWarnings)
         {
-            if (emitted >= MaximumWebWarnings) return;
-            ScanCssImports(relPath, styleMatch.Groups[1].Value, paths, allowedOrigins, seen, problems, ref emitted);
-        }
+            var lt = html.IndexOf('<', pos);
+            if (lt < 0) break;
 
-        // Preserve <script ...> opening tags (so <script src="..."> is checked) while stripping inline script bodies
-        // so JavaScript template literals / HTML builders inside scripts never cause false positives.
-        var sanitized = InlineScriptBodyRegex().Replace(withoutComments, "$1</script>");
-
-        foreach (Match tagMatch in ResourceTagRegex().Matches(sanitized))
-        {
-            if (emitted >= MaximumWebWarnings) return;
-            var tagName = tagMatch.Groups[1].Value;
-            var attrs = tagMatch.Groups[2].Value;
-            var isLink = string.Equals(tagName, "link", StringComparison.OrdinalIgnoreCase);
-            if (isLink)
+            // HTML comment <!-- ... -->
+            if (StartsWithOrdinal(html, lt, "<!--"))
             {
-                var rel = ExtractAttribute(attrs, "rel");
-                if (rel is not null && !IsResourceLinkRel(rel)) continue;
+                var endComment = html.IndexOf("-->", lt + 4, StringComparison.Ordinal);
+                pos = endComment >= 0 ? endComment + 3 : len;
+                continue;
             }
 
-            var url = ExtractAttribute(attrs, isLink ? "href" : "src");
-            if (string.IsNullOrWhiteSpace(url)) continue;
-            CheckUrl(relPath, url.Trim(), paths, allowedOrigins, seen, problems, ref emitted);
+            // Skip closing tags, declarations (<!DOCTYPE ...>), and processing instructions (<?...?>)
+            if (lt + 1 >= len || html[lt + 1] is '/' or '!' or '?')
+            {
+                var gt = html.IndexOf('>', lt + 1);
+                pos = gt >= 0 ? gt + 1 : len;
+                continue;
+            }
+
+            // Read tag name
+            var nameStart = lt + 1;
+            var nameEnd = nameStart;
+            while (nameEnd < len && IsTagNameChar(html[nameEnd])) nameEnd++;
+            if (nameEnd == nameStart)
+            {
+                pos = lt + 1;
+                continue;
+            }
+
+            var tagName = html[nameStart..nameEnd];
+            var tagClose = FindTagEnd(html, nameEnd);
+            if (tagClose < 0) break;
+            var attrs = html[nameEnd..tagClose];
+            pos = tagClose + 1;
+
+            if (string.Equals(tagName, "script", StringComparison.OrdinalIgnoreCase))
+            {
+                var src = ExtractAttribute(attrs, "src");
+                if (!string.IsNullOrWhiteSpace(src))
+                    CheckUrl(relPath, src.Trim(), paths, allowedOrigins, seen, problems, ref emitted);
+
+                // Skip raw-text body until </script>
+                var closeIdx = FindClosingRawTextTag(html, pos, "script");
+                pos = closeIdx >= 0 ? closeIdx : len;
+                continue;
+            }
+
+            if (string.Equals(tagName, "style", StringComparison.OrdinalIgnoreCase))
+            {
+                var endTagStart = FindClosingRawTextTagStart(html, pos, "style");
+                var cssBody = endTagStart >= 0 ? html[pos..endTagStart] : html[pos..];
+                ScanCss(relPath, cssBody, paths, allowedOrigins, seen, problems, ref emitted);
+                if (endTagStart < 0) break;
+                var gt = html.IndexOf('>', endTagStart);
+                pos = gt >= 0 ? gt + 1 : len;
+                continue;
+            }
+
+            if (string.Equals(tagName, "link", StringComparison.OrdinalIgnoreCase))
+            {
+                var rel = ExtractAttribute(attrs, "rel");
+                if (rel is null || IsResourceLinkRel(rel))
+                {
+                    var href = ExtractAttribute(attrs, "href");
+                    if (!string.IsNullOrWhiteSpace(href))
+                        CheckUrl(relPath, href.Trim(), paths, allowedOrigins, seen, problems, ref emitted);
+                }
+
+                continue;
+            }
+
+            if (IsSrcResourceTag(tagName))
+            {
+                var src = ExtractAttribute(attrs, "src");
+                if (!string.IsNullOrWhiteSpace(src))
+                    CheckUrl(relPath, src.Trim(), paths, allowedOrigins, seen, problems, ref emitted);
+            }
         }
     }
 
-    private static void ScanCssImports(
+    private static void ScanCss(
         string relPath,
         string css,
         IReadOnlySet<string> paths,
@@ -118,16 +174,23 @@ internal static partial class ArtifactWebCheck
         ref int emitted)
     {
         var withoutComments = CssCommentRegex().Replace(css, string.Empty);
+
+        // 1. @import "..." / @import '...' / @import url(...)
         foreach (Match match in CssImportRegex().Matches(withoutComments))
         {
             if (emitted >= MaximumWebWarnings) return;
-            var url = (match.Groups[1].Success ? match.Groups[1].Value
-                : match.Groups[2].Success ? match.Groups[2].Value
-                : match.Groups[3].Success ? match.Groups[3].Value
-                : match.Groups[4].Success ? match.Groups[4].Value
-                : match.Groups[5].Value).Trim();
-            if (string.IsNullOrEmpty(url)) continue;
-            CheckUrl(relPath, url, paths, allowedOrigins, seen, problems, ref emitted);
+            var url = FirstMatchedGroup(match, 1, 5).Trim();
+            if (url.Length > 0)
+                CheckUrl(relPath, url, paths, allowedOrigins, seen, problems, ref emitted);
+        }
+
+        // 2. General CSS url(...) references (e.g. @font-face src, background-image, cursor, mask-image).
+        foreach (Match match in CssUrlRegex().Matches(withoutComments))
+        {
+            if (emitted >= MaximumWebWarnings) return;
+            var url = FirstMatchedGroup(match, 1, 3).Trim();
+            if (url.Length > 0)
+                CheckUrl(relPath, url, paths, allowedOrigins, seen, problems, ref emitted);
         }
     }
 
@@ -158,7 +221,7 @@ internal static partial class ArtifactWebCheck
             return;
         }
 
-        // Skip non-file schemes, root-absolute virtual paths, fragments, and template placeholders.
+        // Skip non-file schemes (data:, blob:, mailto:, etc.), root-absolute virtual paths, fragments, and template placeholders.
         if (rawUrl.StartsWith('#')
             || rawUrl.StartsWith('/')
             || rawUrl.Contains(':')
@@ -207,6 +270,74 @@ internal static partial class ArtifactWebCheck
         }
     }
 
+    private static bool StartsWithOrdinal(string text, int index, string prefix)
+        => index + prefix.Length <= text.Length && text.AsSpan(index, prefix.Length).Equals(prefix.AsSpan(), StringComparison.Ordinal);
+
+    private static bool IsTagNameChar(char c)
+        => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c is '-' or '_';
+
+    private static int FindTagEnd(string html, int start)
+    {
+        char quote = '\0';
+        for (var i = start; i < html.Length; i++)
+        {
+            var c = html[i];
+            if (quote != '\0')
+            {
+                if (c == quote) quote = '\0';
+                continue;
+            }
+
+            if (c is '"' or '\'') quote = c;
+            else if (c == '>') return i;
+        }
+
+        return -1;
+    }
+
+    private static int FindClosingRawTextTagStart(string html, int start, string tagName)
+    {
+        var needle = "</" + tagName;
+        var pos = start;
+        while (pos < html.Length)
+        {
+            var idx = html.IndexOf(needle, pos, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return -1;
+            var after = idx + needle.Length;
+            if (after >= html.Length || html[after] is '>' or ' ' or '\t' or '\r' or '\n' or '/')
+                return idx;
+            pos = after;
+        }
+
+        return -1;
+    }
+
+    private static int FindClosingRawTextTag(string html, int start, string tagName)
+    {
+        var closeStart = FindClosingRawTextTagStart(html, start, tagName);
+        if (closeStart < 0) return -1;
+        var gt = html.IndexOf('>', closeStart);
+        return gt >= 0 ? gt + 1 : -1;
+    }
+
+    private static bool IsSrcResourceTag(string tagName)
+        => tagName.Equals("img", StringComparison.OrdinalIgnoreCase)
+           || tagName.Equals("source", StringComparison.OrdinalIgnoreCase)
+           || tagName.Equals("iframe", StringComparison.OrdinalIgnoreCase)
+           || tagName.Equals("embed", StringComparison.OrdinalIgnoreCase)
+           || tagName.Equals("audio", StringComparison.OrdinalIgnoreCase)
+           || tagName.Equals("video", StringComparison.OrdinalIgnoreCase);
+
+    private static string FirstMatchedGroup(Match match, int first, int last)
+    {
+        for (var i = first; i <= last; i++)
+        {
+            if (match.Groups[i].Success) return match.Groups[i].Value;
+        }
+
+        return string.Empty;
+    }
+
     private static bool TryResolveRelative(string sourceFile, string relativeUrl, out string resolved)
     {
         var segments = new List<string>();
@@ -249,16 +380,16 @@ internal static partial class ArtifactWebCheck
         return false;
     }
 
-    private static string? ExtractAttribute(string attrs, string name)
+    private static bool IsHtmlPath(string path)
+        => path.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".htm", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIgnoredPath(string path)
     {
-        foreach (Match match in AttributeRegex().Matches(attrs))
+        foreach (var prefix in IgnoredPrefixes)
         {
-            if (!string.Equals(match.Groups[1].Value, name, StringComparison.OrdinalIgnoreCase)) continue;
-            return match.Groups[2].Success ? match.Groups[2].Value
-                : match.Groups[3].Success ? match.Groups[3].Value
-                : match.Groups[4].Value;
+            if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
         }
-        return null;
+        return false;
     }
 
     private static bool IsResourceLinkRel(string rel)
@@ -269,7 +400,7 @@ internal static partial class ArtifactWebCheck
                 || token.Equals("preload", StringComparison.OrdinalIgnoreCase)
                 || token.Equals("modulepreload", StringComparison.OrdinalIgnoreCase)
                 || token.Equals("icon", StringComparison.OrdinalIgnoreCase)
-                || token.Equals("apple-touch-icon", StringComparison.OrdinalIgnoreCase))
+                || token.Equals("manifest", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -277,30 +408,27 @@ internal static partial class ArtifactWebCheck
         return false;
     }
 
-    private static bool IsHtmlPath(string path)
-        => path.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".htm", StringComparison.OrdinalIgnoreCase);
+    private static string? ExtractAttribute(string attrs, string name)
+    {
+        foreach (Match match in AttributeRegex().Matches(attrs))
+        {
+            if (!string.Equals(match.Groups[1].Value, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match.Groups[2].Success) return match.Groups[2].Value;
+            if (match.Groups[3].Success) return match.Groups[3].Value;
+            if (match.Groups[4].Success) return match.Groups[4].Value;
+        }
+        return null;
+    }
 
-    private static bool IsIgnoredPath(string path)
-        => IgnoredPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-
-    [GeneratedRegex("<!--.*?-->", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
-    private static partial Regex HtmlCommentRegex();
-
-    [GeneratedRegex(@"/\*.*?\*/", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"/\*[\s\S]*?\*/", RegexOptions.CultureInvariant)]
     private static partial Regex CssCommentRegex();
 
-    [GeneratedRegex(@"<style\b[^>]*>(.*?)</style>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
-    private static partial Regex StyleBlockRegex();
-
-    [GeneratedRegex(@"(<script\b[^>]*>).*?</script>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
-    private static partial Regex InlineScriptBodyRegex();
-
-    [GeneratedRegex(@"<(script|link|img|iframe|source|video|audio)\b([^>]*?)>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
-    private static partial Regex ResourceTagRegex();
-
-    [GeneratedRegex(@"([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s""'=<>`]+))", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s""'=<>`]+))", RegexOptions.CultureInvariant)]
     private static partial Regex AttributeRegex();
 
     [GeneratedRegex(@"@import\s+(?:url\(\s*(?:""([^""]+)""|'([^']+)'|([^)\s""']+))\s*\)|""([^""]+)""|'([^']+)')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CssImportRegex();
+
+    [GeneratedRegex(@"\burl\(\s*(?:""([^""]*)""|'([^']*)'|([^)\s""']+))\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CssUrlRegex();
 }

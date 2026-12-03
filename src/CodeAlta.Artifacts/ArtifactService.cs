@@ -183,14 +183,11 @@ public sealed record ArtifactCreateRequest
 /// <param name="Output">What the operation answers; null for nothing.</param>
 /// <param name="HotApplied">Whether the host may apply the update live without remounting the artifact viewer iframe.</param>
 /// <param name="Undo">An optional inverse operation payload the host may invoke to undo this mutation.</param>
-/// <param name="Diagnostics">Optional post-operation static diagnostics (errors, warnings, and info); null when clean.</param>
-public sealed record ArtifactOperationOutcome(
-    string Revision,
-    IReadOnlyList<string> Changed,
-    JsonElement? Output,
-    bool HotApplied = false,
-    ArtifactUndoOperation? Undo = null,
-    IReadOnlyList<ArtifactProblem>? Diagnostics = null);
+public sealed record ArtifactOperationOutcome(string Revision, IReadOnlyList<string> Changed, JsonElement? Output, bool HotApplied = false, ArtifactUndoOperation? Undo = null)
+{
+    /// <summary>Gets optional post-operation static diagnostics (errors, warnings, and info); null when clean or skipped.</summary>
+    public IReadOnlyList<ArtifactProblem>? Diagnostics { get; init; }
+}
 
 /// <summary>
 /// Thrown when an artifact is not the one its caller read: the revision the caller names is not the revision the
@@ -605,8 +602,26 @@ public sealed partial class ArtifactService
     /// <exception cref="ArtifactConflictException">The artifact is not at the revision its caller read.</exception>
     /// <exception cref="ArtifactOperationException">The operation refuses what its caller gave it, or did not do what it says it does.</exception>
     /// <exception cref="InvalidDataException">The manifest the operation gave back is not one: the artifact keeps its own.</exception>
-    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
+    public ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
         bool allowCode, CancellationToken cancellationToken)
+        => RunOperationAsync(folder, operation, input, expectedRevision, projectPath, ofProject, allowCode, includeDiagnostics: true, cancellationToken);
+
+    /// <summary>
+    /// Runs one operation on an artifact, allowing callers that do not consume post-operation diagnostics (such as
+    /// interactive UI gestures) to skip the post-write static check pass.
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="operation">The name of the operation.</param>
+    /// <param name="input">What the operation is given; null for nothing.</param>
+    /// <param name="expectedRevision">The revision the caller read; null to run whatever the revision.</param>
+    /// <param name="projectPath">The folder of the project of the artifact; null for none.</param>
+    /// <param name="ofProject">Whether the copy is a folder of a project (see <see cref="GetTrust"/>).</param>
+    /// <param name="allowCode">Whether an operation of the code the artifact carries may run, which builds that code. False keeps to the operations of its type.</param>
+    /// <param name="includeDiagnostics">Whether to run post-operation static checks after a mutating operation commits.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The revision of the artifact after the operation, what changed, what the operation answers, and any diagnostics.</returns>
+    public async ValueTask<ArtifactOperationOutcome> RunOperationAsync(string folder, string operation, JsonElement? input, string? expectedRevision, string? projectPath, bool ofProject,
+        bool allowCode, bool includeDiagnostics, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(operation);
         var full = FullPath(folder);
@@ -674,25 +689,45 @@ public sealed partial class ArtifactService
             }
         }
 
+        // Mutation has committed (or was read-only). Always return the committed revision/undo/output even if
+        // post-operation static diagnostics are cancelled or a plugin validator throws.
+        var revision = ArtifactArchive.ContentHash(full, includeReview: true);
         IReadOnlyList<string> changedFiles = result.Manifest is null ? result.Changed : [.. result.Changed, ArtifactManifest.FileName];
         IReadOnlyList<ArtifactProblem>? diagnostics;
-        if (declared.ReadOnly)
+        if (declared.ReadOnly || !includeDiagnostics)
         {
             diagnostics = result.Diagnostics.Count > 0 ? result.Diagnostics : null;
         }
+        else if (cancellationToken.IsCancellationRequested)
+        {
+            diagnostics = MergeDiagnostics(
+                result.Diagnostics,
+                [new ArtifactProblem("check.incomplete", "Operation committed, but post-operation static checks were skipped because the request was cancelled.", null, ArtifactProblemSeverity.Warning, "Run `alta artifact check` to inspect the updated artifact.")]);
+        }
         else
         {
-            var check = await CheckUnlockedAsync(full, projectPath, cancellationToken).ConfigureAwait(false);
-            diagnostics = MergeDiagnostics(result.Diagnostics, check.Problems);
+            try
+            {
+                var check = await CheckUnlockedAsync(full, projectPath, cancellationToken).ConfigureAwait(false);
+                diagnostics = MergeDiagnostics(result.Diagnostics, check.Problems);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException or InvalidOperationException or JsonException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                diagnostics = MergeDiagnostics(
+                    result.Diagnostics,
+                    [new ArtifactProblem("check.incomplete", $"Operation committed, but post-operation static checks did not complete: {ex.Message}", null, ArtifactProblemSeverity.Warning, "Run `alta artifact check` to inspect the updated artifact.")]);
+            }
         }
 
         return new(
-            ArtifactArchive.ContentHash(full, includeReview: true),
+            revision,
             changedFiles,
             result.Output,
             HotApplied: declared.HotApply && !declared.ReadOnly,
-            Undo: declared.ReadOnly ? null : result.Undo,
-            Diagnostics: diagnostics);
+            Undo: declared.ReadOnly ? null : result.Undo)
+        {
+            Diagnostics = diagnostics,
+        };
     }
 
     private static IReadOnlyList<ArtifactProblem>? MergeDiagnostics(
@@ -703,13 +738,28 @@ public sealed partial class ArtifactService
             return null;
 
         var merged = new List<ArtifactProblem>(operationDiagnostics.Count + checkProblems.Count);
-        var seen = new HashSet<(string Code, string? Path, string Message)>();
+        var byKey = new Dictionary<(string Code, string? Path, string Message), int>();
         void AddAll(IReadOnlyList<ArtifactProblem> source)
         {
             foreach (var p in source)
             {
-                if (seen.Add((p.Code, p.Path, p.Message)))
+                var key = (p.Code, p.Path, p.Message);
+                if (!byKey.TryGetValue(key, out var idx))
+                {
+                    byKey[key] = merged.Count;
                     merged.Add(p);
+                }
+                else
+                {
+                    // Never downgrade a more severe diagnostic (Error < Warning < Info), and keep an actionable hint.
+                    var existing = merged[idx];
+                    var bestSeverity = p.Severity < existing.Severity ? p.Severity : existing.Severity;
+                    var bestHint = p.Severity < existing.Severity
+                        ? (string.IsNullOrWhiteSpace(p.Hint) ? existing.Hint : p.Hint)
+                        : (string.IsNullOrWhiteSpace(existing.Hint) ? p.Hint : existing.Hint);
+                    if (bestSeverity != existing.Severity || !string.Equals(bestHint, existing.Hint, StringComparison.Ordinal))
+                        merged[idx] = existing with { Severity = bestSeverity, Hint = bestHint };
+                }
             }
         }
 
@@ -807,17 +857,37 @@ public sealed partial class ArtifactService
         return await CheckUnlockedAsync(full, projectPath, cancellationToken).ConfigureAwait(false);
     }
 
+    private static readonly HashSet<string> UnsafeTreeErrorCodes = new(StringComparer.Ordinal)
+    {
+        "archive.link",
+        "archive.fileSize",
+        "archive.size",
+        "archive.entries",
+        "archive.entrySize",
+        "archive.path",
+    };
+
     private async ValueTask<ArtifactCheckResult> CheckUnlockedAsync(string full, string? projectPath, CancellationToken cancellationToken)
     {
-        var artifact = Read(full, projectPath);
+        ArtifactFolderChange.Recover(full);
         var check = ArtifactCheck.Run(full);
+        var manifest = check.Manifest.Manifest;
+        var type = manifest?.Type is { } typeId ? GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId) : null;
+
         // A library the page names, that the artifact does not carry and this host does not have, is not served.
-        var absent = GetMissingLibraries(full, artifact.Manifest.Manifest)
-            .Select(id => new ArtifactProblem("library.missing", LibraryMissing(id, artifact.Manifest.Manifest), "capabilities.libraries")).ToArray();
+        var absent = GetMissingLibraries(full, manifest)
+            .Select(id => new ArtifactProblem("library.missing", LibraryMissing(id, manifest), "capabilities.libraries")).ToArray();
         if (absent.Length > 0) check = check with { Problems = [.. check.Problems, .. absent] };
-        var inputProblems = CheckInputs(full, artifact.Manifest.Manifest, artifact.Type?.Contribution);
+        var inputProblems = CheckInputs(full, manifest, type?.Contribution);
         if (inputProblems.Count > 0) check = check with { Problems = [.. check.Problems, .. inputProblems] };
-        if (artifact is not { Type: { } type, Manifest: { State: ArtifactManifestState.Current, Manifest: { } manifest } } || manifest.TypeVersion != type.Contribution.CurrentTypeVersion) return check;
+
+        // Never invoke type-specific content validators on an unsafe tree (symlinks, oversized files, or escaping paths).
+        if (check.Problems.Any(static p => p.IsError && UnsafeTreeErrorCodes.Contains(p.Code)))
+            return check;
+
+        if (type is null || check.Manifest.State != ArtifactManifestState.Current || manifest is null || manifest.TypeVersion != type.Contribution.CurrentTypeVersion)
+            return check;
+
         var own = await type.Contribution.Handler.ValidateAsync(new ArtifactTypeContext(full, Clone(manifest)), cancellationToken).ConfigureAwait(false);
         return own is { Count: > 0 } ? check with { Problems = [.. check.Problems, .. own] } : check;
     }
