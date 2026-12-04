@@ -57,46 +57,65 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         if (options.Profile == SlidesExportProfile.VisualCopy && !PageLayoutExtractor.IsAvailable)
             throw new InvalidDataException("Visual Copy PPTX profile requires a local Chromium browser.");
 
-        if (options.Profile == SlidesExportProfile.StrictEditable)
-        {
-            var preflight = PreviewLosses(context.Folder, FormatId, context.Options);
-            if (!PageLayoutExtractor.IsAvailable)
-                throw new InvalidDataException("Strict Editable PPTX profile requires a local Chromium browser for verified layout measurement.");
-            if (preflight.Count > 0)
-                throw new InvalidDataException($"Strict Editable PPTX export refused due to {preflight.Count} fidelity issue(s): {preflight[0].Message}");
-        }
+        if (options.Profile == SlidesExportProfile.StrictEditable && !PageLayoutExtractor.IsAvailable)
+            throw new InvalidDataException("Strict Editable PPTX profile requires a local Chromium browser for verified layout measurement.");
 
         var measured = new MeasuredDocumentLayout?[compiled.Ast.Segments.Count];
+        var preflightLosses = new List<ArtifactProblem>();
 
-        if (PageLayoutExtractor.IsAvailable)
+        for (var i = 0; i < compiled.Ast.Segments.Count; i++)
         {
-            for (var i = 0; i < compiled.Ast.Segments.Count; i++)
+            var seg = compiled.Ast.Segments[i];
+            if (seg.Header.Skip && !options.IncludeSkipped) continue;
+            var slideHtml = $"generated/slides/{seg.SlideId}.html";
+            var (bundled, bundleLosses, exceededBudget) = SlidesHtmlBundler.BundleHtml(context.Folder, slideHtml);
+            preflightLosses.AddRange(bundleLosses);
+            if (exceededBudget)
             {
-                var seg = compiled.Ast.Segments[i];
-                if (seg.Header.Skip && !options.IncludeSkipped) continue;
-                var slideHtml = $"generated/slides/{seg.SlideId}.html";
-                var (bundled, _, _) = SlidesHtmlBundler.BundleHtml(context.Folder, slideHtml);
+                preflightLosses.Add(new ArtifactProblem(
+                    "slides.pptx.assetBudgetExceeded",
+                    $"Slide `{seg.SlideId}` exceeded the inline media asset budget during PPTX bundling.",
+                    seg.SourceFile));
+            }
+            CollectNodeLosses(seg, seg.Nodes, preflightLosses);
+
+            if (PageLayoutExtractor.IsAvailable)
+            {
                 measured[i] = await PageLayoutExtractor.ExtractAsync(
                     bundled,
                     new PageLayoutExtractOptions
                     {
                         ViewportWidth = compiled.Scene.CanvasWidth,
                         ViewportHeight = compiled.Scene.CanvasHeight,
+                        CaptureFullSlideImage = options.Profile == SlidesExportProfile.VisualCopy,
                     },
                     cancellationToken).ConfigureAwait(false);
             }
         }
 
-        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options);
+        if (options.Profile == SlidesExportProfile.StrictEditable && preflightLosses.Count > 0)
+        {
+            throw new InvalidDataException($"Strict Editable PPTX export refused due to {preflightLosses.Count} fidelity issue(s): {preflightLosses[0].Message}");
+        }
+
+        var standaloneTheme = SlideThemes.Resolve(compiled.Ast.Frontmatter.Theme);
+        var themeMode = compiled.Ast.Frontmatter.Defaults.Mode ?? standaloneTheme.DefaultMode;
+        var pptxPalette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode);
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options, themePalette: pptxPalette);
         var writer = new SlidesPptxPackageWriter();
-        return await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
+        var writerLosses = await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
+        if (preflightLosses.Count == 0) return writerLosses;
+        var allLosses = new List<ArtifactProblem>(preflightLosses.Count + writerLosses.Count);
+        allLosses.AddRange(preflightLosses);
+        allLosses.AddRange(writerLosses);
+        return allLosses;
     }
 
-    /// <summary>Computes preflight export loss diagnostics for a deck and format without writing output bytes.</summary>
+    /// <summary>Computes preflight export fidelity loss diagnostics for included slides without writing output bytes.</summary>
     public static IReadOnlyList<ArtifactProblem> PreviewLosses(string folder, string format, JsonElement? rawOptions)
     {
         var compiled = SlidesCompiler.Compile(folder, writeOutputs: false);
-        var losses = new List<ArtifactProblem>(compiled.Diagnostics);
+        var losses = new List<ArtifactProblem>();
         if (string.Equals(format, FormatId, StringComparison.OrdinalIgnoreCase))
         {
             var opts = ParseOptions(rawOptions);
@@ -104,14 +123,35 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 losses.Add(new ArtifactProblem(
                     "slides.pptx.chromiumAbsent",
-                    "Local Chromium browser was not found; Editable PPTX will use structural pure-C# layout fallback.",
+                    opts.Profile == SlidesExportProfile.VisualCopy
+                        ? "Local Chromium browser was not found; Visual Copy PPTX requires Chromium."
+                        : opts.Profile == SlidesExportProfile.StrictEditable
+                            ? "Local Chromium browser was not found; Strict Editable PPTX requires Chromium."
+                            : "Local Chromium browser was not found; Editable PPTX will use structural pure-C# layout fallback.",
                     "deck.md"));
             }
 
             foreach (var seg in compiled.Ast.Segments)
             {
                 if (seg.Header.Skip && !opts.IncludeSkipped) continue;
-                CollectNodeLosses(seg, seg.Nodes, losses);
+                var slideHtml = $"generated/slides/{seg.SlideId}.html";
+                if (File.Exists(ArtifactPath.Combine(folder, slideHtml)))
+                {
+                    var (_, bundleLosses, exceededBudget) = SlidesHtmlBundler.BundleHtml(folder, slideHtml);
+                    losses.AddRange(bundleLosses);
+                    if (exceededBudget)
+                    {
+                        losses.Add(new ArtifactProblem(
+                            "slides.pptx.assetBudgetExceeded",
+                            $"Slide `{seg.SlideId}` exceeded the inline media asset budget during PPTX bundling.",
+                            seg.SourceFile));
+                    }
+                }
+
+                if (opts.Profile != SlidesExportProfile.VisualCopy)
+                {
+                    CollectNodeLosses(seg, seg.Nodes, losses);
+                }
             }
         }
 

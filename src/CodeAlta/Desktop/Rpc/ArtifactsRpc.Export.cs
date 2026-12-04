@@ -98,12 +98,6 @@ internal sealed partial class ArtifactsService
             if (!output.EndsWith(format.Extension, StringComparison.OrdinalIgnoreCase)
                 || (format.Extension == ArtifactArchive.FileSuffix && !ArtifactName.TryFromZipFileName(Path.GetFileName(output), out _))) return new("invalid_name", null, [], [], null);
             var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(request.ExpectedRevision))
-            {
-                var currentRev = Of(view).Open(view.Folder, place.Repository?.ProjectPath).Revision;
-                if (!string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
-                    return new("changed", null, [], [], null) { CurrentRevision = currentRev };
-            }
             JsonElement? parsedOptions = null;
             if (!string.IsNullOrWhiteSpace(request.Options))
             {
@@ -119,7 +113,9 @@ internal sealed partial class ArtifactsService
                 }
             }
             // The dialog of the system asked before it gave the name of a file that exists: it is replaced when the new one may leave.
-            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view, format.Id, output, request.IncludeReview, parsedOptions, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
+            // ExpectedRevision is enforced under the export lock inside ArtifactService.ExportAsync so no intervening edit can slip through.
+            var expectedRev = string.IsNullOrWhiteSpace(request.ExpectedRevision) ? null : request.ExpectedRevision;
+            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view, format.Id, output, request.IncludeReview, parsedOptions, expectedRev, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
@@ -391,9 +387,22 @@ internal sealed partial class ArtifactsService
             if (!string.IsNullOrWhiteSpace(request.ExpectedRevision) && !string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
                 return new("changed", currentRev, [], 0);
 
-            if (format.Id == PackFormat) return new("ok", currentRev, [], 0);
+            if (format.Id == PackFormat) return new("unavailable", currentRev, [], 0);
 
-            var payload = new System.Text.Json.Nodes.JsonObject { ["format"] = format.Id };
+            // Verify the artifact's type explicitly declares a ReadOnly `preview-export` operation (never run mutating ops or artifact-carried code!).
+            var artifactTypeId = ArtifactService.ReadManifest(view.Folder).Manifest?.Type;
+            var registeredType = !string.IsNullOrWhiteSpace(artifactTypeId)
+                ? Of(view).GetTypes(place.Repository?.ProjectPath).FirstOrDefault(t => string.Equals(t.Contribution.Id, artifactTypeId, StringComparison.Ordinal))
+                : null;
+            var previewOp = registeredType?.Contribution.Handler.Operations.FirstOrDefault(static o => string.Equals(o.Name, "preview-export", StringComparison.Ordinal));
+            if (previewOp is null || !previewOp.ReadOnly)
+                return new("unavailable", currentRev, [], 0);
+
+            var payload = new System.Text.Json.Nodes.JsonObject
+            {
+                ["format"] = format.Id,
+                ["includeReview"] = request.IncludeReview,
+            };
             if (!string.IsNullOrWhiteSpace(request.Options))
             {
                 try
@@ -417,6 +426,9 @@ internal sealed partial class ArtifactsService
                     inputDoc.RootElement.Clone(),
                     currentRev,
                     place.Repository?.ProjectPath,
+                    place.OfProject,
+                    allowCode: false,
+                    includeDiagnostics: false,
                     cancellationToken).ConfigureAwait(false);
                 var messages = new List<string>();
                 var total = 0;
@@ -438,17 +450,21 @@ internal sealed partial class ArtifactsService
                 else if (outcome.Diagnostics is { Count: > 0 } diags)
                 {
                     total = diags.Count;
-                    messages.AddRange(diags.Select(static d => d.Message).Take(50));
+                    messages.AddRange(diags.Select(FormatLossLine).Take(50));
                 }
                 return new("ok", currentRev, messages, total);
             }
+            catch (ArtifactConflictException conflict)
+            {
+                return new("changed", conflict.CurrentRevision, [], 0);
+            }
             catch (KeyNotFoundException)
             {
-                return new("ok", currentRev, [], 0);
+                return new("unavailable", currentRev, [], 0);
             }
             catch (ArtifactOperationException ex) when (ex.Code is "artifact.unknownOperation" or "artifact.unsupportedType")
             {
-                return new("ok", currentRev, [], 0);
+                return new("unavailable", currentRev, [], 0);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
@@ -541,23 +557,36 @@ internal sealed partial class ArtifactsService
     private static ArtifactExportFinding[] Found(IReadOnlyList<ArtifactSecretFinding> findings)
         => [.. findings.Take(MaximumShownFindings).Select(static finding => new ArtifactExportFinding(finding.Path, finding.Line, finding.Rule, finding.Preview))];
 
+    private static string FormatLossLine(ArtifactProblem loss)
+        => string.IsNullOrWhiteSpace(loss.Path) ? loss.Message : $"[{loss.Path}] {loss.Message}";
+
     // Packs or exports, and says what became of it: a failure is an answer, since nobody waits for this task to throw.
-    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
+    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, JsonElement? exportOptions, string? expectedRevision, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
     {
         var folder = view.Folder;
         try
         {
             if (format == PackFormat)
             {
+                if (expectedRevision is not null)
+                {
+                    var currentRev = Of(view).Open(folder, projectPath).Revision;
+                    if (!string.Equals(currentRev, expectedRevision, StringComparison.Ordinal))
+                        return new(null, [], [], "changed") { CurrentRevision = currentRev };
+                }
                 var packed = await _artifacts!.PackAsync(folder, output, includeReview, consent, replace: true, cancellationToken).ConfigureAwait(false);
                 return new(packed.Path, packed.Findings, [], null);
             }
 
-            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: exportOptions, consent, projectPath, replace: true, cancellationToken).ConfigureAwait(false);
-            return new(exported.Path, exported.Findings, [.. exported.Losses.Select(static loss => loss.Message).Take(50)], null)
+            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: exportOptions, consent, projectPath, replace: true, expectedRevision: expectedRevision, cancellationToken).ConfigureAwait(false);
+            return new(exported.Path, exported.Findings, [.. exported.Losses.Select(FormatLossLine).Take(50)], null)
             {
                 TotalLossCount = exported.Losses.Count,
             };
+        }
+        catch (ArtifactConflictException conflict)
+        {
+            return new(null, [], [], "changed") { CurrentRevision = conflict.CurrentRevision };
         }
         catch (ArgumentException exception)
         {

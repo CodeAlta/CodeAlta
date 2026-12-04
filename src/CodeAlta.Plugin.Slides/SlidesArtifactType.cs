@@ -133,7 +133,13 @@ public sealed partial class SlidesArtifactType : IArtifactType
     {
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
-        SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+        {
+            throw new ArtifactOperationException(
+                "slides.fatalCompileError",
+                $"Cannot apply input change while deck has fatal source errors: {compiled.Diagnostics[0].Message}");
+        }
         return ValueTask.CompletedTask;
     }
 

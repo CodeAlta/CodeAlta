@@ -101,7 +101,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   inProject?: boolean;
   onExport: (format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null) => Promise<ArtifactExportResult>;
   /** Optional revision-bound preflight loss preview for formats with options. */
-  onPreviewExport?: (format: string, options?: string | null) => Promise<ArtifactExportPreviewResult>;
+  onPreviewExport?: (format: string, includeReview: boolean, options?: string | null) => Promise<ArtifactExportPreviewResult>;
   /** Keeps the artifact in a place of a store. */
   onPush: (place: ArtifactExportPlace, includeReview: boolean) => Promise<ArtifactExportResult>;
   /** The decision of the person for what waits to leave. */
@@ -118,7 +118,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   const [choice, setChoice] = useState("");
   const [review, setReview] = useState(false);
   const [optionValuesByFormat, setOptionValuesByFormat] = useState<Record<string, Record<string, string | boolean>>>({});
-  const [preview, setPreview] = useState<ArtifactExportPreviewResult | null>(null);
+  const [previewState, setPreviewState] = useState<Readonly<{ key: string; status: "loading" | "ready" | "unavailable" | "failed"; result: ArtifactExportPreviewResult | null }> | null>(null);
   const [busy, setBusy] = useState(false);
   // The export that waits for a decision, and what was found in it.
   const [waiting, setWaiting] = useState<Readonly<{ exportId: string; findings: readonly ArtifactExportFinding[] }> | null>(null);
@@ -129,6 +129,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   // What a store said of what it wrote: that somebody else saved at the same time, and that it keeps both revisions.
   const [stored, setStored] = useState<ArtifactExportResult["stored"] | null>(null);
   const [losses, setLosses] = useState<readonly string[]>([]);
+  const [totalLossCount, setTotalLossCount] = useState<number>(0);
   // The revisions of the store that keeps the artifact: read when the person asks; "loading" meanwhile.
   const [revisions, setRevisions] = useState<ArtifactRevisionsResult | "loading" | null>(null);
   const choices = [...(formats ?? []).map(candidate => `format:${candidate.id}`), ...places.map(placeKey)];
@@ -148,18 +149,39 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     return out;
   }, [selectedFormat, optionFields, optionValuesByFormat]);
   const currentOptionsJson = useMemo(() => currentOptions ? JSON.stringify(currentOptions) : null, [currentOptions]);
+  const previewRequired = Boolean(onPreviewExport && selectedFormat && optionFields.length > 0);
+  const previewTupleKey = selectedFormat ? `${selectedFormat.id}|${review ? 1 : 0}|${currentOptionsJson ?? ""}` : "";
 
   useEffect(() => {
-    if (!onPreviewExport || !selectedFormat || optionFields.length === 0) {
-      setPreview(null);
+    if (!previewRequired || !selectedFormat || !onPreviewExport) {
+      setPreviewState(null);
       return;
     }
     let cancelled = false;
-    void onPreviewExport(selectedFormat.id, currentOptionsJson).then(res => {
-      if (!cancelled) setPreview(res);
+    const key = previewTupleKey;
+    // Immediately invalidate any previous receipt for an earlier option/review/format tuple!
+    setPreviewState({ key, status: "loading", result: null });
+    void onPreviewExport(selectedFormat.id, review, currentOptionsJson).then(res => {
+      if (cancelled) return;
+      if (res.status === "ok") {
+        setPreviewState({ key, status: "ready", result: res });
+      } else if (res.status === "unavailable") {
+        setPreviewState({ key, status: "unavailable", result: res });
+      } else {
+        setPreviewState({ key, status: "failed", result: res });
+      }
     });
     return () => { cancelled = true; };
-  }, [onPreviewExport, selectedFormat?.id, currentOptionsJson, optionFields.length]);
+  }, [previewRequired, onPreviewExport, selectedFormat?.id, review, currentOptionsJson, previewTupleKey]);
+
+  const activePreview = previewState && previewState.key === previewTupleKey ? previewState : null;
+  const preview = activePreview?.status === "ready" ? activePreview.result : null;
+  const previewBlocksExport = !place && previewRequired && (
+    !activePreview
+    || activePreview.status === "loading"
+    || activePreview.status === "failed"
+    || (currentOptions?.profile === "strict" && (preview?.totalLossCount ?? 0) > 0)
+  );
   // Whether what last ran was a push: its failures are those of a store.
   const pushed = useRef(false);
   // An export that waits is answered when the strip goes: nothing leaves without the person. One that says it waits
@@ -180,6 +202,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     if (result.status === "changed") onChanged?.();
     setBusy(false);
     setLosses(result.losses);
+    setTotalLossCount(result.totalLossCount ?? result.losses.length);
     const waits = result.status === "secrets" && result.exportId ? { exportId: result.exportId, findings: result.findings } : null;
     setWaiting(waits); unanswered.current = waits?.exportId ?? null;
     setRefused(result.status === "too_many" || result.status === "declined" ? result.findings : null);
@@ -242,10 +265,15 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
               <HTMLSelect
                 disabled={busy}
                 value={String(currentOptions[field.key] ?? field.defaultValue)}
-                onChange={e => setOptionValuesByFormat(prev => ({
-                  ...prev,
-                  [selectedFormat.id]: { ...(prev[selectedFormat.id] ?? {}), [field.key]: e.currentTarget.value },
-                }))}
+                onChange={e => {
+                  const nextValue = e.currentTarget.value;
+                  const fmtId = selectedFormat.id;
+                  const fieldKey = field.key;
+                  setOptionValuesByFormat(prev => ({
+                    ...prev,
+                    [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextValue },
+                  }));
+                }}
               >
                 {(field.options ?? []).map(opt => <option key={opt} value={opt}>{opt}</option>)}
               </HTMLSelect>
@@ -257,23 +285,34 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
               disabled={busy}
               checked={currentOptions[field.key] === true}
               title={field.description}
-              onChange={e => setOptionValuesByFormat(prev => ({
-                ...prev,
-                [selectedFormat.id]: { ...(prev[selectedFormat.id] ?? {}), [field.key]: e.currentTarget.checked },
-              }))}
+              onChange={e => {
+                const nextChecked = e.currentTarget.checked;
+                const fmtId = selectedFormat.id;
+                const fieldKey = field.key;
+                setOptionValuesByFormat(prev => ({
+                  ...prev,
+                  [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextChecked },
+                }));
+              }}
             >{field.label}</Checkbox>
           ))}
         </div>
+      )}
+      {!written && !found && activePreview?.status === "loading" && (
+        <p className="artifact-trust-note" role="status" style={{ marginTop: 6 }}>Checking export preflight…</p>
+      )}
+      {!written && !found && activePreview?.status === "failed" && (
+        <p className="artifact-comments-problem" role="alert" style={{ marginTop: 6 }}>Export preflight check failed; refresh or adjust options before exporting.</p>
       )}
       {!written && !found && preview && preview.status === "ok" && preview.totalLossCount > 0 && (
         <div className="artifact-export-preview" style={{ marginTop: 6 }}>
           <p className="artifact-trust-note" role="status">
             {currentOptions?.profile === "strict"
-              ? `Strict profile will refuse this export (${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}). Switch profile to editable or visual-copy, or fix the items below:`
-              : `Preflight: ${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}:`}
+              ? `Strict profile refuses this export (${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}). Switch profile to editable or visual-copy, or fix the items below:`
+              : `Preflight: ${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}${preview.totalLossCount > preview.losses.length ? ` (showing ${preview.losses.length} of ${preview.totalLossCount})` : ""}:`}
           </p>
           <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>
-            {preview.losses.slice(0, 8).map((loss, idx) => <li key={`${idx}:${loss}`}>{loss}</li>)}
+            {preview.losses.slice(0, 12).map((loss, idx) => <li key={`${idx}:${loss}`}>{loss}</li>)}
           </ul>
         </div>
       )}
@@ -285,13 +324,16 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
             {revisionLine(revision, date => dated.format(date))}{revision.current && <> · <strong>{t("the one on this computer")}</strong></>}
           </li>)}</ul>)}
       {problem && <p className="artifact-comments-problem" role="alert">{t(problem)}</p>}
-      {losses.length > 0 && <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>{losses.map(loss => <li key={loss}>{loss}</li>)}</ul>}
+      {losses.length > 0 && <>
+        {totalLossCount > losses.length && <p className="artifact-trust-note">Showing {losses.length} of {totalLossCount} fidelity notes.</p>}
+        <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>{losses.map((loss, idx) => <li key={`${idx}:${loss}`}>{loss}</li>)}</ul>
+      </>}
     </div>
     <div className="artifact-export-actions">
       {written !== null || refused ? <Button onClick={onClose}>{t("Close")}</Button> : <>
         <Button variant="minimal" disabled={busy} onClick={() => waiting ? decide(false) : onClose()}>{t("Cancel")}</Button>
         {waiting ? <Button intent="warning" variant="outlined" disabled={busy} onClick={() => decide(true)}>{t("Let them leave…")}</Button>
-          : <Button intent="primary" disabled={busy || !chosen} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
+          : <Button intent="primary" disabled={busy || !chosen || previewBlocksExport} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
       </>}
     </div>
   </section>;

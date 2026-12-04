@@ -424,7 +424,7 @@ public static partial class DesignSystemCompiler
         {
             if (!modeTokens.TryGetValue(tokenPath, out var tok))
                 return false;
-            if (!string.Equals(tok.Type, "color", StringComparison.OrdinalIgnoreCase) && !IsValidCssColorLiteral(tok.CssValue))
+            if (!string.Equals(tok.Type, "color", StringComparison.OrdinalIgnoreCase))
                 return false;
             if (!IsValidCssColorLiteral(tok.CssValue))
                 return false;
@@ -440,6 +440,14 @@ public static partial class DesignSystemCompiler
         {
             if (!modeTokens.TryGetValue(tokenPath, out var tok) || string.IsNullOrWhiteSpace(tok.CssValue))
                 return false;
+            if (!string.Equals(tok.Type, "fontFamily", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(tok.Type, "typography", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(tok.Type, "string", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (tok.CssValue.Contains(';') || tok.CssValue.Contains('{') || tok.CssValue.Contains('}') || tok.CssValue.Contains("/*", StringComparison.Ordinal))
+                return false;
         }
 
         return true;
@@ -449,31 +457,11 @@ public static partial class DesignSystemCompiler
     {
         if (string.IsNullOrWhiteSpace(raw)) return false;
         var s = raw.Trim();
-        if (s.StartsWith('#'))
-        {
-            var hex = s[1..];
-            return (hex.Length is 3 or 4 or 6 or 8) && hex.All(Uri.IsHexDigit);
-        }
-
+        if (s.Contains(';') || s.Contains('{') || s.Contains('}') || s.Contains("/*", StringComparison.Ordinal))
+            return false;
         var lower = s.ToLowerInvariant();
         if (lower is "transparent" or "currentcolor" or "black" or "white") return true;
-        if ((lower.StartsWith("rgb(", StringComparison.Ordinal)
-             || lower.StartsWith("rgba(", StringComparison.Ordinal)
-             || lower.StartsWith("hsl(", StringComparison.Ordinal)
-             || lower.StartsWith("hsla(", StringComparison.Ordinal)
-             || lower.StartsWith("oklch(", StringComparison.Ordinal)
-             || lower.StartsWith("oklab(", StringComparison.Ordinal)
-             || lower.StartsWith("lch(", StringComparison.Ordinal)
-             || lower.StartsWith("lab(", StringComparison.Ordinal)
-             || lower.StartsWith("color(", StringComparison.Ordinal)
-             || lower.StartsWith("color-mix(", StringComparison.Ordinal))
-            && s.EndsWith(')')
-            && !s.Contains(';') && !s.Contains('{') && !s.Contains('}'))
-        {
-            return true;
-        }
-
-        return false;
+        return DesignSystemAuditor.TryParseColor(s, out _);
     }
 
     /// <summary>Builds a flat JSON dictionary of resolved tokens per mode for runtime consumption.</summary>

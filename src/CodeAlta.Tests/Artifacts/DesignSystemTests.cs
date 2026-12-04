@@ -986,6 +986,7 @@ public sealed class DesignSystemTests
             "color.does.not.exist",
             "space.4",
             "#10B981",
+            "rgb(bogus)",
         };
         deckNode["chartSeries"] = chartSeries;
         File.WriteAllText(deckJsonPath, deckNode.ToJsonString());
@@ -993,21 +994,22 @@ public sealed class DesignSystemTests
         var compiled = DesignSystemCompiler.Compile(folder, "Chart Check", force: true);
         var slidesCss = File.ReadAllText(Path.Combine(folder, "generated", "slides.css"));
 
-        // Valid color token and raw hex color are emitted; invalid dotted path and dimension token are omitted (never IACVT).
+        // Valid color token and raw hex color are emitted; invalid dotted path, dimension token, and rgb(bogus) are omitted (never IACVT).
         StringAssert.Contains(slidesCss, "--ds-chart-1:");
         StringAssert.Contains(slidesCss, "--ds-chart-4: #10B981;");
         Assert.IsFalse(slidesCss.Contains("color.does.not.exist", StringComparison.Ordinal), "Unresolved dotted token path must not be emitted into slides.css.");
         Assert.IsFalse(slidesCss.Contains("--ds-chart-2:", StringComparison.Ordinal), "Unresolved chart color entry must be omitted.");
         Assert.IsFalse(slidesCss.Contains("--ds-chart-3:", StringComparison.Ordinal), "Non-color token entry must be omitted.");
+        Assert.IsFalse(slidesCss.Contains("rgb(bogus)", StringComparison.Ordinal), "Malformed rgb(bogus) literal must be omitted.");
 
         // Additive --ds-slide-* role defaults are emitted.
         StringAssert.Contains(slidesCss, "--ds-slide-surface:");
         StringAssert.Contains(slidesCss, "--ds-slide-ink:");
         StringAssert.Contains(slidesCss, "--ds-slide-accent:");
 
-        // Explicit diagnostic warnings are recorded for the invalid chartSeries entries.
+        // Explicit diagnostic warnings are recorded for all 3 invalid chartSeries entries.
         var chartDiags = (compiled.SlidesDiagnostics ?? []).Where(static d => d.Code == "designSystem.invalidChartColor").ToList();
-        Assert.IsGreaterThanOrEqualTo(2, chartDiags.Count, "Expected invalidChartColor diagnostics for unresolved path and non-color token.");
+        Assert.IsGreaterThanOrEqualTo(3, chartDiags.Count, "Expected invalidChartColor diagnostics for unresolved path, non-color token, and rgb(bogus).");
     }
 
     private sealed class DiagnosticTestArtifactType(Func<IReadOnlyList<ArtifactProblem>> onValidate) : CodeAlta.Plugins.Abstractions.IArtifactType

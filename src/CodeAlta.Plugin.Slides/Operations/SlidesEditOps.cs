@@ -996,15 +996,61 @@ public sealed partial class SlidesArtifactType
 
     private static ValueTask<ArtifactOperationResult> DetachThemeKeepingLookAsync(ArtifactOperationContext context, CancellationToken ct)
     {
+        // 1. Snapshot styles & affirmative-rights redistributable assets into deck.css + assets/theme/ BEFORE removal.
         var (changed, copiedAssets, warnings) = SlidesThemeBinding.SnapshotBoundThemeToDeck(context.Folder);
-        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var allChanged = new List<string>(changed);
+
+        // 2. Atomically remove the `theme` binding from artifact.json and delete `inputs/theme/` inside this staged transaction.
+        var manifestPath = ArtifactPath.Combine(context.Folder, ArtifactManifest.FileName);
+        if (File.Exists(manifestPath))
+        {
+            var manifestNode = JsonNode.Parse(File.ReadAllText(manifestPath, Encoding.UTF8)) as JsonObject;
+            if (manifestNode?["uses"] is JsonArray usesArr)
+            {
+                var remaining = new JsonArray();
+                foreach (var entry in usesArr)
+                {
+                    if (entry is JsonObject obj && string.Equals(obj["slot"]?.GetValue<string>(), "theme", StringComparison.Ordinal))
+                        continue;
+                    if (entry is not null) remaining.Add(entry.DeepClone());
+                }
+
+                if (remaining.Count == 0) manifestNode.Remove("uses");
+                else manifestNode["uses"] = remaining;
+
+                File.WriteAllText(manifestPath, manifestNode.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n", Utf8);
+                allChanged.Add(ArtifactManifest.FileName);
+            }
+        }
+
+        var themeDir = ArtifactPath.Combine(context.Folder, "inputs/theme");
+        if (Directory.Exists(themeDir))
+        {
+            Directory.Delete(themeDir, recursive: true);
+            allChanged.Add("inputs/theme");
+        }
+        var inputsDir = ArtifactPath.Combine(context.Folder, "inputs");
+        if (Directory.Exists(inputsDir) && !Directory.EnumerateFileSystemEntries(inputsDir).Any())
+        {
+            Directory.Delete(inputsDir, recursive: false);
+        }
+
+        // 3. Recompile ONCE against the now-standalone deck!
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+        {
+            throw new ArtifactOperationException(
+                "slides.fatalCompileError",
+                $"Could not detach theme because deck has fatal source errors: {compiled.Diagnostics[0].Message}");
+        }
+
         allChanged.AddRange(compiled.WrittenFiles);
         var allDiagnostics = new List<ArtifactProblem>(warnings);
         allDiagnostics.AddRange(compiled.Diagnostics);
 
         using var outDoc = JsonDocument.Parse(new JsonObject
         {
+            ["detached"] = true,
             ["copiedAssetCount"] = copiedAssets.Count,
             ["warningCount"] = warnings.Count,
         }.ToJsonString());

@@ -1636,8 +1636,13 @@ public sealed partial class ArtifactService
     /// <exception cref="InvalidOperationException">The artifact cannot be read by this version.</exception>
     /// <exception cref="IOException">The output exists and is not replaced, or cannot be written.</exception>
     /// <exception cref="InvalidDataException">The folder holds what an artifact does not: nothing is written.</exception>
-    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+    public ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
         string? projectPath, bool replace, CancellationToken cancellationToken)
+        => ExportAsync(folder, format, outputPath, includeReview, exportOptions, consent, projectPath, replace, expectedRevision: null, cancellationToken);
+
+    /// <summary>Exports an artifact to a file, optionally refusing with <see cref="ArtifactConflictException"/> if the artifact's revision changed since <paramref name="expectedRevision"/>.</summary>
+    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+        string? projectPath, bool replace, string? expectedRevision, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(format);
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
@@ -1646,6 +1651,8 @@ public sealed partial class ArtifactService
         if (IsWithin(output, full)) throw new ArgumentException("The export of an artifact is not written inside the artifact.", nameof(outputPath));
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Read(full, projectPath);
+        if (expectedRevision is not null && !string.Equals(artifact.Revision, expectedRevision, StringComparison.Ordinal))
+            throw new ArtifactConflictException(artifact.Revision);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
         var exporter = GetExporters(projectPath, manifest.Type).FirstOrDefault(candidate => candidate.Contribution.Id == format)?.Contribution
             ?? throw new ArgumentException($"No format `{format}` is available here.", nameof(format));

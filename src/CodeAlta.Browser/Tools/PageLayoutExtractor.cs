@@ -27,6 +27,9 @@ public sealed record PageLayoutExtractOptions
     /// <summary>Gets the maximum number of clipped island captures allowed per document.</summary>
     public int MaximumIslandCount { get; init; } = 32;
 
+    /// <summary>Gets whether to capture a single full-viewport 2x PNG screenshot of the entire slide (used by Visual Copy PPTX).</summary>
+    public bool CaptureFullSlideImage { get; init; }
+
     /// <summary>Gets the optional animation seek position in milliseconds; null seeks animations to their finished resting state.</summary>
     public double? StillTimeMilliseconds { get; init; }
 
@@ -114,7 +117,8 @@ public sealed record MeasuredDocumentLayout(
     string? BackgroundHex,
     IReadOnlyList<MeasuredElementBox> Elements,
     IReadOnlyList<MeasuredIslandCapture> IslandCaptures,
-    IReadOnlyList<string> MissingFontFamilies);
+    IReadOnlyList<string> MissingFontFamilies,
+    byte[]? FullSlidePngBytes = null);
 
 /// <summary>
 /// Measures DOM geometry, computed typography, table structure, and clipped PNG island captures for a single
@@ -219,13 +223,27 @@ public static class PageLayoutExtractor
                 captures.Add(new MeasuredIslandCapture(element.CaptureId!, new MeasuredRect(clipX, clipY, clipW, clipH), png, pxW, pxH));
             }
 
+            byte[]? fullSlidePng = null;
+            if (options.CaptureFullSlideImage)
+            {
+                var fullBudget = Math.Max(options.MaximumIslandPixels, (long)viewportWidth * viewportHeight * 4L);
+                fullSlidePng = await page.ScreenshotAsync(new ScreenshotRequest
+                {
+                    Format = "png",
+                    Clip = (0, 0, viewportWidth, viewportHeight),
+                    Scale = scale,
+                    MaximumPixels = fullBudget,
+                }, token).ConfigureAwait(false);
+            }
+
             return new MeasuredDocumentLayout(
                 viewportWidth,
                 viewportHeight,
                 probe.BackgroundHex,
                 probe.Elements,
                 captures,
-                probe.MissingFontFamilies);
+                probe.MissingFontFamilies,
+                fullSlidePng);
         }, cancellationToken);
     }
 
@@ -280,6 +298,9 @@ public static class PageLayoutExtractor
                   svg.setCurrentTime(targetMs / 1000);
                 }
               } catch { }
+            }
+            if (typeof window.__codealtaSeekShaders === 'function') {
+              try { window.__codealtaSeekShaders(stillMs); } catch { }
             }
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             return { ok: true, error: null };

@@ -96,21 +96,81 @@ public sealed class SlidesSlice3Tests
         StringAssert.Contains(File.ReadAllText(Path.Combine(deckFolder, "inputs", "theme", "tokens.css")), "#7C3AED");
         StringAssert.Contains(File.ReadAllText(Path.Combine(deckFolder, "generated", "slides", "intro.html")), "#7C3AED");
 
-        // Snapshot theme into deck.css before detaching, respecting redistribution rights.
+        // Single-call detach-theme-keeping-look atomically snapshots styles & affirmative-rights redistributable assets,
+        // removes the manifest binding & inputs/theme/ mount, and recompiles into a standalone deck!
+        Assert.IsTrue(File.Exists(Path.Combine(deckFolder, "inputs", "theme", "assets", "catalog.json")), "Projection must emit explicit rights catalog for redistributable assets.");
         var snap = await service.RunOperationAsync(deckFolder, "detach-theme-keeping-look", Json("""{}"""), updated.Artifact.Revision, null, CancellationToken.None);
         Assert.IsTrue(File.Exists(Path.Combine(deckFolder, "deck.css")));
         StringAssert.Contains(File.ReadAllText(Path.Combine(deckFolder, "deck.css")), "#7C3AED");
         Assert.IsTrue(File.Exists(Path.Combine(deckFolder, "assets", "theme", "fonts", "brand-open.woff2")));
         Assert.IsFalse(File.Exists(Path.Combine(deckFolder, "assets", "theme", "fonts", "brand-private.woff2")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(deckFolder, "inputs", "theme")), "Single detach-theme-keeping-look op must remove inputs/theme mount.");
+        Assert.IsNull(ArtifactService.ReadManifest(deckFolder).Manifest?.Uses, "Single detach-theme-keeping-look op must remove theme binding from artifact.json.");
 
-        // Detach the bound input -> OnInputsChangedAsync recompiles without @layer ds-slides, keeps deck.css styling, and deck remains valid.
-        await service.DetachInputAsync(deckFolder, "theme", null, snap.Revision, null, CancellationToken.None);
-        Assert.IsFalse(Directory.Exists(Path.Combine(deckFolder, "inputs", "theme")));
         var slideHtmlAfterDetach = File.ReadAllText(Path.Combine(deckFolder, "generated", "slides", "intro.html"));
         Assert.IsFalse(slideHtmlAfterDetach.Contains("@layer ds-slides", StringComparison.Ordinal));
         StringAssert.Contains(slideHtmlAfterDetach, "#7C3AED");
         var check = await service.CheckAsync(deckFolder, null, CancellationToken.None);
         Assert.IsTrue(check.IsValid, string.Join("; ", check.Errors.Select(static e => e.Message)));
+    }
+
+    [TestMethod]
+    public async Task Slice3ReviewFixes_LegacyInvalidCss_MissingRightsDeny_FatalOnInputsRollback_AndLockedRevisionExport()
+    {
+        var service = CreateService();
+        var dsFolder = Path.Combine(_root, "fix-ds");
+        var deckFolder = Path.Combine(_root, "fix-deck");
+
+        await service.CreateAsync(new()
+        {
+            Folder = dsFolder,
+            Type = DesignSystemArtifactType.TypeId,
+            Title = "Fix DS",
+            Input = Json("""{ "preset": "swiss-editorial" }"""),
+        }, CancellationToken.None);
+        await service.CreateAsync(new()
+        {
+            Folder = deckFolder,
+            Type = SlidesArtifactType.TypeId,
+            Title = "Fix Deck",
+        }, CancellationToken.None);
+
+        // 1. Legacy slides.css with `rgb(bogus)` is stripped on compile with diagnostic (never emitted into slide HTML).
+        var legacyThemeDir = Path.Combine(deckFolder, "inputs", "theme");
+        Directory.CreateDirectory(Path.Combine(legacyThemeDir, "assets", "fonts"));
+        File.WriteAllBytes(Path.Combine(legacyThemeDir, "assets", "fonts", "unknown-rights.woff2"), [0x77, 0x4F, 0x46, 0x32, 0x33]);
+        File.WriteAllText(Path.Combine(legacyThemeDir, "tokens.css"), "@font-face { font-family: 'Mystery'; src: url('assets/fonts/unknown-rights.woff2'); }\n");
+        File.WriteAllText(Path.Combine(legacyThemeDir, "slides.css"), ":root {\n  --ds-chart-1: rgb(bogus);\n  --ds-chart-2: #10B981;\n}\n");
+
+        var compiled = CodeAlta.Plugin.Slides.Compile.SlidesCompiler.Compile(deckFolder, writeOutputs: true);
+        Assert.IsTrue(compiled.Diagnostics.Any(static d => d.Code == "slides.invalidThemeCssDeclaration"));
+        var slideHtml = File.ReadAllText(Path.Combine(deckFolder, "generated", "slides", "intro.html"));
+        Assert.IsFalse(slideHtml.Contains("rgb(bogus)", StringComparison.Ordinal));
+        StringAssert.Contains(slideHtml, "--ds-chart-2: #10B981;");
+
+        // 2. Missing/unknown rights asset is DENIED on detach-theme-keeping-look (never copied without affirmative `redistributable` grant!).
+        var (_, copiedAssets, warnings) = CodeAlta.Plugin.Slides.Compile.SlidesThemeBinding.SnapshotBoundThemeToDeck(deckFolder);
+        Assert.AreEqual(0, copiedAssets.Count);
+        Assert.IsFalse(File.Exists(Path.Combine(deckFolder, "assets", "theme", "fonts", "unknown-rights.woff2")));
+        Assert.IsTrue(warnings.Any(static w => w.Code == "slides.nonRedistributableThemeAsset"));
+        Directory.Delete(Path.Combine(deckFolder, "inputs"), recursive: true);
+
+        // 3. Fatal Markdown error causes BindInputAsync -> OnInputsChangedAsync to abort & preserve prior state cleanly!
+        var goodHtmlBefore = File.ReadAllText(Path.Combine(deckFolder, "generated", "slides", "intro.html"));
+        File.WriteAllText(Path.Combine(deckFolder, "deck.md"), "---\nslides: 1\n: [unclosed yaml\n", new UTF8Encoding(false));
+        await Assert.ThrowsAsync<CodeAlta.Plugins.Abstractions.ArtifactOperationException>(async () =>
+            await service.BindInputAsync(deckFolder, new() { Slot = "theme", ProviderFolder = dsFolder }, null, null, CancellationToken.None));
+        Assert.IsFalse(Directory.Exists(Path.Combine(deckFolder, "inputs", "theme")), "Aborted bind must not leave inputs/theme behind.");
+        Assert.AreEqual(goodHtmlBefore, File.ReadAllText(Path.Combine(deckFolder, "generated", "slides", "intro.html")));
+
+        // Restore valid deck & test locked expectedRevision refusal during ExportAsync!
+        File.WriteAllText(Path.Combine(deckFolder, "deck.md"), "---\nslides: 1\ntitle: Valid\n---\n\n<!-- slide id=\"s1\" -->\n# Hello\n", new UTF8Encoding(false));
+        await service.RunOperationAsync(deckFolder, "sync", null, null, null, CancellationToken.None);
+        var rev = service.Open(deckFolder).Revision!;
+        var outPptx = Path.Combine(_root, "stale.pptx");
+        await Assert.ThrowsExactlyAsync<ArtifactConflictException>(async () =>
+            await service.ExportAsync(deckFolder, SlidesPptxExporter.FormatId, outPptx, false, null, null, null, true, expectedRevision: "wrong-rev-" + rev, CancellationToken.None));
+        Assert.IsFalse(File.Exists(outPptx));
     }
 
     [TestMethod]

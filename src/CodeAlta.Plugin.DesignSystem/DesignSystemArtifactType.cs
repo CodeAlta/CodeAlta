@@ -393,6 +393,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
         }
 
         // 5. Allowlisted redistributable data/media assets under `assets/` (never internal-only fonts or active HTML/JS!)
+        var projectedCatalogAssets = new List<DesignSystemAssetEntry>();
         foreach (var asset in assets.Assets.OrderBy(static a => a.Path, StringComparer.Ordinal))
         {
             if (!ArtifactPath.IsSafe(asset.Path) || !ArtifactPath.IsUnder(asset.Path, "assets")
@@ -424,6 +425,13 @@ public sealed class DesignSystemArtifactType : IArtifactType
             }
 
             files.Add(new(asset.Path, File.ReadAllBytes(full)));
+            projectedCatalogAssets.Add(asset with { Rights = "redistributable" });
+        }
+
+        if (projectedCatalogAssets.Count > 0)
+        {
+            var projectedCatalog = new DesignSystemAssetCatalog { SchemaVersion = 1, Assets = projectedCatalogAssets };
+            files.Add(new("assets/catalog.json", Utf8.GetBytes(JsonSerializer.Serialize(projectedCatalog, DesignSystemJsonContext.Default.DesignSystemAssetCatalog) + "\n")));
         }
 
         return new(new ArtifactProjectionResult

@@ -1600,7 +1600,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     </div>}
     {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId && !view.fromOutside} onClose={() => setExporting(false)}
       onExport={(format, includeReview, options, expectedRevision) => host.export(view, format, includeReview, options, expectedRevision)}
-      onPreviewExport={host.previewExport ? (format, options) => host.previewExport!(view, format, options) : undefined}
+      onPreviewExport={host.previewExport ? (format, includeReview, options) => host.previewExport!(view, format, includeReview, options) : undefined}
       onPush={(place, includeReview) => host.push(view, place, includeReview)}
       onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">

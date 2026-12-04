@@ -60,7 +60,8 @@ public sealed class SlidesPptxPackageWriter
         SlideDocumentAst ast,
         IReadOnlyList<MeasuredDocumentLayout?> measuredSlides,
         SlidesPptxOptions options,
-        byte[]? fallbackPngPlaceholder = null)
+        byte[]? fallbackPngPlaceholder = null,
+        SlidesPptxThemePalette? themePalette = null)
     {
         ArgumentNullException.ThrowIfNull(ast);
         ArgumentNullException.ThrowIfNull(measuredSlides);
@@ -81,15 +82,26 @@ public sealed class SlidesPptxPackageWriter
             var measured = i < measuredSlides.Count ? measuredSlides[i] : null;
             var nodes = new List<SlidesPptxNodeInput>();
 
-            if (measured is not null)
+            if (options.Profile == SlidesExportProfile.VisualCopy)
+            {
+                if (measured?.FullSlidePngBytes is not { Length: > 0 } fullPng)
+                    throw new ArtifactOperationException("pptx.browserRequired", "Visual Copy export requires a Chromium full-slide PNG capture.");
+
+                nodes.Add(new SlidesPptxNodeInput(
+                    Name: $"Slide {seg.SlideId} Visual Copy",
+                    Kind: SlidesPptxNodeKind.Picture,
+                    X: 0,
+                    Y: 0,
+                    Width: ast.Frontmatter.Canvas.Width,
+                    Height: ast.Frontmatter.Canvas.Height,
+                    Image: new SlidesPptxImageInput(fullPng, null, seg.SlideId)));
+            }
+            else if (measured is not null)
             {
                 MapMeasuredSlide(seg, measured, nodes, losses, pngFallback);
             }
             else
             {
-                if (options.Profile == SlidesExportProfile.VisualCopy)
-                    throw new ArtifactOperationException("pptx.browserRequired", "Visual Copy export requires a Chromium browser for slide rendering.");
-
                 losses.Add(new ArtifactProblem(
                     "pptx.structuralFallback",
                     $"Slide `{seg.SlideId}` exported using pure-C# AST structural layout because no browser measurement was supplied.",
@@ -122,7 +134,7 @@ public sealed class SlidesPptxPackageWriter
             Title: ast.Frontmatter.Title ?? "Presentation",
             CanvasWidthPx: ast.Frontmatter.Canvas.Width,
             CanvasHeightPx: ast.Frontmatter.Canvas.Height,
-            Theme: new SlidesPptxThemePalette(),
+            Theme: themePalette ?? new SlidesPptxThemePalette(),
             MasterFooter: ast.Frontmatter.Chrome.Footer,
             ShowSlideNumbers: ast.Frontmatter.Chrome.Number,
             Layouts: layouts,

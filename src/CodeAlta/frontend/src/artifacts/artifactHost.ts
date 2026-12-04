@@ -277,7 +277,7 @@ export type ArtifactsHost = Readonly<{
    */
   export(view: ArtifactViewOpened, format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportResult>;
   /** Previews fidelity losses for a format + options at the current revision without writing a file. */
-  previewExport?(view: ArtifactViewOpened, format: string, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportPreviewResult>;
+  previewExport?(view: ArtifactViewOpened, format: string, includeReview?: boolean, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportPreviewResult>;
   /**
    * Keeps the artifact of a view in a place of a store: a new artifact there, or a new revision of the one the store
    * keeps. It waits for the person as an export does when secrets are found (`exportDecide`).
@@ -377,10 +377,10 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
       if (expectedRevision !== undefined) req.expectedRevision = expectedRevision;
       try { return exported(await api.export(req)); } catch { return { status: "failed", findings: [], losses: [] }; }
     },
-    async previewExport(view, format, options, expectedRevision) {
+    async previewExport(view, format, includeReview = false, options, expectedRevision) {
       if (!api.previewExport) return { status: "unavailable", revision: null, losses: [], totalLossCount: 0 };
       const req: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null } = {
-        expectedEpoch: epoch, token: view.token, format, includeReview: false,
+        expectedEpoch: epoch, token: view.token, format, includeReview,
       };
       if (options !== undefined) req.options = options;
       if (expectedRevision !== undefined) req.expectedRevision = expectedRevision;

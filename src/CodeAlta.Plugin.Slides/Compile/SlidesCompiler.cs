@@ -92,10 +92,11 @@ public static class SlidesCompiler
         var deckCssRel = "deck.css";
         var deckCss = ReadOptionalThemeFile(fullFolder, deckCssRel);
 
-        // Optional Design System inputs/theme/ stylesheets (resolved cleanly if bound).
+        // Optional Design System inputs/theme/ stylesheets (resolved & sanitized cleanly if bound).
         SlidesThemeBinding.ValidateBoundTheme(fullFolder, diagnostics);
         var dsTokensCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/tokens.css");
-        var dsSlidesCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/slides.css");
+        var rawDsSlidesCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/slides.css");
+        var dsSlidesCss = rawDsSlidesCss is not null ? SlidesThemeBinding.SanitizeBoundSlidesCss(rawDsSlidesCss, diagnostics) : null;
         var themeHash = SlidesMarkdownParser.ComputeSha256Hex(Utf8.GetBytes($"{theme.Id}|{deckCss ?? ""}|{dsTokensCss ?? ""}|{dsSlidesCss ?? ""}"));
 
         var compiledSlides = new List<CompiledSlideModel>(ast.Segments.Count);
