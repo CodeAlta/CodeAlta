@@ -27,6 +27,9 @@ public sealed record PageLayoutExtractOptions
     /// <summary>Gets the maximum number of clipped island captures allowed per document.</summary>
     public int MaximumIslandCount { get; init; } = 32;
 
+    /// <summary>Gets whether to capture PNG screenshots of marked island elements (disable for fast geometry/overflow checks).</summary>
+    public bool CaptureIslands { get; init; } = true;
+
     /// <summary>Gets whether to capture a single full-viewport 2x PNG screenshot of the entire slide (used by Visual Copy PPTX).</summary>
     public bool CaptureFullSlideImage { get; init; }
 
@@ -118,7 +121,9 @@ public sealed record MeasuredDocumentLayout(
     IReadOnlyList<MeasuredElementBox> Elements,
     IReadOnlyList<MeasuredIslandCapture> IslandCaptures,
     IReadOnlyList<string> MissingFontFamilies,
-    byte[]? FullSlidePngBytes = null);
+    byte[]? FullSlidePngBytes = null,
+    double OverflowRightPx = 0,
+    double OverflowBottomPx = 0);
 
 /// <summary>
 /// Measures DOM geometry, computed typography, table structure, and clipped PNG island captures for a single
@@ -193,7 +198,9 @@ public static class PageLayoutExtractor
 
             var captures = new List<MeasuredIslandCapture>();
             var maxIslands = Math.Clamp(options.MaximumIslandCount, 0, 128);
-            var markedIslands = probe.Elements.Where(static e => e.MarkedAsCaptureIsland && !string.IsNullOrEmpty(e.CaptureId)).ToList();
+            var markedIslands = options.CaptureIslands
+                ? probe.Elements.Where(static e => e.MarkedAsCaptureIsland && !string.IsNullOrEmpty(e.CaptureId)).ToList()
+                : [];
             if (markedIslands.Count > maxIslands)
                 throw new PagePrintException($"Document contains {markedIslands.Count} marked capture islands, exceeding the limit ({maxIslands}).");
 
@@ -296,7 +303,9 @@ public static class PageLayoutExtractor
                 probe.Elements,
                 captures,
                 probe.MissingFontFamilies,
-                fullSlidePng);
+                fullSlidePng,
+                probe.OverflowRightPx,
+                probe.OverflowBottomPx);
         }, cancellationToken);
     }
 
@@ -622,10 +631,35 @@ public static class PageLayoutExtractor
             });
           }
 
+          // Measure visual overflow past the slide canvas or clipped slots (ignoring full-bleed background/shader layers).
+          const vw = window.innerWidth || document.documentElement.clientWidth || 1920;
+          const vh = window.innerHeight || document.documentElement.clientHeight || 1080;
+          let overflowRightPx = 0;
+          let overflowBottomPx = 0;
+          for (const container of Array.from(document.querySelectorAll('.slide-root, .slide-slot'))) {
+            const cs = getComputedStyle(container);
+            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+            const dx = container.scrollWidth - container.clientWidth;
+            const dy = container.scrollHeight - container.clientHeight;
+            if (dx > overflowRightPx) overflowRightPx = dx;
+            if (dy > overflowBottomPx) overflowBottomPx = dy;
+          }
+          for (const item of elements) {
+            if (item.dataAttributes && item.dataAttributes['data-layout-capture-isolated'] === 'true') continue;
+            const r = item.bounds.x + item.bounds.width;
+            const b = item.bounds.y + item.bounds.height;
+            if (r - vw > overflowRightPx) overflowRightPx = r - vw;
+            if (b - vh > overflowBottomPx) overflowBottomPx = b - vh;
+          }
+          if (overflowRightPx <= 2) overflowRightPx = 0;
+          if (overflowBottomPx <= 2) overflowBottomPx = 0;
+
           return {
             backgroundHex: rootBg,
             elements,
-            missingFontFamilies: missingFonts
+            missingFontFamilies: missingFonts,
+            overflowRightPx: Math.round(overflowRightPx),
+            overflowBottomPx: Math.round(overflowBottomPx)
           };
         })()
         """;
@@ -637,7 +671,9 @@ public static class PageLayoutExtractor
     internal sealed record DomProbeResult(
         [property: JsonPropertyName("backgroundHex")] string? BackgroundHex,
         [property: JsonPropertyName("elements")] IReadOnlyList<MeasuredElementBox> Elements,
-        [property: JsonPropertyName("missingFontFamilies")] IReadOnlyList<string> MissingFontFamilies);
+        [property: JsonPropertyName("missingFontFamilies")] IReadOnlyList<string> MissingFontFamilies,
+        [property: JsonPropertyName("overflowRightPx")] double OverflowRightPx = 0,
+        [property: JsonPropertyName("overflowBottomPx")] double OverflowBottomPx = 0);
 }
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]

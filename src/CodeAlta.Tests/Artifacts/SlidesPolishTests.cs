@@ -377,6 +377,53 @@ public sealed class SlidesPolishTests
         }
     }
 
+    [TestMethod]
+    public async Task CheckDeck_MeasuresCanvasOverflow_AndReportsSlidesContentOverflow()
+    {
+        if (!CodeAlta.Browser.Tools.PageLayoutExtractor.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+        var root = Directory.CreateTempSubdirectory("codealta-slides-overflow-");
+        try
+        {
+            var folder = Path.Combine(root.FullName, "deck");
+            var service = CreateService();
+            await service.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "Overflow" }, CancellationToken.None);
+            var longBullets = string.Join("\n", Enumerable.Range(1, 24).Select(i => $"- Point {i}: this is a presentation bullet that fills vertical space on a 1920x1080 canvas."));
+            File.WriteAllText(Path.Combine(folder, "deck.md"), $"""
+                ---
+                slides: 1
+                title: Overflow Test
+                ---
+
+                <!-- slide id="fits" layout="content" -->
+                # Fits Comfortably
+
+                - Short bullet one
+                - Short bullet two
+                - Short bullet three
+
+                ---
+
+                <!-- slide id="too-tall" layout="content" -->
+                # Way Too Many Bullets
+
+                {longBullets}
+                """, new UTF8Encoding(false));
+
+            var check = await service.RunOperationAsync(folder, "check-deck", null, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
+            Assert.IsTrue(check.Output!.Value.GetProperty("overflowChecked").GetBoolean());
+            Assert.AreEqual(1, check.Output.Value.GetProperty("overflowCount").GetInt32());
+            var diags = check.Diagnostics ?? [];
+            var overflow = diags.Single(d => d.Code == "slides.contentOverflow");
+            StringAssert.Contains(overflow.Message, "too-tall");
+            StringAssert.Contains(overflow.Message, "bottom by");
+            Assert.IsFalse(diags.Any(d => d.Code == "slides.contentOverflow" && d.Message.Contains("fits", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
     private static double Contrast(string hexA, string hexB)
     {
         var a = Luminance(hexA);

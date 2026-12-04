@@ -279,17 +279,97 @@ public sealed partial class SlidesArtifactType : IArtifactType
         return new(new ArtifactOperationResult { Output = doc.RootElement.Clone(), Diagnostics = compiled.Diagnostics });
     }
 
-    private static ValueTask<ArtifactOperationResult> CheckDeckAsync(ArtifactOperationContext context, CancellationToken ct)
+    private static async ValueTask<ArtifactOperationResult> CheckDeckAsync(ArtifactOperationContext context, CancellationToken ct)
     {
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        var diagnostics = new List<ArtifactProblem>(compiled.Diagnostics);
+        var measureOverflow = GetBool(context.Input, "measureOverflow") ?? true;
+        var overflowChecked = false;
+        var overflowCount = 0;
+
+        if (measureOverflow && compiled.Ast.Segments.Count > 0)
+        {
+            if (!CodeAlta.Browser.Tools.PageLayoutExtractor.IsAvailable)
+            {
+                diagnostics.Add(new ArtifactProblem(
+                    "slides.chromiumAbsent",
+                    "Local Chromium browser was not found; slide canvas overflow measurement was skipped.",
+                    "deck.md"));
+            }
+            else if (compiled.CompiledFiles is { } files)
+            {
+                overflowChecked = true;
+                var width = compiled.Scene.CanvasWidth;
+                var height = compiled.Scene.CanvasHeight;
+                var perSlide = new ArtifactProblem?[compiled.Ast.Segments.Count];
+                using var gate = new SemaphoreSlim(Math.Min(4, compiled.Ast.Segments.Count));
+                var tasks = new Task[compiled.Ast.Segments.Count];
+                for (var i = 0; i < compiled.Ast.Segments.Count; i++)
+                {
+                    var idx = i;
+                    var seg = compiled.Ast.Segments[idx];
+                    tasks[idx] = Task.Run(async () =>
+                    {
+                        await gate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            var relHtml = $"generated/slides/{seg.SlideId}.html";
+                            if (!files.TryGetValue(relHtml, out var htmlBytes)) return;
+                            var (bundled, _, _) = SlidesHtmlBundler.BundleHtmlText(context.Folder, relHtml, Utf8.GetString(htmlBytes));
+                            var measured = await CodeAlta.Browser.Tools.PageLayoutExtractor.ExtractAsync(
+                                bundled,
+                                new CodeAlta.Browser.Tools.PageLayoutExtractOptions
+                                {
+                                    ViewportWidth = width,
+                                    ViewportHeight = height,
+                                    CaptureIslands = false,
+                                },
+                                ct).ConfigureAwait(false);
+                            if (measured.OverflowBottomPx > 2 || measured.OverflowRightPx > 2)
+                            {
+                                var axes = new List<string>(2);
+                                if (measured.OverflowBottomPx > 2) axes.Add($"bottom by {(int)Math.Round(measured.OverflowBottomPx)} px");
+                                if (measured.OverflowRightPx > 2) axes.Add($"right by {(int)Math.Round(measured.OverflowRightPx)} px");
+                                perSlide[idx] = new ArtifactProblem(
+                                    "slides.contentOverflow",
+                                    $"Slide `{seg.SlideId}` content overflows the {width}x{height} canvas ({string.Join(", ", axes)}). Split the slide or reduce content so nothing is clipped.",
+                                    seg.SourceFile);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception)
+                        {
+                            // Non-fatal browser measurement failure does not block structural deck linting.
+                        }
+                        finally
+                        {
+                            gate.Release();
+                        }
+                    }, ct);
+                }
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+                foreach (var prob in perSlide)
+                {
+                    if (prob is null) continue;
+                    diagnostics.Add(prob);
+                    overflowCount++;
+                }
+            }
+        }
+
         var payload = new JsonObject
         {
-            ["ok"] = compiled.Diagnostics.Count == 0,
+            ["ok"] = diagnostics.Count == 0,
             ["slideCount"] = compiled.Scene.Slides.Count,
-            ["diagnosticCount"] = compiled.Diagnostics.Count,
+            ["diagnosticCount"] = diagnostics.Count,
+            ["overflowChecked"] = overflowChecked,
+            ["overflowCount"] = overflowCount,
         };
         using var doc = JsonDocument.Parse(payload.ToJsonString());
-        return new(new ArtifactOperationResult { Output = doc.RootElement.Clone(), Diagnostics = compiled.Diagnostics });
+        return new ArtifactOperationResult { Output = doc.RootElement.Clone(), Diagnostics = diagnostics };
     }
 
     private static ValueTask<ArtifactOperationResult> InsertSlideAsync(ArtifactOperationContext context, CancellationToken ct)

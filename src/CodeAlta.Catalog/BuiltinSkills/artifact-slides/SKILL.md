@@ -60,7 +60,7 @@ Prefer typed operations over raw file rewrites so slide IDs, byte spans, and com
 
 ## Craft and verification rules
 
-- Design for a 1920×1080 canvas with 96 px safe margins. The built-in themes set body text at 36 px, slide titles at 76 px, tables at 30 px and code at 26 px: a `content` slide holds a title and about ten lines — six bullets, a table of seven rows, or twelve lines of code. Split what is longer; do not shrink type to fit.
+- Design for a 1920×1080 canvas with 96 px safe margins. The built-in themes set body text at 36 px, slide titles at 76 px, tables at 30 px and code at 26 px: a `content` slide holds a title and about ten lines — six bullets, a table of seven rows, or twelve lines of code. Split what is longer; do not shrink type to fit. When a local Chromium browser is available, `check-deck` measures each rendered slide and reports `slides.contentOverflow` with the slide id and overflow pixels whenever content spills past a slot or canvas edge.
 - One takeaway per slide, stated in its title. Put the picture, the chart or the table in a slot of its own (`content-chart`, `two-column`) rather than under a long list.
 - Use `tone="accent"` or `tone="inverted"` for section dividers and closing slides, not for dense content.
 - Keep diagrams static-first; use safe inline `<svg>` without `<script>`, `on*`, or `<foreignObject>`.

@@ -57,7 +57,8 @@ public sealed record SlidesCompileResult(
     IReadOnlyList<string> WrittenFiles,
     SlidesBuildReceipt Receipt,
     IReadOnlyList<ArtifactProblem> Diagnostics,
-    string AudienceHtml = "");
+    string AudienceHtml = "",
+    IReadOnlyDictionary<string, byte[]>? CompiledFiles = null);
 
 /// <summary>
 /// Deterministic pure-C# compiler for <c>type: "slides"</c>. Emits audience-safe per-slide HTML
@@ -241,7 +242,7 @@ public static class SlidesCompiler
             }
         }
 
-        return new SlidesCompileResult(ast, scene, written, receipt, diagnostics, indexHtml);
+        return new SlidesCompileResult(ast, scene, written, receipt, diagnostics, indexHtml, pendingFiles);
     }
 
     private static string RenderSlideBodyHtml(

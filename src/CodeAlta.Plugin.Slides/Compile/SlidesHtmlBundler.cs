@@ -33,8 +33,23 @@ public static partial class SlidesHtmlBundler
         if (!File.Exists(fullHtmlPath))
             throw new FileNotFoundException($"Compiled slide HTML `{htmlRelativePath}` was not found.", fullHtmlPath);
 
-        var baseDirRel = Path.GetDirectoryName(htmlRelativePath.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
         var html = File.ReadAllText(fullHtmlPath, Encoding.UTF8);
+        return BundleHtmlText(fullFolder, htmlRelativePath, html, maxInlineBytes);
+    }
+
+    /// <summary>Bundles in-memory compiled slide HTML relative to <paramref name="htmlRelativePath"/> without writing to disk.</summary>
+    public static (byte[] HtmlBytes, IReadOnlyList<ArtifactProblem> Problems, bool ExceededBudget) BundleHtmlText(
+        string artifactFolder,
+        string htmlRelativePath,
+        string html,
+        long maxInlineBytes = DefaultMaximumInlineBytes)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(htmlRelativePath);
+        ArgumentNullException.ThrowIfNull(html);
+
+        var fullFolder = Path.GetFullPath(artifactFolder);
+        var baseDirRel = Path.GetDirectoryName(htmlRelativePath.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
         var doc = HtmlParser.ParseDocument(html);
         var problems = new List<ArtifactProblem>();
         var inlinedByRelPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
