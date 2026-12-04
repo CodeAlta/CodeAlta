@@ -935,16 +935,16 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
 ### Slice 5 — Opt-In Spatial Storyboard, Native Editable Charts & Scale Hardening
 *Goal: Unlock CodeAlta's spatial IDE capabilities (`Board` storyboard, native Excel-backed PowerPoint charts) and harden performance for 300-slide / large-media decks.*
 
-- [ ] **5.1 Opt-in `Board` Spatial Storyboard (`storyboard.yaml`)**
+- [x] **5.1 Opt-in `Board` Spatial Storyboard (`storyboard.yaml`)**
   - Wire CodeAlta's existing `ArtboardCanvas` (`Board` mode) for Slides: slides render as fixed-aspect cards (backed by `SlideThumbnailCache.ts`) with visible sequence badges (`1`, `2`, `SKIP`) and section lanes; marquee select, snap guides, align, distribute, and auto-arrange persist x/y coordinates strictly to `storyboard.yaml` **without mutating `deck.md` presentation order**.
   - Add explicit **"Apply board selection as deck order…"** dialog showing an exact before/after sequence preview before running `apply-storyboard-order`.
-- [ ] **5.2 Data-Backed Native Charts (`::: chart`) & PowerPoint *Edit Data* Export**
+- [x] **5.2 Data-Backed Native Charts (`::: chart`) & PowerPoint *Edit Data* Export**
   - Add a structured `::: chart` Markdown block (inline YAML/CSV table primary; optional `data.table/v1` input binding when a provider plugin is present, not a shipping dependency) rendered cleanly via Vega-Lite / SVG in the browser using Design System `--ds-chart-1..6` tokens, and enable the Data Chart entry in `SlideInsertBar`.
   - Implement `SlidesPptxChartWriter` to emit genuine OpenXML chart parts (`ppt/charts/chartN.xml` + embedded `.xlsx` workbook in `ppt/embeddings/`) with matching cached series values so PowerPoint's native **Edit Data → change value → save → reopen** works cleanly (with explicit vector fallback receipt for unsupported chart kinds), and extend privacy sentinel tests to scan embedded `.xlsx` workbooks.
-- [ ] **5.3 Scale & Large-Media Benchmarking (`ArtifactFolderChange` & Completeness Gates)**
+- [x] **5.3 Scale & Large-Media Benchmarking (`ArtifactFolderChange` & Completeness Gates)**
   - Run automated performance & **completeness** benchmarks on synthetic 10 / 129 / 300-slide decks (verifying all 129 and 300 slides load cleanly with zero silent truncation) and a 30 MiB `.mp4` video deck: measure p50/p95 drag-to-paint latency, commit latency, bytes staged, mounted iframe count (must stay bounded to 1 active + preload budget), and memory high-water mark.
   - Only if measured commit latency exceeds target thresholds on 30 MiB clips, implement touched-file staging for immutable content-addressed `assets/` inside `ArtifactFolderChange` (preserving atomicity, locks, crash recovery, and path checks—never hard-linking mutable files into the recovery backup).
-- [ ] **5.4 Optional Non-Blocking Video Export (`.mp4`) & Documentation**
+- [x] **5.4 Optional Non-Blocking Video Export (`.mp4`) & Documentation** *(Slides user guide added under `site/docs/artifacts/slides.md` & verified with `lunet build`; optional local-ffmpeg video exporter kept deferred/non-blocking per plan)*
   - Keep optional local-`ffmpeg` frame-stepped `SlidesVideoExporter` strictly deferred/opt-in (never a release gate; driven by explicit per-step durations or recorded rehearsal timestamps, never real-time screen scraping).
   - Add user guide documentation under `site/` (following `doc/development-guide.md#documentation` and `doc/site-screenshots.md`).
 

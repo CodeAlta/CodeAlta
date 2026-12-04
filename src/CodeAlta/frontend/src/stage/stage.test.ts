@@ -358,7 +358,9 @@ test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and 
   const tabSource = readFileSync(new URL("../artifacts/ArtifactTab.tsx", import.meta.url), "utf8");
   assert.equal(/view\.typeId\s*===\s*["']design-system["']/.test(tabSource), false, "ArtifactTab must not hardcode view.typeId === 'design-system'.");
   assert.ok(tabSource.includes("resolveStageAdapter"), "ArtifactTab must resolve stage adapters via registry.");
-  assert.ok(tabSource.includes('sandbox="allow-scripts"'), "Audience presentation iframe must enforce sandbox=\"allow-scripts\" without allow-same-origin.");
+  assert.ok(tabSource.includes("PresenterView"), "ArtifactTab must delegate presentation to PresenterView.");
+  const presenterSource = readFileSync(new URL("../artifacts/slides/PresenterView.tsx", import.meta.url), "utf8");
+  assert.ok(presenterSource.includes('sandbox="allow-scripts"'), "Audience presentation iframe must enforce sandbox=\"allow-scripts\" without allow-same-origin.");
 
   const railSource = readFileSync(new URL("./StageNavigatorRail.tsx", import.meta.url), "utf8");
   assert.ok(railSource.includes('board.railMode === "filmstrip"'), "StageNavigatorRail must support filmstrip rail mode for slides.");

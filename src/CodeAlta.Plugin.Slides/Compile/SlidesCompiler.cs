@@ -184,8 +184,8 @@ public static class SlidesCompiler
         // Emit generated/deck.json (author metadata for inspector/studio; NOT served on audience route).
         pendingFiles["generated/deck.json"] = JsonSerializer.SerializeToUtf8Bytes(scene, SlidesCompileJsonContext.Default.SlidesScene);
 
-        // Emit generated/board.json (shared Stage v2 manifest).
-        pendingFiles["generated/board.json"] = BuildBoardManifestBytes(scene);
+        // Emit generated/board.json (shared Stage v2 manifest, honoring optional storyboard.yaml coordinates).
+        pendingFiles["generated/board.json"] = BuildBoardManifestBytes(fullFolder, scene);
 
         // Emit standalone offline audience index.html (strips notes, skipped slides, review, host RPC).
         var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss);
@@ -341,7 +341,13 @@ public static class SlidesCompiler
             return;
         }
 
-        if (node.Kind is SlideNodeKind.Block or SlideNodeKind.Steps or SlideNodeKind.Chart)
+        if (node.Kind == SlideNodeKind.Chart)
+        {
+            sb.Append(SlidesChartRenderer.RenderSvgHtml(node));
+            return;
+        }
+
+        if (node.Kind is SlideNodeKind.Block or SlideNodeKind.Steps)
         {
             sb.Append("<div data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
             AppendMotionAttributes(sb, node.Motion);
@@ -684,11 +690,12 @@ public static class SlidesCompiler
         return sb.ToString();
     }
 
-    private static byte[] BuildBoardManifestBytes(SlidesScene scene)
+    private static byte[] BuildBoardManifestBytes(string fullFolder, SlidesScene scene)
     {
         var pages = new List<SlideBoardPage> { new("deck", scene.Title) };
         var sections = new List<SlideBoardSection>();
         var artboards = new List<SlideBoardArtboard>(scene.Slides.Count);
+        var savedPositions = ReadStoryboardPositions(fullFolder);
 
         const int cols = 4;
         const int gapX = 120;
@@ -700,8 +707,8 @@ public static class SlidesCompiler
             var slide = scene.Slides[i];
             var col = i % cols;
             var row = i / cols;
-            var x = col * (scene.CanvasWidth + gapX);
-            var y = row * (scene.CanvasHeight + gapY);
+            var x = savedPositions.TryGetValue(slide.Id, out var pos) ? pos.X : col * (scene.CanvasWidth + gapX);
+            var y = savedPositions.TryGetValue(slide.Id, out pos) ? pos.Y : row * (scene.CanvasHeight + gapY);
 
             if (!string.IsNullOrWhiteSpace(slide.Section) && seenSections.Add(slide.Section))
             {
@@ -852,6 +859,40 @@ public static class SlidesCompiler
                     "deck.css"));
             }
         }
+    }
+
+    private static Dictionary<string, (int X, int Y)> ReadStoryboardPositions(string fullFolder)
+    {
+        var map = new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, "storyboard.yaml", out var sbPath) || !File.Exists(sbPath))
+            return map;
+        try
+        {
+            var lines = File.ReadAllText(sbPath, Encoding.UTF8).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+            foreach (var raw in lines)
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith('#') || line == "positions:" || line.StartsWith("version:", StringComparison.Ordinal))
+                    continue;
+                var colon = line.IndexOf(':');
+                if (colon <= 0) continue;
+                var id = line[..colon].Trim();
+                var rest = line[(colon + 1)..];
+                var xm = System.Text.RegularExpressions.Regex.Match(rest, @"\bx\s*:\s*(-?\d+)");
+                var ym = System.Text.RegularExpressions.Regex.Match(rest, @"\by\s*:\s*(-?\d+)");
+                if (xm.Success && ym.Success
+                    && int.TryParse(xm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var x)
+                    && int.TryParse(ym.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var y))
+                {
+                    map[id] = (x, y);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return map;
     }
 
     private static string? ReadOptionalThemeFile(string artifactFolder, string relPath)

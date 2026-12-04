@@ -132,6 +132,47 @@ public sealed class SlidesPptxPackageWriter
                 }
             }
 
+            // Map any `::: chart` nodes to genuine native OpenXML charts (ppt/charts/chartN.xml + embedded .xlsx workbook)!
+            if (options.Profile != SlidesExportProfile.VisualCopy)
+            {
+                void CollectCharts(IReadOnlyList<SlideNodeAst> list, FrameGeometry? parentFrame)
+                {
+                    foreach (var n in list)
+                    {
+                        var effFrame = n.Frame ?? parentFrame;
+                        if (n.Kind == SlideNodeKind.Chart && CodeAlta.Plugin.Slides.Compile.SlidesChartRenderer.TryParse(n) is { } parsedChart)
+                        {
+                            var chartInput = new SlidesPptxChartInput(
+                                parsedChart.ChartType,
+                                parsedChart.Title,
+                                parsedChart.Categories,
+                                [.. parsedChart.Series.Select(static s => new SlidesPptxChartSeriesInput(s.Name, s.Values))]);
+                            var existingIdx = nodes.FindIndex(x => string.Equals(x.Name, n.NodeId, StringComparison.Ordinal));
+                            var bounds = existingIdx >= 0
+                                ? (nodes[existingIdx].X, nodes[existingIdx].Y, nodes[existingIdx].Width, nodes[existingIdx].Height)
+                                : effFrame is { } fg
+                                    ? (fg.X, fg.Y, fg.Width, fg.Height)
+                                    : (160.0, 240.0, 1600.0, 680.0);
+                            var chartNode = new SlidesPptxNodeInput(
+                                Name: n.NodeId,
+                                Kind: SlidesPptxNodeKind.Chart,
+                                X: bounds.Item1,
+                                Y: bounds.Item2,
+                                Width: bounds.Item3,
+                                Height: bounds.Item4,
+                                Step: n.Motion?.Step,
+                                MatchKey: n.Motion?.Match,
+                                Chart: chartInput);
+                            if (existingIdx >= 0) nodes[existingIdx] = chartNode;
+                            else nodes.Add(chartNode);
+                            continue;
+                        }
+                        if (n.Children is { Count: > 0 } ch) CollectCharts(ch, effFrame);
+                    }
+                }
+                CollectCharts(seg.Nodes, null);
+            }
+
             // If this slide has a shader background and we are in Editable mode without a captured shader island, emit its static poster/fallback behind content.
             if (options.Profile != SlidesExportProfile.VisualCopy)
             {
@@ -222,16 +263,19 @@ public sealed class SlidesPptxPackageWriter
 
         var hasAnyNotes = options.IncludeNotes && visibleSlides.Any(static s => !string.IsNullOrWhiteSpace(s.NotesText));
         var mediaFiles = new List<(string Path, byte[] Bytes)>();
-        var slideMediaRels = new Dictionary<int, List<(string RelId, string Target)>>();
+        var chartParts = new List<(int ChartNum, SlidesPptxChartInput Chart)>();
+        var slideMediaRels = new Dictionary<int, List<(string RelId, string RelType, string Target)>>();
         var slideNotesIndices = new HashSet<int>();
 
-        // Pre-allocate media paths for all pictures so relationships and zip entries stay deterministic.
+        // Pre-allocate media and chart paths so relationships and zip entries stay deterministic.
         var mediaSeq = 0;
+        var chartSeq = 0;
         var nodeMediaMap = new Dictionary<(int SlideIdx, int NodeIdx), (string PngRelId, string? SvgRelId)>();
+        var nodeChartMap = new Dictionary<(int SlideIdx, int NodeIdx), string>();
         for (var sIdx = 0; sIdx < visibleSlides.Count; sIdx++)
         {
             var slide = visibleSlides[sIdx];
-            var rels = new List<(string RelId, string Target)>();
+            var rels = new List<(string RelId, string RelType, string Target)>();
             var nextRelNum = 2; // rId1 is always slideLayout; notesSlide takes next if present
             if (options.IncludeNotes && !string.IsNullOrWhiteSpace(slide.NotesText))
             {
@@ -242,12 +286,22 @@ public sealed class SlidesPptxPackageWriter
             for (var nIdx = 0; nIdx < slide.Nodes.Count; nIdx++)
             {
                 var node = slide.Nodes[nIdx];
+                if (node.Kind == SlidesPptxNodeKind.Chart && node.Chart is not null)
+                {
+                    var chartNum = ++chartSeq;
+                    var chartRelId = $"rId{nextRelNum++}";
+                    chartParts.Add((chartNum, node.Chart));
+                    rels.Add((chartRelId, SlidesPptxChartWriter.RelTypeChart, $"../charts/chart{chartNum}.xml"));
+                    nodeChartMap[(sIdx, nIdx)] = chartRelId;
+                    continue;
+                }
+
                 if (node.Kind != SlidesPptxNodeKind.Picture || node.Image is null) continue;
 
                 var pngName = $"image{++mediaSeq}.png";
                 var pngRelId = $"rId{nextRelNum++}";
                 mediaFiles.Add(($"ppt/media/{pngName}", node.Image.PngFallbackBytes));
-                rels.Add((pngRelId, $"../media/{pngName}"));
+                rels.Add((pngRelId, RelTypeImage, $"../media/{pngName}"));
 
                 string? svgRelId = null;
                 if (node.Image.SvgBytes is { Length: > 0 } svgBytes)
@@ -255,7 +309,7 @@ public sealed class SlidesPptxPackageWriter
                     var svgName = $"image{++mediaSeq}.svg";
                     svgRelId = $"rId{nextRelNum++}";
                     mediaFiles.Add(($"ppt/media/{svgName}", svgBytes));
-                    rels.Add((svgRelId, $"../media/{svgName}"));
+                    rels.Add((svgRelId, RelTypeImage, $"../media/{svgName}"));
                 }
 
                 nodeMediaMap[(sIdx, nIdx)] = (pngRelId, svgRelId);
@@ -266,7 +320,7 @@ public sealed class SlidesPptxPackageWriter
 
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
-            WriteXmlEntry(zip, "[Content_Types].xml", w => WriteContentTypes(w, layouts.Count, visibleSlides.Count, hasAnyNotes, slideNotesIndices));
+            WriteXmlEntry(zip, "[Content_Types].xml", w => WriteContentTypes(w, layouts.Count, visibleSlides.Count, hasAnyNotes, slideNotesIndices, chartParts.Count));
             WriteXmlEntry(zip, "_rels/.rels", WriteRootRels);
             WriteXmlEntry(zip, "docProps/core.xml", w => WriteCoreProps(w, deck.Title));
             WriteXmlEntry(zip, "docProps/app.xml", w => WriteAppProps(w, visibleSlides.Count));
@@ -301,7 +355,7 @@ public sealed class SlidesPptxPackageWriter
                 var layoutNum = layoutIndexById.TryGetValue(slide.LayoutId, out var li) ? li : 1;
                 var hasNotes = slideNotesIndices.Contains(sIdx);
 
-                WriteXmlEntry(zip, $"ppt/slides/slide{slideNum}.xml", w => WriteSlide(w, slide, sIdx, nodeMediaMap, options));
+                WriteXmlEntry(zip, $"ppt/slides/slide{slideNum}.xml", w => WriteSlide(w, slide, sIdx, nodeMediaMap, nodeChartMap, options));
                 WriteXmlEntry(zip, $"ppt/slides/_rels/slide{slideNum}.xml.rels", w => WriteSlideRels(w, layoutNum, hasNotes ? slideNum : null, slideMediaRels[sIdx]));
 
                 if (hasNotes)
@@ -309,6 +363,16 @@ public sealed class SlidesPptxPackageWriter
                     WriteXmlEntry(zip, $"ppt/notesSlides/notesSlide{slideNum}.xml", w => WriteNotesSlide(w, slide.NotesText!));
                     WriteXmlEntry(zip, $"ppt/notesSlides/_rels/notesSlide{slideNum}.xml.rels", w => WriteNotesSlideRels(w, slideNum));
                 }
+            }
+
+            foreach (var (chartNum, chartInput) in chartParts)
+            {
+                WriteXmlEntry(zip, $"ppt/charts/chart{chartNum}.xml", w => SlidesPptxChartWriter.WriteChartXml(w, chartInput));
+                WriteXmlEntry(zip, $"ppt/charts/_rels/chart{chartNum}.xml.rels", w => SlidesPptxChartWriter.WriteChartRels(w, chartNum));
+                var xlsxBytes = SlidesPptxChartWriter.BuildEmbeddedWorkbookBytes(chartInput);
+                var xlsxEntry = zip.CreateEntry($"ppt/embeddings/Microsoft_Excel_Worksheet{chartNum}.xlsx", CompressionLevel.Optimal);
+                using var xs = xlsxEntry.Open();
+                xs.Write(xlsxBytes, 0, xlsxBytes.Length);
             }
 
             foreach (var (path, bytes) in mediaFiles)
@@ -653,7 +717,7 @@ public sealed class SlidesPptxPackageWriter
         writer.WriteEndDocument();
     }
 
-    private static void WriteContentTypes(XmlWriter w, int layoutCount, int slideCount, bool hasAnyNotes, HashSet<int> slideNotesIndices)
+    private static void WriteContentTypes(XmlWriter w, int layoutCount, int slideCount, bool hasAnyNotes, HashSet<int> slideNotesIndices, int chartCount)
     {
         w.WriteStartElement("Types", NsCt);
         WriteDefaultType(w, "rels", "application/vnd.openxmlformats-package.relationships+xml");
@@ -661,6 +725,8 @@ public sealed class SlidesPptxPackageWriter
         WriteDefaultType(w, "png", "image/png");
         WriteDefaultType(w, "jpeg", "image/jpeg");
         WriteDefaultType(w, "svg", "image/svg+xml");
+        if (chartCount > 0)
+            WriteDefaultType(w, "xlsx", SlidesPptxChartWriter.ContentTypeXlsx);
 
         WriteOverrideType(w, "/ppt/presentation.xml", "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
         WriteOverrideType(w, "/ppt/slideMasters/slideMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml");
@@ -668,6 +734,8 @@ public sealed class SlidesPptxPackageWriter
             WriteOverrideType(w, $"/ppt/slideLayouts/slideLayout{i}.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
         for (var i = 1; i <= slideCount; i++)
             WriteOverrideType(w, $"/ppt/slides/slide{i}.xml", "application/vnd.openxmlformats-officedocument.presentationml.slide+xml");
+        for (var i = 1; i <= chartCount; i++)
+            WriteOverrideType(w, $"/ppt/charts/chart{i}.xml", SlidesPptxChartWriter.ContentTypeChart);
         if (hasAnyNotes)
         {
             WriteOverrideType(w, "/ppt/notesMasters/notesMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml");
@@ -1011,6 +1079,7 @@ public sealed class SlidesPptxPackageWriter
         SlidesPptxSlideInput slide,
         int slideIndex,
         Dictionary<(int SlideIdx, int NodeIdx), (string PngRelId, string? SvgRelId)> nodeMediaMap,
+        Dictionary<(int SlideIdx, int NodeIdx), string> nodeChartMap,
         SlidesPptxOptions options)
     {
         w.WriteStartElement("p", "sld", NsP);
@@ -1056,6 +1125,13 @@ public sealed class SlidesPptxPackageWriter
                         WritePictureNode(w, emittedId.Value, node, media.PngRelId, media.SvgRelId);
                     }
                     break;
+                case SlidesPptxNodeKind.Chart:
+                    if (nodeChartMap.TryGetValue((slideIndex, nIdx), out var chartRelId))
+                    {
+                        emittedId = nextShapeId++;
+                        SlidesPptxChartWriter.WriteChartGraphicFrame(w, emittedId.Value, node, chartRelId);
+                    }
+                    break;
             }
 
             if (emittedId is { } id && node.Step is > 0)
@@ -1081,14 +1157,14 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteSlideRels(XmlWriter w, int layoutNum, int? notesSlideNum, List<(string RelId, string Target)> mediaRels)
+    private static void WriteSlideRels(XmlWriter w, int layoutNum, int? notesSlideNum, List<(string RelId, string RelType, string Target)> extraRels)
     {
         w.WriteStartElement("Relationships", NsRel);
         WriteRel(w, "rId1", RelTypeSlideLayout, $"../slideLayouts/slideLayout{layoutNum}.xml");
         if (notesSlideNum is { } notesNum)
             WriteRel(w, "rId2", RelTypeNotesSlide, $"../notesSlides/notesSlide{notesNum}.xml");
-        foreach (var (relId, target) in mediaRels)
-            WriteRel(w, relId, RelTypeImage, target);
+        foreach (var (relId, relType, target) in extraRels)
+            WriteRel(w, relId, relType, target);
         w.WriteEndElement();
     }
 

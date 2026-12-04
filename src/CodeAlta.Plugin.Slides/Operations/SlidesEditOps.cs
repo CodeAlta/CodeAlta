@@ -827,6 +827,7 @@ public sealed partial class SlidesArtifactType
             "callout" or "frame" => $"::: frame {{#{nodeId} x={FmtNum(x)} y={FmtNum(y)} w={FmtNum(w)} h={FmtNum(h)} layer=2}}{eol}**Callout:** Key insight goes here.{eol}:::",
             "svg" => $"<svg viewBox=\"0 0 320 140\" width=\"320\" height=\"140\" xmlns=\"http://www.w3.org/2000/svg\">{eol}  <rect x=\"12\" y=\"12\" width=\"296\" height=\"116\" rx=\"16\" fill=\"rgba(56,189,248,0.16)\" stroke=\"#38bdf8\" stroke-width=\"2\" />{eol}  <text x=\"160\" y=\"76\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"20\" font-weight=\"600\">Diagram</text>{eol}</svg>",
             "math" => $"$${eol}E = mc^2{eol}$$",
+            "chart" => $"::: chart {{#{nodeId} type=column title=\"Quarterly Growth\"}}{eol}| Quarter | Revenue | Target |{eol}| --- | ---: | ---: |{eol}| Q1 | 120 | 110 |{eol}| Q2 | 148 | 135 |{eol}| Q3 | 172 | 160 |{eol}| Q4 | 215 | 190 |{eol}:::",
             "shader" => $"::: shader {{#{nodeId} preset=aurora {(string.IsNullOrWhiteSpace(src) ? "" : $"image=\"{src}\" ")}speed=0.6 still=1500ms}}{eol}:::",
             _ => $"Key point goes here. {{#{nodeId}}}",
         };
@@ -1229,6 +1230,170 @@ public sealed partial class SlidesArtifactType
             Output = outDoc.RootElement.Clone(),
             Diagnostics = transRes.Diagnostics,
         };
+    }
+
+    private static ValueTask<ArtifactOperationResult> SaveStoryboardAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var ast = SlidesMarkdownParser.Parse(context.Folder);
+        EnsureNoFatalRootErrors(ast);
+        if (context.Input is not { ValueKind: JsonValueKind.Object } obj
+            || !obj.TryGetProperty("positions", out var posEl)
+            || posEl.ValueKind != JsonValueKind.Array)
+        {
+            throw new ArtifactOperationException("slides.invalidInput", "`positions` array is required.");
+        }
+
+        var validSlideIds = new HashSet<string>(ast.Segments.Select(static s => s.SlideId), StringComparer.Ordinal);
+        var merged = new SortedDictionary<string, (int X, int Y)>(StringComparer.Ordinal);
+
+        // Preserve any previously saved positions for slides not included in this incremental move.
+        var sbPath = ArtifactPath.Combine(context.Folder, "storyboard.yaml");
+        if (File.Exists(sbPath) || Directory.Exists(sbPath))
+        {
+            if (!SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "storyboard.yaml", out var safeSb))
+            {
+                throw new ArtifactOperationException("slides.invalidPath", "storyboard.yaml cannot be a symbolic link or outside the artifact folder.");
+            }
+            sbPath = safeSb;
+        }
+        if (File.Exists(sbPath))
+        {
+            foreach (var raw in File.ReadAllText(sbPath, Encoding.UTF8).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+            {
+                var line = raw.Trim();
+                var colon = line.IndexOf(':');
+                if (colon <= 0) continue;
+                var id = line[..colon].Trim();
+                if (!validSlideIds.Contains(id)) continue;
+                var rest = line[(colon + 1)..];
+                var xm = Regex.Match(rest, @"\bx\s*:\s*(-?\d+)");
+                var ym = Regex.Match(rest, @"\by\s*:\s*(-?\d+)");
+                if (xm.Success && ym.Success
+                    && int.TryParse(xm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ex)
+                    && int.TryParse(ym.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ey))
+                {
+                    merged[id] = (ex, ey);
+                }
+            }
+        }
+
+        foreach (var item in posEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var id = GetRequiredString(item, "id");
+            if (!validSlideIds.Contains(id)) continue;
+            var rawX = GetOptionalDouble(item, "x") ?? 0;
+            var rawY = GetOptionalDouble(item, "y") ?? 0;
+            if (!double.IsFinite(rawX) || !double.IsFinite(rawY))
+                throw new ArtifactOperationException("slides.invalidInput", "Storyboard coordinates must be finite numbers.");
+            var x = (int)Math.Clamp(Math.Round(rawX), -100_000, 100_000);
+            var y = (int)Math.Clamp(Math.Round(rawY), -100_000, 100_000);
+            merged[id] = (x, y);
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("version: 1\npositions:\n");
+        foreach (var (id, (x, y)) in merged)
+        {
+            sb.Append("  ").Append(id).Append(": { x: ").Append(x.ToString(CultureInfo.InvariantCulture))
+              .Append(", y: ").Append(y.ToString(CultureInfo.InvariantCulture)).Append(" }\n");
+        }
+
+        File.WriteAllText(sbPath, sb.ToString(), Utf8);
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        var changed = new List<string> { "storyboard.yaml" };
+        changed.AddRange(compiled.WrittenFiles);
+
+        using var outDoc = JsonDocument.Parse(new JsonObject { ["savedCount"] = merged.Count }.ToJsonString());
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Output = outDoc.RootElement.Clone(),
+            Diagnostics = compiled.Diagnostics,
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> ApplyStoryboardOrderAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var ast = SlidesMarkdownParser.Parse(context.Folder);
+        EnsureNoFatalRootErrors(ast);
+        var requested = GetStringArray(context.Input, "orderedIds");
+        var dryRun = context.Input is { ValueKind: JsonValueKind.Object } obj
+            && obj.TryGetProperty("dryRun", out var dr)
+            && dr.ValueKind == JsonValueKind.True;
+
+        var beforeOrder = ast.Segments.Select(static s => s.SlideId).ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var afterOrder = new List<string>(beforeOrder.Count);
+        foreach (var id in requested)
+        {
+            if (beforeOrder.Contains(id, StringComparer.Ordinal) && seen.Add(id))
+                afterOrder.Add(id);
+        }
+        foreach (var id in beforeOrder)
+        {
+            if (seen.Add(id)) afterOrder.Add(id);
+        }
+
+        var changedCount = 0;
+        for (var i = 0; i < beforeOrder.Count; i++)
+        {
+            if (!string.Equals(beforeOrder[i], afterOrder[i], StringComparison.Ordinal)) changedCount++;
+        }
+
+        var beforeArr = new JsonArray();
+        foreach (var id in beforeOrder) beforeArr.Add((JsonNode)JsonValue.Create(id)!);
+        var afterArr = new JsonArray();
+        foreach (var id in afterOrder) afterArr.Add((JsonNode)JsonValue.Create(id)!);
+
+        if (dryRun || changedCount == 0)
+        {
+            using var dryDoc = JsonDocument.Parse(new JsonObject
+            {
+                ["dryRun"] = dryRun,
+                ["changedCount"] = changedCount,
+                ["beforeOrder"] = beforeArr,
+                ["afterOrder"] = afterArr,
+            }.ToJsonString());
+            return new(new ArtifactOperationResult { Output = dryDoc.RootElement.Clone() });
+        }
+
+        // Reorder deck.md cleanly in exact afterOrder sequence, preserving includes and separators.
+        var entries = ExtractRootSegmentEntries(ast);
+        var byId = new Dictionary<string, string>(ast.Segments.Count, StringComparer.Ordinal);
+        for (var i = 0; i < ast.Segments.Count; i++)
+        {
+            byId[ast.Segments[i].SlideId] = entries[i];
+        }
+        var reorderedEntries = afterOrder.Select(id => byId[id]).ToList();
+        WriteRootFromEntries(context.Folder, ast, reorderedEntries);
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        var changed = new List<string> { SlidesMarkdownParser.RootFileName };
+        changed.AddRange(compiled.WrittenFiles);
+
+        var undoOrderArr = new JsonArray();
+        foreach (var id in beforeOrder) undoOrderArr.Add((JsonNode)JsonValue.Create(id)!);
+        using var undoDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["orderedIds"] = undoOrderArr,
+            ["dryRun"] = false,
+        }.ToJsonString());
+
+        using var outDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["dryRun"] = false,
+            ["changedCount"] = changedCount,
+            ["beforeOrder"] = beforeArr,
+            ["afterOrder"] = afterArr,
+        }.ToJsonString());
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Output = outDoc.RootElement.Clone(),
+            Undo = new ArtifactUndoOperation("apply-storyboard-order", undoDoc.RootElement.Clone()),
+            Diagnostics = compiled.Diagnostics,
+        });
     }
 
     private static ValueTask<ArtifactOperationResult> PreviewExportOpAsync(ArtifactOperationContext context, CancellationToken ct)

@@ -91,6 +91,16 @@ public sealed record SlidesPptxImageInput(
     byte[]? SvgBytes = null,
     string AltText = "");
 
+/// <summary>Native chart data exported as <c>ppt/charts/chartN.xml</c> plus an embedded <c>.xlsx</c> workbook.</summary>
+public sealed record SlidesPptxChartSeriesInput(string Name, IReadOnlyList<double> Values);
+
+/// <summary>Structured chart payload attached to a <see cref="SlidesPptxNodeKind.Chart"/> node.</summary>
+public sealed record SlidesPptxChartInput(
+    string ChartType,
+    string? Title,
+    IReadOnlyList<string> Categories,
+    IReadOnlyList<SlidesPptxChartSeriesInput> Series);
+
 /// <summary>Kind of object emitted onto a PowerPoint slide.</summary>
 public enum SlidesPptxNodeKind
 {
@@ -100,6 +110,8 @@ public enum SlidesPptxNodeKind
     Table,
     /// <summary>Native picture (<c>p:pic</c> with <c>a:blip</c> PNG fallback and optional <c>asvg:svgBlip</c>).</summary>
     Picture,
+    /// <summary>Native editable DrawingML chart (<c>ppt/charts/chartN.xml</c> + embedded <c>.xlsx</c>).</summary>
+    Chart,
 }
 
 /// <summary>One concrete visual object emitted onto a PowerPoint slide.</summary>
@@ -123,7 +135,8 @@ public sealed record SlidesPptxNodeInput(
     IReadOnlyList<double>? RowHeightsPx = null,
     SlidesPptxImageInput? Image = null,
     int? Step = null,
-    string? MatchKey = null);
+    string? MatchKey = null,
+    SlidesPptxChartInput? Chart = null);
 
 /// <summary>One slide ready to be serialized into <c>ppt/slides/slideN.xml</c>.</summary>
 public sealed record SlidesPptxSlideInput(

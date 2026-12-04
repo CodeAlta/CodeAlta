@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, Card, Divider, Menu, MenuItem, PopoverNext, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
 
-export type SlideInsertKind = "text" | "heading" | "image" | "shape" | "table" | "video" | "svg" | "math" | "shader" | "callout";
+export type SlideInsertKind = "text" | "heading" | "image" | "shape" | "table" | "chart" | "video" | "svg" | "math" | "shader" | "callout";
 
 export type SlideInsertBarProps = Readonly<{
   slideId: string;
@@ -64,6 +64,7 @@ export function SlideInsertBar({
               <MenuItem icon={<AppIcon name="edit" size={13} />} text="Heading" onClick={() => run("heading")} />
               <MenuItem icon={<AppIcon name="notes" size={13} />} text="Callout frame" onClick={() => run("callout")} />
               <MenuItem icon={<AppIcon name="play" size={13} />} text="Video clip" onClick={() => run("video")} />
+              <MenuItem icon={<AppIcon name="grid" size={13} />} text="Data chart" onClick={() => run("chart")} />
               <MenuItem icon={<AppIcon name="palette" size={13} />} text="Inline SVG diagram" onClick={() => run("svg")} />
               <MenuItem icon={<AppIcon name="sigma" size={13} />} text="KaTeX Math" onClick={() => run("math")} />
               <MenuItem icon={<AppIcon name="whatsNew" size={13} />} text="Animated shader background" onClick={() => run("shader")} />

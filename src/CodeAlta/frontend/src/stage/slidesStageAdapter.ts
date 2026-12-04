@@ -69,6 +69,12 @@ export const slidesStageAdapter: StageHostAdapter = {
           ctx.setSelection([`board:${slideId}`, res.output.nodeId]);
         }
       },
+      onArtboardMove: (moves, baseRevision) => {
+        if (moves.length === 0) return;
+        ctx.optimisticMoveArtboards(moves);
+        const positions = moves.map(m => ({ id: m.id, x: Math.round(m.x), y: Math.round(m.y) }));
+        void ctx.invokeOperation("save-storyboard", { positions }, baseRevision || ctx.getRevision()).catch(() => undefined);
+      },
     };
   },
 };
