@@ -441,7 +441,7 @@ public static partial class SlidesMarkdownParser
                 return null;
             }
 
-            var attrs = ParseContainerAttributes(container);
+            var attrs = ParseContainerAttributes(container, out var containerClasses);
             var explicitId = attrs.TryGetValue("id", out var idVal) && SlideIdRegex().IsMatch(idVal) ? idVal : null;
             var nodeId = explicitId ?? $"{slideId}-n{++anonCounter}";
             var openingLineSpan = ComputeFirstLineSpan(fileBytes, outerSpan);
@@ -498,7 +498,8 @@ public static partial class SlidesMarkdownParser
                 StructuralGuardSha256: structuralGuard,
                 Children: children,
                 RawAttributes: attrs,
-                Shader: shader);
+                Shader: shader,
+                Classes: containerClasses);
         }
 
         if (block is HeadingBlock heading)
@@ -523,7 +524,8 @@ public static partial class SlidesMarkdownParser
                 OpeningLineSpan: null,
                 MarkdownText: innerText,
                 SpanSha256: ComputeSha256Hex(innerBytes),
-                StructuralGuardSha256: guard);
+                StructuralGuardSha256: guard,
+                Classes: ExtractSafeClasses(htmlAttrs, null));
         }
 
         if (block is Table table)
@@ -547,7 +549,8 @@ public static partial class SlidesMarkdownParser
                 MarkdownText: rawMarkdown,
                 SpanSha256: ComputeSha256Hex(rawBytes),
                 StructuralGuardSha256: guard,
-                Cells: cells);
+                Cells: cells,
+                Classes: ExtractSafeClasses(htmlAttrs, null));
         }
 
         if (block is HtmlBlock htmlBlock)
@@ -585,9 +588,11 @@ public static partial class SlidesMarkdownParser
             var isSvg = trimmedPara.StartsWith("<svg", StringComparison.OrdinalIgnoreCase) && trimmedPara.EndsWith("</svg>", StringComparison.OrdinalIgnoreCase);
             var isImage = !isSvg && trimmedPara.StartsWith("![", StringComparison.Ordinal) && !trimmedPara.Contains('\n');
             var kind = isSvg ? SlideNodeKind.SvgIsland : isImage ? SlideNodeKind.Image : SlideNodeKind.Paragraph;
-            var innerSpan = isSvg ? outerSpan : StripTrailingAttributeSpan(fileBytes, outerSpan);
+            string? trailingAttrText = null;
+            var innerSpan = isSvg ? outerSpan : StripTrailingAttributeSpan(fileBytes, outerSpan, out trailingAttrText);
             var innerBytes = fileBytes.AsSpan(innerSpan.ByteOffset, innerSpan.ByteLength);
             var guard = ComputeSha256Hex(Encoding.UTF8.GetBytes($"{effectiveLayout}|{parentKey}|{kind}|{parentSlot}|{siblingIndex}/{siblingCount}"));
+            var paraClasses = ExtractSafeClasses(htmlAttrs, trailingAttrText);
 
             return new SlideNodeAst(
                 NodeId: nodeId,
@@ -601,7 +606,8 @@ public static partial class SlidesMarkdownParser
                 OpeningLineSpan: null,
                 MarkdownText: Encoding.UTF8.GetString(innerBytes),
                 SpanSha256: ComputeSha256Hex(innerBytes),
-                StructuralGuardSha256: guard);
+                StructuralGuardSha256: guard,
+                Classes: paraClasses);
         }
 
         var genericKind = block switch
@@ -611,12 +617,14 @@ public static partial class SlidesMarkdownParser
             QuoteBlock => SlideNodeKind.BlockQuote,
             _ => SlideNodeKind.Paragraph,
         };
-        var genericId = $"{slideId}-n{++anonCounter}";
+        var genericHtmlAttrs = block.TryGetAttributes();
+        var genericExplicitId = !string.IsNullOrWhiteSpace(genericHtmlAttrs?.Id) && SlideIdRegex().IsMatch(genericHtmlAttrs.Id) ? genericHtmlAttrs.Id : null;
+        var genericId = genericExplicitId ?? $"{slideId}-n{++anonCounter}";
         var genericGuard = ComputeSha256Hex(Encoding.UTF8.GetBytes($"{effectiveLayout}|{parentKey}|{genericKind}|{parentSlot}|{siblingIndex}/{siblingCount}"));
 
         return new SlideNodeAst(
             NodeId: genericId,
-            HasExplicitId: false,
+            HasExplicitId: genericExplicitId is not null,
             Kind: genericKind,
             SlotName: parentSlot,
             Frame: null,
@@ -626,7 +634,8 @@ public static partial class SlidesMarkdownParser
             OpeningLineSpan: null,
             MarkdownText: rawMarkdown,
             SpanSha256: ComputeSha256Hex(rawBytes),
-            StructuralGuardSha256: genericGuard);
+            StructuralGuardSha256: genericGuard,
+            Classes: ExtractSafeClasses(genericHtmlAttrs, null));
     }
 
     private static List<SlideTableCellAst> ExtractTableCells(
@@ -708,11 +717,15 @@ public static partial class SlidesMarkdownParser
         return span;
     }
 
-    private static SourceSpan StripTrailingAttributeSpan(byte[] fileBytes, SourceSpan span)
+    private static SourceSpan StripTrailingAttributeSpan(byte[] fileBytes, SourceSpan span, out string? trailingAttrContent)
     {
+        trailingAttrContent = null;
         var text = Encoding.UTF8.GetString(fileBytes, span.ByteOffset, span.ByteLength);
         var match = TrailingGenericAttrRegex().Match(text);
         if (!match.Success) return span;
+        var rawAttr = match.Value.Trim();
+        if (rawAttr.StartsWith('{') && rawAttr.EndsWith('}'))
+            trailingAttrContent = rawAttr[1..^1].Trim();
         var trimmedBytes = Encoding.UTF8.GetByteCount(text.AsSpan(0, match.Index));
         return span with { ByteLength = trimmedBytes };
     }
@@ -735,39 +748,106 @@ public static partial class SlidesMarkdownParser
         return mdText.Substring(first, last - first + 1).Trim();
     }
 
-    private static Dictionary<string, string> ParseContainerAttributes(CustomContainer container)
+    private static Dictionary<string, string> ParseContainerAttributes(CustomContainer container, out IReadOnlyList<string>? classes)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var classList = new List<string>();
         var htmlAttrs = container.TryGetAttributes();
         if (!string.IsNullOrWhiteSpace(htmlAttrs?.Id)) result["id"] = htmlAttrs.Id;
+        if (htmlAttrs?.Classes is { Count: > 0 } htmlClasses)
+        {
+            foreach (var c in htmlClasses)
+            {
+                // Markdig CustomContainerExtension automatically adds container.Info (e.g. "slot", "block", "frame") to Classes.
+                if (!string.IsNullOrWhiteSpace(container.Info) && string.Equals(c, container.Info, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                AddSafeClassToken(c, classList);
+            }
+        }
         if (htmlAttrs?.Properties is { } props)
         {
             foreach (var (k, v) in props)
             {
-                if (!string.IsNullOrWhiteSpace(k)) result[k] = v ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(k)) continue;
+                if (string.Equals(k, "class", StringComparison.OrdinalIgnoreCase))
+                    AddSafeClassList(v, classList);
+                else
+                    result[k] = v ?? string.Empty;
             }
         }
 
-        // Also parse Markdig CustomContainer.Arguments (e.g., "{#callout x=1180 y=780 ...}") directly so
-        // attributes work consistently across Markdig versions.
+        // Also parse Markdig CustomContainer.Arguments (e.g., "{#callout .glass x=1180 y=780 ...}") directly so
+        // attributes and CSS classes work consistently across Markdig versions.
         if (!string.IsNullOrWhiteSpace(container.Arguments))
         {
             var argText = container.Arguments.Trim();
             if (argText.StartsWith('{') && argText.EndsWith('}'))
                 argText = argText[1..^1].Trim();
-            ParseBraceAttributeTokens(argText, result);
+            ParseBraceAttributeTokens(argText, result, classList);
         }
 
+        if (result.TryGetValue("class", out var rawClassAttr))
+        {
+            AddSafeClassList(rawClassAttr, classList);
+        }
+
+        classes = classList.Count > 0 ? classList : null;
         return result;
     }
 
-    private static void ParseBraceAttributeTokens(string text, Dictionary<string, string> target)
+    private static IReadOnlyList<string>? ExtractSafeClasses(HtmlAttributes? htmlAttrs, string? trailingBraceContent)
+    {
+        var list = new List<string>();
+        if (htmlAttrs?.Classes is { Count: > 0 } htmlClasses)
+        {
+            foreach (var c in htmlClasses) AddSafeClassToken(c, list);
+        }
+        if (htmlAttrs?.Properties is { } props)
+        {
+            foreach (var (k, v) in props)
+            {
+                if (string.Equals(k, "class", StringComparison.OrdinalIgnoreCase))
+                    AddSafeClassList(v, list);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(trailingBraceContent))
+        {
+            var dummy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            ParseBraceAttributeTokens(trailingBraceContent, dummy, list);
+            if (dummy.TryGetValue("class", out var classVal))
+                AddSafeClassList(classVal, list);
+        }
+
+        return list.Count > 0 ? list : null;
+    }
+
+    private static void AddSafeClassList(string? raw, List<string> target)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        foreach (var token in raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            AddSafeClassToken(token, target);
+    }
+
+    private static void AddSafeClassToken(string? raw, List<string> target)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        var clean = raw.Trim().TrimStart('.');
+        if (CssClassTokenRegex().IsMatch(clean) && !target.Contains(clean, StringComparer.Ordinal))
+            target.Add(clean);
+    }
+
+    private static void ParseBraceAttributeTokens(string text, Dictionary<string, string> target, List<string>? classes = null)
     {
         foreach (Match m in AttributeTokenRegex().Matches(text))
         {
             if (m.Groups["id"].Success)
             {
                 target["id"] = m.Groups["id"].Value;
+            }
+            else if (m.Groups["cls"].Success)
+            {
+                if (classes is not null)
+                    AddSafeClassToken(m.Groups["cls"].Value, classes);
             }
             else if (m.Groups["key"].Success)
             {
@@ -1443,8 +1523,11 @@ public static partial class SlidesMarkdownParser
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_-]{0,63}$", RegexOptions.Compiled)]
     internal static partial Regex SlideIdRegex();
 
-    [GeneratedRegex(@"#(?<id>[A-Za-z][A-Za-z0-9_-]{0,63})|(?<key>[A-Za-z][A-Za-z0-9_-]*)=(?:""(?<qval>[^""]*)""|'(?<sval>[^']*)'|(?<uval>[^\s}]+))", RegexOptions.Compiled)]
+    [GeneratedRegex(@"#(?<id>[A-Za-z][A-Za-z0-9_-]{0,63})|(?<=^|[\s{])\.(?<cls>[A-Za-z_-][A-Za-z0-9_-]{0,63})|(?<key>[A-Za-z][A-Za-z0-9_-]*)=(?:""(?<qval>[^""]*)""|'(?<sval>[^']*)'|(?<uval>[^\s}]+))", RegexOptions.Compiled)]
     private static partial Regex AttributeTokenRegex();
+
+    [GeneratedRegex(@"^[A-Za-z_-][A-Za-z0-9_-]{0,63}$", RegexOptions.Compiled)]
+    private static partial Regex CssClassTokenRegex();
 
     [GeneratedRegex(@"\s+\{[^}]*\}\s*$", RegexOptions.Compiled)]
     private static partial Regex TrailingGenericAttrRegex();

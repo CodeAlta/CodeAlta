@@ -54,7 +54,8 @@ public sealed partial class SlidesArtifactType : IArtifactType
     [
         new() { Name = "get-deck", Description = "Returns the compiled slide scene, sections, layouts, notes presence, and diagnostics.", ReadOnly = true, Handler = GetDeckAsync },
         new() { Name = "inspect", Description = "Returns inspector metadata for the selected slide (or deck master) including available layouts and themes.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"selection":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}""", Handler = InspectAsync },
-        new() { Name = "check-deck", Description = "Runs structural, syntax, unmapped-slot, and asset lint checks on the deck.", ReadOnly = true, Handler = CheckDeckAsync },
+        new() { Name = "check-deck", Description = "Runs structural, syntax, unmapped-slot, and asset lint checks on the deck.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"measureOverflow":{"type":"boolean","description":"Measure rendered slide canvas overflow in headless Chromium (default true)."}},"additionalProperties":false}""", Handler = CheckDeckAsync },
+        new() { Name = "render-previews", Description = "Renders compiled slides to PNG images and labeled grid contact-sheet PNGs in a temporary directory for visual verification without modifying the deck.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slides":{"type":"array","items":{"type":"string"},"description":"Optional subset of slide IDs to render (default: all slides)."},"contactSheet":{"type":"boolean","description":"Compose labeled grid contact sheets (default: true)."},"columns":{"type":"integer","minimum":1,"maximum":4,"description":"Columns per contact sheet (default: 3)."},"perSheet":{"type":"integer","minimum":1,"maximum":16,"description":"Slides per contact sheet (default: 9)."},"scale":{"type":"number","minimum":0.25,"maximum":1.0,"description":"Render scale relative to canvas size (default: 0.5 for 960x540 thumbnails; use 1.0 for full 1920x1080)."},"stillMs":{"type":"number","minimum":0,"maximum":60000,"description":"Optional animation/shader seek position in milliseconds."}},"additionalProperties":false}""", Handler = RenderPreviewsAsync },
         new() { Name = "insert-slide", Description = "Inserts a new slide after the specified slideId (or at the end) with a fresh slide ID.", Staged = true, InputSchema = """{"type":"object","properties":{"after":{"type":["string","null"]},"layout":{"type":"string"},"title":{"type":"string"},"section":{"type":"string"},"id":{"type":"string"}},"additionalProperties":false}""", Handler = InsertSlideAsync },
         new() { Name = "duplicate-slides", Description = "Duplicates one or more slides immediately after the last selected slide, minting fresh slide and node IDs.", Staged = true, InputSchema = """{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"minItems":1},"magicPair":{"type":"boolean"}},"required":["ids"],"additionalProperties":false}""", Handler = DuplicateSlidesAsync },
         new() { Name = "move-slides", Description = "Reorders one or more slides in `deck.md` before `before` (or to the end when null), preserving slide IDs.", Staged = true, InputSchema = """{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"minItems":1},"before":{"type":["string","null"]},"section":{"type":["string","null"]}},"required":["ids"],"additionalProperties":false}""", Handler = MoveSlidesAsync },
@@ -301,63 +302,61 @@ public sealed partial class SlidesArtifactType : IArtifactType
                 overflowChecked = true;
                 var width = compiled.Scene.CanvasWidth;
                 var height = compiled.Scene.CanvasHeight;
-                var perSlide = new ArtifactProblem?[compiled.Ast.Segments.Count];
-                using var gate = new SemaphoreSlim(Math.Min(4, compiled.Ast.Segments.Count));
-                var tasks = new Task[compiled.Ast.Segments.Count];
-                for (var i = 0; i < compiled.Ast.Segments.Count; i++)
+                var segments = new List<SlideSegmentAst>(compiled.Ast.Segments.Count);
+                var docs = new List<ReadOnlyMemory<byte>>(compiled.Ast.Segments.Count);
+                foreach (var seg in compiled.Ast.Segments)
                 {
-                    var idx = i;
-                    var seg = compiled.Ast.Segments[idx];
-                    tasks[idx] = Task.Run(async () =>
+                    var relHtml = $"generated/slides/{seg.SlideId}.html";
+                    if (!files.TryGetValue(relHtml, out var htmlBytes)) continue;
+                    var (bundled, _, _) = SlidesHtmlBundler.BundleHtmlText(context.Folder, relHtml, Utf8.GetString(htmlBytes));
+                    segments.Add(seg);
+                    docs.Add(bundled);
+                }
+
+                if (docs.Count > 0)
+                {
+                    try
                     {
-                        await gate.WaitAsync(ct).ConfigureAwait(false);
-                        try
+                        var measurements = await CodeAlta.Browser.Tools.PageLayoutExtractor.MeasureOverflowBatchAsync(
+                            docs, width, height, ct, maxConcurrency: 4).ConfigureAwait(false);
+                        for (var i = 0; i < Math.Min(segments.Count, measurements.Count); i++)
                         {
-                            var relHtml = $"generated/slides/{seg.SlideId}.html";
-                            if (!files.TryGetValue(relHtml, out var htmlBytes)) return;
-                            var (bundled, _, _) = SlidesHtmlBundler.BundleHtmlText(context.Folder, relHtml, Utf8.GetString(htmlBytes));
-                            var measured = await CodeAlta.Browser.Tools.PageLayoutExtractor.ExtractAsync(
-                                bundled,
-                                new CodeAlta.Browser.Tools.PageLayoutExtractOptions
-                                {
-                                    ViewportWidth = width,
-                                    ViewportHeight = height,
-                                    CaptureIslands = false,
-                                },
-                                ct).ConfigureAwait(false);
-                            if (measured.OverflowBottomPx > 2 || measured.OverflowRightPx > 2)
+                            var m = measurements[i];
+                            if (m.OverflowBottomPx > 2 || m.OverflowRightPx > 2)
                             {
                                 var axes = new List<string>(2);
-                                if (measured.OverflowBottomPx > 2) axes.Add($"bottom by {(int)Math.Round(measured.OverflowBottomPx)} px");
-                                if (measured.OverflowRightPx > 2) axes.Add($"right by {(int)Math.Round(measured.OverflowRightPx)} px");
-                                perSlide[idx] = new ArtifactProblem(
+                                if (m.OverflowBottomPx > 2) axes.Add($"bottom by {(int)Math.Round(m.OverflowBottomPx)} px");
+                                if (m.OverflowRightPx > 2) axes.Add($"right by {(int)Math.Round(m.OverflowRightPx)} px");
+                                diagnostics.Add(new ArtifactProblem(
                                     "slides.contentOverflow",
-                                    $"Slide `{seg.SlideId}` content overflows the {width}x{height} canvas ({string.Join(", ", axes)}). Split the slide or reduce content so nothing is clipped.",
-                                    seg.SourceFile);
+                                    $"Slide `{segments[i].SlideId}` content overflows the {width}x{height} canvas ({string.Join(", ", axes)}). Split the slide or reduce content so nothing is clipped.",
+                                    segments[i].SourceFile));
+                                overflowCount++;
                             }
                         }
-                        catch (OperationCanceledException)
-                        {
-                            throw;
-                        }
-                        catch (Exception)
-                        {
-                            // Non-fatal browser measurement failure does not block structural deck linting.
-                        }
-                        finally
-                        {
-                            gate.Release();
-                        }
-                    }, ct);
-                }
-                await Task.WhenAll(tasks).ConfigureAwait(false);
-                foreach (var prob in perSlide)
-                {
-                    if (prob is null) continue;
-                    diagnostics.Add(prob);
-                    overflowCount++;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // Non-fatal browser measurement failure does not block structural deck linting.
+                    }
                 }
             }
+        }
+
+        var issues = new JsonArray();
+        foreach (var d in diagnostics)
+        {
+            issues.Add((JsonNode)new JsonObject
+            {
+                ["code"] = d.Code,
+                ["severity"] = d.Severity.ToString().ToLowerInvariant(),
+                ["message"] = d.Message,
+                ["path"] = d.Path,
+            });
         }
 
         var payload = new JsonObject
@@ -367,9 +366,129 @@ public sealed partial class SlidesArtifactType : IArtifactType
             ["diagnosticCount"] = diagnostics.Count,
             ["overflowChecked"] = overflowChecked,
             ["overflowCount"] = overflowCount,
+            ["issues"] = issues,
         };
         using var doc = JsonDocument.Parse(payload.ToJsonString());
         return new ArtifactOperationResult { Output = doc.RootElement.Clone(), Diagnostics = diagnostics };
+    }
+
+    private static async ValueTask<ArtifactOperationResult> RenderPreviewsAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        if (!CodeAlta.Browser.Tools.PageLayoutExtractor.IsAvailable)
+        {
+            throw new ArtifactOperationException(
+                "slides.chromiumAbsent",
+                "No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer to render slide previews.");
+        }
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+        {
+            throw new ArtifactOperationException(
+                "slides.fatalCompileError",
+                $"Cannot render slide previews while the deck has fatal source errors: {compiled.Diagnostics[0].Message}");
+        }
+
+        var files = compiled.CompiledFiles ?? new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var requestedIds = GetStringArray(context.Input, "slides");
+        var selectedModels = new List<CompiledSlideModel>();
+        if (requestedIds.Count > 0)
+        {
+            var byId = compiled.Scene.Slides.ToDictionary(static s => s.Id, StringComparer.Ordinal);
+            foreach (var id in requestedIds)
+            {
+                if (!byId.TryGetValue(id, out var found))
+                    throw new ArtifactOperationException("slides.notFound", $"Slide `{id}` was not found.");
+                selectedModels.Add(found);
+            }
+        }
+        else
+        {
+            selectedModels.AddRange(compiled.Scene.Slides);
+        }
+
+        var buildContactSheets = GetBool(context.Input, "contactSheet") ?? true;
+        var columns = Math.Clamp(GetInt(context.Input, "columns") ?? 3, 1, 4);
+        var perSheet = Math.Clamp(GetInt(context.Input, "perSheet") ?? 9, 1, 16);
+        var scale = Math.Clamp(GetDouble(context.Input, "scale") ?? 0.5, 0.25, 1.0);
+        var stillMs = GetDouble(context.Input, "stillMs");
+
+        var inputs = new List<CodeAlta.Browser.Tools.SlidePreviewDocument>(selectedModels.Count);
+        foreach (var model in selectedModels)
+        {
+            if (!files.TryGetValue(model.HtmlFile, out var htmlBytes)) continue;
+            var (bundled, _, _) = SlidesHtmlBundler.BundleHtmlText(context.Folder, model.HtmlFile, Utf8.GetString(htmlBytes));
+            inputs.Add(new CodeAlta.Browser.Tools.SlidePreviewDocument(model.Id, model.Index, model.Title, bundled));
+        }
+
+        var batch = await CodeAlta.Browser.Tools.PageLayoutExtractor.RenderSlidePreviewsBatchAsync(
+            inputs,
+            new CodeAlta.Browser.Tools.SlidePreviewRenderOptions
+            {
+                ViewportWidth = compiled.Scene.CanvasWidth,
+                ViewportHeight = compiled.Scene.CanvasHeight,
+                Scale = scale,
+                StillTimeMilliseconds = stillMs,
+                BuildContactSheets = buildContactSheets,
+                Columns = columns,
+                PerSheet = perSheet,
+                MaxConcurrency = 4,
+            },
+            ct).ConfigureAwait(false);
+
+        var deckSlug = Regex.Replace(Path.GetFileName(context.Folder), @"[^A-Za-z0-9_-]+", "-").Trim('-');
+        if (string.IsNullOrEmpty(deckSlug)) deckSlug = "deck";
+        if (deckSlug.Length > 28) deckSlug = deckSlug[..28];
+        var outDir = Path.Combine(Path.GetTempPath(), "codealta-slide-previews", $"{deckSlug}-{Guid.NewGuid():N}"[..(deckSlug.Length + 9)]);
+        Directory.CreateDirectory(outDir);
+
+        var slidesJson = new JsonArray();
+        var renderedCount = 0;
+        for (var i = 0; i < inputs.Count; i++)
+        {
+            var item = inputs[i];
+            var png = i < batch.SlidePngs.Count ? batch.SlidePngs[i] : null;
+            string? pngPath = null;
+            if (png is { Length: > 0 })
+            {
+                var fileName = $"{(item.Index + 1).ToString("D2", CultureInfo.InvariantCulture)}-{item.Id}.png";
+                pngPath = Path.Combine(outDir, fileName);
+                await File.WriteAllBytesAsync(pngPath, png, ct).ConfigureAwait(false);
+                renderedCount++;
+            }
+
+            slidesJson.Add((JsonNode)new JsonObject
+            {
+                ["index"] = item.Index + 1,
+                ["id"] = item.Id,
+                ["title"] = item.Title,
+                ["path"] = pngPath,
+            });
+        }
+
+        var sheetsJson = new JsonArray();
+        foreach (var sheet in batch.ContactSheets)
+        {
+            var sheetPath = Path.Combine(outDir, $"sheet-{sheet.Index.ToString("D2", CultureInfo.InvariantCulture)}.png");
+            await File.WriteAllBytesAsync(sheetPath, sheet.PngBytes, ct).ConfigureAwait(false);
+            sheetsJson.Add((JsonNode)new JsonObject
+            {
+                ["index"] = sheet.Index,
+                ["path"] = sheetPath,
+                ["slideIds"] = new JsonArray(sheet.SlideIds.Select(static id => (JsonNode)id).ToArray()),
+            });
+        }
+
+        var payload = new JsonObject
+        {
+            ["outDir"] = outDir,
+            ["slideCount"] = compiled.Scene.Slides.Count,
+            ["renderedCount"] = renderedCount,
+            ["sheets"] = sheetsJson,
+            ["slides"] = slidesJson,
+        };
+        using var doc = JsonDocument.Parse(payload.ToJsonString());
+        return new ArtifactOperationResult { Output = doc.RootElement.Clone(), Diagnostics = compiled.Diagnostics };
     }
 
     private static ValueTask<ArtifactOperationResult> InsertSlideAsync(ArtifactOperationContext context, CancellationToken ct)
@@ -1192,6 +1311,16 @@ public sealed partial class SlidesArtifactType : IArtifactType
     private static bool? GetBool(JsonElement? input, string name)
         => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? prop.GetBoolean()
+            : null;
+
+    private static int? GetInt(JsonElement? input, string name)
+        => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var v)
+            ? v
+            : null;
+
+    private static double? GetDouble(JsonElement? input, string name)
+        => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out var v) && double.IsFinite(v)
+            ? v
             : null;
 
     private static List<string> GetStringArray(JsonElement? input, string name)

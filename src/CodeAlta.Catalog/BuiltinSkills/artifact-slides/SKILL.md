@@ -20,7 +20,7 @@ A `slides` artifact is a Git-friendly presentation deck kept in a project folder
 - `theme` — one of `editorial-dark`, `swiss-paper`, `midnight-tech`, `warm-canvas`, `high-contrast`. Each has a dark and a light palette.
 - `defaults: { layout, transition, mode }` — `mode` is `dark` or `light`; a slide can override it.
 - `chrome: { header, footer, logo, number }` — shown on every slide unless the slide sets `chrome="hide"`.
-- `layouts:` — named variants of a recipe: `hero-kpi: { recipe: two-column, tone: accent, chrome: hide }`.
+- `layouts:` — named variants of a recipe: `hero-kpi: { recipe: two-column, tone: accent, chrome: hide }`. Every slide emits both `data-layout="<layout>"` and `data-recipe="<recipe>"` on `.slide-root` so `deck.css` can style custom layout variants directly (and the `default` slot uses CSS `grid-area: body`).
 
 ## Slide authoring grammar
 
@@ -40,8 +40,8 @@ A `slides` artifact is a Git-friendly presentation deck kept in a project folder
 - Typed fenced containers:
   - `::: notes` — top-level speaker notes (private; never emitted into audience HTML or default exports). Never nest `::: notes` inside another container.
   - `::: slot {name=left}` — maps body blocks into a named recipe slot. **Important:** whenever a `slot` wraps another fenced container (`::: chart`, `::: steps`, `::: block`), use **four colons** (`:::: slot {name=media}` … `::::`) on the outer fence so CommonMark/Markdig parses the nesting cleanly.
-  - `::: frame {#callout x=1180 y=780 w=540 h=130 layer=2 step=1 enter=rise match=card}` — pinned logical-pixel frame on the 1920×1080 canvas.
-  - `::: block {#id step=1 enter=fade|rise|pop|slide-in|grow delay=120ms duration=450ms}` / `::: steps` — flow block arrival animations and click-build lists.
+  - `::: frame {#callout .glass x=1180 y=780 w=540 h=130 layer=2 step=1 enter=rise match=card}` — pinned logical-pixel frame on the 1920×1080 canvas.
+  - `::: block {#id .kpi-grid step=1 enter=fade|rise|pop|slide-in|grow delay=120ms duration=450ms}` / `::: steps` — flow block arrival animations and click-build lists. Safe CSS classes (`{.my-class}` or `class="a b"`) are preserved on `::: slot`, `::: block`, `::: steps`, `::: frame`, headings, paragraphs, tables, and lists so `deck.css` can style them cleanly.
   - `::: chart {#chart-id type=bar|column|line|pie title="Quarterly Revenue"}` — data-driven chart parsed from CSV or Markdown pipe-table rows (first column: categories; each other column: a series; a pie plots the first series). It fills the width of its slot, its axis uses round ticks, its first series takes the accent of the theme (or `--ds-chart-1..6` of a bound design system), and it exports as a genuine editable PowerPoint chart with embedded Excel data in `.pptx`.
   - `::: shader {#bg preset=aurora|ripple|kenburns|mesh|waves|custom image="assets/hero.jpg" poster="assets/hero.jpg" speed=0.6 intensity=0.5 opacity=0.9 still=1500ms}` — full-bleed WebGL fragment shader background that animates a local background image (`u_image`, `u_hasImage`) or procedural theme backdrop (`u_colorA`, `u_colorB`, `u_accent`, `u_time`, `u_resolution`). Optionally place a custom GLSL fragment shader (`void main()`) inside the `::: shader` block when `preset=custom`. Automatically pauses under `prefers-reduced-motion: reduce`, falls back to the static `poster`/`image`, and renders a deterministic `still=<ms>` frame for PPTX/PDF export.
 - Not rendered: math (`$$…$$` stays text — draw a formula as an inline SVG), scripts, `<iframe>`, remote images.
@@ -49,7 +49,7 @@ A `slides` artifact is a Git-friendly presentation deck kept in a project folder
 ## Guarded operations (`alta artifact op`)
 
 Prefer typed operations over raw file rewrites so slide IDs, byte spans, and compiled outputs stay in sync:
-- Read: `get-deck`, `inspect`, `check-deck`, `preview-export`
+- Read & visual verification: `get-deck`, `inspect`, `check-deck`, `render-previews`, `preview-export`
 - Structure: `insert-slide`, `duplicate-slides`, `duplicate-for-magic-move`, `move-slides`, `set-slide`, `change-layout`, `delete-slides`
 - Direct editing: `replace-text`, `set-cell`, `insert-block`, `delete-nodes`, `set-frames`, `promote-to-frame`, `return-to-flow`, `set-node-style`, `set-motion`, `save-layout`, `apply-edits`
 - Split/merge & theme: `extract-slide`, `inline-slide`, `split-deck`, `merge-deck`, `detach-theme-keeping-look`
@@ -73,11 +73,12 @@ for (const s of [{ layout: "two-column", title: "Architecture" }, { layout: "con
   const r = await alta.artifact.op({ ref: created.id, operation: "insert-slide", expectedRevision: rev, stdin: s });
   rev = r.revision;
 }
-const [deckCheck, artCheck] = await Promise.all([
+const [deckCheck, artCheck, previews] = await Promise.all([
   alta.artifact.op({ ref: created.id, operation: "check-deck" }),
   alta.artifact.check({ ref: created.id }),
+  alta.artifact.op({ ref: created.id, operation: "render-previews", stdin: { contactSheet: true } }),
 ]);
-return { rev, deckCheck, artCheck };
+return { rev, deckCheck, artCheck, sheets: previews.output.sheets };
 ```
 
 ## Craft and verification rules
@@ -87,5 +88,6 @@ return { rev, deckCheck, artCheck };
 - Use `tone="accent"` or `tone="inverted"` for section dividers and closing slides, not for dense content.
 - Keep diagrams static-first; use safe inline `<svg>` without `<script>`, `on*`, or `<foreignObject>`.
 - Reference only files that exist under `assets/`: a missing picture or video shows as a labelled placeholder and `check-deck` reports `slides.missingAsset`.
-- Run `alta artifact op <ref> check-deck` and `alta artifact check <ref>` before finishing, and resolve what they report.
+- Run `alta artifact op <ref> check-deck` and `alta artifact check <ref>` before finishing, and resolve what they report (including any `slides.contentOverflow` or `slides.missingAsset` in `output.issues`).
+- **Visually verify every deck with `render-previews`:** call `alta.artifact.op({ ref, operation: "render-previews", stdin: { contactSheet: true } })` (read-only; renders all slides in one sealed Chromium pass to PNGs + labeled 3×3 contact sheets in a temp folder without touching the artifact), then inspect every contact sheet PNG with `view_image` / `read_file` to check visual hierarchy, contrast, spacing, alignment, chart legibility, and image framing. To inspect a specific slide up close, pass `stdin: { slides: ["slide-id"], scale: 1.0, contactSheet: false }`. Never write custom headless-browser scripts when `render-previews` is available.
 - Report any export fallbacks or losses honestly when exporting to `.pptx`, `.pdf`, `.html`, `slides-web-zip`, or `.md` notes.

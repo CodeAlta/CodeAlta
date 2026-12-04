@@ -157,7 +157,8 @@ public sealed record SlideNodeAst(
     IReadOnlyList<SlideTableCellAst>? Cells = null,
     IReadOnlyList<SlideNodeAst>? Children = null,
     IReadOnlyDictionary<string, string>? RawAttributes = null,
-    ShaderMetadata? Shader = null);
+    ShaderMetadata? Shader = null,
+    IReadOnlyList<string>? Classes = null);
 
 /// <summary>One slide segment in a deck (either inline inside <c>deck.md</c> or included from <c>slides/*.md</c>).</summary>
 public sealed record SlideSegmentAst(

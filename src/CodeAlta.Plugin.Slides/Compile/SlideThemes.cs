@@ -368,7 +368,7 @@ public static class SlideThemes
           .slide-root[data-recipe="content"] {
             grid-template-columns: 1fr;
             grid-template-rows: auto 1fr;
-            grid-template-areas: "title" "default";
+            grid-template-areas: "title" "body";
           }
           .slide-root[data-recipe="two-column"] {
             grid-template-columns: 1fr 1fr;
@@ -378,12 +378,12 @@ public static class SlideThemes
           .slide-root[data-recipe="content-chart"] {
             grid-template-columns: 2fr 3fr;
             grid-template-rows: auto 1fr;
-            grid-template-areas: "title title" "default media";
+            grid-template-areas: "title title" "body media";
           }
           .slide-root[data-recipe="table"] {
             grid-template-columns: 1fr;
             grid-template-rows: auto 1fr auto;
-            grid-template-areas: "title" "default" "caption";
+            grid-template-areas: "title" "body" "caption";
           }
           .slide-root[data-recipe="quote"] {
             grid-template-columns: 1fr;
@@ -414,7 +414,7 @@ public static class SlideThemes
           .slot-title { grid-area: title; }
           .slot-subtitle { grid-area: subtitle; color: var(--slide-ink-muted); font-size: 44px; line-height: 1.3; max-width: 1400px; }
           .slot-meta { grid-area: meta; color: var(--slide-ink-muted); font-size: 26px; }
-          .slot-default { grid-area: default; min-width: 0; min-height: 0; }
+          .slot-default { grid-area: body; min-width: 0; min-height: 0; }
           .slot-left { grid-area: left; min-width: 0; min-height: 0; }
           .slot-right { grid-area: right; min-width: 0; min-height: 0; }
           .slot-media { grid-area: media; min-width: 0; min-height: 0; }

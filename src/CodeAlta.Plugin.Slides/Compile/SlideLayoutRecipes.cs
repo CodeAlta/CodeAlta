@@ -59,6 +59,7 @@ public static class SlideLayoutRecipes
     public static SlideSlotAssignment Assign(SlideLayoutRecipe recipe, IReadOnlyList<SlideNodeAst> nodes)
     {
         var slotMap = new Dictionary<string, List<SlideNodeAst>>(StringComparer.OrdinalIgnoreCase);
+        var slotClasses = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var slot in recipe.Slots) slotMap[slot] = [];
 
         var frames = new List<SlideNodeAst>();
@@ -100,6 +101,19 @@ public static class SlideLayoutRecipes
                 {
                     if (node.Children is { Count: > 0 } children)
                         bucket.AddRange(children);
+                    if (node.Classes is { Count: > 0 } clsList)
+                    {
+                        if (!slotClasses.TryGetValue(requested, out var existingCls))
+                        {
+                            existingCls = [];
+                            slotClasses[requested] = existingCls;
+                        }
+                        foreach (var c in clsList)
+                        {
+                            if (!existingCls.Contains(c, StringComparer.Ordinal))
+                                existingCls.Add(c);
+                        }
+                    }
                     if (string.Equals(requested, "title", StringComparison.OrdinalIgnoreCase))
                         titleFilled = true;
                 }
@@ -135,7 +149,7 @@ public static class SlideLayoutRecipes
             }
         }
 
-        return new SlideSlotAssignment(slotMap, frames, unmapped, shaders);
+        return new SlideSlotAssignment(slotMap, frames, unmapped, shaders, slotClasses);
     }
 }
 
@@ -144,4 +158,5 @@ public sealed record SlideSlotAssignment(
     IReadOnlyDictionary<string, List<SlideNodeAst>> Slots,
     IReadOnlyList<SlideNodeAst> Frames,
     IReadOnlyList<(string SlotName, SlideNodeAst Node)> UnmappedSlots,
-    IReadOnlyList<SlideNodeAst>? Shaders = null);
+    IReadOnlyList<SlideNodeAst>? Shaders = null,
+    IReadOnlyDictionary<string, List<string>>? SlotClasses = null);

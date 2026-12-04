@@ -91,7 +91,7 @@ public sealed class SlidesPolishTests
             // Both palettes are in every slide document: the mode of a slide picks one, also in the one-file player.
             StringAssert.Contains(html, $"--slide-p-surface: var(--ds-slide-surface, {theme.Dark.Surface});");
             StringAssert.Contains(html, $"--slide-p-surface: var(--ds-slide-surface, {theme.Light.Surface});");
-            StringAssert.Contains(html, """<section class="slide-root" data-slide-id="light" data-recipe="content" data-tone="accent" data-transition="fade" data-ds-mode="light">""");
+            StringAssert.Contains(html, """<section class="slide-root" data-slide-id="light" data-layout="content" data-recipe="content" data-tone="accent" data-transition="fade" data-ds-mode="light">""");
             Assert.IsTrue(html.IndexOf("[data-ds-mode=\"light\"] {", StringComparison.Ordinal) > html.IndexOf(":root, [data-ds-mode=\"dark\"] {", StringComparison.Ordinal),
                 "The palette of the other mode comes after the default one, so it wins on an element that names it.");
 
@@ -412,6 +412,10 @@ public sealed class SlidesPolishTests
             var check = await service.RunOperationAsync(folder, "check-deck", null, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
             Assert.IsTrue(check.Output!.Value.GetProperty("overflowChecked").GetBoolean());
             Assert.AreEqual(1, check.Output.Value.GetProperty("overflowCount").GetInt32());
+            var outputIssues = check.Output.Value.GetProperty("issues");
+            Assert.AreEqual(1, outputIssues.GetArrayLength());
+            Assert.AreEqual("slides.contentOverflow", outputIssues[0].GetProperty("code").GetString());
+            StringAssert.Contains(outputIssues[0].GetProperty("message").GetString(), "too-tall");
             var diags = check.Diagnostics ?? [];
             var overflow = diags.Single(d => d.Code == "slides.contentOverflow");
             StringAssert.Contains(overflow.Message, "too-tall");
@@ -420,6 +424,111 @@ public sealed class SlidesPolishTests
         }
         finally
         {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task Compile_PreservesClasses_EmitsDataLayout_UsesValidGridAreaBody_AndDecodesTitleBreaks()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-slides-classes-");
+        try
+        {
+            var folder = await CreateDeckAsync(CreateService(), root, """
+                ---
+                slides: 1
+                title: Classes & Layouts
+                layouts:
+                  hero-kpi: { recipe: two-column, tone: surface-alt, chrome: hide }
+                ---
+
+                <!-- slide id="hero" layout="hero-kpi" -->
+                # More minds.<br>Spaces &amp; Monorepos {.hero-title}
+
+                :::: slot {name=left .cards-col}
+                ::: block {#kpi .kpi-grid .highlight}
+                Lead paragraph {.lead}
+                :::
+                ::::
+
+                :::: slot {name=right}
+                ::: steps {.checklist}
+                - Step one
+                - Step two
+                :::
+                ::::
+
+                ::: frame {#badge .glass x=1200 y=80 w=320 h=90}
+                Beta
+                :::
+                """);
+
+            var compiled = SlidesCompiler.Compile(folder, writeOutputs: true);
+            Assert.AreEqual("More minds. Spaces & Monorepos", compiled.Scene.Slides[0].Title);
+
+            var html = File.ReadAllText(Path.Combine(folder, "generated", "slides", "hero.html"), Utf8);
+            Assert.IsFalse(html.Contains("grid-area: default", StringComparison.Ordinal), "CSS keyword `default` must never be emitted as a grid-area.");
+            StringAssert.Contains(html, ".slot-default { grid-area: body;");
+            StringAssert.Contains(html, """data-layout="hero-kpi" data-recipe="two-column" """);
+            StringAssert.Contains(html, "<title>More minds. Spaces &amp; Monorepos</title>");
+            Assert.IsFalse(html.Contains("&amp;amp;", StringComparison.Ordinal));
+            StringAssert.Contains(html, """<div class="slot-left cards-col" data-slot="left">""");
+            StringAssert.Contains(html, """<div class="kpi-grid highlight" data-alta-id="kpi">""");
+            StringAssert.Contains(html, """<div class="slide-node lead" """);
+            StringAssert.Contains(html, """<div class="slide-node hero-title" """);
+            StringAssert.Contains(html, """<div class="checklist" """);
+            StringAssert.Contains(html, """<div class="slide-frame glass" data-alta-id="badge" """);
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task RenderPreviews_GeneratesSlidePngsAndContactSheetWithoutModifyingDeck()
+    {
+        if (!CodeAlta.Browser.Tools.PageLayoutExtractor.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+        var root = Directory.CreateTempSubdirectory("codealta-slides-previews-");
+        string? outDir = null;
+        try
+        {
+            var svc = CreateService();
+            var folder = Path.Combine(root.FullName, "deck");
+            await svc.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "Preview Deck" }, CancellationToken.None);
+            var filesBefore = Directory.GetFiles(folder, "*", SearchOption.AllDirectories).OrderBy(static p => p, StringComparer.Ordinal).ToArray();
+
+            var result = await RunOpAsync(svc, folder, "render-previews", """{"contactSheet":true,"columns":2,"perSheet":4,"scale":0.5}""");
+            Assert.AreEqual(0, result.Changed.Count);
+            var output = result.Output!.Value;
+            outDir = output.GetProperty("outDir").GetString();
+            Assert.IsNotNull(outDir);
+            Assert.AreEqual(3, output.GetProperty("slideCount").GetInt32());
+            Assert.AreEqual(3, output.GetProperty("renderedCount").GetInt32());
+
+            var slides = output.GetProperty("slides");
+            Assert.AreEqual(3, slides.GetArrayLength());
+            foreach (var s in slides.EnumerateArray())
+            {
+                var p = s.GetProperty("path").GetString()!;
+                Assert.IsTrue(File.Exists(p), $"Expected slide PNG at {p}");
+                var bytes = File.ReadAllBytes(p);
+                Assert.IsTrue(bytes.Length > 200 && bytes[0] == 0x89 && bytes[1] == 0x50, "Expected valid PNG header.");
+            }
+
+            var sheets = output.GetProperty("sheets");
+            Assert.AreEqual(1, sheets.GetArrayLength());
+            var sheetPath = sheets[0].GetProperty("path").GetString()!;
+            Assert.IsTrue(File.Exists(sheetPath), $"Expected contact sheet PNG at {sheetPath}");
+            var sheetBytes = File.ReadAllBytes(sheetPath);
+            Assert.IsTrue(sheetBytes.Length > 500 && sheetBytes[0] == 0x89 && sheetBytes[1] == 0x50, "Expected valid PNG header on contact sheet.");
+
+            var filesAfter = Directory.GetFiles(folder, "*", SearchOption.AllDirectories).OrderBy(static p => p, StringComparer.Ordinal).ToArray();
+            CollectionAssert.AreEqual(filesBefore, filesAfter, "render-previews must stay strictly read-only.");
+        }
+        finally
+        {
+            try { if (!string.IsNullOrEmpty(outDir) && Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); } catch (IOException) { }
             try { root.Delete(recursive: true); } catch (IOException) { }
         }
     }

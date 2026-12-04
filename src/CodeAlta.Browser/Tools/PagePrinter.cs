@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -259,6 +260,197 @@ public static class PagePrinter
         using var dialogs = page.AnswerDialogs(static _ => (false, null));
         await page.NavigateAsync(address.AbsoluteUri, timeout, cancellationToken).ConfigureAwait(false);
         return await action(page, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a callback against a sealed loopback Chromium browser whose proxy serves only HTML documents registered
+    /// on <see cref="SealedDocumentHost"/> and refuses every other request. Ideal for fast multi-slide layout checks
+    /// and preview renders without launching a browser per slide.
+    /// </summary>
+    internal static async Task<T> RunSealedBatchAsync<T>(
+        InstalledBrowser browser,
+        TimeSpan timeout,
+        Func<IBrowserContext, SealedDocumentHost, CancellationToken, Task<T>> action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(browser);
+        ArgumentNullException.ThrowIfNull(action);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        var folder = Directory.CreateTempSubdirectory("codealta-print-batch-").FullName;
+        try
+        {
+            await using var host = new SealedDocumentHost();
+            var proxy = $"127.0.0.1:{host.Port}";
+            var launch = await ChromiumLauncher.LaunchAsync(new BrowserLaunchOptions { Executable = browser.ExecutablePath, ProfileDirectory = folder, Headless = true, Proxy = proxy, Sealed = true },
+                deadline.Token).ConfigureAwait(false);
+            CdpBrowserConnection connected;
+            try
+            {
+                connected = await CdpBrowserConnection.ConnectAsync(browser, launch.Endpoint, launch.Process, deadline.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                await launch.Process.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+
+            await using var connection = connected;
+            await using var context = await connection.CreateContextAsync(new BrowserContextOptions
+            {
+                Proxy = proxy,
+                GateDocuments = true,
+                GatesLoopback = true,
+                Gate = (url, _, _) => new(host.IsAllowed(url) ? null : "A sealed batch loads only its registered documents."),
+            }, deadline.Token).ConfigureAwait(false);
+            return await action(context, host, deadline.Token).ConfigureAwait(false);
+        }
+        catch (PagePrintException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PagePrintException($"{browser.Name} did not finish batch rendering within {timeout.TotalSeconds:0} s.");
+        }
+        catch (Exception exception) when (exception is BrowserLaunchException or BrowserToolException or CdpException or WebSocketException or IOException or InvalidDataException or TimeoutException or ObjectDisposedException)
+        {
+            throw new PagePrintException($"{browser.Name} could not process the batch: {exception.Message}", exception);
+        }
+        finally
+        {
+            try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    // Loopback document proxy for sealed multi-document runs: serves registered secret paths and refuses everything else.
+    internal sealed class SealedDocumentHost : IAsyncDisposable
+    {
+        private const int MaximumClients = 32;
+        private static readonly TimeSpan ClientTime = TimeSpan.FromSeconds(15);
+
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Lock _gate = new();
+        private readonly HashSet<Task> _answering = [];
+        private readonly ConcurrentDictionary<string, ReadOnlyMemory<byte>> _byPath = new(StringComparer.Ordinal);
+        private readonly string _secretPrefix;
+        private readonly Task _serving;
+        private int _nextId;
+
+        public SealedDocumentHost()
+        {
+            _secretPrefix = "/" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)) + "/";
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _serving = ServeAsync();
+        }
+
+        public int Port { get; }
+
+        public Uri RegisterHtml(ReadOnlyMemory<byte> html)
+        {
+            var seq = Interlocked.Increment(ref _nextId);
+            var path = $"{_secretPrefix}{seq}.html";
+            _byPath[path] = html;
+            return new Uri($"http://127.0.0.1:{Port}{path}");
+        }
+
+        public void Unregister(Uri uri)
+        {
+            _byPath.TryRemove(uri.AbsolutePath, out _);
+        }
+
+        public bool IsAllowed(Uri url)
+            => string.Equals(url.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+               && string.Equals(url.Host, "127.0.0.1", StringComparison.Ordinal)
+               && url.Port == Port
+               && _byPath.ContainsKey(url.AbsolutePath);
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        if (_answering.Count >= MaximumClients)
+                        {
+                            client.Dispose();
+                            continue;
+                        }
+
+                        var answer = Task.Run(() => AnswerAsync(client), CancellationToken.None);
+                        _answering.Add(answer);
+                        _ = answer.ContinueWith(Answered, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
+            {
+            }
+        }
+
+        private void Answered(Task answer)
+        {
+            lock (_gate) _answering.Remove(answer);
+        }
+
+        private async Task AnswerAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                using (var time = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
+                {
+                    time.CancelAfter(ClientTime);
+                    var stream = client.GetStream();
+                    var buffer = new byte[8192];
+                    var read = 0;
+                    while (read < buffer.Length && buffer.AsSpan(0, read).IndexOf("\r\n\r\n"u8) < 0)
+                    {
+                        var count = await stream.ReadAsync(buffer.AsMemory(read), time.Token).ConfigureAwait(false);
+                        if (count == 0) break;
+                        read += count;
+                    }
+
+                    var end = buffer.AsSpan(0, read).IndexOf("\r\n"u8);
+                    var line = Encoding.ASCII.GetString(buffer, 0, end < 0 ? read : end).Split(' ');
+                    ReadOnlyMemory<byte> body = ReadOnlyMemory<byte>.Empty;
+                    var found = false;
+                    if (line.Length == 3 && line[0] == "GET")
+                    {
+                        var reqTarget = line[1];
+                        var path = reqTarget.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                            && Uri.TryCreate(reqTarget, UriKind.Absolute, out var parsed)
+                            ? parsed.AbsolutePath
+                            : reqTarget;
+                        found = _byPath.TryGetValue(path, out body);
+                    }
+
+                    var head = $"HTTP/1.1 {(found ? "200 OK" : "403 Forbidden")}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\n"
+                        + "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(head), time.Token).ConfigureAwait(false);
+                    await stream.WriteAsync(body, time.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+            {
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync().ConfigureAwait(false);
+            _listener.Stop();
+            await _serving.ConfigureAwait(false);
+            Task[] answering;
+            lock (_gate) answering = [.. _answering];
+            await Task.WhenAll(answering).ConfigureAwait(false);
+            _stop.Dispose();
+        }
     }
 
     // Lets a page that loaded draw what it draws after that. A page that never settles, or whose scripts fail, is printed as it is.

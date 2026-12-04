@@ -258,6 +258,7 @@ public static class SlidesCompiler
     {
         var sb = new StringBuilder();
         sb.Append("<section class=\"slide-root\" data-slide-id=\"").Append(Enc(model.Id))
+          .Append("\" data-layout=\"").Append(Enc(model.Layout))
           .Append("\" data-recipe=\"").Append(Enc(recipe.Id))
           .Append("\" data-tone=\"").Append(Enc(model.Tone))
           .Append("\" data-transition=\"").Append(Enc(model.Transition))
@@ -298,7 +299,12 @@ public static class SlidesCompiler
         foreach (var slotName in recipe.Slots)
         {
             if (!assignment.Slots.TryGetValue(slotName, out var slotNodes) || slotNodes.Count == 0) continue;
-            sb.Append("  <div class=\"slot-").Append(Enc(slotName)).Append("\" data-slot=\"").Append(Enc(slotName)).Append("\">\n");
+            sb.Append("  <div class=\"slot-").Append(Enc(slotName));
+            if (assignment.SlotClasses is not null && assignment.SlotClasses.TryGetValue(slotName, out var extraSlotCls) && extraSlotCls.Count > 0)
+            {
+                AppendExtraClasses(sb, extraSlotCls);
+            }
+            sb.Append("\" data-slot=\"").Append(Enc(slotName)).Append("\">\n");
             foreach (var node in slotNodes)
             {
                 RenderNodeHtml(sb, node, assetPrefix, scope);
@@ -309,7 +315,9 @@ public static class SlidesCompiler
         foreach (var frame in assignment.Frames)
         {
             var g = frame.Frame ?? new FrameGeometry(96, 96, 480, 240);
-            sb.Append("  <div class=\"slide-frame\" data-alta-id=\"").Append(Enc(frame.NodeId)).Append("\"");
+            sb.Append("  <div class=\"slide-frame");
+            AppendExtraClasses(sb, frame.Classes);
+            sb.Append("\" data-alta-id=\"").Append(Enc(frame.NodeId)).Append("\"");
             AppendMotionAttributes(sb, frame.Motion);
             sb.Append(" style=\"left:").Append(g.X.ToString("0.##", CultureInfo.InvariantCulture))
               .Append("px;top:").Append(g.Y.ToString("0.##", CultureInfo.InvariantCulture))
@@ -354,7 +362,18 @@ public static class SlidesCompiler
 
         if (node.Kind is SlideNodeKind.Block or SlideNodeKind.Steps)
         {
-            sb.Append("<div data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
+            sb.Append("<div");
+            if (node.Classes is { Count: > 0 })
+            {
+                sb.Append(" class=\"");
+                for (var i = 0; i < node.Classes.Count; i++)
+                {
+                    if (i > 0) sb.Append(' ');
+                    sb.Append(Enc(node.Classes[i]));
+                }
+                sb.Append('"');
+            }
+            sb.Append(" data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
             AppendMotionAttributes(sb, node.Motion);
             if (node.Kind == SlideNodeKind.Steps) sb.Append(" data-steps=\"true\"");
             if (node.Kind == SlideNodeKind.Chart) sb.Append(" data-chart=\"true\"");
@@ -397,7 +416,9 @@ public static class SlidesCompiler
         if (node.Kind == SlideNodeKind.SvgIsland)
         {
             var sanitized = SlideHtmlSanitizer.SanitizeFragment(node.MarkdownText, allowExternalLinks: false);
-            sb.Append("<div class=\"slide-svg-island\" data-alta-id=\"").Append(Enc(node.NodeId))
+            sb.Append("<div class=\"slide-svg-island");
+            AppendExtraClasses(sb, node.Classes);
+            sb.Append("\" data-alta-id=\"").Append(Enc(node.NodeId))
               .Append("\" data-layout-capture=\"island\"");
             AppendMotionAttributes(sb, node.Motion);
             sb.Append('>').Append(sanitized).Append("</div>\n");
@@ -414,7 +435,9 @@ public static class SlidesCompiler
             clean = RewriteRelativeAssetSrc(clean, assetPrefix);
         }
 
-        sb.Append("<div class=\"slide-node\" data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
+        sb.Append("<div class=\"slide-node");
+        AppendExtraClasses(sb, node.Classes);
+        sb.Append("\" data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
         AppendMotionAttributes(sb, node.Motion);
         sb.Append('>').Append(clean).Append("</div>\n");
     }
@@ -447,6 +470,15 @@ public static class SlidesCompiler
                 return $"<span class=\"slide-missing-asset\" role=\"img\" aria-label=\"Missing {kind}\"><strong>Missing {kind}</strong><code>{Enc(relPath)}</code></span>";
             },
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    private static void AppendExtraClasses(StringBuilder sb, IReadOnlyList<string>? classes)
+    {
+        if (classes is null || classes.Count == 0) return;
+        foreach (var c in classes)
+        {
+            sb.Append(' ').Append(Enc(c));
+        }
     }
 
     private static void AppendMotionAttributes(StringBuilder sb, MotionMetadata? motion)
@@ -978,9 +1010,12 @@ public static class SlidesCompiler
         text = System.Text.RegularExpressions.Regex.Replace(text, @"!?\[([^\]]*)\]\([^)]*\)", "$1");
         text = System.Text.RegularExpressions.Regex.Replace(text, @"\s*\{[#.][^}]*\}\s*$", "");
         text = System.Text.RegularExpressions.Regex.Replace(text, @"^\s*(?:>+|#{1,6}|[-*+]|\d+[.)])\s+", "");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"<br\s*/?>", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         text = System.Text.RegularExpressions.Regex.Replace(text, @"<[^>]+>", "");
+        text = WebUtility.HtmlDecode(text);
         text = text.Replace("**", "", StringComparison.Ordinal).Replace("__", "", StringComparison.Ordinal)
-            .Replace("`", "", StringComparison.Ordinal).Replace("*", "", StringComparison.Ordinal).Trim();
+            .Replace("`", "", StringComparison.Ordinal).Replace("*", "", StringComparison.Ordinal);
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
         return text.Length > 80 ? text[..80].TrimEnd() : text;
     }
 

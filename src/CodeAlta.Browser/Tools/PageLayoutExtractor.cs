@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Browser.Discovery;
@@ -124,6 +126,61 @@ public sealed record MeasuredDocumentLayout(
     byte[]? FullSlidePngBytes = null,
     double OverflowRightPx = 0,
     double OverflowBottomPx = 0);
+
+/// <summary>Measured canvas overflow result for one document in a batch overflow check.</summary>
+public sealed record BatchOverflowMeasurement(
+    double OverflowRightPx,
+    double OverflowBottomPx,
+    string? Error = null);
+
+/// <summary>Input slide document for <see cref="PageLayoutExtractor.RenderSlidePreviewsBatchAsync"/>.</summary>
+public sealed record SlidePreviewDocument(
+    string Id,
+    int Index,
+    string Title,
+    ReadOnlyMemory<byte> BundledHtml);
+
+/// <summary>Options controlling batch slide preview PNG and contact-sheet rendering.</summary>
+public sealed record SlidePreviewRenderOptions
+{
+    /// <summary>Gets the logical canvas width in CSS pixels (default 1920).</summary>
+    public int ViewportWidth { get; init; } = 1920;
+
+    /// <summary>Gets the logical canvas height in CSS pixels (default 1080).</summary>
+    public int ViewportHeight { get; init; } = 1080;
+
+    /// <summary>Gets the PNG capture scale relative to canvas size (0.25 to 1.0; default 0.5).</summary>
+    public double Scale { get; init; } = 0.5;
+
+    /// <summary>Gets the optional animation/shader seek time in milliseconds; null seeks animations to resting state.</summary>
+    public double? StillTimeMilliseconds { get; init; }
+
+    /// <summary>Gets whether to compose labeled grid contact-sheet PNGs (default true).</summary>
+    public bool BuildContactSheets { get; init; } = true;
+
+    /// <summary>Gets the number of columns per contact sheet (1 to 4; default 3).</summary>
+    public int Columns { get; init; } = 3;
+
+    /// <summary>Gets the maximum number of slides per contact sheet (1 to 16; default 9).</summary>
+    public int PerSheet { get; init; } = 9;
+
+    /// <summary>Gets the maximum parallel browser worker tabs inside the single sealed browser (default 4).</summary>
+    public int MaxConcurrency { get; init; } = 4;
+
+    /// <summary>Gets the per-slide font/image readiness timeout.</summary>
+    public TimeSpan ReadinessTimeout { get; init; } = TimeSpan.FromSeconds(10);
+}
+
+/// <summary>One rendered contact-sheet PNG covering a slice of slides.</summary>
+public sealed record SlideContactSheetImage(
+    int Index,
+    IReadOnlyList<string> SlideIds,
+    byte[] PngBytes);
+
+/// <summary>Result of <see cref="PageLayoutExtractor.RenderSlidePreviewsBatchAsync"/>.</summary>
+public sealed record SlidePreviewBatchResult(
+    IReadOnlyList<byte[]?> SlidePngs,
+    IReadOnlyList<SlideContactSheetImage> ContactSheets);
 
 /// <summary>
 /// Measures DOM geometry, computed typography, table structure, and clipped PNG island captures for a single
@@ -307,6 +364,286 @@ public static class PageLayoutExtractor
                 probe.OverflowRightPx,
                 probe.OverflowBottomPx);
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Measures canvas overflow across a batch of self-contained HTML documents using a single sealed loopback
+    /// Chromium browser with bounded parallel worker tabs.
+    /// </summary>
+    public static Task<IReadOnlyList<BatchOverflowMeasurement>> MeasureOverflowBatchAsync(
+        IReadOnlyList<ReadOnlyMemory<byte>> documents,
+        int viewportWidth,
+        int viewportHeight,
+        CancellationToken cancellationToken,
+        int maxConcurrency = 4)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        if (documents.Count == 0)
+            return Task.FromResult<IReadOnlyList<BatchOverflowMeasurement>>([]);
+        if (PagePrinter.FindBrowser() is not { } browser)
+            return Task.FromException<IReadOnlyList<BatchOverflowMeasurement>>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+
+        var vw = Math.Clamp(viewportWidth, 160, 8192);
+        var vh = Math.Clamp(viewportHeight, 120, 8192);
+        var totalTimeout = TimeSpan.FromSeconds(Math.Clamp(30 + documents.Count * 2, 60, 240));
+        var readinessScript = BuildReadinessScript(10_000, "null");
+
+        return PagePrinter.RunSealedBatchAsync<IReadOnlyList<BatchOverflowMeasurement>>(browser, totalTimeout, async (context, host, token) =>
+        {
+            var results = new BatchOverflowMeasurement[documents.Count];
+            var page = await context.NewPageAsync(background: false, token).ConfigureAwait(false);
+            try
+            {
+                await page.EmulateAsync(new EmulationSettings
+                {
+                    Viewport = (vw, vh, 1.0, false, false, vw > vh),
+                }, token).ConfigureAwait(false);
+                using var dialogs = page.AnswerDialogs(static _ => (false, null));
+
+                for (var idx = 0; idx < documents.Count; idx++)
+                {
+                    var uri = host.RegisterHtml(documents[idx]);
+                    try
+                    {
+                        await page.NavigateAsync(uri.AbsoluteUri, TimeSpan.FromSeconds(20), token).ConfigureAwait(false);
+                        var readyRaw = await page.EvaluateAsync(readinessScript, isFunction: false, [], token).ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(readyRaw))
+                        {
+                            results[idx] = new BatchOverflowMeasurement(0, 0, "Document readiness probe returned no data.");
+                            continue;
+                        }
+
+                        var probeRaw = await page.EvaluateAsync(MeasureOverflowOnlyScript, isFunction: false, [], token).ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(probeRaw))
+                        {
+                            results[idx] = new BatchOverflowMeasurement(0, 0, "Overflow probe returned no data.");
+                            continue;
+                        }
+
+                        var probe = JsonSerializer.Deserialize(probeRaw, PageLayoutJsonContext.Default.OverflowProbeResult);
+                        results[idx] = probe is not null
+                            ? new BatchOverflowMeasurement(probe.OverflowRightPx, probe.OverflowBottomPx)
+                            : new BatchOverflowMeasurement(0, 0, "Overflow probe returned invalid JSON.");
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        results[idx] = new BatchOverflowMeasurement(0, 0, ex.Message);
+                    }
+                    finally
+                    {
+                        host.Unregister(uri);
+                    }
+                }
+
+                return results;
+            }
+            finally
+            {
+                try { await page.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Renders a batch of self-contained slide HTML documents to PNG images and optional labeled grid contact sheets
+    /// inside a single sealed loopback Chromium browser.
+    /// </summary>
+    public static Task<SlidePreviewBatchResult> RenderSlidePreviewsBatchAsync(
+        IReadOnlyList<SlidePreviewDocument> slides,
+        SlidePreviewRenderOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(slides);
+        ArgumentNullException.ThrowIfNull(options);
+        if (slides.Count == 0)
+            return Task.FromResult(new SlidePreviewBatchResult([], []));
+        if (PagePrinter.FindBrowser() is not { } browser)
+            return Task.FromException<SlidePreviewBatchResult>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+
+        var vw = Math.Clamp(options.ViewportWidth, 160, 8192);
+        var vh = Math.Clamp(options.ViewportHeight, 120, 8192);
+        var scale = Math.Clamp(options.Scale, 0.25, 1.0);
+        var cols = Math.Clamp(options.Columns, 1, 4);
+        var perSheet = Math.Clamp(options.PerSheet, 1, 16);
+        var readinessMs = Math.Clamp((int)options.ReadinessTimeout.TotalMilliseconds, 500, 30_000);
+        var stillArg = options.StillTimeMilliseconds is { } still
+            ? still.ToString("R", CultureInfo.InvariantCulture)
+            : "null";
+        var readinessScript = BuildReadinessScript(readinessMs, stillArg);
+        var totalTimeout = TimeSpan.FromSeconds(Math.Clamp(45 + slides.Count * 3, 90, 300));
+
+        return PagePrinter.RunSealedBatchAsync(browser, totalTimeout, async (context, host, token) =>
+        {
+            var slidePngs = new byte[]?[slides.Count];
+            // Use one foreground tab inside the single sealed browser so Chromium never stalls Page.captureScreenshot
+            // or requestAnimationFrame on background-throttled tabs.
+            var page = await context.NewPageAsync(background: false, token).ConfigureAwait(false);
+            try
+            {
+                await page.EmulateAsync(new EmulationSettings
+                {
+                    Viewport = (vw, vh, 1.0, false, false, vw > vh),
+                }, token).ConfigureAwait(false);
+                using var dialogs = page.AnswerDialogs(static _ => (false, null));
+
+                for (var idx = 0; idx < slides.Count; idx++)
+                {
+                    var uri = host.RegisterHtml(slides[idx].BundledHtml);
+                    try
+                    {
+                        await page.NavigateAsync(uri.AbsoluteUri, TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
+                        _ = await page.EvaluateAsync(readinessScript, isFunction: false, [], token).ConfigureAwait(false);
+                        slidePngs[idx] = await page.ScreenshotAsync(new ScreenshotRequest
+                        {
+                            Format = "png",
+                            Clip = (0, 0, vw, vh),
+                            Scale = scale,
+                            MaximumPixels = 16_000_000,
+                        }, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        slidePngs[idx] = null;
+                    }
+                    finally
+                    {
+                        host.Unregister(uri);
+                    }
+                }
+
+                var contactSheets = new List<SlideContactSheetImage>();
+                if (options.BuildContactSheets)
+                {
+                    var totalSheets = (slides.Count + perSheet - 1) / perSheet;
+                    var tileW = cols <= 2 ? 840 : cols == 3 ? 620 : 480;
+                    var sheetW = cols * tileW + (cols + 1) * 20;
+                    await page.EmulateAsync(new EmulationSettings
+                    {
+                        Viewport = (sheetW, 1200, 1.0, false, false, true),
+                    }, token).ConfigureAwait(false);
+
+                    var sheetReadyScript = BuildReadinessScript(10_000, "null");
+                    for (var s = 0; s < totalSheets; s++)
+                    {
+                        var start = s * perSheet;
+                        var count = Math.Min(perSheet, slides.Count - start);
+                        var chunkIds = new List<string>(count);
+                        var sheetHtml = BuildContactSheetHtml(slides, slidePngs, start, count, s + 1, totalSheets, cols, tileW, vw, vh, chunkIds);
+                        var sheetUri = host.RegisterHtml(Encoding.UTF8.GetBytes(sheetHtml));
+                        try
+                        {
+                            await page.NavigateAsync(sheetUri.AbsoluteUri, TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
+                            _ = await page.EvaluateAsync(sheetReadyScript, isFunction: false, [], token).ConfigureAwait(false);
+                            var png = await page.ScreenshotAsync(new ScreenshotRequest
+                            {
+                                Format = "png",
+                                FullPage = true,
+                                MaximumPixels = PagePrinter.MaximumPixels,
+                            }, token).ConfigureAwait(false);
+                            contactSheets.Add(new SlideContactSheetImage(s + 1, chunkIds, png));
+                        }
+                        finally
+                        {
+                            host.Unregister(sheetUri);
+                        }
+                    }
+                }
+
+                return new SlidePreviewBatchResult(slidePngs, contactSheets);
+            }
+            finally
+            {
+                try { await page.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
+        }, cancellationToken);
+    }
+
+    private static string BuildContactSheetHtml(
+        IReadOnlyList<SlidePreviewDocument> slides,
+        byte[]?[] slidePngs,
+        int start,
+        int count,
+        int sheetNumber,
+        int totalSheets,
+        int cols,
+        int tileW,
+        int canvasW,
+        int canvasH,
+        List<string> chunkIds)
+    {
+        var tileH = Math.Max(120, (int)Math.Round(tileW * (double)canvasH / Math.Max(1, canvasW)));
+        var sb = new StringBuilder(count * 32_768 + 2048);
+        sb.Append($$"""
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8" />
+        <style>
+          * { box-sizing: border-box; }
+          html, body { margin: 0; padding: 0; background: #0b0f19; color: #e2e8f0; font-family: 'Segoe UI', -apple-system, system-ui, sans-serif; }
+          .sheet { padding: 18px 20px 24px 20px; }
+          .hdr { display: flex; justify-content: space-between; align-items: baseline; margin: 0 0 14px 0; padding-bottom: 10px; border-bottom: 1px solid rgba(148,163,184,0.2); }
+          .hdr h1 { margin: 0; font-size: 18px; font-weight: 600; color: #f8fafc; letter-spacing: 0.01em; }
+          .hdr span { font-size: 14px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+          .grid { display: grid; grid-template-columns: repeat({{cols}}, {{tileW}}px); gap: 20px; }
+          .card { background: #111827; border: 1px solid rgba(148,163,184,0.22); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+          .thumb { width: {{tileW}}px; height: {{tileH}}px; background: #020617; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+          .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+          .thumb .err { color: #f87171; font-size: 15px; padding: 16px; text-align: center; }
+          .cap { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; line-height: 1.25; border-top: 1px solid rgba(148,163,184,0.14); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .num { display: inline-block; padding: 2px 7px; border-radius: 5px; background: rgba(56,189,248,0.18); color: #38bdf8; font-weight: 700; font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+          .sid { color: #cbd5e1; font-family: ui-monospace, Consolas, monospace; font-size: 12px; flex: 0 0 auto; }
+          .ttl { color: #94a3b8; overflow: hidden; text-overflow: ellipsis; }
+        </style>
+        </head>
+        <body>
+          <div class="sheet">
+            <div class="hdr">
+              <h1>Slide Preview Sheet {{sheetNumber}} / {{totalSheets}}</h1>
+              <span>Slides {{start + 1}}–{{start + count}} of {{slides.Count}} · {{canvasW}}×{{canvasH}}</span>
+            </div>
+            <div class="grid">
+        """);
+
+        for (var i = start; i < start + count; i++)
+        {
+            var slide = slides[i];
+            chunkIds.Add(slide.Id);
+            var png = slidePngs[i];
+            sb.Append("      <div class=\"card\"><div class=\"thumb\">");
+            if (png is { Length: > 0 })
+            {
+                sb.Append("<img src=\"data:image/png;base64,").Append(Convert.ToBase64String(png)).Append("\" alt=\"\" />");
+            }
+            else
+            {
+                sb.Append("<div class=\"err\">Render failed</div>");
+            }
+
+            sb.Append("</div><div class=\"cap\"><span class=\"num\">")
+              .Append((slide.Index + 1).ToString("D2", CultureInfo.InvariantCulture))
+              .Append("</span><span class=\"sid\">")
+              .Append(WebUtility.HtmlEncode(slide.Id))
+              .Append("</span><span class=\"ttl\">")
+              .Append(WebUtility.HtmlEncode(slide.Title))
+              .Append("</span></div></div>\n");
+        }
+
+        sb.Append("""
+            </div>
+          </div>
+        </body>
+        </html>
+        """);
+        return sb.ToString();
     }
 
     private static string BuildReadinessScript(int timeoutMs, string stillTimeExpr)
@@ -664,9 +1001,49 @@ public static class PageLayoutExtractor
         })()
         """;
 
+    private const string MeasureOverflowOnlyScript = """
+        (() => {
+          const vw = window.innerWidth || document.documentElement.clientWidth || 1920;
+          const vh = window.innerHeight || document.documentElement.clientHeight || 1080;
+          let overflowRightPx = 0;
+          let overflowBottomPx = 0;
+          for (const container of Array.from(document.querySelectorAll('.slide-root, .slide-slot'))) {
+            const cs = getComputedStyle(container);
+            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+            const dx = container.scrollWidth - container.clientWidth;
+            const dy = container.scrollHeight - container.clientHeight;
+            if (dx > overflowRightPx) overflowRightPx = dx;
+            if (dy > overflowBottomPx) overflowBottomPx = dy;
+          }
+          const selector = '[data-layout-capture="island"], [data-alta-id], [data-steps="true"] li, h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, img, svg';
+          for (const el of Array.from(document.querySelectorAll(selector))) {
+            if (el.getAttribute('data-layout-capture-isolated') === 'true') continue;
+            if (el.closest('[data-layout-capture-isolated="true"]')) continue;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.001) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 0.5 || rect.height < 0.5) continue;
+            const r = rect.x + rect.width;
+            const b = rect.y + rect.height;
+            if (r - vw > overflowRightPx) overflowRightPx = r - vw;
+            if (b - vh > overflowBottomPx) overflowBottomPx = b - vh;
+          }
+          if (overflowRightPx <= 2) overflowRightPx = 0;
+          if (overflowBottomPx <= 2) overflowBottomPx = 0;
+          return {
+            overflowRightPx: Math.round(overflowRightPx),
+            overflowBottomPx: Math.round(overflowBottomPx)
+          };
+        })()
+        """;
+
     internal sealed record ReadinessProbeResult(
         [property: JsonPropertyName("ok")] bool Ok,
         [property: JsonPropertyName("error")] string? Error);
+
+    internal sealed record OverflowProbeResult(
+        [property: JsonPropertyName("overflowRightPx")] double OverflowRightPx = 0,
+        [property: JsonPropertyName("overflowBottomPx")] double OverflowBottomPx = 0);
 
     internal sealed record DomProbeResult(
         [property: JsonPropertyName("backgroundHex")] string? BackgroundHex,
@@ -678,6 +1055,7 @@ public static class PageLayoutExtractor
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(PageLayoutExtractor.ReadinessProbeResult))]
+[JsonSerializable(typeof(PageLayoutExtractor.OverflowProbeResult))]
 [JsonSerializable(typeof(PageLayoutExtractor.DomProbeResult))]
 [JsonSerializable(typeof(string))]
 internal sealed partial class PageLayoutJsonContext : JsonSerializerContext;
