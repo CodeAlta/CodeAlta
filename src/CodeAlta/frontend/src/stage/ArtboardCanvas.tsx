@@ -1199,7 +1199,7 @@ export function ArtboardCanvas({
         confirmButtonText={boardOrderPreview && boardOrderPreview.changedCount > 0 ? "Apply order to deck.md" : "Close"}
         cancelButtonText={boardOrderPreview && boardOrderPreview.changedCount > 0 ? "Cancel" : undefined}
         loading={applyingOrder}
-        onCancel={() => setBoardOrderPreview(null)}
+        onCancel={boardOrderPreview && boardOrderPreview.changedCount > 0 ? () => setBoardOrderPreview(null) : undefined}
         onConfirm={() => {
           if (boardOrderPreview && boardOrderPreview.changedCount > 0) {
             void confirmApplyBoardOrder();

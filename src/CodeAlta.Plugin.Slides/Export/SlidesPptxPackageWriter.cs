@@ -110,28 +110,6 @@ public sealed class SlidesPptxPackageWriter
                 MapStructuralFallbackSlide(seg, ast.Frontmatter, nodes, losses, pngFallback);
             }
 
-            // Attach AST Step and MatchKey metadata (inheriting from ancestor frame/block containers) onto emitted PPTX nodes!
-            var motionById = new Dictionary<string, (int? Step, string? Match)>(StringComparer.Ordinal);
-            void IndexAst(IReadOnlyList<SlideNodeAst> list, int? inheritedStep, string? inheritedMatch)
-            {
-                foreach (var n in list)
-                {
-                    var effStep = n.Motion?.Step ?? inheritedStep;
-                    var effMatch = !string.IsNullOrWhiteSpace(n.Motion?.Match) ? n.Motion.Match : inheritedMatch;
-                    motionById[n.NodeId] = (effStep, effMatch);
-                    if (n.Children is { Count: > 0 } ch) IndexAst(ch, effStep, effMatch);
-                }
-            }
-            IndexAst(seg.Nodes, null, null);
-            for (var ni = 0; ni < nodes.Count; ni++)
-            {
-                var nd = nodes[ni];
-                if (motionById.TryGetValue(nd.Name, out var mot))
-                {
-                    nodes[ni] = nd with { Step = mot.Step ?? nd.Step, MatchKey = mot.Match ?? nd.MatchKey };
-                }
-            }
-
             // Map visible `::: chart` nodes (resolved layout slots + frames ONLY; never unmapped hidden slots!) to native OOXML charts!
             if (options.Profile != SlidesExportProfile.VisualCopy)
             {
@@ -145,13 +123,12 @@ public sealed class SlidesPptxPackageWriter
                 }
                 visibleChartRootNodes.AddRange(chartAssign.Frames);
 
-                void CollectCharts(IReadOnlyList<SlideNodeAst> list, FrameGeometry? parentFrame, int? inheritedStep, string? inheritedMatch)
+                void CollectCharts(IReadOnlyList<SlideNodeAst> list, FrameGeometry? parentFrame, int? inheritedStep)
                 {
                     foreach (var n in list)
                     {
                         var effFrame = n.Frame ?? parentFrame;
                         var effStep = n.Motion?.Step ?? inheritedStep;
-                        var effMatch = !string.IsNullOrWhiteSpace(n.Motion?.Match) ? n.Motion.Match : inheritedMatch;
                         if (n.Kind == SlideNodeKind.Chart)
                         {
                             var chartDiags = new List<ArtifactProblem>();
@@ -179,17 +156,74 @@ public sealed class SlidesPptxPackageWriter
                                     Width: bounds.Item3,
                                     Height: bounds.Item4,
                                     Step: effStep,
-                                    MatchKey: effMatch,
+                                    MatchKey: null,
                                     Chart: chartInput);
                                 if (existingIdx >= 0 && existingIdx <= nodes.Count) nodes.Insert(existingIdx, chartNode);
                                 else nodes.Add(chartNode);
                             }
                             continue;
                         }
-                        if (n.Children is { Count: > 0 } ch) CollectCharts(ch, effFrame, effStep, effMatch);
+                        if (n.Children is { Count: > 0 } ch) CollectCharts(ch, effFrame, effStep);
                     }
                 }
-                CollectCharts(visibleChartRootNodes, null, null, null);
+                CollectCharts(visibleChartRootNodes, null, null);
+            }
+
+            // Attach AST Step and MatchKey metadata onto emitted PPTX nodes.
+            // Own MatchKeys are preserved verbatim (so explicit duplicate match keys on sibling AST nodes are still rejected);
+            // inherited container MatchKeys (e.g. a multi-paragraph ::: frame {match=...}) are claimed at most once per owner
+            // so child paragraphs do not create duplicate !!<match> names that downgrade PowerPoint Morph to fade.
+            var motionById = new Dictionary<string, (int? Step, string? OwnMatch, string? InheritedMatch, string? MatchOwnerId)>(StringComparer.Ordinal);
+            void IndexAst(IReadOnlyList<SlideNodeAst> list, int? inheritedStep, string? inheritedMatch, string? matchOwnerId)
+            {
+                foreach (var n in list)
+                {
+                    var effStep = n.Motion?.Step ?? inheritedStep;
+                    var ownMatch = !string.IsNullOrWhiteSpace(n.Motion?.Match) ? n.Motion!.Match : null;
+                    var effMatch = ownMatch ?? inheritedMatch;
+                    var effOwner = ownMatch is not null ? n.NodeId : matchOwnerId;
+                    motionById[n.NodeId] = (effStep, ownMatch, ownMatch is null ? inheritedMatch : null, effOwner);
+                    if (n.Children is { Count: > 0 } ch) IndexAst(ch, effStep, effMatch, effOwner);
+                }
+            }
+            IndexAst(seg.Nodes, null, null, null);
+
+            var claimedMatchOwners = new HashSet<string>(StringComparer.Ordinal);
+            for (var ni = 0; ni < nodes.Count; ni++)
+            {
+                var nd = nodes[ni];
+                if (!motionById.TryGetValue(nd.Name, out var mot)) continue;
+                var nextStep = mot.Step ?? nd.Step;
+                if (mot.OwnMatch is not null)
+                {
+                    claimedMatchOwners.Add(nd.Name);
+                    nodes[ni] = nd with { Step = nextStep, MatchKey = mot.OwnMatch };
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(nd.MatchKey) && mot.MatchOwnerId is not null)
+                    {
+                        if (!claimedMatchOwners.Add(mot.MatchOwnerId))
+                        {
+                            nodes[ni] = nd with { Step = nextStep, MatchKey = null };
+                            continue;
+                        }
+                    }
+                    nodes[ni] = nd with { Step = nextStep };
+                }
+            }
+            for (var ni = 0; ni < nodes.Count; ni++)
+            {
+                var nd = nodes[ni];
+                if (!string.IsNullOrWhiteSpace(nd.MatchKey)) continue;
+                if (!motionById.TryGetValue(nd.Name, out var mot)) continue;
+                if (mot.OwnMatch is null && !string.IsNullOrWhiteSpace(mot.InheritedMatch) && mot.MatchOwnerId is not null)
+                {
+                    if (claimedMatchOwners.Add(mot.MatchOwnerId))
+                    {
+                        nodes[ni] = nd with { MatchKey = mot.InheritedMatch };
+                    }
+                }
             }
 
             // If this slide has a shader background and we are in Editable mode without a captured shader island, emit its static poster/fallback behind content.

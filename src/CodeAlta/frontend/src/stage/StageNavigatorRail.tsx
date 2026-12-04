@@ -104,6 +104,11 @@ export function StageNavigatorRail({
     );
   }
 
+  const clearDrag = () => {
+    setDragItem(null);
+    setDropTarget(null);
+  };
+
   if (board.railMode === "filmstrip") {
     const slides = board.artboards;
     const activeSlideId = selectedBoardId ?? slides[0]?.id ?? null;
@@ -369,11 +374,6 @@ export function StageNavigatorRail({
     setRenamingBoard(null);
     const trimmed = draft.trim();
     if (trimmed) void onRenameArtboard?.(id, trimmed);
-  };
-
-  const clearDrag = () => {
-    setDragItem(null);
-    setDropTarget(null);
   };
 
   const reorderPageIds = (sourcePageId: string, targetPageId: string, position: "before" | "after") => {

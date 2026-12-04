@@ -136,17 +136,9 @@ export function PresenterView({
         applyAcknowledgedState(data as Partial<ArtifactPresentAudienceState>);
       }
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onExit();
-      }
-    };
     window.addEventListener("message", onMessage);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("message", onMessage);
-      window.removeEventListener("keydown", onKey);
     };
   }, [onExit, applyAcknowledgedState]);
 
@@ -167,6 +159,40 @@ export function PresenterView({
       // Best-effort one-way command to sandboxed audience iframe.
     }
   }, [audienceWindowOpen, onAudienceCommand, show.showId, onExit, applyAcknowledgedState]);
+
+  // Forward presentation keyboard shortcuts even when parent Desktop window holds focus (both single-window & Speaker Console).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        if (event.key !== "Escape") return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onExit();
+      } else if (event.key === "ArrowRight" || event.key === " " || event.key === "PageDown") {
+        event.preventDefault();
+        void sendCommand({ cmd: "next" });
+      } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
+        event.preventDefault();
+        void sendCommand({ cmd: "prev" });
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        void sendCommand({ cmd: "jump", index: 0, step: 0 });
+      } else if (event.key === "End" && slides.length > 0) {
+        event.preventDefault();
+        void sendCommand({ cmd: "jump", index: slides.length - 1, step: 0 });
+      } else if (event.key === "b" || event.key === "B") {
+        event.preventDefault();
+        void sendCommand({ cmd: "blackout", on: !ackState.blackout });
+      } else if (event.key === "p" || event.key === "P") {
+        event.preventDefault();
+        void sendCommand({ cmd: "pauseMotion", paused: !ackState.paused });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onExit, sendCommand, slides.length, ackState.blackout, ackState.paused]);
 
   const openDualWindow = async () => {
     if (!onOpenAudienceWindow || openingWindow) return;

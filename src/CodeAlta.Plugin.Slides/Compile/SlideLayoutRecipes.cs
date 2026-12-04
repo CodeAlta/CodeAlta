@@ -81,6 +81,19 @@ public static class SlideLayoutRecipes
             if (node.Kind == SlideNodeKind.Slot)
             {
                 var requested = string.IsNullOrWhiteSpace(node.SlotName) ? recipe.PrimaryBodySlot : node.SlotName!;
+                if (!slotMap.ContainsKey(requested))
+                {
+                    if ((string.Equals(requested, "body", StringComparison.OrdinalIgnoreCase) || string.Equals(requested, "content", StringComparison.OrdinalIgnoreCase))
+                        && slotMap.ContainsKey("default"))
+                    {
+                        requested = "default";
+                    }
+                    else if ((string.Equals(requested, "chart", StringComparison.OrdinalIgnoreCase) || string.Equals(requested, "visual", StringComparison.OrdinalIgnoreCase))
+                             && slotMap.ContainsKey("media"))
+                    {
+                        requested = "media";
+                    }
+                }
                 if (slotMap.TryGetValue(requested, out var bucket))
                 {
                     if (node.Children is { Count: > 0 } children)

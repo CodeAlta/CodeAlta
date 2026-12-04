@@ -31,8 +31,14 @@ export function SlideInsertBar({
   };
 
   return (
-    <Card className="stage-floating-toolbar slides-insert-bar" elevation={2} role="toolbar" aria-label={`Insert on slide ${slideId}`}>
-      <div className="slides-insert-group">
+    <Card
+      className="stage-floating-toolbar slides-insert-bar"
+      elevation={2}
+      role="toolbar"
+      aria-label={`Insert on slide ${slideId}`}
+      style={{ maxWidth: "calc(100% - 16px)", overflowX: "auto", scrollbarWidth: "none" }}
+    >
+      <div className="slides-insert-group" style={{ flexWrap: "nowrap", whiteSpace: "nowrap" }}>
         <Tooltip content="Insert text block" placement="top">
           <Button size="small" minimal disabled={busy} icon={<AppIcon name="fileText" size={13} />} onClick={() => run("text")}>
             Text

@@ -386,6 +386,7 @@ public static class PageLayoutExtractor
             return Math.atan2(parts[1], parts[0]) * (180 / Math.PI);
           };
 
+          const claimedMatchOwners = new Set();
           const collectDataAttrs = (el) => {
             const out = {};
             for (const attr of Array.from(el.attributes || [])) {
@@ -398,7 +399,16 @@ public static class PageLayoutExtractor
             const stepEl = el.closest('[data-step]');
             if (stepEl && !out['data-step']) out['data-step'] = stepEl.getAttribute('data-step') || '';
             const matchEl = el.closest('[data-match]');
-            if (matchEl && !out['data-match']) out['data-match'] = matchEl.getAttribute('data-match') || '';
+            if (matchEl) {
+              if (!claimedMatchOwners.has(matchEl)) {
+                claimedMatchOwners.add(matchEl);
+                if (!out['data-match']) out['data-match'] = matchEl.getAttribute('data-match') || '';
+              } else {
+                // Only the primary measured box of a [data-match] container receives the match key so multi-paragraph frames
+                // do not create duplicate !!<match> names that break PowerPoint Morph.
+                delete out['data-match'];
+              }
+            }
             return out;
           };
 

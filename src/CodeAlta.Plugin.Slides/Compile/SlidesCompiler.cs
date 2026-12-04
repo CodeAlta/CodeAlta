@@ -452,7 +452,35 @@ public static class SlidesCompiler
             sb.Append("@layer ds-slides {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssThemeUrls(dsSlidesCss, assetPrefix + "inputs/theme/"))).Append("\n}\n");
         if (!string.IsNullOrWhiteSpace(deckCss))
             sb.Append("@layer deck-theme {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssDeckAssetUrls(deckCss, assetPrefix))).Append("\n}\n");
-        sb.Append("  </style>\n</head>\n<body>\n").Append(bodyHtml).Append('\n');
+        sb.Append($$"""
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #090d16; }
+            .slide-stage-vp { width: {{fm.Canvas.Width}}px; height: {{fm.Canvas.Height}}px; flex: 0 0 auto; transform-origin: center center; position: relative; }
+            @media print {
+              html, body { display: block; width: auto; height: auto; background: none; overflow: visible; }
+              .slide-stage-vp { transform: none !important; }
+            }
+          </style>
+        </head>
+        <body>
+        <div class="slide-stage-vp" id="slide-stage-vp" data-w="{{fm.Canvas.Width}}" data-h="{{fm.Canvas.Height}}">
+        """).Append(bodyHtml).Append("\n</div>\n").Append("""
+        <script>
+        (() => {
+          const vp = document.getElementById('slide-stage-vp');
+          if (!vp) return;
+          const W = Number(vp.dataset.w) || 1920, H = Number(vp.dataset.h) || 1080;
+          const fit = () => {
+            const vw = window.innerWidth, vh = window.innerHeight;
+            if (Math.abs(vw - W) < 2 && Math.abs(vh - H) < 2) { vp.style.transform = 'none'; return; }
+            const pad = vw < 800 ? 12 : 24;
+            const s = Math.min(Math.max(40, vw - pad) / W, Math.max(40, vh - pad) / H);
+            vp.style.transform = 'scale(' + Math.max(0.05, s) + ')';
+          };
+          window.addEventListener('resize', fit);
+          fit();
+        })();
+        </script>
+        """);
         if (bodyHtml.Contains("slide-shader-bg", StringComparison.Ordinal))
         {
             sb.Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');
@@ -486,7 +514,7 @@ public static class SlidesCompiler
 
         sb.Append($$"""
             html, body { width: 100vw; height: 100vh; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-            .deck-viewport { position: relative; width: {{scene.CanvasWidth}}px; height: {{scene.CanvasHeight}}px; transform-origin: center center; }
+            .deck-viewport { position: relative; width: {{scene.CanvasWidth}}px; height: {{scene.CanvasHeight}}px; flex: 0 0 auto; transform-origin: center center; }
             .deck-slide { position: absolute; inset: 0; display: none; }
             .deck-slide[data-active="true"] { display: block; }
             .deck-blackout { position: fixed; inset: 0; background: #000; z-index: 9999; display: none; }

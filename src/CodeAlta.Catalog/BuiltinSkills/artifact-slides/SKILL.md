@@ -18,10 +18,18 @@ A `slides` artifact is a Git-friendly presentation deck kept in a project folder
 ## Slide authoring grammar
 
 - Optional first non-blank line per slide: `<!-- slide id="intro" layout="two-column" section="Overview" skip="false" transition="fade" tone="surface" chrome="inherit" mode="dark" -->`.
-- Built-in layout recipes: `title`, `section`, `content`, `two-column`, `content-chart`, `table`, `quote`, `blank`.
+- Built-in layout recipes and their exact slot names:
+  - `title`: `kicker`, `title`, `subtitle`, `meta`
+  - `section`: `kicker`, `title`, `subtitle`
+  - `content`: `title`, `default`
+  - `two-column`: `title`, `left`, `right`
+  - `content-chart`: `title`, `default` (alias `body`), `media` (alias `chart`)
+  - `table`: `title`, `default`, `caption`
+  - `quote`: `quote`, `attribution`
+  - `blank`: frames only
 - Typed fenced containers:
   - `::: notes` — top-level speaker notes (private; never emitted into audience HTML or default exports). Never nest `::: notes` inside another container.
-  - `::: slot {name=left}` — maps body blocks into a named recipe slot.
+  - `::: slot {name=left}` — maps body blocks into a named recipe slot. **Important:** whenever a `slot` wraps another fenced container (`::: chart`, `::: steps`, `::: block`), use **four colons** (`:::: slot {name=media}` … `::::`) on the outer fence so CommonMark/Markdig parses the nesting cleanly.
   - `::: frame {#callout x=1180 y=780 w=540 h=130 layer=2 step=1 enter=rise match=card}` — pinned logical-pixel frame on the 1920×1080 canvas.
   - `::: block {#id step=1 enter=fade|rise|pop|slide-in|grow delay=120ms duration=450ms}` / `::: steps` — flow block arrival animations and click-build lists.
   - `::: chart {#chart-id type=bar|column|line|pie title="Quarterly Revenue"}` — data-driven chart parsed from CSV or Markdown pipe-table rows; compiles to responsive themed SVG (`--ds-chart-1..6`) in HTML and exports as a genuine editable OOXML PowerPoint chart with embedded Excel data in `.pptx`.

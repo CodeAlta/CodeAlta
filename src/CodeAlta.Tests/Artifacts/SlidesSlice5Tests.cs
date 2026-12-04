@@ -436,4 +436,103 @@ public sealed class SlidesSlice5Tests
         await service.RunOperationAsync(anonFolder, swapRes.Undo!.Operation, swapRes.Undo.Input, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
         CollectionAssert.AreEqual(origBytes, File.ReadAllBytes(Path.Combine(anonFolder, "deck.md")), "Anonymous slide reorder Undo must restore exact original deck.md bytes!");
     }
+
+    [TestMethod]
+    public async Task E2EFixes_MultiParagraphMagicMoveFrame_EmitsMorph_AndSlotAliasesResolve()
+    {
+        var folder = Path.Combine(_root, "e2e-morph-alias");
+        var service = CreateService();
+        await service.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "E2E Morph Alias" }, CancellationToken.None);
+
+        File.WriteAllText(
+            Path.Combine(folder, "deck.md"),
+            """"
+            ---
+            slides: 1
+            title: "E2E Morph Alias"
+            ---
+
+            <!-- slide id="alias-slide" layout="content-chart" -->
+
+            # Aliased Slots
+
+            ::: slot {name=body}
+            Body copy via alias.
+            :::
+
+            :::: slot {name=chart}
+            ::: chart {#alias-chart type=column title="Aliased"}
+            Cat,Val
+            A,10
+            B,20
+            :::
+            ::::
+
+            ---
+
+            <!-- slide id="magic-start" layout="content" -->
+
+            # Before
+
+            ::: frame {#spotlight x=120 y=260 w=680 h=300 match=spotlight-card}
+            KICKER
+
+            ## Shared card
+
+            Body text inside frame.
+            :::
+
+            ---
+
+            <!-- slide id="magic-end" layout="content" transition="magic" -->
+
+            # After
+
+            ::: frame {#spotlight-end x=1000 y=260 w=770 h=410 match=spotlight-card}
+            KICKER AFTER
+
+            ## Same card, new role
+
+            Closing summary inside frame.
+            :::
+            """",
+            new UTF8Encoding(false));
+
+        var compiled = SlidesCompiler.Compile(folder, writeOutputs: true);
+        Assert.IsFalse(compiled.Diagnostics.Any(d => d.Code == "slides.unknownSlot"), string.Join("; ", compiled.Diagnostics.Select(d => d.Message)));
+        var aliasHtml = File.ReadAllText(Path.Combine(folder, "generated", "slides", "alias-slide.html"), Encoding.UTF8);
+        StringAssert.Contains(aliasHtml, "Body copy via alias.");
+        StringAssert.Contains(aliasHtml, @"data-chart-id=""alias-chart""");
+        // Standalone slide HTML includes responsive 16:9 stage auto-fit wrapper.
+        StringAssert.Contains(aliasHtml, "slide-stage-vp");
+
+        var ast = SlidesMarkdownParser.Parse(folder);
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [], new SlidesPptxOptions(IncludeBuildSteps: true));
+        var pptxPath = Path.Combine(_root, "e2e-morph-alias.pptx");
+        IReadOnlyList<CodeAlta.Artifacts.ArtifactProblem> writeLosses;
+        await using (var fs = File.Create(pptxPath))
+        {
+            writeLosses = await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
+        }
+
+        Assert.IsFalse(writeLosses.Any(l => l.Code == "slides.pptx.magicMoveFallback"), string.Join("; ", writeLosses.Select(l => l.Message)));
+
+        using (var pres = PresentationDocument.Open(pptxPath, false))
+        {
+            var presErrors = new OpenXmlValidator().Validate(pres).ToList();
+            Assert.AreEqual(0, presErrors.Count, string.Join("\n", presErrors.Select(e => $"{e.Path?.XPath}: {e.Description}")));
+        }
+
+        using var zip = ZipFile.OpenRead(pptxPath);
+        string ReadEntry(string entryName)
+        {
+            using var r = new StreamReader(zip.GetEntry(entryName)!.Open(), Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+        var s2Xml = ReadEntry("ppt/slides/slide2.xml");
+        var s3Xml = ReadEntry("ppt/slides/slide3.xml");
+        StringAssert.Contains(s2Xml, @"name=""!!spotlight-card""");
+        StringAssert.Contains(s3Xml, @"name=""!!spotlight-card""");
+        StringAssert.Contains(s3Xml, "p159:morph");
+    }
 }

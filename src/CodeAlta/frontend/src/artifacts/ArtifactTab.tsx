@@ -762,12 +762,17 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   };
 
   const editorShown = useRef<Omit<ArtifactEditorState, "revision">>({ id: null, type: null, folder, page: null, selection: [] });
+  const effectiveEditorSelection = selection.some(s => s.startsWith("board:"))
+    ? selection
+    : lastFocusedBoardId
+      ? ["board:" + lastFocusedBoardId, ...selection]
+      : selection;
   editorShown.current = {
     id: view?.id ?? null,
     type: view?.typeId ?? null,
     folder: view?.folder ?? folder,
     page,
-    selection,
+    selection: effectiveEditorSelection,
     viewMode: board ? stageViewMode : undefined,
     activePage: board ? activeBoardPage : null,
     canUndo: undoCounts.undo > 0,
@@ -1096,7 +1101,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       }
     },
   }), [host, editorPath]);
-  useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, view, stageViewMode, activeBoardPage, undoCounts]);
+  useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, lastFocusedBoardId, view, stageViewMode, activeBoardPage, undoCounts]);
   const point = (on: boolean) => {
     setPointing(on);
     if (on) { setDraft(null); setActivePin(null); setPickSeq(s => s + 1); }
