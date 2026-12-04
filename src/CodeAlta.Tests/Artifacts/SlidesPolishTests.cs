@@ -533,6 +533,52 @@ public sealed class SlidesPolishTests
         }
     }
 
+    [TestMethod]
+    public async Task PptxExport_EmbedsMarkdownAndWebpImagesWithoutUnresolvedImageLosses()
+    {
+        if (!CodeAlta.Browser.Tools.PageLayoutExtractor.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+        var root = Directory.CreateTempSubdirectory("codealta-slides-webp-pptx-");
+        try
+        {
+            ArtifactTypeRegistration[] types = [new ArtifactTypeRegistration(SlidesArtifactType.Contribution, SlidesPlugin.Id)];
+            ArtifactExporterRegistration[] exporters = [new ArtifactExporterRegistration(CodeAlta.Plugin.Slides.Export.SlidesPptxExporter.Contribution, SlidesPlugin.Id)];
+            var svc = new ArtifactService(new ArtifactServiceOptions { Types = () => types, Exporters = () => exporters });
+            var folder = await CreateDeckAsync(svc, root, """
+                ---
+                slides: 1
+                title: WebP Export
+                ---
+
+                <!-- slide id="pic" layout="content" -->
+                # WebP Images
+
+                ![Markdown WebP](assets/pixel.webp)
+
+                <figure><img src="assets/pixel.webp" alt="Figure WebP" /></figure>
+                """);
+            Directory.CreateDirectory(Path.Combine(folder, "assets"));
+            // Valid minimal 1x1 lossless WebP image (VP8L).
+            var tinyWebp = Convert.FromBase64String("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=");
+            File.WriteAllBytes(Path.Combine(folder, "assets", "pixel.webp"), tinyWebp);
+            SlidesCompiler.Compile(folder, writeOutputs: true);
+
+            var outPptx = Path.Combine(root.FullName, "out.pptx");
+            var res = await svc.ExportAsync(folder, CodeAlta.Plugin.Slides.Export.SlidesPptxExporter.FormatId, outPptx, includeReview: false, exportOptions: null, consent: null, projectPath: null, replace: true, CancellationToken.None);
+
+            Assert.IsTrue(File.Exists(outPptx));
+            var unresolved = (res.Losses ?? []).Where(static l => l.Code == "pptx.unresolvedImage").ToList();
+            Assert.AreEqual(0, unresolved.Count, string.Join("; ", unresolved.Select(static l => l.Message)));
+
+            using var zip = System.IO.Compression.ZipFile.OpenRead(outPptx);
+            var mediaEntries = zip.Entries.Where(static e => e.FullName.StartsWith("ppt/media/image", StringComparison.Ordinal)).ToList();
+            Assert.IsTrue(mediaEntries.Count >= 2, $"Expected at least 2 embedded media entries in PPTX, found {mediaEntries.Count}.");
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
     private static double Contrast(string hexA, string hexB)
     {
         var a = Luminance(hexA);

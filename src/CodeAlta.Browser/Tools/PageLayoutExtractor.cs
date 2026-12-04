@@ -898,6 +898,10 @@ public static class PageLayoutExtractor
             const tag = el.tagName.toLowerCase();
             const isStepsList = (tag === 'ul' || tag === 'ol') && el.closest('[data-steps="true"]') !== null;
             if (isStepsList) continue; // Measure each direct <li> step item individually so PPTX p:timing targets each step!
+            // Markdig wraps standalone Markdown images `![alt](src)` in `<p><img></p>`. Never let `<p>` claim and hide child media!
+            if (tag === 'p' && el.querySelector('img, svg') !== null) {
+              if (extractRuns(el).length === 0) continue;
+            }
             const isStepLi = tag === 'li' && el.closest('[data-steps="true"]') !== null;
             const isIsland = el.getAttribute('data-layout-capture') === 'island' || el.getAttribute('data-pptx-fallback') === 'island';
             const hasDirectLeafContent = isStepLi || ['h1','h2','h3','h4','h5','h6','p','ul','ol','blockquote','pre','table','img','svg'].includes(tag);
@@ -908,7 +912,8 @@ public static class PageLayoutExtractor
             // and let its semantic children be measured individually unless marked as a capture island.
             const isPaintedContainer = !isIsland && !hasDirectLeafContent && hasBoxPaint && el.querySelector('h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,table,img,svg') !== null;
 
-            if (isIsland || tag === 'table' || tag === 'svg' || tag === 'ul' || tag === 'ol' || hasDirectLeafContent) {
+            const holdsChildMedia = tag === 'p' && el.querySelector('img, svg') !== null;
+            if ((isIsland || tag === 'table' || tag === 'svg' || tag === 'ul' || tag === 'ol' || hasDirectLeafContent) && !holdsChildMedia) {
               claimed.add(el);
             }
 
@@ -933,7 +938,25 @@ public static class PageLayoutExtractor
               columnWidthsPx = t.colWidths;
               rowHeightsPx = t.rowHeights;
             } else if (tag === 'img') {
-              imageSrc = el.getAttribute('src');
+              let src = el.getAttribute('src') || '';
+              // PowerPoint OpenXML reliably embeds PNG and SVG; transcode WebP/JPEG/GIF/AVIF via offscreen canvas to lossless PNG.
+              if (src && !/^data:image\/(png|svg\+xml)\b/i.test(src) && el.naturalWidth > 0 && el.naturalHeight > 0) {
+                try {
+                  const maxDim = 2400;
+                  const ratio = Math.min(1, maxDim / Math.max(el.naturalWidth, el.naturalHeight));
+                  const cw = Math.max(1, Math.round(el.naturalWidth * ratio));
+                  const ch = Math.max(1, Math.round(el.naturalHeight * ratio));
+                  const canvas = document.createElement('canvas');
+                  canvas.width = cw;
+                  canvas.height = ch;
+                  const ctx = canvas.getContext('2d');
+                  if (ctx) {
+                    ctx.drawImage(el, 0, 0, cw, ch);
+                    src = canvas.toDataURL('image/png');
+                  }
+                } catch { }
+              }
+              imageSrc = src;
               altText = el.getAttribute('alt') || '';
               objectFit = cs.objectFit || 'fill';
             } else if (tag === 'svg') {
