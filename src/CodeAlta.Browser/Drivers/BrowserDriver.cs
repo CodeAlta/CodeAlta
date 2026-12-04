@@ -41,6 +41,9 @@ internal sealed record ScreenshotRequest
     /// <summary>Gets the box to capture in CSS pixels of the document, or null for the viewport.</summary>
     public (double X, double Y, double Width, double Height)? Clip { get; init; }
 
+    /// <summary>Gets the scale factor for a clipped capture (default 1).</summary>
+    public double Scale { get; init; } = 1;
+
     /// <summary>Gets whether to capture the whole document beyond the viewport.</summary>
     public bool FullPage { get; init; }
 
@@ -56,6 +59,27 @@ internal sealed record PrintRequest
 
     /// <summary>Gets whether the backgrounds of the page are printed: they are what a page looks like on a screen.</summary>
     public bool Backgrounds { get; init; } = true;
+
+    /// <summary>Gets whether CSS <c>@page</c> size rules take precedence over explicit paper dimensions.</summary>
+    public bool PreferCssPageSize { get; init; } = true;
+
+    /// <summary>Gets the optional paper width in inches; null uses the browser default.</summary>
+    public double? PaperWidth { get; init; }
+
+    /// <summary>Gets the optional paper height in inches; null uses the browser default.</summary>
+    public double? PaperHeight { get; init; }
+
+    /// <summary>Gets the optional top margin in inches; null uses the browser default.</summary>
+    public double? MarginTop { get; init; }
+
+    /// <summary>Gets the optional bottom margin in inches; null uses the browser default.</summary>
+    public double? MarginBottom { get; init; }
+
+    /// <summary>Gets the optional left margin in inches; null uses the browser default.</summary>
+    public double? MarginLeft { get; init; }
+
+    /// <summary>Gets the optional right margin in inches; null uses the browser default.</summary>
+    public double? MarginRight { get; init; }
 
     /// <summary>Gets the most bytes the document holds: a larger one is refused.</summary>
     public long MaximumBytes { get; init; } = 256L * 1024 * 1024;

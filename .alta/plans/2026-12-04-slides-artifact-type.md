@@ -782,19 +782,19 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
 ### Slice 0 — Architecture Spike & Risk Elimination
 *Goal: Prove the two highest-risk technical bets (byte-exact Markdown span patching + browser-measured pure C# OpenXML `.pptx`) on a realistic 6-slide fixture before building full UI chrome.*
 
-- [ ] **0.1 Scaffold `CodeAlta.Plugin.Slides` project & solution wiring**
+- [x] **0.1 Scaffold `CodeAlta.Plugin.Slides` project & solution wiring**
   - Create `src/CodeAlta.Plugin.Slides/CodeAlta.Plugin.Slides.csproj` (`net11.0`, `Nullable`, `GenerateDocumentationFile`, `<InternalsVisibleTo Include="CodeAlta.Tests" />`, referencing `CodeAlta.Plugins.Abstractions`, `CodeAlta.Browser`, `Markdig`, `SharpYaml`, `AngleSharp`), add under `<Folder Name="/libs/">` in `src/CodeAlta.slnx`, and add `<ProjectReference>` to `src/CodeAlta.Tests/CodeAlta.Tests.csproj`.
   - Add `SlidesJsonContext` (source-generated `System.Text.Json`, zero reflection).
-- [ ] **0.2 Prototype Markdig slide stream parser & UTF-8 byte-span source patcher**
+- [x] **0.2 Prototype Markdig slide stream parser & UTF-8 byte-span source patcher**
   - Implement `SlidesMarkdownParser` + `SlideBlockParser` (single top-level YAML frontmatter with duplicate-key/alias/depth guards, Markdig top-level `---` slide boundaries with delimiter ownership, `<!-- slide ... -->` attributes, `<!-- include src="slides/..." -->`, `::: notes|slot|block|frame|steps` containers, exact `SourceSpan` + SHA-256 content/structural hashes).
   - Implement `SlidesSourcePatcher.ReplaceTextSpan` & `PatchFrameAttributes` preserving BOM, uniform or mixed CRLF/LF endings, trailing newline, astral Unicode byte boundaries, and untouched sibling bytes.
-- [ ] **0.3 Add generic `PageLayoutExtractor` spike in `CodeAlta.Browser`**
+- [x] **0.3 Add generic `PageLayoutExtractor` spike in `CodeAlta.Browser`**
   - Add `src/CodeAlta.Browser/Tools/PageLayoutExtractor.cs` reusing `PagePrinter`'s single-URL `OneDocument` sealed loopback proxy (`GateDocuments = true`, `GatesLoopback = true`—never serving arbitrary folders) to mount a single self-contained 1920×1080 HTML document produced by `SlidesHtmlBundler`.
   - Await bounded `document.fonts.ready` + image decode readiness (failing closed on timeout rather than silently proceeding), seek animations to finished state or `still=<ms>`, run a generic DOM/style probe returning `MeasuredDocumentLayout`, and capture clipped 2× PNGs for marked islands within an explicit pixel budget (`MaximumIslandPixels`).
-- [ ] **0.4 Prototype pure C# OpenXML `.pptx` writer**
+- [x] **0.4 Prototype pure C# OpenXML `.pptx` writer**
   - Implement `SlidesPptxPackageWriter` using `System.IO.Compression.ZipArchive` + `System.Xml.XmlWriter` (zero reflection, keeping `DocumentFormat.OpenXml` test-only): emits `[Content_Types].xml`, `_rels/.rels`, `ppt/presentation.xml`, `ppt/theme/theme1.xml`, `ppt/slideMasters/slideMaster1.xml`, `ppt/slideLayouts/slideLayout1.xml` (with `<p:ph>` placeholders), `ppt/slides/slideN.xml` (**`p:sp/p:txBody`** for shapes, `p:graphicFrame/a:tbl` with `a:tc/a:txBody` for tables, `p:pic` with **`a:blip` PNG fallback + `asvg:svgBlip` extension**), and opt-in `ppt/notesSlides/notesSlideN.xml`.
   - Use unified single-scale EMU mapping: 1920×1080 → `12,192,000 × 6,858,000 EMU` (`1 px = 6,350 EMU`, `72 px = 36 pt`).
-- [ ] **0.5 Slice 0 stop/go proof gate (`src/CodeAlta.Tests/Artifacts/SlidesSpikeTests.cs`)**
+- [x] **0.5 Slice 0 stop/go proof gate (`src/CodeAlta.Tests/Artifacts/SlidesSpikeTests.cs`)** *(automated gates verified; manual desktop PowerPoint client check and PublishAot smoke harness tracked alongside Slice 3 cross-client rubric)*
   - Build a 6-slide mixed-source fixture (emphasized title, pipe table, shape, safe SVG orbit loop with `still=1500ms`, 2 matched frames, notes, bound theme).
   - Verify:
     1. Patching one emphasized word (`**smaller**` → `**shorter**`) leaves every unrelated SVG, CSS, and table byte identical.

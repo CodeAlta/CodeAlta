@@ -809,7 +809,12 @@ internal sealed partial class CdpPage : IChromiumPage
         }
         else if (request.Clip is { } box)
         {
-            clip = new PageViewport { X = box.X, Y = box.Y, Width = Math.Max(1, box.Width), Height = Math.Max(1, box.Height), Scale = 1 };
+            var scale = request.Scale is > 0 and <= 4 ? request.Scale : 1;
+            var width = Math.Max(1, box.Width);
+            var height = Math.Max(1, box.Height);
+            if (request.MaximumPixels is { } most && Math.Ceiling(width * scale) * Math.Ceiling(height * scale) > most)
+                throw new BrowserToolException("too-large", $"The clipped region is {Math.Ceiling(width * scale):0} by {Math.Ceiling(height * scale):0} pixels: more than a picture holds ({most:N0} pixels).");
+            clip = new PageViewport { X = box.X, Y = box.Y, Width = width, Height = height, Scale = scale };
         }
 
         var shot = await _session.Page.CaptureScreenshotAsync(new PageCaptureScreenshotParams
@@ -830,8 +835,19 @@ internal sealed partial class CdpPage : IChromiumPage
         await using var overlay = await HideAgentOverlayAsync(cancellationToken).ConfigureAwait(false);
         // The document is read as a stream, a part at a time: it is never whole in one message of the browser, and a
         // document that is too large stops being read.
-        var printed = await _session.Page.PrintToPDFAsync(new PagePrintToPDFParams { Landscape = request.Landscape, PrintBackground = request.Backgrounds, PreferCSSPageSize = true, TransferMode = "ReturnAsStream" },
-            cancellationToken).ConfigureAwait(false);
+        var printed = await _session.Page.PrintToPDFAsync(new PagePrintToPDFParams
+        {
+            Landscape = request.Landscape,
+            PrintBackground = request.Backgrounds,
+            PreferCSSPageSize = request.PreferCssPageSize,
+            PaperWidth = request.PaperWidth,
+            PaperHeight = request.PaperHeight,
+            MarginTop = request.MarginTop,
+            MarginBottom = request.MarginBottom,
+            MarginLeft = request.MarginLeft,
+            MarginRight = request.MarginRight,
+            TransferMode = "ReturnAsStream",
+        }, cancellationToken).ConfigureAwait(false);
         if (printed.Stream is not { } handle) return Limited(Convert.FromBase64String(printed.Data));
         try
         {

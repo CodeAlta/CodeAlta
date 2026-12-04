@@ -20,6 +20,46 @@ public enum PagePrintKind
     Png,
 }
 
+/// <summary>Options controlling viewport sizing and PDF paper/margin layout when printing a document.</summary>
+public sealed record PagePrintOptions
+{
+    /// <summary>Gets the default print options.</summary>
+    public static PagePrintOptions Default { get; } = new();
+
+    /// <summary>Gets whether the page prints in landscape orientation.</summary>
+    public bool Landscape { get; init; }
+
+    /// <summary>Gets whether CSS <c>@page</c> size rules take precedence over explicit paper dimensions.</summary>
+    public bool PreferCssPageSize { get; init; } = true;
+
+    /// <summary>Gets the optional paper width in inches; null uses the browser or CSS <c>@page</c> default.</summary>
+    public double? PaperWidthInches { get; init; }
+
+    /// <summary>Gets the optional paper height in inches; null uses the browser or CSS <c>@page</c> default.</summary>
+    public double? PaperHeightInches { get; init; }
+
+    /// <summary>Gets the optional top margin in inches; null uses the browser default.</summary>
+    public double? MarginTopInches { get; init; }
+
+    /// <summary>Gets the optional bottom margin in inches; null uses the browser default.</summary>
+    public double? MarginBottomInches { get; init; }
+
+    /// <summary>Gets the optional left margin in inches; null uses the browser default.</summary>
+    public double? MarginLeftInches { get; init; }
+
+    /// <summary>Gets the optional right margin in inches; null uses the browser default.</summary>
+    public double? MarginRightInches { get; init; }
+
+    /// <summary>Gets whether CSS background colors and images are printed.</summary>
+    public bool PrintBackground { get; init; } = true;
+
+    /// <summary>Gets the optional viewport width in CSS pixels before settling and printing.</summary>
+    public int? ViewportWidth { get; init; }
+
+    /// <summary>Gets the optional viewport height in CSS pixels before settling and printing.</summary>
+    public int? ViewportHeight { get; init; }
+}
+
 /// <summary>
 /// A print that failed: this computer has no browser to print with, the browser did not start, or the document did
 /// not finish in time or is more than a print holds. The message says which, for a person.
@@ -74,9 +114,23 @@ public static class PagePrinter
     /// <returns>The bytes of the PDF or of the PNG.</returns>
     /// <exception cref="PagePrintException">The print failed; see <see cref="PagePrintException"/>.</exception>
     public static Task<byte[]> PrintAsync(ReadOnlyMemory<byte> html, PagePrintKind kind, TimeSpan timeout, CancellationToken cancellationToken)
-        => FindBrowser() is { } browser
-            ? PrintAsync(browser, html, kind, timeout, cancellationToken)
+        => PrintAsync(html, kind, PagePrintOptions.Default, timeout, cancellationToken);
+
+    /// <summary>Prints a document with a browser of this computer using explicit paper, margin, and viewport options.</summary>
+    /// <param name="html">The document, as UTF-8.</param>
+    /// <param name="kind">What it is printed as.</param>
+    /// <param name="options">Paper size, margin, background, and viewport options.</param>
+    /// <param name="timeout">How long the print has, the start of the browser included.</param>
+    /// <param name="cancellationToken">A token to stop.</param>
+    /// <returns>The bytes of the PDF or of the PNG.</returns>
+    /// <exception cref="PagePrintException">The print failed; see <see cref="PagePrintException"/>.</exception>
+    public static Task<byte[]> PrintAsync(ReadOnlyMemory<byte> html, PagePrintKind kind, PagePrintOptions options, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return FindBrowser() is { } browser
+            ? PrintAsync(browser, html, kind, options, timeout, cancellationToken)
             : Task.FromException<byte[]>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+    }
 
     /// <summary>Finds a Chromium browser of this computer to print with; null when it has none.</summary>
     internal static InstalledBrowser? FindBrowser()
@@ -87,25 +141,76 @@ public static class PagePrinter
 
     /// <summary>Prints a document with a given browser.</summary>
     /// <exception cref="PagePrintException">The print failed; see <see cref="PagePrintException"/>.</exception>
-    internal static async Task<byte[]> PrintAsync(InstalledBrowser browser, ReadOnlyMemory<byte> html, PagePrintKind kind, TimeSpan timeout, CancellationToken cancellationToken)
+    internal static Task<byte[]> PrintAsync(InstalledBrowser browser, ReadOnlyMemory<byte> html, PagePrintKind kind, TimeSpan timeout, CancellationToken cancellationToken)
+        => PrintAsync(browser, html, kind, PagePrintOptions.Default, timeout, cancellationToken);
+
+    /// <summary>Prints a document with a given browser and options.</summary>
+    /// <exception cref="PagePrintException">The print failed; see <see cref="PagePrintException"/>.</exception>
+    internal static Task<byte[]> PrintAsync(InstalledBrowser browser, ReadOnlyMemory<byte> html, PagePrintKind kind, PagePrintOptions options, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RunSealedAsync(browser, html, timeout, async (page, token) =>
+        {
+            if (options.ViewportWidth is > 0 and <= 8192 && options.ViewportHeight is > 0 and <= 8192)
+            {
+                await page.EmulateAsync(new EmulationSettings
+                {
+                    Viewport = (options.ViewportWidth.Value, options.ViewportHeight.Value, 1.0, false, false, options.Landscape),
+                }, token).ConfigureAwait(false);
+            }
+
+            await SettleAsync(page, token).ConfigureAwait(false);
+            return kind == PagePrintKind.Pdf
+                ? await page.PrintAsync(new PrintRequest
+                {
+                    Landscape = options.Landscape,
+                    Backgrounds = options.PrintBackground,
+                    PreferCssPageSize = options.PreferCssPageSize,
+                    PaperWidth = options.PaperWidthInches,
+                    PaperHeight = options.PaperHeightInches,
+                    MarginTop = options.MarginTopInches,
+                    MarginBottom = options.MarginBottomInches,
+                    MarginLeft = options.MarginLeftInches,
+                    MarginRight = options.MarginRightInches,
+                    MaximumBytes = MaximumPdfBytes,
+                }, token).ConfigureAwait(false)
+                : await page.ScreenshotAsync(new ScreenshotRequest { Format = "png", FullPage = true, MaximumPixels = MaximumPixels }, token).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs a callback against a single self-contained HTML document mounted in a sealed loopback Chromium browser
+    /// that can reach only that one document URL.
+    /// </summary>
+    internal static async Task<T> RunSealedAsync<T>(
+        InstalledBrowser browser,
+        ReadOnlyMemory<byte> html,
+        TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task<T>> action,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(browser);
-        // One time for the whole print: the start of the browser, the document, what it draws, the print.
+        ArgumentNullException.ThrowIfNull(action);
+        // One time for the whole run: the start of the browser, the document, what it draws, and the callback.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
-        // A folder of this print alone, which nobody else of this computer reads: the profile of the browser.
+        // A folder of this run alone, which nobody else of this computer reads: the profile of the browser.
         var folder = Directory.CreateTempSubdirectory("codealta-print-").FullName;
         try
         {
-            return await PrintInAsync(browser, folder, html, kind, timeout, deadline.Token).ConfigureAwait(false);
+            return await RunSealedInAsync(browser, folder, html, timeout, action, deadline.Token).ConfigureAwait(false);
+        }
+        catch (PagePrintException)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new PagePrintException($"{browser.Name} did not print the page within {timeout.TotalSeconds:0} s: the page never finishes, or is too large.");
+            throw new PagePrintException($"{browser.Name} did not finish within {timeout.TotalSeconds:0} s: the page never settles, or is too large.");
         }
         catch (Exception exception) when (exception is BrowserLaunchException or BrowserToolException or CdpException or WebSocketException or IOException or InvalidDataException or TimeoutException or ObjectDisposedException)
         {
-            throw new PagePrintException($"{browser.Name} could not print the page: {exception.Message}", exception);
+            throw new PagePrintException($"{browser.Name} could not process the page: {exception.Message}", exception);
         }
         finally
         {
@@ -114,7 +219,13 @@ public static class PagePrinter
         }
     }
 
-    private static async Task<byte[]> PrintInAsync(InstalledBrowser browser, string folder, ReadOnlyMemory<byte> html, PagePrintKind kind, TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<T> RunSealedInAsync<T>(
+        InstalledBrowser browser,
+        string folder,
+        ReadOnlyMemory<byte> html,
+        TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task<T>> action,
+        CancellationToken cancellationToken)
     {
         await using var site = new OneDocument(html);
         var proxy = $"127.0.0.1:{site.Address.Port}";
@@ -127,7 +238,7 @@ public static class PagePrinter
         }
         catch
         {
-            // The connection owns the browser once it is made: until then, this print does.
+            // The connection owns the browser once it is made: until then, this run does.
             await launch.Process.DisposeAsync().ConfigureAwait(false);
             throw;
         }
@@ -144,10 +255,7 @@ public static class PagePrinter
         // A question the document asks (an alert, a confirmation) has nobody to answer it: it is dismissed, and the scripts go on.
         using var dialogs = page.AnswerDialogs(static _ => (false, null));
         await page.NavigateAsync(address.AbsoluteUri, timeout, cancellationToken).ConfigureAwait(false);
-        await SettleAsync(page, cancellationToken).ConfigureAwait(false);
-        return kind == PagePrintKind.Pdf
-            ? await page.PrintAsync(new PrintRequest { MaximumBytes = MaximumPdfBytes }, cancellationToken).ConfigureAwait(false)
-            : await page.ScreenshotAsync(new ScreenshotRequest { Format = "png", FullPage = true, MaximumPixels = MaximumPixels }, cancellationToken).ConfigureAwait(false);
+        return await action(page, cancellationToken).ConfigureAwait(false);
     }
 
     // Lets a page that loaded draw what it draws after that. A page that never settles, or whose scripts fail, is printed as it is.
