@@ -26,10 +26,11 @@ public static class SlidesChartRenderer
 {
     private static readonly string[] ChartColors =
     [
-        "var(--ds-chart-1, #38BDF8)",
-        "var(--ds-chart-2, #A78BFA)",
-        "var(--ds-chart-3, #34D399)",
-        "var(--ds-chart-4, #FBBF24)",
+        // Without a bound design system the first series takes the accent of the theme (which each tone keeps readable).
+        "var(--ds-chart-1, var(--slide-accent, #38BDF8))",
+        "var(--ds-chart-2, #34D399)",
+        "var(--ds-chart-3, #FBBF24)",
+        "var(--ds-chart-4, #A78BFA)",
         "var(--ds-chart-5, #FB7185)",
         "var(--ds-chart-6, #94A3B8)",
     ];
@@ -185,7 +186,7 @@ public static class SlidesChartRenderer
 
         if (!string.IsNullOrWhiteSpace(data.Title))
         {
-            sb.Append("  <text x=\"410\" y=\"32\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"22\" font-weight=\"600\">")
+            sb.Append("  <text x=\"410\" y=\"34\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"24\" font-weight=\"600\">")
               .Append(Enc(data.Title)).Append("</text>\n");
         }
 
@@ -208,14 +209,23 @@ public static class SlidesChartRenderer
         // Bottom series legend (for column/bar/line; pie draws its category legend beside the pie).
         if (data.ChartType != "pie")
         {
-            var lx = 80.0;
-            var ly = height - 14;
+            var lx = data.ChartType == "bar" ? 136.0 : 78.0;
+            var ly = height - 12;
             for (var s = 0; s < data.Series.Count; s++)
             {
+                // The legend is one line: what does not fit is counted, never drawn outside the chart.
+                var remaining = data.Series.Count - s;
+                var itemWidth = Math.Max(96, data.Series[s].Name.Length * 10.5 + 46);
+                if (s > 0 && lx + itemWidth > width - 24 - (remaining > 1 ? 96 : 0))
+                {
+                    sb.Append($"  <text x=\"{F(lx)}\" y=\"{F(ly)}\" fill=\"currentColor\" font-size=\"17\" opacity=\"0.72\">+{remaining} more</text>\n");
+                    break;
+                }
+
                 var col = ChartColors[s % ChartColors.Length];
-                sb.Append($"  <rect x=\"{F(lx)}\" y=\"{F(ly - 11)}\" width=\"12\" height=\"12\" rx=\"3\" fill=\"{col}\" />\n");
-                sb.Append($"  <text x=\"{F(lx + 18)}\" y=\"{F(ly)}\" fill=\"currentColor\" font-size=\"14\" opacity=\"0.85\">{Enc(data.Series[s].Name)}</text>\n");
-                lx += Math.Max(90, data.Series[s].Name.Length * 9 + 36);
+                sb.Append($"  <rect x=\"{F(lx)}\" y=\"{F(ly - 13)}\" width=\"14\" height=\"14\" rx=\"3\" fill=\"{col}\" />\n");
+                sb.Append($"  <text x=\"{F(lx + 22)}\" y=\"{F(ly)}\" fill=\"currentColor\" font-size=\"17\" opacity=\"0.85\">{Enc(data.Series[s].Name)}</text>\n");
+                lx += itemWidth;
             }
         }
 
@@ -223,43 +233,67 @@ public static class SlidesChartRenderer
         return sb.ToString();
     }
 
-    private static (double MinVal, double MaxVal) ComputeSignedDomain(SlidesChartData data)
+    /// <summary>
+    /// Computes the value axis of a chart: a domain that always holds zero, widened to round numbers, and the ticks
+    /// that divide it (steps of 1, 2, 2.5 or 5 times a power of ten), so the axis reads 0, 100, 200 and not 86.8, 173.6.
+    /// </summary>
+    internal static (double MinVal, double MaxVal, IReadOnlyList<double> Ticks) ComputeSignedDomain(SlidesChartData data)
     {
-        var all = data.Series.SelectMany(static s => s.Values).ToList();
-        var rawMin = all.Count > 0 ? all.Min() : 0.0;
-        var rawMax = all.Count > 0 ? all.Max() : 1.0;
-        var minVal = Math.Min(0.0, rawMin);
-        var maxVal = Math.Max(0.0, rawMax);
-        var span = maxVal - minVal;
-        if (span < 1e-9)
+        var rawMin = 0.0;
+        var rawMax = 0.0;
+        foreach (var series in data.Series)
         {
-            maxVal = 1.0;
-            minVal = 0.0;
+            foreach (var v in series.Values)
+            {
+                if (v < rawMin) rawMin = v;
+                if (v > rawMax) rawMax = v;
+            }
         }
-        else
+
+        var span = rawMax - rawMin;
+        if (span < 1e-9) return (0.0, 1.0, [0.0, 0.25, 0.5, 0.75, 1.0]);
+
+        var roughStep = span / 4.0;
+        var magnitude = Math.Pow(10, Math.Floor(Math.Log10(roughStep)));
+        var normalized = roughStep / magnitude;
+        var step = (normalized <= 1.0 ? 1.0 : normalized <= 2.0 ? 2.0 : normalized <= 2.5 ? 2.5 : normalized <= 5.0 ? 5.0 : 10.0) * magnitude;
+        var minVal = Math.Floor(rawMin / step + 1e-9) * step;
+        var maxVal = Math.Ceiling(rawMax / step - 1e-9) * step;
+        var ticks = new List<double>();
+        var count = (int)Math.Round((maxVal - minVal) / step);
+        for (var i = 0; i <= count; i++)
         {
-            if (maxVal > 0) maxVal += span * 0.12;
-            if (minVal < 0) minVal -= span * 0.12;
+            // Each tick is computed from the origin, so rounding errors of repeated additions never show as 0.30000000000000004.
+            ticks.Add(Math.Round(minVal + i * step, 10));
         }
-        return (minVal, maxVal);
+        return (minVal, maxVal, ticks);
+    }
+
+    /// <summary>Formats an axis tick: at most two decimals, and k, M or B for the thousands of large values.</summary>
+    internal static string FormatTick(double value)
+    {
+        var abs = Math.Abs(value);
+        if (abs >= 1e9) return F(value / 1e9) + "B";
+        if (abs >= 1e6) return F(value / 1e6) + "M";
+        if (abs >= 1e4) return F(value / 1e3) + "k";
+        return F(value);
     }
 
     private static void RenderColumnSvg(StringBuilder sb, SlidesChartData data, double width, double height)
     {
-        const double padL = 78, padR = 32, padT = 56, padB = 76;
+        const double padL = 78, padR = 24, padT = 60, padB = 84;
         var plotW = width - padL - padR;
         var plotH = height - padT - padB;
-        var (minVal, maxVal) = ComputeSignedDomain(data);
+        var (minVal, maxVal, ticks) = ComputeSignedDomain(data);
         var span = maxVal - minVal;
         double MapY(double v) => padT + ((maxVal - v) / span) * plotH;
         var zeroY = MapY(0.0);
 
-        for (var g = 0; g <= 4; g++)
+        foreach (var tick in ticks)
         {
-            var y = padT + plotH * g / 4.0;
-            var tick = maxVal - span * g / 4.0;
+            var y = MapY(tick);
             sb.Append($"  <line x1=\"{F(padL)}\" y1=\"{F(y)}\" x2=\"{F(width - padR)}\" y2=\"{F(y)}\" stroke=\"currentColor\" stroke-opacity=\"0.14\" />\n");
-            sb.Append($"  <text x=\"{F(padL - 10)}\" y=\"{F(y + 4)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"13\" opacity=\"0.7\">{F(tick)}</text>\n");
+            sb.Append($"  <text x=\"{F(padL - 12)}\" y=\"{F(y + 5.5)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"16\" opacity=\"0.72\">{FormatTick(tick)}</text>\n");
         }
         sb.Append($"  <line x1=\"{F(padL)}\" y1=\"{F(zeroY)}\" x2=\"{F(width - padR)}\" y2=\"{F(zeroY)}\" stroke=\"currentColor\" stroke-opacity=\"0.45\" stroke-width=\"1.5\" />\n");
 
@@ -278,26 +312,25 @@ public static class SlidesChartRenderer
                 var col = ChartColors[s % ChartColors.Length];
                 sb.Append($"  <rect x=\"{F(bx + 2)}\" y=\"{F(by)}\" width=\"{F(Math.Max(4, barW - 4))}\" height=\"{F(Math.Max(1, bh))}\" rx=\"4\" fill=\"{col}\" />\n");
             }
-            sb.Append($"  <text x=\"{F(padL + c * groupW + groupW / 2.0)}\" y=\"{F(padT + plotH + 24)}\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"14\">{Enc(data.Categories[c])}</text>\n");
+            sb.Append($"  <text x=\"{F(padL + c * groupW + groupW / 2.0)}\" y=\"{F(padT + plotH + 28)}\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"17\">{Enc(data.Categories[c])}</text>\n");
         }
     }
 
     private static void RenderHorizontalBarSvg(StringBuilder sb, SlidesChartData data, double width, double height)
     {
-        const double padL = 136, padR = 36, padT = 56, padB = 72;
+        const double padL = 136, padR = 36, padT = 60, padB = 84;
         var plotW = width - padL - padR;
         var plotH = height - padT - padB;
-        var (minVal, maxVal) = ComputeSignedDomain(data);
+        var (minVal, maxVal, ticks) = ComputeSignedDomain(data);
         var span = maxVal - minVal;
         double MapX(double v) => padL + ((v - minVal) / span) * plotW;
         var zeroX = MapX(0.0);
 
-        for (var g = 0; g <= 4; g++)
+        foreach (var tick in ticks)
         {
-            var x = padL + plotW * g / 4.0;
-            var tick = minVal + span * g / 4.0;
+            var x = MapX(tick);
             sb.Append($"  <line x1=\"{F(x)}\" y1=\"{F(padT)}\" x2=\"{F(x)}\" y2=\"{F(padT + plotH)}\" stroke=\"currentColor\" stroke-opacity=\"0.14\" />\n");
-            sb.Append($"  <text x=\"{F(x)}\" y=\"{F(padT + plotH + 22)}\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"13\" opacity=\"0.7\">{F(tick)}</text>\n");
+            sb.Append($"  <text x=\"{F(x)}\" y=\"{F(padT + plotH + 26)}\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"16\" opacity=\"0.72\">{FormatTick(tick)}</text>\n");
         }
         sb.Append($"  <line x1=\"{F(zeroX)}\" y1=\"{F(padT)}\" x2=\"{F(zeroX)}\" y2=\"{F(padT + plotH)}\" stroke=\"currentColor\" stroke-opacity=\"0.45\" stroke-width=\"1.5\" />\n");
 
@@ -316,26 +349,25 @@ public static class SlidesChartRenderer
                 var col = ChartColors[s % ChartColors.Length];
                 sb.Append($"  <rect x=\"{F(bx)}\" y=\"{F(by + 1)}\" width=\"{F(Math.Max(1, bw))}\" height=\"{F(Math.Max(4, barH - 2))}\" rx=\"4\" fill=\"{col}\" />\n");
             }
-            sb.Append($"  <text x=\"{F(padL - 12)}\" y=\"{F(padT + c * groupH + groupH / 2.0 + 5)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"14\">{Enc(data.Categories[c])}</text>\n");
+            sb.Append($"  <text x=\"{F(padL - 14)}\" y=\"{F(padT + c * groupH + groupH / 2.0 + 6)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"17\">{Enc(data.Categories[c])}</text>\n");
         }
     }
 
     private static void RenderLineSvg(StringBuilder sb, SlidesChartData data, double width, double height)
     {
-        const double padL = 78, padR = 32, padT = 56, padB = 76;
+        const double padL = 78, padR = 36, padT = 60, padB = 84;
         var plotW = width - padL - padR;
         var plotH = height - padT - padB;
-        var (minVal, maxVal) = ComputeSignedDomain(data);
+        var (minVal, maxVal, ticks) = ComputeSignedDomain(data);
         var span = maxVal - minVal;
         double MapY(double v) => padT + ((maxVal - v) / span) * plotH;
         var zeroY = MapY(0.0);
 
-        for (var g = 0; g <= 4; g++)
+        foreach (var tick in ticks)
         {
-            var y = padT + plotH * g / 4.0;
-            var tick = maxVal - span * g / 4.0;
+            var y = MapY(tick);
             sb.Append($"  <line x1=\"{F(padL)}\" y1=\"{F(y)}\" x2=\"{F(width - padR)}\" y2=\"{F(y)}\" stroke=\"currentColor\" stroke-opacity=\"0.14\" />\n");
-            sb.Append($"  <text x=\"{F(padL - 10)}\" y=\"{F(y + 4)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"13\" opacity=\"0.7\">{F(tick)}</text>\n");
+            sb.Append($"  <text x=\"{F(padL - 12)}\" y=\"{F(y + 5.5)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"16\" opacity=\"0.72\">{FormatTick(tick)}</text>\n");
         }
         sb.Append($"  <line x1=\"{F(padL)}\" y1=\"{F(zeroY)}\" x2=\"{F(width - padR)}\" y2=\"{F(zeroY)}\" stroke=\"currentColor\" stroke-opacity=\"0.35\" stroke-width=\"1.5\" />\n");
 
@@ -351,19 +383,19 @@ public static class SlidesChartRenderer
                 if (c > 0) pts.Append(' ');
                 pts.Append(F(x)).Append(',').Append(F(y));
             }
-            sb.Append($"  <polyline fill=\"none\" stroke=\"{col}\" stroke-width=\"3.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"{pts}\" />\n");
+            sb.Append($"  <polyline fill=\"none\" stroke=\"{col}\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"{pts}\" />\n");
             for (var c = 0; c < data.Categories.Count; c++)
             {
                 var x = padL + (data.Categories.Count > 1 ? c * stepX : plotW / 2.0);
                 var y = MapY(data.Series[s].Values[c]);
-                sb.Append($"  <circle cx=\"{F(x)}\" cy=\"{F(y)}\" r=\"5\" fill=\"{col}\" />\n");
+                sb.Append($"  <circle cx=\"{F(x)}\" cy=\"{F(y)}\" r=\"6\" fill=\"{col}\" />\n");
             }
         }
 
         for (var c = 0; c < data.Categories.Count; c++)
         {
             var x = padL + (data.Categories.Count > 1 ? c * stepX : plotW / 2.0);
-            sb.Append($"  <text x=\"{F(x)}\" y=\"{F(padT + plotH + 24)}\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"14\">{Enc(data.Categories[c])}</text>\n");
+            sb.Append($"  <text x=\"{F(x)}\" y=\"{F(padT + plotH + 28)}\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"17\">{Enc(data.Categories[c])}</text>\n");
         }
     }
 
@@ -373,8 +405,9 @@ public static class SlidesChartRenderer
         var sum = values.Where(static v => v > 0).Sum();
         if (sum <= 0) return;
 
-        const double cx = 320, cy = 220, r = 140;
+        const double cx = 250, cy = 238, r = 168;
         var positiveIndices = Enumerable.Range(0, data.Categories.Count).Where(i => values[i] > 0).ToList();
+        var legendRow = Math.Min(34.0, 330.0 / Math.Max(1, data.Categories.Count));
         var angle = -Math.PI / 2.0;
 
         for (var i = 0; i < data.Categories.Count; i++)
@@ -400,8 +433,12 @@ public static class SlidesChartRenderer
                     angle += sweep;
                 }
             }
-            sb.Append($"  <rect x=\"520\" y=\"{F(96 + i * 30)}\" width=\"14\" height=\"14\" rx=\"3\" fill=\"{col}\" />\n");
-            sb.Append($"  <text x=\"544\" y=\"{F(108 + i * 30)}\" fill=\"currentColor\" font-size=\"15\">{Enc(data.Categories[i])} ({F(v)})</text>\n");
+            // The legend is centered on the pie and gives each slice its share of the whole.
+            var legendTop = cy - (data.Categories.Count * legendRow) / 2.0;
+            var share = (int)Math.Round(v / sum * 100, MidpointRounding.AwayFromZero);
+            sb.Append($"  <rect x=\"480\" y=\"{F(legendTop + i * legendRow + 4)}\" width=\"16\" height=\"16\" rx=\"4\" fill=\"{col}\" />\n");
+            sb.Append($"  <text x=\"508\" y=\"{F(legendTop + i * legendRow + 18)}\" fill=\"currentColor\" font-size=\"18\">{Enc(data.Categories[i])}</text>\n");
+            sb.Append($"  <text x=\"790\" y=\"{F(legendTop + i * legendRow + 18)}\" text-anchor=\"end\" fill=\"currentColor\" font-size=\"18\" opacity=\"0.72\">{F(v)} · {share}%</text>\n");
         }
     }
 

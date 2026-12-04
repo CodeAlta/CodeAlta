@@ -1,61 +1,70 @@
 namespace CodeAlta.Plugin.Slides.Compile;
 
-/// <summary>Curated standalone deck theme palette and typography tokens used when no external <c>design-system</c> is bound.</summary>
-public sealed record SlideThemeDefinition(
-    string Id,
-    string DisplayName,
-    string DefaultMode,
+/// <summary>The seven paint roles of a deck theme in one mode (<c>light</c> or <c>dark</c>).</summary>
+public sealed record SlideThemePalette(
     string Surface,
     string SurfaceAlt,
     string Ink,
     string InkMuted,
     string Accent,
     string OnAccent,
-    string Border,
+    string Border);
+
+/// <summary>Curated standalone deck theme (a palette per mode and typography) used when no external <c>design-system</c> is bound.</summary>
+public sealed record SlideThemeDefinition(
+    string Id,
+    string DisplayName,
+    string DefaultMode,
+    SlideThemePalette Dark,
+    SlideThemePalette Light,
     string FontDisplay,
     string FontBody,
-    string FontMono);
+    string FontMono)
+{
+    /// <summary>Gets the palette of a mode; any value other than <c>light</c> or <c>dark</c> gives the palette of <see cref="DefaultMode"/>.</summary>
+    public SlideThemePalette PaletteFor(string? mode)
+        => string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase) ? Light
+            : string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase) ? Dark
+            : string.Equals(DefaultMode, "light", StringComparison.OrdinalIgnoreCase) ? Light : Dark;
+}
 
 /// <summary>Built-in standalone themes and deterministic <c>@layer</c> CSS cascade emitter.</summary>
 public static class SlideThemes
 {
+    private const string SansDisplay = "'Segoe UI', -apple-system, 'SF Pro Display', 'Helvetica Neue', system-ui, sans-serif";
+    private const string SansBody = "'Segoe UI', -apple-system, 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif";
+    private const string Mono = "'Cascadia Code', 'Cascadia Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace";
+
     private static readonly Dictionary<string, SlideThemeDefinition> Themes = new(StringComparer.OrdinalIgnoreCase)
     {
         ["editorial-dark"] = new(
             Id: "editorial-dark", DisplayName: "Editorial Dark", DefaultMode: "dark",
-            Surface: "#0F172A", SurfaceAlt: "#1E293B", Ink: "#F8FAFC", InkMuted: "#94A3B8",
-            Accent: "#38BDF8", OnAccent: "#082F49", Border: "#334155",
-            FontDisplay: "'Segoe UI', system-ui, -apple-system, sans-serif",
-            FontBody: "'Segoe UI', system-ui, -apple-system, sans-serif",
-            FontMono: "'Cascadia Code', ui-monospace, SFMono-Regular, Consolas, monospace"),
+            Dark: new("#0F172A", "#1E293B", "#F8FAFC", "#A3B1C6", "#38BDF8", "#082F49", "#334155"),
+            Light: new("#F8FAFC", "#E9EEF5", "#0F172A", "#475569", "#0369A1", "#FFFFFF", "#CBD5E1"),
+            FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono),
         ["swiss-paper"] = new(
             Id: "swiss-paper", DisplayName: "Swiss Paper", DefaultMode: "light",
-            Surface: "#FAF9F6", SurfaceAlt: "#EFECE6", Ink: "#111827", InkMuted: "#4B5563",
-            Accent: "#DC2626", OnAccent: "#FFFFFF", Border: "#D6D3CD",
-            FontDisplay: "'Segoe UI', 'Helvetica Neue', Arial, sans-serif",
-            FontBody: "'Segoe UI', 'Helvetica Neue', Arial, sans-serif",
-            FontMono: "'Cascadia Code', ui-monospace, Consolas, monospace"),
+            Dark: new("#141311", "#24221E", "#FAF9F6", "#B5AFA5", "#F87171", "#2B0B0B", "#3D3A34"),
+            Light: new("#FAF9F6", "#EFECE6", "#111827", "#4B5563", "#DC2626", "#FFFFFF", "#D6D3CD"),
+            FontDisplay: "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif",
+            FontBody: "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif",
+            FontMono: Mono),
         ["midnight-tech"] = new(
             Id: "midnight-tech", DisplayName: "Midnight Tech", DefaultMode: "dark",
-            Surface: "#09090B", SurfaceAlt: "#18181B", Ink: "#FAFAFA", InkMuted: "#A1A1AA",
-            Accent: "#8B5CF6", OnAccent: "#FFFFFF", Border: "#27272A",
-            FontDisplay: "'Segoe UI', system-ui, sans-serif",
-            FontBody: "'Segoe UI', system-ui, sans-serif",
-            FontMono: "'Cascadia Code', ui-monospace, Consolas, monospace"),
+            Dark: new("#09090B", "#18181B", "#FAFAFA", "#A1A1AA", "#A78BFA", "#1E1B4B", "#2E2E33"),
+            Light: new("#FAFAFA", "#EFEFF2", "#09090B", "#52525B", "#6D28D9", "#FFFFFF", "#D4D4D8"),
+            FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono),
         ["warm-canvas"] = new(
             Id: "warm-canvas", DisplayName: "Warm Canvas", DefaultMode: "light",
-            Surface: "#FFFBEB", SurfaceAlt: "#FEF3C7", Ink: "#1C1917", InkMuted: "#57534E",
-            Accent: "#B45309", OnAccent: "#FFFFFF", Border: "#E7E5E4",
-            FontDisplay: "Georgia, 'Times New Roman', serif",
-            FontBody: "'Segoe UI', system-ui, sans-serif",
-            FontMono: "'Cascadia Code', ui-monospace, Consolas, monospace"),
+            Dark: new("#1C1917", "#292524", "#FAF5E6", "#B5ADA5", "#FBBF24", "#1C1917", "#44403C"),
+            Light: new("#FFFBEB", "#FEF3C7", "#1C1917", "#57534E", "#B45309", "#FFFFFF", "#E7DFC9"),
+            FontDisplay: "Georgia, 'Iowan Old Style', 'Times New Roman', serif",
+            FontBody: SansBody, FontMono: Mono),
         ["high-contrast"] = new(
             Id: "high-contrast", DisplayName: "High Contrast", DefaultMode: "dark",
-            Surface: "#000000", SurfaceAlt: "#141414", Ink: "#FFFFFF", InkMuted: "#D4D4D8",
-            Accent: "#FACC15", OnAccent: "#000000", Border: "#52525B",
-            FontDisplay: "'Segoe UI', system-ui, sans-serif",
-            FontBody: "'Segoe UI', system-ui, sans-serif",
-            FontMono: "'Cascadia Code', ui-monospace, Consolas, monospace"),
+            Dark: new("#000000", "#1A1A1A", "#FFFFFF", "#D4D4D8", "#FACC15", "#000000", "#71717A"),
+            Light: new("#FFFFFF", "#EDEDED", "#000000", "#3F3F46", "#1E3A8A", "#FFFFFF", "#52525B"),
+            FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono),
     };
 
     /// <summary>Gets all curated standalone theme IDs.</summary>
@@ -67,25 +76,30 @@ public static class SlideThemes
             ? found
             : Themes["editorial-dark"];
 
-    /// <summary>Emits the deterministic <c>@layer</c> base stylesheet for a compiled slide frame.</summary>
+    /// <summary>
+    /// Emits the deterministic <c>@layer</c> base stylesheet for a compiled slide frame. Colors come in two steps:
+    /// the palette of the mode (<c>--slide-p-*</c>, which a bound design system overrides through <c>--ds-slide-*</c>),
+    /// then the roles a slide paints with (<c>--slide-*</c>), which its tone derives from that palette so every tone
+    /// keeps readable text, code and table headers.
+    /// </summary>
     public static string BuildBaseCss(SlideThemeDefinition theme, int width, int height)
-        => $$"""
+    {
+        var css = $$"""
         @layer slide-base, ds-tokens, ds-slides, deck-theme, slide-overrides;
 
         @layer slide-base {
           :root {
             --slide-w: {{width}}px;
             --slide-h: {{height}}px;
-            --slide-surface: var(--ds-slide-surface, {{theme.Surface}});
-            --slide-surface-alt: var(--ds-slide-surface-alt, {{theme.SurfaceAlt}});
-            --slide-ink: var(--ds-slide-ink, {{theme.Ink}});
-            --slide-ink-muted: var(--ds-slide-ink-muted, {{theme.InkMuted}});
-            --slide-accent: var(--ds-slide-accent, {{theme.Accent}});
-            --slide-on-accent: var(--ds-slide-on-accent, {{theme.OnAccent}});
-            --slide-border: var(--ds-slide-border, {{theme.Border}});
             --slide-font-display: var(--ds-slide-font-display, {{theme.FontDisplay}});
             --slide-font-body: var(--ds-slide-font-body, {{theme.FontBody}});
             --slide-font-mono: var(--ds-slide-font-mono, {{theme.FontMono}});
+          }
+          :root, [data-ds-mode="{{(string.Equals(theme.DefaultMode, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark")}}"] {
+        {{PaletteDeclarations(theme.PaletteFor(theme.DefaultMode))}}
+          }
+          [data-ds-mode="{{(string.Equals(theme.DefaultMode, "light", StringComparison.OrdinalIgnoreCase) ? "dark" : "light")}}"] {
+        {{PaletteDeclarations(theme.PaletteFor(string.Equals(theme.DefaultMode, "light", StringComparison.OrdinalIgnoreCase) ? "dark" : "light"))}}
           }
 
           *, *::before, *::after { box-sizing: border-box; }
@@ -98,84 +112,153 @@ public static class SlideThemes
             background: var(--slide-surface);
             color: var(--slide-ink);
             font-family: var(--slide-font-body);
-            font-size: 28px;
-            line-height: 1.4;
+            font-size: 36px;
+            line-height: 1.42;
             -webkit-font-smoothing: antialiased;
+            text-rendering: optimizeLegibility;
           }
 
           .slide-root {
             position: relative;
             width: var(--slide-w);
             height: var(--slide-h);
-            padding: 84px 96px 88px 96px;
+            padding: 100px 96px 104px 96px;
             background: var(--slide-surface);
             color: var(--slide-ink);
             display: grid;
-            gap: 28px 48px;
+            gap: 36px 56px;
           }
 
-          .slide-root[data-tone="surface-alt"] { background: var(--slide-surface-alt); }
-          .slide-root[data-tone="accent"] { background: var(--slide-accent); color: var(--slide-on-accent); }
+          /* Tones repaint the roles from the palette of the mode, so muted text, code and table headers stay readable. */
+          .slide-root[data-tone="surface-alt"] {
+            --slide-surface: var(--slide-p-surface-alt);
+            --slide-surface-alt: var(--slide-p-surface);
+          }
+          .slide-root[data-tone="accent"] {
+            --slide-surface: var(--slide-p-accent);
+            --slide-surface-alt: color-mix(in srgb, var(--slide-p-on-accent) 14%, var(--slide-p-accent));
+            --slide-ink: var(--slide-p-on-accent);
+            --slide-ink-muted: color-mix(in srgb, var(--slide-p-on-accent) 86%, var(--slide-p-accent));
+            --slide-accent: var(--slide-p-on-accent);
+            --slide-on-accent: var(--slide-p-accent);
+            --slide-border: color-mix(in srgb, var(--slide-p-on-accent) 32%, var(--slide-p-accent));
+          }
+          .slide-root[data-tone="inverted"] {
+            --slide-surface: var(--slide-p-ink);
+            --slide-surface-alt: color-mix(in srgb, var(--slide-p-surface) 12%, var(--slide-p-ink));
+            --slide-ink: var(--slide-p-surface);
+            --slide-ink-muted: color-mix(in srgb, var(--slide-p-surface) 70%, var(--slide-p-ink));
+            --slide-accent: color-mix(in srgb, var(--slide-p-accent) 64%, var(--slide-p-surface));
+            --slide-on-accent: var(--slide-p-ink);
+            --slide-border: color-mix(in srgb, var(--slide-p-surface) 26%, var(--slide-p-ink));
+          }
 
-          .slide-root h1, .slide-root h2, .slide-root h3 {
+          .slide-root h1, .slide-root h2, .slide-root h3, .slide-root h4 {
             margin: 0;
             font-family: var(--slide-font-display);
-            line-height: 1.12;
-            letter-spacing: -0.02em;
+            line-height: 1.1;
+            letter-spacing: -0.022em;
+            text-wrap: balance;
           }
-          .slide-root h1 { font-size: 64px; font-weight: 700; }
-          .slide-root h2 { font-size: 44px; font-weight: 600; }
-          .slide-root h3 { font-size: 32px; font-weight: 600; }
-          .slide-root p { margin: 0 0 18px 0; }
-          .slide-root ul, .slide-root ol { margin: 0 0 18px 0; padding-left: 1.3em; }
-          .slide-root li { margin-bottom: 10px; }
+          .slide-root h1 { font-size: 76px; font-weight: 700; }
+          .slide-root h2 { font-size: 54px; font-weight: 650; }
+          .slide-root h3 { font-size: 42px; font-weight: 650; letter-spacing: -0.012em; }
+          .slide-root h4 { font-size: 36px; font-weight: 650; letter-spacing: 0; }
+          .slide-root p { margin: 0; text-wrap: pretty; }
+          .slide-root strong { font-weight: 700; }
+          .slide-root a {
+            color: var(--slide-accent);
+            text-decoration: underline;
+            text-decoration-thickness: 0.06em;
+            text-underline-offset: 0.18em;
+          }
+          .slide-root ul, .slide-root ol { margin: 0; padding-left: 1.15em; }
+          .slide-root li + li { margin-top: 0.36em; }
+          .slide-root li::marker { color: var(--slide-accent); }
+          .slide-root li > ul, .slide-root li > ol { margin-top: 0.3em; font-size: 0.86em; }
+          .slide-root li > ul li::marker, .slide-root li > ol li::marker { color: var(--slide-ink-muted); }
+          .slide-root hr { margin: 0; border: 0; border-top: 2px solid var(--slide-border); }
           .slide-root code {
             font-family: var(--slide-font-mono);
-            font-size: 0.85em;
-            background: var(--slide-surface-alt);
-            padding: 2px 8px;
-            border-radius: 6px;
+            font-size: 0.84em;
+            background: color-mix(in srgb, var(--slide-ink) 11%, transparent);
+            padding: 0.08em 0.3em;
+            border-radius: 0.24em;
           }
           .slide-root pre {
             margin: 0;
-            padding: 22px 26px;
+            padding: 28px 34px;
             background: var(--slide-surface-alt);
             border: 1px solid var(--slide-border);
-            border-radius: 12px;
+            border-radius: 16px;
             overflow: hidden;
-            font-size: 22px;
-            line-height: 1.45;
+            font-family: var(--slide-font-mono);
+            font-size: 26px;
+            line-height: 1.5;
+            tab-size: 4;
           }
-          .slide-root pre code { background: transparent; padding: 0; }
+          .slide-root pre code { font-size: inherit; background: transparent; padding: 0; border-radius: 0; }
           .slide-root blockquote {
             margin: 0;
-            padding: 20px 32px;
+            padding: 0.2em 0 0.2em 0.9em;
             border-left: 6px solid var(--slide-accent);
-            font-size: 40px;
-            line-height: 1.3;
+            font-size: 1.12em;
+            line-height: 1.34;
           }
           .slide-root table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 24px;
+            font-size: 30px;
+            font-variant-numeric: tabular-nums;
           }
           .slide-root th, .slide-root td {
-            padding: 14px 18px;
+            padding: 16px 22px;
             border-bottom: 1px solid var(--slide-border);
             text-align: left;
+            vertical-align: top;
           }
           .slide-root th {
             background: var(--slide-surface-alt);
-            font-weight: 600;
+            border-bottom-color: transparent;
+            font-weight: 650;
           }
-          .slide-root img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+          .slide-root tr:last-child > td { border-bottom-color: transparent; }
+          .slide-root img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
           .slide-root svg { max-width: 100%; max-height: 100%; display: block; }
+          .slide-root video { max-width: 100%; max-height: 100%; border-radius: 10px; }
+
+          /* A picture or a video whose file is not in the artifact: the slide says so. */
+          .slide-missing-asset {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            min-width: 440px;
+            min-height: 248px;
+            padding: 28px 40px;
+            border: 3px dashed var(--slide-border);
+            border-radius: 16px;
+            color: var(--slide-ink-muted);
+            font-size: 26px;
+            text-align: center;
+          }
+          .slide-root .slide-missing-asset code { font-size: 22px; }
+
+          /* Blocks of one slot keep an even vertical rhythm whatever they are (paragraph, list, table, code, chart). */
+          .slide-root [data-slot] > * + *,
+          .slide-root [data-slot] > [data-alta-id]:not(.slide-node) > * + * { margin-top: 0.72em; }
+
+          /* A chart fills the width of its slot; its viewBox scales the labels with it. */
+          .slide-root .slide-chart { width: 100%; }
+          .slide-root .slide-chart > svg { width: 100%; height: auto; max-height: 720px; }
 
           .slide-frame {
             position: absolute;
             overflow: visible;
             z-index: 2;
           }
+          .slide-frame > * + * { margin-top: 0.5em; }
 
           .slide-shader-bg {
             position: absolute;
@@ -189,6 +272,9 @@ public static class SlideThemes
             inset: 0;
             width: 100%;
             height: 100%;
+            max-width: none;
+            max-height: none;
+            border-radius: 0;
             object-fit: cover;
             display: block;
           }
@@ -239,46 +325,44 @@ public static class SlideThemes
             [data-step-state] { opacity: 1 !important; visibility: visible !important; }
           }
 
-          .slide-chrome-header {
+          .slide-chrome-header, .slide-chrome-footer {
             position: absolute;
-            top: 28px;
             left: 96px;
             right: 96px;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            font-size: 16px;
+            gap: 32px;
+            font-size: 20px;
+            line-height: 1.2;
+            letter-spacing: 0.01em;
             color: var(--slide-ink-muted);
+            font-variant-numeric: tabular-nums;
             pointer-events: none;
           }
-          .slide-chrome-footer {
-            position: absolute;
-            bottom: 28px;
-            left: 96px;
-            right: 96px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 16px;
-            color: var(--slide-ink-muted);
-            pointer-events: none;
-          }
-          .slide-chrome-logo { height: 28px; width: auto; object-fit: contain; }
+          .slide-chrome-header { top: 38px; }
+          .slide-chrome-footer { bottom: 38px; }
+          .slide-root .slide-chrome-logo { height: 32px; width: auto; max-height: none; object-fit: contain; border-radius: 0; }
 
           /* 8 Built-in Layout Recipes */
           .slide-root[data-recipe="title"] {
             grid-template-columns: 1fr;
             grid-template-rows: auto auto auto auto;
             align-content: center;
+            gap: 28px;
             grid-template-areas: "kicker" "title" "subtitle" "meta";
           }
-          .slide-root[data-recipe="title"] .slot-title h1 { font-size: 84px; }
+          .slide-root[data-recipe="title"] .slot-title h1 { font-size: 108px; line-height: 1.04; letter-spacing: -0.03em; }
+          .slide-root[data-recipe="title"] .slot-title { max-width: 1560px; }
+          .slide-root[data-recipe="title"] .slot-meta { margin-top: 28px; }
           .slide-root[data-recipe="section"] {
             grid-template-columns: 1fr;
             grid-template-rows: auto auto auto;
             align-content: center;
+            gap: 24px;
             grid-template-areas: "kicker" "title" "subtitle";
           }
+          .slide-root[data-recipe="section"] .slot-title h1 { font-size: 96px; line-height: 1.06; letter-spacing: -0.028em; }
           .slide-root[data-recipe="content"] {
             grid-template-columns: 1fr;
             grid-template-rows: auto 1fr;
@@ -301,30 +385,66 @@ public static class SlideThemes
           }
           .slide-root[data-recipe="quote"] {
             grid-template-columns: 1fr;
-            grid-template-rows: 1fr auto;
+            grid-template-rows: auto auto;
             align-content: center;
+            gap: 44px;
             grid-template-areas: "quote" "attribution";
           }
+          .slide-root[data-recipe="quote"] .slot-quote { max-width: 1500px; }
+          .slide-root[data-recipe="quote"] .slot-quote blockquote,
+          .slide-root[data-recipe="quote"] .slot-quote > .slide-node > p {
+            padding: 0 0 0 40px;
+            border-left: 8px solid var(--slide-accent);
+            font-family: var(--slide-font-display);
+            font-size: 64px;
+            font-weight: 600;
+            line-height: 1.2;
+            letter-spacing: -0.018em;
+            text-wrap: balance;
+          }
+          .slide-root[data-recipe="quote"] .slot-attribution { padding-left: 48px; }
           .slide-root[data-recipe="blank"] {
             display: block;
             padding: 0;
           }
 
-          .slot-kicker { grid-area: kicker; color: var(--slide-accent); font-size: 20px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+          .slot-kicker { grid-area: kicker; color: var(--slide-accent); font-size: 26px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.1em; }
           .slot-title { grid-area: title; }
-          .slot-subtitle { grid-area: subtitle; color: var(--slide-ink-muted); font-size: 34px; }
-          .slot-meta { grid-area: meta; color: var(--slide-ink-muted); font-size: 20px; }
-          .slot-default { grid-area: default; min-width: 0; }
-          .slot-left { grid-area: left; min-width: 0; }
-          .slot-right { grid-area: right; min-width: 0; }
-          .slot-media { grid-area: media; min-width: 0; }
-          .slot-caption { grid-area: caption; color: var(--slide-ink-muted); font-size: 20px; }
-          .slot-quote { grid-area: quote; align-self: center; }
-          .slot-attribution { grid-area: attribution; color: var(--slide-ink-muted); font-size: 24px; }
+          .slot-subtitle { grid-area: subtitle; color: var(--slide-ink-muted); font-size: 44px; line-height: 1.3; max-width: 1400px; }
+          .slot-meta { grid-area: meta; color: var(--slide-ink-muted); font-size: 26px; }
+          .slot-default { grid-area: default; min-width: 0; min-height: 0; }
+          .slot-left { grid-area: left; min-width: 0; min-height: 0; }
+          .slot-right { grid-area: right; min-width: 0; min-height: 0; }
+          .slot-media { grid-area: media; min-width: 0; min-height: 0; }
+          .slot-caption { grid-area: caption; color: var(--slide-ink-muted); font-size: 24px; }
+          .slot-quote { grid-area: quote; }
+          .slot-attribution { grid-area: attribution; color: var(--slide-ink-muted); font-size: 32px; }
 
           @media print {
             @page { size: {{width}}px {{height}}px; margin: 0; }
           }
         }
         """;
+        // The literal carries the line endings of the checkout: one ending keeps the compiled bytes the same on every platform.
+        return css.ReplaceLineEndings("\n");
+    }
+
+    private static string PaletteDeclarations(SlideThemePalette palette)
+        => string.Join('\n',
+        [
+            $"    --slide-p-surface: var(--ds-slide-surface, {palette.Surface});",
+            $"    --slide-p-surface-alt: var(--ds-slide-surface-alt, {palette.SurfaceAlt});",
+            $"    --slide-p-ink: var(--ds-slide-ink, {palette.Ink});",
+            $"    --slide-p-ink-muted: var(--ds-slide-ink-muted, {palette.InkMuted});",
+            $"    --slide-p-accent: var(--ds-slide-accent, {palette.Accent});",
+            $"    --slide-p-on-accent: var(--ds-slide-on-accent, {palette.OnAccent});",
+            $"    --slide-p-border: var(--ds-slide-border, {palette.Border});",
+            "    --slide-surface: var(--slide-p-surface);",
+            "    --slide-surface-alt: var(--slide-p-surface-alt);",
+            "    --slide-ink: var(--slide-p-ink);",
+            "    --slide-ink-muted: var(--slide-p-ink-muted);",
+            "    --slide-accent: var(--slide-p-accent);",
+            "    --slide-on-accent: var(--slide-p-on-accent);",
+            "    --slide-border: var(--slide-p-border);",
+        ]);
 }

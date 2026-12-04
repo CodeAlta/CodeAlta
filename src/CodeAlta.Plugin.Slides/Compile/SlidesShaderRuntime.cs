@@ -250,6 +250,30 @@ public static class SlidesShaderRuntime
             return fallback;
           };
 
+          // A role of the slide can be any CSS color (a tone mixes it with color-mix, a design system may give oklch):
+          // the browser computes it on a probe and a 1x1 canvas turns it into sRGB bytes.
+          const resolveCssColor = (scope, varName, fallback) => {
+            try {
+              const probe = document.createElement('span');
+              probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;color:var(' + varName + ')';
+              scope.appendChild(probe);
+              const computed = getComputedStyle(probe).color;
+              probe.remove();
+              const pixel = document.createElement('canvas');
+              pixel.width = 1; pixel.height = 1;
+              const ctx = pixel.getContext('2d');
+              if (!ctx || !computed) return fallback;
+              ctx.fillStyle = '#010203';
+              ctx.fillStyle = computed;
+              if (ctx.fillStyle === '#010203' && !/^rgb\(\s*1,\s*2,\s*3\s*\)$/.test(computed)) return parseCssRgb(computed, fallback);
+              ctx.fillRect(0, 0, 1, 1);
+              const d = ctx.getImageData(0, 0, 1, 1).data;
+              return [d[0] / 255, d[1] / 255, d[2] / 255];
+            } catch {
+              return fallback;
+            }
+          };
+
           let frozen = false;
           let frozenOverrideMs = null;
           const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -319,16 +343,16 @@ public static class SlidesShaderRuntime
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
-            const cs = getComputedStyle(host.closest('.slide-root') || document.documentElement);
+            const colorScope = host.closest('.slide-root') || document.body;
             const inst = {
               host, canvas, gl, prog, tex,
               hasImage: 0,
               speed: Number(host.dataset.shaderSpeed) || 0.6,
               intensity: Number(host.dataset.shaderIntensity) || 0.5,
               stillMs: Number(host.dataset.stillMs) || 1500,
-              colorA: parseCssRgb(cs.getPropertyValue('--slide-surface'), [0.06, 0.09, 0.16]),
-              colorB: parseCssRgb(cs.getPropertyValue('--slide-surface-alt'), [0.12, 0.16, 0.24]),
-              accent: parseCssRgb(cs.getPropertyValue('--slide-accent'), [0.22, 0.74, 0.97]),
+              colorA: resolveCssColor(colorScope, '--slide-surface', [0.06, 0.09, 0.16]),
+              colorB: resolveCssColor(colorScope, '--slide-surface-alt', [0.12, 0.16, 0.24]),
+              accent: resolveCssColor(colorScope, '--slide-accent', [0.22, 0.74, 0.97]),
               uTime: gl.getUniformLocation(prog, 'u_time'),
               uRes: gl.getUniformLocation(prog, 'u_resolution'),
               uImg: gl.getUniformLocation(prog, 'u_image'),

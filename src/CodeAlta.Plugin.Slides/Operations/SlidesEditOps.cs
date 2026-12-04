@@ -492,6 +492,118 @@ public sealed partial class SlidesArtifactType
         return new ArtifactUndoOperation("patch-span", undoDoc.RootElement.Clone(), label);
     }
 
+    /// <summary>The bytes of <c>deck.md</c> and of every included <c>slides/*.md</c> before a structural edit.</summary>
+    private static Dictionary<string, byte[]> SnapshotSources(SlideDocumentAst ast)
+        => new(ast.SourceFiles, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Builds the guarded inverse of a structural edit: every source file the edit changed, created or removed goes
+    /// back to its bytes of <paramref name="before"/>, and only while it still holds the bytes of <paramref name="after"/>.
+    /// Null when the edit changed no source file.
+    /// </summary>
+    private static ArtifactUndoOperation? CreateRestoreSourcesUndo(
+        IReadOnlyDictionary<string, byte[]> before,
+        IReadOnlyDictionary<string, byte[]> after,
+        string label)
+    {
+        var files = new JsonArray();
+        foreach (var path in before.Keys.Union(after.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            before.TryGetValue(path, out var was);
+            after.TryGetValue(path, out var now);
+            if (was is not null && now is not null && was.AsSpan().SequenceEqual(now)) continue;
+            files.Add((JsonNode)new JsonObject
+            {
+                ["path"] = path,
+                ["expectedSha256"] = now is null ? null : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(now)),
+                ["contentBase64"] = was is null ? null : Convert.ToBase64String(was),
+            });
+        }
+
+        if (files.Count == 0) return null;
+        using var undoDoc = JsonDocument.Parse(new JsonObject { ["files"] = files, ["label"] = label }.ToJsonString());
+        return new ArtifactUndoOperation("restore-sources", undoDoc.RootElement.Clone(), label);
+    }
+
+    private static ValueTask<ArtifactOperationResult> RestoreSourcesAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        if (context.Input is not { ValueKind: JsonValueKind.Object } obj
+            || !obj.TryGetProperty("files", out var filesEl)
+            || filesEl.ValueKind != JsonValueKind.Array
+            || filesEl.GetArrayLength() == 0)
+        {
+            throw new ArtifactOperationException("slides.invalidInput", "`files` must be a non-empty array.");
+        }
+
+        var label = GetString(context.Input, "label") ?? "Restore sources";
+        var plan = new List<(string Path, string FullPath, byte[]? Current, byte[]? Restore)>(filesEl.GetArrayLength());
+        foreach (var el in filesEl.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+                throw new ArtifactOperationException("slides.invalidInput", "Each restored file must be an object.");
+
+            var path = GetRequiredString(el, "path").Replace('\\', '/');
+            var isRoot = string.Equals(path, SlidesMarkdownParser.RootFileName, StringComparison.Ordinal);
+            var isSlideFile = path.StartsWith("slides/", StringComparison.Ordinal) && path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+            // A path whose file is not there yet is still checked for links: only a missing component leaves its full path.
+            var linkFree = SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, path, out var fullPath);
+            if ((!isRoot && !isSlideFile) || (!linkFree && fullPath.Length == 0))
+                throw new ArtifactOperationException("slides.invalidInput", $"Source file `{path}` is not a valid deck Markdown file.");
+
+            var current = linkFree && File.Exists(fullPath) ? File.ReadAllBytes(fullPath) : null;
+            var currentSha = current is null ? null : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(current));
+            if (!string.Equals(currentSha, GetString(el, "expectedSha256"), StringComparison.OrdinalIgnoreCase))
+                throw new ArtifactOperationException("conflict.spanChanged", $"`{path}` changed since the undo operation was recorded.");
+
+            byte[]? restore = null;
+            if (TryGetRawString(el, "contentBase64") is { } base64)
+            {
+                try
+                {
+                    restore = Convert.FromBase64String(base64);
+                }
+                catch (FormatException)
+                {
+                    throw new ArtifactOperationException("slides.invalidInput", "`contentBase64` is not valid base64.");
+                }
+            }
+
+            if (restore is null && isRoot)
+                throw new ArtifactOperationException("slides.invalidInput", "`deck.md` cannot be removed.");
+            plan.Add((path, fullPath, current, restore));
+        }
+
+        foreach (var (_, fullPath, _, restore) in plan)
+        {
+            if (restore is null)
+            {
+                if (File.Exists(fullPath)) File.Delete(fullPath);
+                continue;
+            }
+
+            var dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllBytes(fullPath, restore);
+        }
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        EnsureNoFatalRootErrors(compiled.Ast);
+
+        var changed = new List<string>(plan.Select(static p => p.Path));
+        changed.AddRange(compiled.WrittenFiles);
+        var left = plan.Where(static p => p.Current is not null).ToDictionary(static p => p.Path, static p => p.Current!, StringComparer.Ordinal);
+        var restored = plan.Where(static p => p.Restore is not null).ToDictionary(static p => p.Path, static p => p.Restore!, StringComparer.Ordinal);
+        using var outDoc = JsonDocument.Parse(new JsonObject { ["restoredCount"] = plan.Count }.ToJsonString());
+
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Output = outDoc.RootElement.Clone(),
+            Undo = CreateRestoreSourcesUndo(left, restored, label),
+            Diagnostics = compiled.Diagnostics,
+        });
+    }
+
     private static SlideNodeAst? FindFirstNodeInByteRange(IReadOnlyList<SlideNodeAst> nodes, int start, int end)
     {
         foreach (var n in nodes)

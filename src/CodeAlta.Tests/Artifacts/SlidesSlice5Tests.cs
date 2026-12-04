@@ -341,7 +341,10 @@ public sealed class SlidesSlice5Tests
         Assert.IsFalse(html.Contains(unmappedSecret, StringComparison.Ordinal));
         // 2. CSV doubled quotes unescaped, escaped pipe unescaped, single-positive pie renders <circle>, signed bar renders horizontal <rect>.
         StringAssert.Contains(html, "Core | Primary");
-        StringAssert.Contains(html, "<circle cx=\"320\" cy=\"220\" r=\"140\"");
+        StringAssert.Contains(html, "<circle cx=\"250\" cy=\"238\" r=\"168\"");
+        // The legend of 27 series stays inside the chart: what does not fit on its line is counted.
+        StringAssert.Contains(html, " more</text>");
+        Assert.IsFalse(html.Contains(">S27</text>", StringComparison.Ordinal));
         StringAssert.Contains(html, "data-chart-id=\"signed-bar\"");
 
         // 3. Browser-measured PPTX replaces duplicate SVG picture with ONE native chart at measured bounds, omits unmapped chart,

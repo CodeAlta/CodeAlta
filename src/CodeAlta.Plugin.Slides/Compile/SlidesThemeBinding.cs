@@ -110,12 +110,13 @@ public static partial class SlidesThemeBinding
     public static SlidesPptxThemePalette ResolvePptxThemePalette(string artifactFolder, SlideThemeDefinition fallback, string mode)
     {
         var dark = string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase);
-        var bg = NormalizeHex6(fallback.Surface) ?? (dark ? "0F172A" : "FFFFFF");
-        var surfaceAlt = NormalizeHex6(fallback.SurfaceAlt) ?? (dark ? "1E293B" : "F1F5F9");
-        var ink = NormalizeHex6(fallback.Ink) ?? (dark ? "F8FAFC" : "0F172A");
-        var inkMuted = NormalizeHex6(fallback.InkMuted) ?? (dark ? "94A3B8" : "475569");
-        var accent = NormalizeHex6(fallback.Accent) ?? "38BDF8";
-        var border = NormalizeHex6(fallback.Border) ?? (dark ? "334155" : "CBD5E1");
+        var palette = fallback.PaletteFor(mode);
+        var bg = NormalizeHex6(palette.Surface) ?? (dark ? "0F172A" : "FFFFFF");
+        var surfaceAlt = NormalizeHex6(palette.SurfaceAlt) ?? (dark ? "1E293B" : "F1F5F9");
+        var ink = NormalizeHex6(palette.Ink) ?? (dark ? "F8FAFC" : "0F172A");
+        var inkMuted = NormalizeHex6(palette.InkMuted) ?? (dark ? "94A3B8" : "475569");
+        var accent = NormalizeHex6(palette.Accent) ?? "38BDF8";
+        var border = NormalizeHex6(palette.Border) ?? (dark ? "334155" : "CBD5E1");
         var majorFont = FirstFontFamily(fallback.FontDisplay) ?? "Segoe UI";
         var minorFont = FirstFontFamily(fallback.FontBody) ?? "Segoe UI";
 

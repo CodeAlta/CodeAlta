@@ -158,13 +158,13 @@ public static class SlidesCompiler
                 UnmappedSlots: unmappedNames);
             compiledSlides.Add(model);
 
-            var bodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, seg.Header.Skip ? i + 1 : visibleNumber, totalVisible, assetPrefix: "../../", diagnostics);
+            var bodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, seg.Header.Skip ? i + 1 : visibleNumber, totalVisible, assetPrefix: "../../", new RenderScope(fullFolder, seg.SlideId, seg.SourceFile, diagnostics));
             var slideDocHtml = WrapSlideHtmlDocument(model, ast.Frontmatter, theme, bodyHtml, deckCss, dsTokensCss, dsSlidesCss, assetPrefix: "../../");
             pendingFiles[htmlFile] = Utf8.GetBytes(slideDocHtml);
 
             if (!seg.Header.Skip)
             {
-                var rootBodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, visibleNumber, totalVisible, assetPrefix: "", diagnostics: null);
+                var rootBodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, visibleNumber, totalVisible, assetPrefix: "", new RenderScope(fullFolder, seg.SlideId, seg.SourceFile, null));
                 visibleSlideHtmlFragments.Add((model, rootBodyHtml));
             }
         }
@@ -253,7 +253,7 @@ public static class SlidesCompiler
         int slideNumber,
         int totalVisible,
         string assetPrefix,
-        List<ArtifactProblem>? diagnostics)
+        RenderScope scope)
     {
         var sb = new StringBuilder();
         sb.Append("<section class=\"slide-root\" data-slide-id=\"").Append(Enc(model.Id))
@@ -300,7 +300,7 @@ public static class SlidesCompiler
             sb.Append("  <div class=\"slot-").Append(Enc(slotName)).Append("\" data-slot=\"").Append(Enc(slotName)).Append("\">\n");
             foreach (var node in slotNodes)
             {
-                RenderNodeHtml(sb, node, assetPrefix, diagnostics);
+                RenderNodeHtml(sb, node, assetPrefix, scope);
             }
             sb.Append("  </div>\n");
         }
@@ -325,7 +325,7 @@ public static class SlidesCompiler
             if (frame.Children is { Count: > 0 } children)
             {
                 foreach (var child in children)
-                    RenderNodeHtml(sb, child, assetPrefix, diagnostics);
+                    RenderNodeHtml(sb, child, assetPrefix, scope);
             }
             sb.Append("  </div>\n");
         }
@@ -334,7 +334,10 @@ public static class SlidesCompiler
         return sb.ToString();
     }
 
-    private static void RenderNodeHtml(StringBuilder sb, SlideNodeAst node, string assetPrefix, List<ArtifactProblem>? diagnostics)
+    /// <summary>What rendering a slide needs beside its nodes: where its assets are, and where problems go (null on the second rendering of a slide).</summary>
+    private sealed record RenderScope(string Folder, string SlideId, string SourceFile, List<ArtifactProblem>? Diagnostics);
+
+    private static void RenderNodeHtml(StringBuilder sb, SlideNodeAst node, string assetPrefix, RenderScope scope)
     {
         if (node.Kind == SlideNodeKind.Shader)
         {
@@ -344,7 +347,7 @@ public static class SlidesCompiler
 
         if (node.Kind == SlideNodeKind.Chart)
         {
-            sb.Append(SlidesChartRenderer.RenderSvgHtml(node, diagnostics));
+            sb.Append(SlidesChartRenderer.RenderSvgHtml(node, scope.Diagnostics));
             return;
         }
 
@@ -370,7 +373,7 @@ public static class SlidesCompiler
                 {
                     var innerSb = new StringBuilder();
                     foreach (var child in children)
-                        RenderNodeHtml(innerSb, child, assetPrefix, diagnostics);
+                        RenderNodeHtml(innerSb, child, assetPrefix, scope);
                     // Assign deterministic compile-time data-step="1..N" onto each <li> so browser measurement & PPTX timing match player runtime!
                     var stepIdx = 0;
                     var annotated = System.Text.RegularExpressions.Regex.Replace(
@@ -383,7 +386,7 @@ public static class SlidesCompiler
                 else
                 {
                     foreach (var child in children)
-                        RenderNodeHtml(sb, child, assetPrefix, diagnostics);
+                        RenderNodeHtml(sb, child, assetPrefix, scope);
                 }
             }
             sb.Append("</div>\n");
@@ -404,7 +407,7 @@ public static class SlidesCompiler
         var rendered = Markdig.Markdown.ToHtml(mdInput, InlineRenderPipeline);
         // Sanitize FIRST while author asset URLs are clean artifact-root-relative (`assets/...`),
         // then rebase relative URLs to `assetPrefix` (`../../assets/...`) for generated/slides/*.html.
-        var clean = SlideHtmlSanitizer.SanitizeFragment(rendered, allowExternalLinks: true);
+        var clean = ReplaceMissingAssets(SlideHtmlSanitizer.SanitizeFragment(rendered, allowExternalLinks: true), scope);
         if (!string.IsNullOrEmpty(assetPrefix))
         {
             clean = RewriteRelativeAssetSrc(clean, assetPrefix);
@@ -413,6 +416,36 @@ public static class SlidesCompiler
         sb.Append("<div class=\"slide-node\" data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
         AppendMotionAttributes(sb, node.Motion);
         sb.Append('>').Append(clean).Append("</div>\n");
+    }
+
+    /// <summary>
+    /// Replaces a picture or a video whose local file is not in the artifact by a labelled placeholder, and reports it:
+    /// the slide says what is missing instead of showing the broken-image mark of the browser.
+    /// </summary>
+    private static string ReplaceMissingAssets(string html, RenderScope scope)
+    {
+        if (!html.Contains("src=\"", StringComparison.Ordinal)) return html;
+        return System.Text.RegularExpressions.Regex.Replace(
+            html,
+            @"<(?<tag>img|video)\b[^>]*?\bsrc=""(?<src>[^""]+)""[^>]*>(?:\s*</video>)?",
+            match =>
+            {
+                var src = WebUtility.HtmlDecode(match.Groups["src"].Value);
+                if (src.Contains(':', StringComparison.Ordinal) || src.StartsWith('/') || src.StartsWith('#')) return match.Value;
+                var relPath = Uri.UnescapeDataString(src.Split('?', '#')[0]);
+                if (SlidesMarkdownParser.IsLinkFreeRelativePath(scope.Folder, relPath, out var fullPath) && File.Exists(fullPath))
+                    return match.Value;
+
+                var kind = string.Equals(match.Groups["tag"].Value, "img", StringComparison.OrdinalIgnoreCase) ? "image" : "video";
+                scope.Diagnostics?.Add(new ArtifactProblem(
+                    "slides.missingAsset",
+                    $"Slide `{scope.SlideId}` shows the {kind} `{relPath}`, which is not in the artifact folder.",
+                    scope.SourceFile,
+                    ArtifactProblemSeverity.Warning,
+                    "Add the file under `assets/`, or correct its path."));
+                return $"<span class=\"slide-missing-asset\" role=\"img\" aria-label=\"Missing {kind}\"><strong>Missing {kind}</strong><code>{Enc(relPath)}</code></span>";
+            },
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     private static void AppendMotionAttributes(StringBuilder sb, MotionMetadata? motion)
@@ -486,7 +519,7 @@ public static class SlidesCompiler
             sb.Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');
         }
         sb.Append("</body>\n</html>\n");
-        return sb.ToString();
+        return sb.ToString().ReplaceLineEndings("\n");
     }
 
     private static string BuildOfflineIndexHtml(
@@ -519,7 +552,9 @@ public static class SlidesCompiler
             .deck-slide[data-active="true"] { display: block; }
             .deck-blackout { position: fixed; inset: 0; background: #000; z-index: 9999; display: none; }
             .deck-blackout[data-on="true"] { display: block; }
-            .deck-hud { position: fixed; bottom: 16px; right: 20px; z-index: 100; background: rgba(15,23,42,0.72); color: #f8fafc; padding: 6px 12px; border-radius: 999px; font: 13px/1.2 system-ui, sans-serif; opacity: 0.75; user-select: none; }
+            .deck-hud { position: fixed; bottom: 16px; right: 20px; z-index: 100; background: rgba(15,23,42,0.78); color: #f8fafc; padding: 6px 12px; border-radius: 999px; font: 13px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 240ms ease; user-select: none; pointer-events: none; }
+            .deck-hud[data-show="true"] { opacity: 0.85; }
+            html[data-pointer-idle="true"], html[data-pointer-idle="true"] * { cursor: none !important; }
             .deck-jump { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 10000; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; background: rgba(15,23,42,0.92); color: #f8fafc; border: 1px solid rgba(255,255,255,0.18); font: 13px/1.2 system-ui, sans-serif; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
             .deck-jump[data-open="true"] { display: flex; }
             .deck-jump input { width: 64px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.08); color: #f8fafc; font: inherit; }
@@ -765,6 +800,19 @@ public static class SlidesCompiler
             });
             jumpInput.addEventListener('blur', closeJump);
             window.addEventListener('resize', fit);
+            // The position and the pointer show while the pointer moves; two seconds later the slide is alone again.
+            let idleTimer = 0;
+            const wake = () => {
+              hud.setAttribute('data-show', 'true');
+              document.documentElement.dataset.pointerIdle = 'false';
+              clearTimeout(idleTimer);
+              idleTimer = setTimeout(() => {
+                hud.setAttribute('data-show', 'false');
+                document.documentElement.dataset.pointerIdle = 'true';
+              }, 2000);
+            };
+            window.addEventListener('pointermove', wake, { passive: true });
+            window.addEventListener('pointerdown', wake, { passive: true });
             const handleCommand = (msg) => {
               if (!msg) return getState();
               if (msg.cmd === 'next') return advance();
@@ -792,11 +840,11 @@ public static class SlidesCompiler
               if (e.key === 'Escape') {
                 e.preventDefault();
                 try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'codealta.slides.present.exit' }, '*'); } catch {}
-              } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); advance(); }
-              else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); retreat(); }
+              } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' || e.key === 'PageDown' || e.key === 'Enter') { e.preventDefault(); advance(); }
+              else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Backspace') { e.preventDefault(); retreat(); }
               else if (e.key === 'Home') { e.preventDefault(); show(0, 0); }
               else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1, 0); }
-              else if (e.key === 'b' || e.key === 'B') { setBlackout(); }
+              else if (e.key === 'b' || e.key === 'B' || e.key === '.') { setBlackout(); }
               else if (e.key === 'p' || e.key === 'P') { togglePauseMotion(); }
               else if (e.key === 'g' || e.key === 'G') { e.preventDefault(); openJump(); }
             });
@@ -816,7 +864,7 @@ public static class SlidesCompiler
         </html>
         """);
 
-        return sb.ToString();
+        return sb.ToString().ReplaceLineEndings("\n");
     }
 
     private static byte[] BuildBoardManifestBytes(string fullFolder, SlidesScene scene, List<ArtifactProblem> diagnostics)
@@ -841,7 +889,8 @@ public static class SlidesCompiler
 
             if (!string.IsNullOrWhiteSpace(slide.Section) && seenSections.Add(slide.Section))
             {
-                sections.Add(new SlideBoardSection($"sec-{sections.Count + 1}", "deck", slide.Section, x, Math.Max(0, y - 64)));
+                // The label is drawn above its y: 64 px over the slide clears the slide's own title bar, also on the first row.
+                sections.Add(new SlideBoardSection($"sec-{sections.Count + 1}", "deck", slide.Section, x, y - 64));
             }
 
             artboards.Add(new SlideBoardArtboard(
@@ -883,13 +932,47 @@ public static class SlidesCompiler
     private static string ExtractSlideTitle(SlideSegmentAst seg, int index)
     {
         var heading = FindFirstHeading(seg.Nodes);
-        if (heading is not null)
-        {
-            var clean = heading.MarkdownText.Replace("**", "", StringComparison.Ordinal).Replace("`", "", StringComparison.Ordinal).Trim();
-            if (clean.Length > 0) return clean.Length > 80 ? clean[..80] : clean;
-        }
+        if (heading is not null && PlainTitleText(heading.MarkdownText) is { Length: > 0 } fromHeading)
+            return fromHeading;
+
+        // A slide without a heading (a quote, a full-bleed picture with a caption) is named by its first words.
+        if (FindFirstText(seg.Nodes) is { } text && PlainTitleText(text.MarkdownText) is { Length: > 0 } fromText)
+            return fromText;
 
         return $"Slide {index + 1}";
+    }
+
+    private static SlideNodeAst? FindFirstText(IReadOnlyList<SlideNodeAst> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Children is { Count: > 0 } children)
+            {
+                if (FindFirstText(children) is { } found) return found;
+                continue;
+            }
+
+            if (node.Kind is SlideNodeKind.Paragraph or SlideNodeKind.BlockQuote or SlideNodeKind.List && !string.IsNullOrWhiteSpace(node.MarkdownText))
+                return node;
+        }
+
+        return null;
+    }
+
+    /// <summary>Reduces the Markdown of a block to the plain words of its first line, at most 80 characters.</summary>
+    internal static string PlainTitleText(string markdown)
+    {
+        var line = markdown.AsSpan().Trim();
+        var eol = line.IndexOfAny('\r', '\n');
+        if (eol >= 0) line = line[..eol];
+        var text = line.ToString();
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"!?\[([^\]]*)\]\([^)]*\)", "$1");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\s*\{[#.][^}]*\}\s*$", "");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"^\s*(?:>+|#{1,6}|[-*+]|\d+[.)])\s+", "");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"<[^>]+>", "");
+        text = text.Replace("**", "", StringComparison.Ordinal).Replace("__", "", StringComparison.Ordinal)
+            .Replace("`", "", StringComparison.Ordinal).Replace("*", "", StringComparison.Ordinal).Trim();
+        return text.Length > 80 ? text[..80].TrimEnd() : text;
     }
 
     private static SlideNodeAst? FindFirstHeading(IReadOnlyList<SlideNodeAst> nodes)

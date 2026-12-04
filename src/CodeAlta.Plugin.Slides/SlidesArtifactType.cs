@@ -80,6 +80,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
         new() { Name = "save-layout", Description = "Saves a reusable custom layout variant (recipe, tone, chrome only — never sample content or notes) into `deck.md` frontmatter.", Staged = true, InputSchema = """{"type":"object","properties":{"name":{"type":"string"},"recipe":{"type":"string"},"tone":{"type":["string","null"]},"chrome":{"type":["string","null"]}},"required":["name","recipe"],"additionalProperties":false}""", Handler = SaveLayoutAsync },
         new() { Name = "apply-edits", Description = "Executes a batch of slide edit operations atomically with optional `dryRun` preview.", Staged = true, InputSchema = """{"type":"object","properties":{"actions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"operation":{"type":"string"},"input":{"type":["object","null"]}},"required":["operation"]}},"dryRun":{"type":"boolean"}},"required":["actions"],"additionalProperties":false}""", Handler = ApplyEditsAsync },
         new() { Name = "patch-span", Description = "Applies a guarded byte-exact source span replacement (used for exact Undo/Redo of block inserts, deletions, and frame promotions).", Staged = true, InputSchema = """{"type":"object","properties":{"sourceFile":{"type":"string"},"byteOffset":{"type":"integer","minimum":0},"deleteLength":{"type":"integer","minimum":0},"expectedSpanSha256":{"type":"string"},"replacementBase64":{"type":"string"},"label":{"type":["string","null"]}},"required":["sourceFile","byteOffset","deleteLength","expectedSpanSha256","replacementBase64"],"additionalProperties":false}""", Handler = PatchSpanAsync },
+        new() { Name = "restore-sources", Description = "Restores `deck.md` and `slides/*.md` files to recorded bytes when they still hold the bytes the edit left (the exact Undo/Redo of deleting, moving, splitting or merging slides and of deck settings).", Staged = true, InputSchema = """{"type":"object","properties":{"files":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"expectedSha256":{"type":["string","null"]},"contentBase64":{"type":["string","null"]}},"required":["path"]}},"label":{"type":"string"}},"required":["files"],"additionalProperties":false}""", Handler = RestoreSourcesAsync },
         // Slice 3 theme detach & export preflight operations.
         new() { Name = "detach-theme-keeping-look", Description = "Snapshots used redistributable styles and assets from `inputs/theme/` into `deck.css` and `assets/theme/` and atomically detaches the `theme` slot.", Staged = true, Handler = DetachThemeKeepingLookAsync },
         new() { Name = "preview-export", Description = "Returns preflight export loss diagnostics for a format and options without writing any file.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"format":{"type":"string"},"includeReview":{"type":"boolean"},"options":{"type":["object","null"]}},"required":["format"],"additionalProperties":false}""", Handler = PreviewExportOpAsync },
@@ -241,7 +242,12 @@ public sealed partial class SlidesArtifactType : IArtifactType
             ["footer"] = scene.Chrome.Footer,
             ["logo"] = scene.Chrome.Logo,
             ["number"] = scene.Chrome.Number,
-            ["availableLayouts"] = new JsonArray(SlideLayoutRecipes.AllIds.Select(static id => (JsonNode)id).ToArray()),
+            // The layouts a slide can take: the built-in recipes, then the ones the deck saved under `layouts:`.
+            ["availableLayouts"] = new JsonArray(SlideLayoutRecipes.AllIds
+                .Concat(compiled.Ast.Frontmatter.Layouts.Keys.Where(static name => !SlideLayoutRecipes.AllIds.Contains(name, StringComparer.OrdinalIgnoreCase)))
+                .Select(static id => (JsonNode)id).ToArray()),
+            ["themeBound"] = SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "inputs/theme/tokens.css", out _)
+                || SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "inputs/theme/slides.css", out _),
             ["availableThemes"] = new JsonArray(SlideThemes.AllIds.Select(static id => (JsonNode)id).ToArray()),
         };
 
@@ -291,8 +297,8 @@ public sealed partial class SlidesArtifactType : IArtifactType
         var ast = SlidesMarkdownParser.Parse(context.Folder);
         EnsureNoFatalRootErrors(ast);
         var afterId = GetString(context.Input, "after");
-        var layout = GetString(context.Input, "layout") ?? ast.Frontmatter.Defaults.Layout;
-        var title = GetString(context.Input, "title") ?? "New Slide";
+        var layout = RequireKnownLayout(ast, GetString(context.Input, "layout")) ?? ast.Frontmatter.Defaults.Layout;
+        var title = SingleLine(GetString(context.Input, "title")) is { Length: > 0 } givenTitle ? givenTitle : "New Slide";
         var section = GetString(context.Input, "section");
         var requestedId = GetString(context.Input, "id");
 
@@ -302,7 +308,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
             : MintUniqueSlideId(existingIds, "slide");
 
         var headerAttrs = new StringBuilder("<!-- slide id=\"").Append(newId).Append("\" layout=\"").Append(layout).Append('"');
-        if (!string.IsNullOrWhiteSpace(section)) headerAttrs.Append(" section=\"").Append(section.Replace("\"", "'", StringComparison.Ordinal)).Append('"');
+        if (!string.IsNullOrWhiteSpace(section)) headerAttrs.Append(" section=\"").Append(HeaderText(section)).Append('"');
         headerAttrs.Append(" -->");
 
         var eol = ast.DefaultLineEnding;
@@ -434,13 +440,22 @@ public sealed partial class SlidesArtifactType : IArtifactType
         if (targetIdx < 0) targetIdx = remaining.Count;
 
         remaining.InsertRange(targetIdx, moving);
+        if (remaining.Select(static p => p.SlideId).SequenceEqual(paired.Select(static p => p.SlideId), StringComparer.Ordinal))
+            return new(new ArtifactOperationResult { Changed = [], Diagnostics = ast.Diagnostics });
+
+        var before = SnapshotSources(ast);
         WriteRootFromEntries(context.Folder, ast, remaining.Select(static p => p.Entry).ToList());
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
         changed.AddRange(compiled.WrittenFiles);
 
-        return new(new ArtifactOperationResult { Changed = changed, Diagnostics = compiled.Diagnostics });
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Undo = CreateRestoreSourcesUndo(before, compiled.Ast.SourceFiles, ids.Count == 1 ? $"Move {ids[0]}" : $"Move {ids.Count} slides"),
+            Diagnostics = compiled.Diagnostics,
+        });
     }
 
     private static ValueTask<ArtifactOperationResult> SetSlideAsync(ArtifactOperationContext context, CancellationToken ct)
@@ -451,13 +466,13 @@ public sealed partial class SlidesArtifactType : IArtifactType
 
         var updated = new SlideHeaderAttrs(
             Id: seg.SlideId,
-            Layout: HasProperty(context.Input, "layout") ? GetString(context.Input, "layout") : seg.Header.Layout,
+            Layout: HasProperty(context.Input, "layout") ? RequireKnownLayout(ast, GetString(context.Input, "layout")) : seg.Header.Layout,
             Section: HasProperty(context.Input, "section") ? GetString(context.Input, "section") : seg.Header.Section,
             Skip: HasProperty(context.Input, "skip") ? (GetBool(context.Input, "skip") ?? seg.Header.Skip) : seg.Header.Skip,
-            Transition: HasProperty(context.Input, "transition") ? GetString(context.Input, "transition") : seg.Header.Transition,
-            Tone: HasProperty(context.Input, "tone") ? GetString(context.Input, "tone") : seg.Header.Tone,
-            Chrome: HasProperty(context.Input, "chrome") ? GetString(context.Input, "chrome") : seg.Header.Chrome,
-            Mode: HasProperty(context.Input, "mode") ? GetString(context.Input, "mode") : seg.Header.Mode);
+            Transition: HasProperty(context.Input, "transition") ? RequireOneOf("transition", GetString(context.Input, "transition"), SlideTransitions) : seg.Header.Transition,
+            Tone: HasProperty(context.Input, "tone") ? RequireOneOf("tone", GetString(context.Input, "tone"), SlideTones) : seg.Header.Tone,
+            Chrome: HasProperty(context.Input, "chrome") ? RequireOneOf("chrome", GetString(context.Input, "chrome"), SlideChromeModes) : seg.Header.Chrome,
+            Mode: HasProperty(context.Input, "mode") ? RequireOneOf("mode", GetString(context.Input, "mode"), SlideModes) : seg.Header.Mode);
 
         var writtenSource = WriteUpdatedSlideHeader(context.Folder, ast, seg, updated);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
@@ -488,9 +503,10 @@ public sealed partial class SlidesArtifactType : IArtifactType
     private static ValueTask<ArtifactOperationResult> ChangeLayoutAsync(ArtifactOperationContext context, CancellationToken ct)
     {
         var slideId = GetString(context.Input, "slideId") ?? throw new ArtifactOperationException("slides.invalidInput", "`slideId` is required.");
-        var layout = GetString(context.Input, "layout") ?? throw new ArtifactOperationException("slides.invalidInput", "`layout` is required.");
+        var requestedLayout = GetString(context.Input, "layout") ?? throw new ArtifactOperationException("slides.invalidInput", "`layout` is required.");
         var ast = SlidesMarkdownParser.Parse(context.Folder);
         var seg = ast.Segments[FindSegmentIndex(ast, slideId)];
+        var layout = RequireKnownLayout(ast, requestedLayout)!;
 
         var updated = seg.Header with { Id = seg.SlideId, Layout = layout };
         var writtenSource = WriteUpdatedSlideHeader(context.Folder, ast, seg, updated);
@@ -522,6 +538,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
             throw new ArtifactOperationException("slides.cannotDeleteLast", "A deck must keep at least one slide.");
 
         // Byte-exact removal from highest offset downward so untouched slides preserve every byte and mixed EOL.
+        var before = SnapshotSources(ast);
         var rootBytes = ast.SourceFiles[ast.RootFile];
         var removedFiles = new List<string>();
         var deletingIndices = Enumerable.Range(0, ast.Segments.Count).Where(i => toDelete.Contains(ast.Segments[i].SlideId)).ToList();
@@ -564,7 +581,12 @@ public sealed partial class SlidesArtifactType : IArtifactType
         changed.AddRange(removedFiles);
         changed.AddRange(compiled.WrittenFiles);
 
-        return new(new ArtifactOperationResult { Changed = changed, Diagnostics = compiled.Diagnostics });
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Undo = CreateRestoreSourcesUndo(before, compiled.Ast.SourceFiles, toDelete.Count == 1 ? $"Delete {ids[0]}" : $"Delete {toDelete.Count} slides"),
+            Diagnostics = compiled.Diagnostics,
+        });
     }
 
     private static ValueTask<ArtifactOperationResult> ExtractSlideAsync(ArtifactOperationContext context, CancellationToken ct)
@@ -594,6 +616,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
     {
         var changed = new HashSet<string>(StringComparer.Ordinal);
         var initial = SlidesMarkdownParser.Parse(context.Folder);
+        var before = SnapshotSources(initial);
         foreach (var seg in initial.Segments.Where(static s => !s.IsIncluded).ToList())
         {
             var current = SlidesMarkdownParser.Parse(context.Folder);
@@ -604,13 +627,19 @@ public sealed partial class SlidesArtifactType : IArtifactType
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         foreach (var f in compiled.WrittenFiles) changed.Add(f);
-        return new(new ArtifactOperationResult { Changed = [.. changed], Diagnostics = compiled.Diagnostics });
+        return new(new ArtifactOperationResult
+        {
+            Changed = [.. changed],
+            Undo = CreateRestoreSourcesUndo(before, compiled.Ast.SourceFiles, "Split deck into slides/"),
+            Diagnostics = compiled.Diagnostics,
+        });
     }
 
     private static ValueTask<ArtifactOperationResult> MergeDeckAsync(ArtifactOperationContext context, CancellationToken ct)
     {
         var changed = new HashSet<string>(StringComparer.Ordinal);
         var initial = SlidesMarkdownParser.Parse(context.Folder);
+        var before = SnapshotSources(initial);
         foreach (var seg in initial.Segments.Where(static s => s.IsIncluded).ToList())
         {
             var current = SlidesMarkdownParser.Parse(context.Folder);
@@ -622,7 +651,12 @@ public sealed partial class SlidesArtifactType : IArtifactType
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         foreach (var f in compiled.WrittenFiles) changed.Add(f);
-        return new(new ArtifactOperationResult { Changed = [.. changed], Diagnostics = compiled.Diagnostics });
+        return new(new ArtifactOperationResult
+        {
+            Changed = [.. changed],
+            Undo = CreateRestoreSourcesUndo(before, compiled.Ast.SourceFiles, "Merge slides into deck.md"),
+            Diagnostics = compiled.Diagnostics,
+        });
     }
 
     private static ValueTask<ArtifactOperationResult> SetNotesAsync(ArtifactOperationContext context, CancellationToken ct)
@@ -676,17 +710,22 @@ public sealed partial class SlidesArtifactType : IArtifactType
     {
         var ast = SlidesMarkdownParser.Parse(context.Folder);
         var fm = ast.Frontmatter;
-        var newTitle = HasProperty(context.Input, "title") ? GetString(context.Input, "title") : fm.Title;
+        var newTitle = HasProperty(context.Input, "title") ? SingleLine(GetString(context.Input, "title")) : fm.Title;
         var newTheme = HasProperty(context.Input, "theme") ? GetString(context.Input, "theme") : fm.Theme;
+        if (HasProperty(context.Input, "theme") && !string.IsNullOrWhiteSpace(newTheme) && !SlideThemes.AllIds.Contains(newTheme, StringComparer.OrdinalIgnoreCase))
+            throw new ArtifactOperationException("slides.invalidInput", $"Unknown theme `{newTheme}`; expected one of {string.Join(", ", SlideThemes.AllIds)}.");
+        var newLogo = HasProperty(context.Input, "logo") ? GetString(context.Input, "logo") : fm.Chrome.Logo;
+        if (HasProperty(context.Input, "logo") && !string.IsNullOrWhiteSpace(newLogo) && !ArtifactPath.IsSafe(newLogo))
+            throw new ArtifactOperationException("slides.invalidInput", "`logo` must be a path inside the artifact, such as `assets/mark.svg`.");
         var newChrome = new DeckChrome(
-            Header: HasProperty(context.Input, "header") ? GetString(context.Input, "header") : fm.Chrome.Header,
-            Footer: HasProperty(context.Input, "footer") ? GetString(context.Input, "footer") : fm.Chrome.Footer,
-            Logo: HasProperty(context.Input, "logo") ? GetString(context.Input, "logo") : fm.Chrome.Logo,
+            Header: HasProperty(context.Input, "header") ? SingleLine(GetString(context.Input, "header")) : fm.Chrome.Header,
+            Footer: HasProperty(context.Input, "footer") ? SingleLine(GetString(context.Input, "footer")) : fm.Chrome.Footer,
+            Logo: newLogo,
             Number: HasProperty(context.Input, "number") ? (GetBool(context.Input, "number") ?? fm.Chrome.Number) : fm.Chrome.Number);
         var newDefaults = new DeckDefaults(
-            Layout: HasProperty(context.Input, "defaultLayout") ? (GetString(context.Input, "defaultLayout") ?? fm.Defaults.Layout) : fm.Defaults.Layout,
-            Transition: HasProperty(context.Input, "defaultTransition") ? (GetString(context.Input, "defaultTransition") ?? fm.Defaults.Transition) : fm.Defaults.Transition,
-            Mode: HasProperty(context.Input, "defaultMode") ? (GetString(context.Input, "defaultMode") ?? fm.Defaults.Mode) : fm.Defaults.Mode);
+            Layout: HasProperty(context.Input, "defaultLayout") ? (RequireKnownLayout(ast, GetString(context.Input, "defaultLayout")) ?? fm.Defaults.Layout) : fm.Defaults.Layout,
+            Transition: HasProperty(context.Input, "defaultTransition") ? (RequireOneOf("defaultTransition", GetString(context.Input, "defaultTransition"), SlideTransitions) ?? fm.Defaults.Transition) : fm.Defaults.Transition,
+            Mode: HasProperty(context.Input, "defaultMode") ? (RequireOneOf("defaultMode", GetString(context.Input, "defaultMode"), SlideModes) ?? fm.Defaults.Mode) : fm.Defaults.Mode);
 
         var updatedFm = fm with { Title = newTitle, Theme = newTheme, Chrome = newChrome, Defaults = newDefaults };
         var eol = ast.DefaultLineEnding;
@@ -706,12 +745,22 @@ public sealed partial class SlidesArtifactType : IArtifactType
             updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, start, 0, Utf8.GetBytes(fmYaml + eol));
         }
 
+        // A field left as it was (an inspector that commits on blur) writes nothing and records no undo step.
+        if (updatedRoot.AsSpan().SequenceEqual(rootBytes))
+            return new(new ArtifactOperationResult { Changed = [], Diagnostics = ast.Diagnostics });
+
+        var before = SnapshotSources(ast);
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { ast.RootFile };
         changed.AddRange(compiled.WrittenFiles);
 
-        return new(new ArtifactOperationResult { Changed = changed, Diagnostics = compiled.Diagnostics });
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Undo = CreateRestoreSourcesUndo(before, compiled.Ast.SourceFiles, "Deck settings"),
+            Diagnostics = compiled.Diagnostics,
+        });
     }
 
     private static ValueTask<ArtifactOperationResult> SyncAsync(ArtifactOperationContext context, CancellationToken ct)
@@ -744,7 +793,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
         var sb = new StringBuilder("<!-- slide");
         if (!string.IsNullOrWhiteSpace(a.Id)) sb.Append(" id=\"").Append(a.Id).Append('"');
         if (!string.IsNullOrWhiteSpace(a.Layout)) sb.Append(" layout=\"").Append(a.Layout).Append('"');
-        if (!string.IsNullOrWhiteSpace(a.Section)) sb.Append(" section=\"").Append(a.Section.Replace("\"", "'", StringComparison.Ordinal)).Append('"');
+        if (!string.IsNullOrWhiteSpace(a.Section)) sb.Append(" section=\"").Append(HeaderText(a.Section)).Append('"');
         if (a.Skip) sb.Append(" skip=\"true\"");
         if (!string.IsNullOrWhiteSpace(a.Transition)) sb.Append(" transition=\"").Append(a.Transition).Append('"');
         if (!string.IsNullOrWhiteSpace(a.Tone)) sb.Append(" tone=\"").Append(a.Tone).Append('"');
@@ -803,12 +852,73 @@ public sealed partial class SlidesArtifactType : IArtifactType
             updated = $"<!-- slide id=\"{newSlideId}\" -->{eol}{updated}";
         }
 
-        // Mint fresh node IDs ONLY inside `{... #id ...}` attribute braces (never touching CSS hex colors or headings).
+        // Mint fresh node IDs ONLY inside `{... #id ...}` attribute braces, and never in code: a fenced block or an
+        // inline span such as `{ color: #fff }` is the author's text, not an attribute list.
         var suffix = "-" + newSlideId;
-        updated = BraceAttrBlockRegex().Replace(updated, m =>
-            NodeIdInsideBracesRegex().Replace(m.Value, idMatch => $"#{idMatch.Groups["id"].Value}{suffix}"));
-        return updated;
+        var result = new StringBuilder(updated.Length + 64);
+        string? openFence = null;
+        foreach (var line in updated.Split('\n'))
+        {
+            if (result.Length > 0) result.Append('\n');
+            var trimmed = line.TrimStart();
+            var fenceMatch = CodeFenceLineRegex().Match(trimmed);
+            if (openFence is not null)
+            {
+                if (fenceMatch.Success && fenceMatch.Groups["fence"].Value[0] == openFence[0] && fenceMatch.Groups["fence"].Length >= openFence.Length
+                    && fenceMatch.Groups["rest"].Value.Trim().Length == 0)
+                    openFence = null;
+                result.Append(line);
+                continue;
+            }
+
+            if (fenceMatch.Success)
+            {
+                openFence = fenceMatch.Groups["fence"].Value;
+                result.Append(line);
+                continue;
+            }
+
+            result.Append(InlineCodeSpanOrOtherRegex().Replace(line, part => part.Groups["code"].Success
+                ? part.Value
+                : BraceAttrBlockRegex().Replace(part.Value, m =>
+                    NodeIdInsideBracesRegex().Replace(m.Value, idMatch => $"#{idMatch.Groups["id"].Value}{suffix}"))));
+        }
+
+        return result.ToString();
     }
+
+    private static readonly string[] SlideTones = ["surface", "surface-alt", "accent", "inverted"];
+    private static readonly string[] SlideModes = ["dark", "light"];
+    private static readonly string[] SlideTransitions = ["none", "fade", "push", "magic"];
+    private static readonly string[] SlideChromeModes = ["inherit", "hide", "show"];
+
+    /// <summary>Returns a header value when it is one of the values the compiler knows; null clears the attribute.</summary>
+    private static string? RequireOneOf(string name, string? value, string[] allowed)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var match = allowed.FirstOrDefault(a => string.Equals(a, value.Trim(), StringComparison.OrdinalIgnoreCase));
+        return match ?? throw new ArtifactOperationException("slides.invalidInput", $"`{name}` must be one of {string.Join(", ", allowed)}; got `{value}`.");
+    }
+
+    /// <summary>Returns a layout when it is a built-in recipe or a layout of the deck's <c>layouts:</c>; null keeps the default.</summary>
+    private static string? RequireKnownLayout(SlideDocumentAst ast, string? layout)
+    {
+        if (string.IsNullOrWhiteSpace(layout)) return null;
+        var name = layout.Trim();
+        var custom = ast.Frontmatter.Layouts.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+        if (custom is not null) return custom;
+        var builtIn = SlideLayoutRecipes.AllIds.FirstOrDefault(id => string.Equals(id, name, StringComparison.OrdinalIgnoreCase));
+        return builtIn ?? throw new ArtifactOperationException(
+            "slides.invalidLayout",
+            $"Unknown layout `{layout}`; expected one of {string.Join(", ", SlideLayoutRecipes.AllIds.Concat(ast.Frontmatter.Layouts.Keys))}.");
+    }
+
+    /// <summary>Free text of a slide header attribute: one line that can neither close its quotes nor the comment.</summary>
+    private static string HeaderText(string value)
+        => SingleLine(value)!.Replace("\"", "'", StringComparison.Ordinal).Replace("-->", "->", StringComparison.Ordinal);
+
+    private static string? SingleLine(string? value)
+        => value is null ? null : WhitespaceRunRegex().Replace(value, " ").Trim();
 
     private static string ChooseSafeColonFence(string notesBody)
     {
@@ -1028,4 +1138,13 @@ public sealed partial class SlidesArtifactType : IArtifactType
 
     [GeneratedRegex(@"#(?<id>[A-Za-z][A-Za-z0-9_-]{0,40})", RegexOptions.Compiled)]
     private static partial Regex NodeIdInsideBracesRegex();
+
+    [GeneratedRegex(@"^(?<fence>`{3,}|~{3,})(?<rest>.*)$", RegexOptions.Compiled)]
+    private static partial Regex CodeFenceLineRegex();
+
+    [GeneratedRegex(@"(?<code>(?<ticks>`+)(?:(?!\k<ticks>).)+\k<ticks>)|[^`]+|`+", RegexOptions.Compiled)]
+    private static partial Regex InlineCodeSpanOrOtherRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.Compiled)]
+    private static partial Regex WhitespaceRunRegex();
 }
