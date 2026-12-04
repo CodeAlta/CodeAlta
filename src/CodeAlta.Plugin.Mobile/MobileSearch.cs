@@ -102,10 +102,11 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
 
     // The arguments of the search of messages. Its words are one argument, so that a word is never read as a form of the
     // command (`show <ref>`, `load <ref>`) nor as an option; `status` and `reindex` alone are those forms, quoted they are words.
+    // The phone searches as its words are typed: the last one also matches the start of a word.
     private static List<string> MessageSearch(string text, IReadOnlyList<string> projects)
     {
         var query = text is "status" or "reindex" || text.StartsWith('-') ? $"\"{text.Replace("\"", "", StringComparison.Ordinal)}\"" : text;
-        List<string> args = ["search", query, "--kind", "message", "--limit", AskedMessages.ToString(CultureInfo.InvariantCulture)];
+        List<string> args = ["search", query, "--kind", "message", "--prefix", "--limit", AskedMessages.ToString(CultureInfo.InvariantCulture)];
         // Several projects are one search of every project, whose hits are kept to them.
         if (projects.Count == 1) args.AddRange(["--project", projects[0]]);
         return args;

@@ -66,6 +66,16 @@ public sealed class AltaSearchCommandsTests
     }
 
     [TestMethod]
+    public async Task Prefix_MatchesTheStartOfTheLastWord()
+    {
+        var (fixture, dispatcher) = await CreateAsync();
+        await using var _ = fixture;
+        static int Hits(AltaCommandResult result) => Records(result).Count(static record => Type(record) == "alta.search.hit");
+        Assert.AreEqual(0, Hits(await dispatcher.InvokeAsync(["search", "relea", "--kind", "message"], caller: Mcp)), "Whole words only by default.");
+        Assert.IsGreaterThan(0, Hits(await dispatcher.InvokeAsync(["search", "relea", "--kind", "message", "--prefix"], caller: Mcp)));
+    }
+
+    [TestMethod]
     public async Task ASetting_IsFound_AndItsNextCommandReadsIt()
     {
         var (fixture, dispatcher) = await CreateAsync();

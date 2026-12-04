@@ -63,7 +63,7 @@ public sealed class MobileSearchTests
             "Only the messages of the sessions the phone opens, without the marks of alta.");
         Assert.IsFalse((bool)found["searchOff"]!);
         Assert.IsNull((string?)found["error"]);
-        CollectionAssert.AreEqual(new[] { "search", "parser", "--kind", "message", "--limit", "50" }, alta.CallsOf("search")[0]);
+        CollectionAssert.AreEqual(new[] { "search", "parser", "--kind", "message", "--prefix", "--limit", "50" }, alta.CallsOf("search")[0]);
         CollectionAssert.AreEqual(new[] { "session", "list", "--state", "all", "--limit", "5000" }, alta.CallsOf("session list")[0]);
 
         await search.SearchAsync("parser rewrite", null, default);

@@ -29,7 +29,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         var words = new List<string>();
         string? kinds = null, project = null, session = null, since = null, until = null, role = null, mode = null, limit = null, around = null;
-        bool recent = false, includeCurrent = false, full = false;
+        bool recent = false, prefix = false, includeCurrent = false, full = false;
         var command = Leaf("search", "Search the conversations, plans, tasks, skills, tools, MCP servers, plugins and the user guide, by words and by meaning.");
         command.Add("<query>*", "What to look for: words, an identifier, an error, or a question in your own words. Quote a phrase. Or `show <ref>`, `load <ref>…`, `status`, `reindex`.", value =>
         {
@@ -44,6 +44,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("mode=", "`auto` (the default): by words, and by meaning when it is on; `keyword`; `meaning`.", value => mode = value);
         command.Add("limit=", $"The most hits: {SearchDefaultLimit.ToString(CultureInfo.InvariantCulture)} when left out, {SearchMaximumLimit.ToString(CultureInfo.InvariantCulture)} at most.", value => limit = value);
         command.Add("recent", "Prefer the newest among hits as good.", _ => recent = true);
+        command.Add("prefix", "The last word also matches the start of a word, as for a query being typed: `pars` finds `parser`.", _ => prefix = true);
         command.Add("include-current", "Include the calling session, which is left out by default.", _ => includeCurrent = true);
         command.Add("context=", "With `show` of a message: the turns before and after it, 0 to 10.", value => around = value);
         command.Add("full", "With `show` of a message: every message of its turns, the steering and the messages between tool calls too.", _ => full = true);
@@ -54,7 +55,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             if (words is ["show", var reference] && reference.Contains(':', StringComparison.Ordinal)) return await HandleSearchShowAsync(context, reference, around, full).ConfigureAwait(false);
             if (words.Count > 1 && words[0] == "load" && words.Skip(1).All(static word => word.Contains(':', StringComparison.Ordinal)))
                 return await HandleSearchLoadAsync(context, words.Skip(1).Distinct(StringComparer.Ordinal).ToArray()).ConfigureAwait(false);
-            return await HandleSearchAsync(context, string.Join(' ', words), kinds, project, session, since, until, role, mode, limit, recent, includeCurrent).ConfigureAwait(false);
+            return await HandleSearchAsync(context, string.Join(' ', words), kinds, project, session, since, until, role, mode, limit, recent, prefix, includeCurrent).ConfigureAwait(false);
         });
         AddHelpText(
             command,
@@ -68,7 +69,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     }
 
     private static async Task<int> HandleSearchAsync(AltaCommandContext context, string query, string? kindsText, string? projectText, string? sessionText, string? sinceText,
-        string? untilText, string? roleText, string? modeText, string? limitText, bool recent, bool includeCurrent)
+        string? untilText, string? roleText, string? modeText, string? limitText, bool recent, bool prefix, bool includeCurrent)
     {
         const string CommandPath = "alta search";
         if (!TryGetSearch(context, out var search)) return AltaExitCodes.ServiceUnavailable;
@@ -102,7 +103,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         scope = scope with { Since = since, Until = until, Role = role };
         var response = await search.SearchAsync(new SearchRequest(query, scope)
         {
-            Limit = limit, Mode = mode.Value, Recent = recent, Origin = NormalizeOptionalText(context.Caller.SourceSessionId) is null ? "client" : "agent",
+            Limit = limit, Mode = mode.Value, Recent = recent, PrefixLastTerm = prefix, Origin = NormalizeOptionalText(context.Caller.SourceSessionId) is null ? "client" : "agent",
             OriginSessionId = NormalizeOptionalText(context.Caller.SourceSessionId),
         }, context.CancellationToken).ConfigureAwait(false);
 
