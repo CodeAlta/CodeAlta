@@ -7,6 +7,8 @@ description: Create, edit, organize, lint, and export Markdown-first presentatio
 
 A `slides` artifact is a Git-friendly presentation deck kept in a project folder (`artifacts/<name>/`). Its native source is plain Markdown (`deck.md` plus optional per-slide includes in `slides/*.md`), deterministically compiled in pure C# to `generated/` and `index.html`.
 
+For a complete, production-grade reference deck covering custom GLSL shaders, Magic Move, native charts, inline SVG diagrams, dark/light visual rhythm, CSS class styling, and speaker notes, inspect the bundled flagship sample about CodeAlta itself: [samples/codealta-presentation/deck.md](samples/codealta-presentation/deck.md) (with its companion stylesheet [samples/codealta-presentation/deck.css](samples/codealta-presentation/deck.css)).
+
 ## Canonical files
 
 - `deck.md` — sole owner of slide order: single YAML frontmatter (`slides: 1`, `title`, `theme`, `canvas`, `defaults`, `chrome`, `layouts`) followed by blank-line `---` separated slides or `<!-- include src="slides/<name>.md" -->` directives.
