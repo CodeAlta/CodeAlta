@@ -1026,6 +1026,12 @@
   white-space: nowrap;
 }
 
+/* The build step of a slide that has steps: beside the counter, quieter than it. */
+.slides-present-step {
+  font-weight: 500;
+  opacity: 0.6;
+}
+
 .slides-present-hud-sep {
   width: 1px;
   height: 16px;

@@ -294,10 +294,13 @@ export function PresenterView({
       onFocus={wakeHud}
     >
       <HudButton icon="chevronLeft" label="Previous (←)" disabled={atStart} onClick={() => { void sendCommand({ cmd: "prev" }); }} />
-      <span className="slides-present-counter" title={position} aria-label={`Slide ${position}`}>{presentCounter(activeIdx, slideCount)}</span>
-      <HudButton icon="chevronRight" label={ackState.step < ackState.maxStep ? "Next step (→)" : "Next (→)"} disabled={atEnd} onClick={() => { void sendCommand({ cmd: "next" }); }} />
+      <span className="slides-present-counter" title={position} aria-label={`Slide ${position}`}>
+        {presentCounter(activeIdx, slideCount)}
+        {ackState.maxStep > 0 && <span className="slides-present-step"> · {ackState.step}/{ackState.maxStep}</span>}
+      </span>
+      <HudButton icon="chevronRight" label={ackState.step < ackState.maxStep ? "Next step (→ or Space)" : "Next (→ or Space)"} disabled={atEnd} onClick={() => { void sendCommand({ cmd: "next" }); }} />
       <span className="slides-present-hud-sep" aria-hidden="true" />
-      <HudButton icon={ackState.blackout ? "eye" : "hide"} active={ackState.blackout} label={ackState.blackout ? "Show the slide again (B)" : "Blank the screen (B)"}
+      <HudButton icon={ackState.blackout ? "eye" : "hide"} active={ackState.blackout} label={ackState.blackout ? "End blackout (B)" : "Blackout (B)"}
         onClick={() => { void sendCommand({ cmd: "blackout", on: !ackState.blackout }); }} />
       <HudButton icon={ackState.paused ? "play" : "pause"} active={ackState.paused} label={ackState.paused ? "Resume motion (P)" : "Pause motion (P)"}
         onClick={() => { void sendCommand({ cmd: "pauseMotion", paused: !ackState.paused }); }} />
@@ -329,13 +332,13 @@ export function PresenterView({
             </Menu>
           }
         >
-          <Tooltip content="Speaker view — slides in a second window, your notes here" placement="top" hoverOpenDelay={350} disabled={displayMenuOpen}>
+          <Tooltip content="Speaker view — choose the display of the audience" placement="top" hoverOpenDelay={350} disabled={displayMenuOpen}>
             <Button className="slides-present-hud-button" size="small" variant="minimal" loading={openingWindow}
-              icon={<AppIcon name="windowMove" size={15} />} aria-label="Speaker view" aria-haspopup="menu" />
+              icon={<AppIcon name="computer" size={15} />} aria-label="Speaker view" aria-haspopup="menu" />
           </Tooltip>
         </PopoverNext>
       )}
-      <HudButton icon="close" label="End the show (Esc)" onClick={onExit} />
+      <HudButton icon="close" label="Exit presentation (Esc)" onClick={onExit} />
     </div>
   );
 
