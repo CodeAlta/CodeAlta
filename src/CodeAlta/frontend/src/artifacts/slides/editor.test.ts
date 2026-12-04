@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { unwrapInspectPayload } from "./editor";
 import { estimateSpeakingDuration, extractNotesFromInspect } from "./NotesDrawer";
+import { slidesStageAdapter } from "../../stage/slidesStageAdapter";
 
 test("unwrapInspectPayload unwraps the { revision, changed, output } RPC operation envelope", () => {
   const envelope = {
@@ -59,4 +60,35 @@ test("NotesDrawer helpers estimate speaking time and unwrap inspect notes payloa
   assert.equal(extractNotesFromInspect({ slide: { notesMarkdown: "Direct." } }), "Direct.");
   assert.equal(extractNotesFromInspect({ output: { slide: {} } }), "");
   assert.equal(extractNotesFromInspect(null), null);
+});
+
+test("slidesStageAdapter.onInsertBlock preserves owning board:<slideId> alongside inserted nodeId on slide 2", async () => {
+  const selections: (readonly string[])[] = [];
+  const actions = slidesStageAdapter.bindActions({
+    board: {
+      schemaVersion: 1,
+      kind: "slides",
+      defaultView: "focused",
+      railMode: "filmstrip",
+      coverArtboard: "s1",
+      pages: [{ id: "deck", name: "Deck" }],
+      sections: [],
+      artboards: [
+        { id: "s1", page: "deck", title: "Slide 1", file: "generated/slides/s1.html", x: 0, y: 0, width: 1920, height: 1080, sizing: "fixed", radius: 0 },
+        { id: "s2", page: "deck", title: "Slide 2", file: "generated/slides/s2.html", x: 2000, y: 0, width: 1920, height: 1080, sizing: "fixed", radius: 0 },
+      ],
+    },
+    invokeOperation: async () => ({ output: { slideId: "s2", nodeId: "block-7" } }),
+    getRevision: () => "r1",
+    setActivePage: () => undefined,
+    setSelection: ids => selections.push(ids),
+    startEditArtboard: () => undefined,
+    discardEditArtboard: () => undefined,
+    editingBoardId: null,
+    setPendingEditBoardId: () => undefined,
+    optimisticMoveArtboards: () => undefined,
+  }, true);
+
+  await actions.onInsertBlock?.("s2", "text");
+  assert.deepEqual(selections, [["board:s2", "block-7"]]);
 });

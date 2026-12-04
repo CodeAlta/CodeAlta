@@ -371,11 +371,17 @@ export function ArtboardCanvas({
           onPick: pick => commentPickRef.current?.(pick, iframe, resolveArtboard()),
           onThreadClick: hit => threadPinClickRef.current?.(hit, iframe, resolveArtboard()),
           onSelection: ids => {
+            const ownerBoardId = id === "__focused__" ? (focusedBoardRef.current?.id ?? null) : id;
             if (id !== "__focused__") {
               setLastFocusedBoardId(id);
               focusHintRef.current?.(id);
             }
-            if (ids.length > 0) selectRef.current(ids);
+            if (ids.length > 0) {
+              const next = ownerBoardId && !ids.some(item => item.startsWith("board:"))
+                ? [`board:${ownerBoardId}`, ...ids]
+                : ids;
+              selectRef.current(next);
+            }
           },
           onStageWheel: wheel => {
             const stageBox = stageRef.current?.getBoundingClientRect();
@@ -417,12 +423,15 @@ export function ArtboardCanvas({
   // Register live preview forwarder so Blueprint Inspector 60fps preview patches respect optional `targetBoardId` scoping!
   const focusedBoardIdRef = useRef<string | null>(null);
   focusedBoardIdRef.current = focusedBoard?.id ?? null;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
   useEffect(() => {
     onRegisterPreviewForwarder?.(patch => {
       if (patch.targetBoardId) {
-        const targetId = patch.targetBoardId === "__focused__" ? focusedBoardIdRef.current : patch.targetBoardId;
-        if (!targetId) return;
-        const targetBridge = bridgeMapRef.current.get(targetId);
+        const targetBridge = viewModeRef.current === "focused"
+          && (patch.targetBoardId === "__focused__" || patch.targetBoardId === focusedBoardIdRef.current)
+          ? bridgeMapRef.current.get("__focused__")
+          : bridgeMapRef.current.get(patch.targetBoardId);
         targetBridge?.previewPatch(patch);
         return;
       }

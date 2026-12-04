@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea } from "@blueprintjs/core";
 import { useAlta } from "../../pluginScript/PluginScript";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
@@ -95,22 +95,36 @@ export default function SlidesEditor() {
   const [notesDraft, setNotesDraft] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [textDraft, setTextDraft] = useState("");
+  const [textDirty, setTextDirty] = useState(false);
+  const [textBaseHash, setTextBaseHash] = useState<string | null>(null);
+  const [textBaseStructureHash, setTextBaseStructureHash] = useState<string | null>(null);
+  const [textConflictIncoming, setTextConflictIncoming] = useState<string | null>(null);
   const [styleColor, setStyleColor] = useState("");
   const [styleBg, setStyleBg] = useState("");
   const [styleFontSize, setStyleFontSize] = useState("");
   const [styleAlign, setStyleAlign] = useState("");
   const [frameDraft, setFrameDraft] = useState<SlideNodeFrame | null>(null);
+  const [frameDirty, setFrameDirty] = useState(false);
+  const [frameBaseHash, setFrameBaseHash] = useState<string | null>(null);
+  const [frameBaseStructureHash, setFrameBaseStructureHash] = useState<string | null>(null);
+  const [frameConflictIncoming, setFrameConflictIncoming] = useState<SlideNodeFrame | null>(null);
   const [customLayoutName, setCustomLayoutName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastOwnedSlideIdRef = useRef<string | undefined>(undefined);
+  const activeDraftKeyRef = useRef<string>("");
 
-  const selectedSlideId = (() => {
+  const explicitSlideId = (() => {
     const sel = state?.selection ?? [];
     for (const item of sel) {
       if (item.startsWith("board:")) return item.slice(6);
     }
     return undefined;
   })();
+  if (explicitSlideId) {
+    lastOwnedSlideIdRef.current = explicitSlideId;
+  }
+  const selectedSlideId = explicitSlideId ?? lastOwnedSlideIdRef.current;
 
   const selectedElementFromStage = (() => {
     const sel = state?.selection ?? [];
@@ -173,11 +187,63 @@ export default function SlidesEditor() {
   }, [nodes, selectedElementFromStage, selectedNodeId]);
 
   const activeNode = nodes.find(n => n.id === selectedNodeId) ?? null;
+  const activeDraftKey = slide && activeNode ? `${slide.id}:${activeNode.id}` : "";
 
   useEffect(() => {
-    setTextDraft(activeNode?.markdown ?? "");
-    setFrameDraft(activeNode?.frame ?? null);
-  }, [activeNode?.id, activeNode?.spanSha256]);
+    if (!activeNode) {
+      activeDraftKeyRef.current = "";
+      setTextDraft("");
+      setTextDirty(false);
+      setTextBaseHash(null);
+      setTextBaseStructureHash(null);
+      setTextConflictIncoming(null);
+      setFrameDraft(null);
+      setFrameDirty(false);
+      setFrameBaseHash(null);
+      setFrameBaseStructureHash(null);
+      setFrameConflictIncoming(null);
+      return;
+    }
+
+    const switchedNode = activeDraftKeyRef.current !== activeDraftKey;
+    activeDraftKeyRef.current = activeDraftKey;
+    if (switchedNode) {
+      setTextDraft(activeNode.markdown);
+      setTextDirty(false);
+      setTextBaseHash(activeNode.spanSha256);
+      setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+      setTextConflictIncoming(null);
+      setFrameDraft(activeNode.frame ?? null);
+      setFrameDirty(false);
+      setFrameBaseHash(activeNode.spanSha256);
+      setFrameBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+      setFrameConflictIncoming(null);
+      return;
+    }
+
+    // Same node refreshed after an external/concurrent edit: preserve dirty drafts + original guards!
+    if (textDirty) {
+      if (textBaseHash && activeNode.spanSha256 !== textBaseHash && activeNode.markdown !== textDraft) {
+        setTextConflictIncoming(activeNode.markdown);
+      }
+    } else {
+      setTextDraft(activeNode.markdown);
+      setTextBaseHash(activeNode.spanSha256);
+      setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+      setTextConflictIncoming(null);
+    }
+
+    if (frameDirty) {
+      if (frameBaseHash && activeNode.spanSha256 !== frameBaseHash && activeNode.frame) {
+        setFrameConflictIncoming(activeNode.frame);
+      }
+    } else {
+      setFrameDraft(activeNode.frame ?? null);
+      setFrameBaseHash(activeNode.spanSha256);
+      setFrameBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+      setFrameConflictIncoming(null);
+    }
+  }, [activeDraftKey, activeNode?.spanSha256, activeNode?.markdown, activeNode?.frame, activeNode?.structuralGuardSha256]);
 
   const runOp = useCallback(async (op: string, input: Record<string, unknown>) => {
     setBusy(true);
@@ -341,25 +407,66 @@ export default function SlidesEditor() {
 
                 {activeNode?.textEditable && (
                   <>
+                    {textConflictIncoming !== null && (
+                      <Callout intent="warning" style={{ marginBottom: 8 }}>
+                        <div style={{ fontSize: 12, marginBottom: 6 }}>
+                          <strong>Concurrent change detected.</strong> Your unsaved draft was preserved.
+                        </div>
+                        <div style={{ fontSize: 11, opacity: 0.85, marginBottom: 6, whiteSpace: "pre-wrap" }}>
+                          Incoming: {textConflictIncoming}
+                        </div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <Button size="small" onClick={() => {
+                            setTextDraft(activeNode.markdown);
+                            setTextDirty(false);
+                            setTextBaseHash(activeNode.spanSha256);
+                            setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+                            setTextConflictIncoming(null);
+                          }}>Use incoming</Button>
+                          <Button size="small" intent="warning" onClick={() => {
+                            setTextBaseHash(activeNode.spanSha256);
+                            setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+                            setTextConflictIncoming(null);
+                          }}>Keep my draft</Button>
+                        </div>
+                      </Callout>
+                    )}
                     <TextArea
                       fill
                       rows={3}
                       disabled={busy}
                       value={textDraft}
-                      onChange={e => setTextDraft(e.currentTarget.value)}
+                      onChange={e => {
+                        setTextDraft(e.currentTarget.value);
+                        setTextDirty(true);
+                      }}
                     />
                     <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
                       <Button
                         size="small"
                         intent="primary"
-                        disabled={busy || textDraft === activeNode.markdown}
-                        onClick={() => void runOp("replace-text", {
-                          slideId: slide.id,
-                          nodeId: activeNode.id,
-                          beforeHash: activeNode.spanSha256,
-                          structuralGuard: activeNode.structuralGuardSha256 ?? null,
-                          markdown: textDraft,
-                        })}
+                        disabled={busy || (!textDirty && textDraft === activeNode.markdown)}
+                        onClick={async () => {
+                          setBusy(true);
+                          setError(null);
+                          try {
+                            await alta.rpc.invoke("replace-text", {
+                              slideId: slide.id,
+                              nodeId: activeNode.id,
+                              beforeHash: textBaseHash ?? activeNode.spanSha256,
+                              structuralGuard: textBaseStructureHash ?? activeNode.structuralGuardSha256 ?? null,
+                              markdown: textDraft,
+                            });
+                            setTextDirty(false);
+                            setTextConflictIncoming(null);
+                            await refresh(slide.id);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : String(err));
+                            await refresh(slide.id);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
                       >
                         Apply Text
                       </Button>
@@ -369,18 +476,41 @@ export default function SlidesEditor() {
 
                 {activeNode?.frame && frameDraft && (
                   <PropertySection title="Frame Geometry" defaultOpen>
+                    {frameConflictIncoming && (
+                      <Callout intent="warning" style={{ marginBottom: 8 }}>
+                        <div style={{ fontSize: 12, marginBottom: 6 }}>
+                          Frame changed concurrently ({frameConflictIncoming.x}, {frameConflictIncoming.y}, {frameConflictIncoming.w}×{frameConflictIncoming.h}). Your draft was preserved.
+                        </div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <Button size="small" onClick={() => {
+                            setFrameDraft(activeNode.frame ?? null);
+                            setFrameDirty(false);
+                            setFrameBaseHash(activeNode.spanSha256);
+                            setFrameBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+                            setFrameConflictIncoming(null);
+                          }}>Use incoming</Button>
+                          <Button size="small" intent="warning" onClick={() => {
+                            setFrameBaseHash(activeNode.spanSha256);
+                            setFrameBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
+                            setFrameConflictIncoming(null);
+                          }}>Keep my draft</Button>
+                        </div>
+                      </Callout>
+                    )}
                     <PropertyRow label="X / Y">
                       <div style={{ display: "flex", gap: 4 }}>
                         <NumericInput size="small" fill value={frameDraft.x} onValueChange={v => {
                           if (!Number.isFinite(v)) return;
                           const next = { ...frameDraft, x: v };
                           setFrameDraft(next);
+                          setFrameDirty(true);
                           previewFrame(activeNode.id, next);
                         }} />
                         <NumericInput size="small" fill value={frameDraft.y} onValueChange={v => {
                           if (!Number.isFinite(v)) return;
                           const next = { ...frameDraft, y: v };
                           setFrameDraft(next);
+                          setFrameDirty(true);
                           previewFrame(activeNode.id, next);
                         }} />
                       </div>
@@ -391,12 +521,14 @@ export default function SlidesEditor() {
                           if (!Number.isFinite(v)) return;
                           const next = { ...frameDraft, w: Math.max(40, v) };
                           setFrameDraft(next);
+                          setFrameDirty(true);
                           previewFrame(activeNode.id, next);
                         }} />
                         <NumericInput size="small" fill min={32} value={frameDraft.h} onValueChange={v => {
                           if (!Number.isFinite(v)) return;
                           const next = { ...frameDraft, h: Math.max(32, v) };
                           setFrameDraft(next);
+                          setFrameDirty(true);
                           previewFrame(activeNode.id, next);
                         }} />
                       </div>
@@ -407,12 +539,14 @@ export default function SlidesEditor() {
                           if (!Number.isFinite(v)) return;
                           const next = { ...frameDraft, layer: Math.round(v) };
                           setFrameDraft(next);
+                          setFrameDirty(true);
                           previewFrame(activeNode.id, next);
                         }} />
                         <NumericInput size="small" fill value={frameDraft.rotation} onValueChange={v => {
                           if (!Number.isFinite(v)) return;
                           const next = { ...frameDraft, rotation: v };
                           setFrameDraft(next);
+                          setFrameDirty(true);
                           previewFrame(activeNode.id, next);
                         }} />
                       </div>
@@ -421,20 +555,34 @@ export default function SlidesEditor() {
                       <Button size="small" minimal disabled={busy} onClick={() => void runOp("return-to-flow", { slideId: slide.id, nodeId: activeNode.id })}>
                         Return to flow
                       </Button>
-                      <Button size="small" intent="primary" disabled={busy} onClick={() => void runOp("set-frames", {
-                        slideId: slide.id,
-                        frames: [{
-                          nodeId: activeNode.id,
-                          beforeHash: activeNode.spanSha256,
-                          structuralGuard: activeNode.structuralGuardSha256 ?? null,
-                          x: frameDraft.x,
-                          y: frameDraft.y,
-                          w: frameDraft.w,
-                          h: frameDraft.h,
-                          layer: frameDraft.layer,
-                          rotation: frameDraft.rotation,
-                        }],
-                      })}>
+                      <Button size="small" intent="primary" disabled={busy} onClick={async () => {
+                        setBusy(true);
+                        setError(null);
+                        try {
+                          await alta.rpc.invoke("set-frames", {
+                            slideId: slide.id,
+                            frames: [{
+                              nodeId: activeNode.id,
+                              beforeHash: frameBaseHash ?? activeNode.spanSha256,
+                              structuralGuard: frameBaseStructureHash ?? activeNode.structuralGuardSha256 ?? null,
+                              x: frameDraft.x,
+                              y: frameDraft.y,
+                              w: frameDraft.w,
+                              h: frameDraft.h,
+                              layer: frameDraft.layer,
+                              rotation: frameDraft.rotation,
+                            }],
+                          });
+                          setFrameDirty(false);
+                          setFrameConflictIncoming(null);
+                          await refresh(slide.id);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : String(err));
+                          await refresh(slide.id);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}>
                         Commit Frame
                       </Button>
                     </div>

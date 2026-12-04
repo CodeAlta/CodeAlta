@@ -134,20 +134,34 @@ public sealed class SlidesEditOpsTests
             var promoted = await RunOpAsync(svc, folder, "promote-to-frame", """
                 {"slideId":"main","nodeId":"note1","x":200,"y":640,"w":420,"h":120}
                 """, rev);
-            StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), "::: frame {#note1 x=200 y=640 w=420 h=120 layer=2}");
+            var frameId = promoted.Output!.Value.GetProperty("frameId").GetString()!;
+            Assert.AreNotEqual("note1", frameId, "Wrapper frame ID must be distinct from child node ID.");
+            StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), $"::: frame {{#{frameId} x=200 y=640 w=420 h=120 layer=2}}");
             rev = promoted.Revision;
 
-            var returned = await RunOpAsync(svc, folder, "return-to-flow", """
-                {"slideId":"main","nodeId":"note1"}
+            var returned = await RunOpAsync(svc, folder, "return-to-flow", $$"""
+                {"slideId":"main","nodeId":"{{frameId}}"}
                 """, rev);
-            Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "deck.md")).Contains("::: frame {#note1", StringComparison.Ordinal));
-            rev = returned.Revision;
+            Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "deck.md")).Contains($"::: frame {{#{frameId}", StringComparison.Ordinal));
+            Assert.IsNotNull(returned.Undo);
+            // Undo of return-to-flow restores the exact original fenced frame source!
+            var restoredFrame = await svc.RunOperationAsync(folder, returned.Undo!.Operation, returned.Undo.Input, returned.Revision, null, CancellationToken.None);
+            StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), $"::: frame {{#{frameId} x=200 y=640 w=420 h=120 layer=2}}");
+            // Redo (undo of undo) returns it to flow again!
+            var redoneReturn = await svc.RunOperationAsync(folder, restoredFrame.Undo!.Operation, restoredFrame.Undo.Input, restoredFrame.Revision, null, CancellationToken.None);
+            rev = redoneReturn.Revision;
 
             var deleted = await RunOpAsync(svc, folder, "delete-nodes", """
                 {"slideId":"main","nodeIds":["note1"]}
                 """, rev);
             Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "deck.md")).Contains("Added insight", StringComparison.Ordinal));
-            rev = deleted.Revision;
+            Assert.IsNotNull(deleted.Undo);
+            // Undo of delete-nodes restores exact bytes and returns Redo inverse!
+            var undoneDelete = await svc.RunOperationAsync(folder, deleted.Undo!.Operation, deleted.Undo.Input, deleted.Revision, null, CancellationToken.None);
+            StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), "Added insight");
+            var redoneDelete = await svc.RunOperationAsync(folder, undoneDelete.Undo!.Operation, undoneDelete.Undo.Input, undoneDelete.Revision, null, CancellationToken.None);
+            Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "deck.md")).Contains("Added insight", StringComparison.Ordinal));
+            rev = redoneDelete.Revision;
 
             // 6. set-node-style writes sanitized scoped rule to deck.css and rejects unsafe values.
             var styled = await RunOpAsync(svc, folder, "set-node-style", """
@@ -188,6 +202,91 @@ public sealed class SlidesEditOpsTests
                     ]}
                     """, rev));
             Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "deck.md")).Contains("Should rollback", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { tempDir.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task Slice2ReviewFixes_OverlappingDelete_MultilineLayoutOverwrite_CssGrammar_AndTableInsertUndo()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("codealta-slides-s2-fixes-");
+        try
+        {
+            var folder = Path.Combine(tempDir.FullName, "deck");
+            var svc = CreateService();
+            await svc.CreateAsync(new ArtifactCreateRequest
+            {
+                Folder = folder,
+                Type = "slides",
+                Title = "Fixes",
+                Input = JsonDocument.Parse("""{"mode":"blank","title":"Fixes"}""").RootElement,
+            }, CancellationToken.None);
+
+            File.WriteAllText(Path.Combine(folder, "deck.md"),
+                """
+                ---
+                slides: 1
+                title: Fixes
+                layouts:
+                  hero-kpi:
+                    recipe: content
+                    tone: surface
+                    chrome: show
+                ---
+
+                <!-- slide id="s1" layout="content" -->
+                ::: frame {#outer x=100 y=120 w=400 h=200 layer=2 rotation=5 step=1}
+                Inside frame text {#inner}
+                :::
+
+                Following paragraph stays intact.
+
+                ---
+
+                <!-- slide id="s2" layout="content" -->
+                # Second Slide
+                """, new UTF8Encoding(false));
+            SlidesCompiler.Compile(folder, writeOutputs: true);
+            var rev = svc.Open(folder).Revision!;
+
+            // 1. Overlapping delete (container + child): collapses contained span, keeps following paragraph & `---` delimiter intact!
+            var del = await RunOpAsync(svc, folder, "delete-nodes", """{"slideId":"s1","nodeIds":["outer","inner"]}""", rev);
+            var afterDel = File.ReadAllText(Path.Combine(folder, "deck.md"));
+            Assert.IsFalse(afterDel.Contains("Inside frame text", StringComparison.Ordinal));
+            StringAssert.Contains(afterDel, "Following paragraph stays intact.\n\n---\n\n<!-- slide id=\"s2\"");
+            // Undo restores exact frame with rotation=5 & step=1!
+            var undoDel = await svc.RunOperationAsync(folder, del.Undo!.Operation, del.Undo.Input, del.Revision, null, CancellationToken.None);
+            StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), "::: frame {#outer x=100 y=120 w=400 h=200 layer=2 rotation=5 step=1}");
+            rev = undoDel.Revision;
+
+            // 2. Overwriting multiline YAML layout replaces all indented child lines and leaves valid frontmatter.
+            var saved = await RunOpAsync(svc, folder, "save-layout", """{"name":"hero-kpi","recipe":"two-column","tone":"accent","chrome":"hide"}""", rev);
+            var afterLayout = File.ReadAllText(Path.Combine(folder, "deck.md"));
+            StringAssert.Contains(afterLayout, "  hero-kpi: { recipe: two-column, tone: accent, chrome: hide }");
+            Assert.IsFalse(afterLayout.Contains("    recipe: content", StringComparison.Ordinal));
+            var check = await svc.CheckAsync(folder, null, CancellationToken.None);
+            Assert.IsTrue(check.IsValid, string.Join("; ", check.Errors.Select(static e => e.Message)));
+            rev = saved.Revision;
+
+            // 3. CSS positive grammar rejects escapes, comments, and unapproved functions.
+            foreach (var bad in new[] { """\75 rl(https://evil)""", "red /* comment */", "image-set(x 1x)" })
+            {
+                await Assert.ThrowsExactlyAsync<ArtifactOperationException>(async () =>
+                    await RunOpAsync(svc, folder, "set-node-style",
+                        "{\"slideId\":\"s1\",\"nodeId\":\"outer\",\"styles\":{\"background\":" + JsonSerializer.Serialize(bad) + "}}", rev));
+            }
+
+            // 4. Table insert resolves real parsed nodeId and guarded patch-span Undo removes exact inserted bytes!
+            var beforeTable = File.ReadAllText(Path.Combine(folder, "deck.md"));
+            var insTable = await RunOpAsync(svc, folder, "insert-block", """{"slideId":"s2","kind":"table"}""", rev);
+            var tableId = insTable.Output!.Value.GetProperty("nodeId").GetString()!;
+            Assert.IsFalse(string.IsNullOrWhiteSpace(tableId));
+            StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), "| Metric | Baseline | Target |");
+            var undoTable = await svc.RunOperationAsync(folder, insTable.Undo!.Operation, insTable.Undo.Input, insTable.Revision, null, CancellationToken.None);
+            Assert.AreEqual(beforeTable, File.ReadAllText(Path.Combine(folder, "deck.md")));
         }
         finally
         {

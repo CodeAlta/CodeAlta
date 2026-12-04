@@ -364,39 +364,71 @@ internal sealed partial class ArtifactsService
                 var assetsArr = catalogRoot["assets"] as JsonArray ?? new JsonArray();
                 catalogRoot["assets"] = assetsArr;
 
-                // 1. Immutable SHA-256 deduplication: if identical bytes already exist in catalog & on disk, reuse without
-                // overwriting bytes or silently upgrading existing redistribution rights.
+                // 1. Immutable SHA-256 deduplication: verify candidate bytes on disk AND expected asset directory/type
+                // under the lock so manually replaced files or wrong asset categories are never misidentified as duplicates,
+                // and existing redistribution rights are always preserved untouched.
+                var expectedPrefix = spec.Subfolder + "/";
                 foreach (var node in assetsArr)
                 {
                     if (node is JsonObject existing
                         && string.Equals(existing["sha256"]?.GetValue<string>(), sha256, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(existing["kind"]?.GetValue<string>(), spec.Kind, StringComparison.OrdinalIgnoreCase)
                         && existing["path"]?.GetValue<string>() is { Length: > 0 } existingPath
-                        && ArtifactPath.IsSafe(existingPath)
-                        && File.Exists(ArtifactPath.Combine(lockedFolder, existingPath)))
+                        && existingPath.StartsWith(expectedPrefix, StringComparison.Ordinal)
+                        && ArtifactPath.IsSafe(existingPath))
                     {
-                        finalRelPath = existingPath;
-                        deduplicated = true;
-                        return Array.Empty<(string, byte[])>();
+                        var existingFull = ArtifactPath.Combine(lockedFolder, existingPath);
+                        var existingInfo = new FileInfo(existingFull);
+                        if (!existingInfo.Exists || existingInfo.LinkTarget is not null || (existingInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                        var existingBytes = await File.ReadAllBytesAsync(existingFull, ct).ConfigureAwait(false);
+                        if (string.Equals(Convert.ToHexStringLower(SHA256.HashData(existingBytes)), sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            finalRelPath = existingPath;
+                            deduplicated = true;
+                            return Array.Empty<(string, byte[])>();
+                        }
                     }
                 }
 
-                // 2. Collision-safe naming: if the target filename already exists with different bytes, mint
-                // `<slug>-<shortHash><ext>` so identically named imports NEVER overwrite referenced assets or alter rights.
-                var targetFull = ArtifactPath.Combine(lockedFolder, finalRelPath);
-                if (File.Exists(targetFull))
+                // 2. Collision-safe naming: probe every candidate path until we find either an unused path or an
+                // existing non-symlink file with identical bytes (preserving existing rights). Never overwrite an unrelated file.
+                string? chosenRelPath = null;
+                for (var attempt = 0; attempt < 100; attempt++)
                 {
-                    var diskBytes = await File.ReadAllBytesAsync(targetFull, ct).ConfigureAwait(false);
+                    var candidate = attempt switch
+                    {
+                        0 => relPath,
+                        1 => $"{spec.Subfolder}/{baseSlug}-{sha256[..8]}{extLower}",
+                        _ => $"{spec.Subfolder}/{baseSlug}-{sha256[..8]}-{attempt}{extLower}",
+                    };
+                    if (!ArtifactPath.IsSafe(candidate) || ArtifactPath.IsReserved(candidate) || ArtifactPath.ForbiddenReason(candidate) is not null)
+                        throw new InvalidDataException($"Collision-safe asset path `{candidate}` is not allowed.");
+
+                    var candidateFull = ArtifactPath.Combine(lockedFolder, candidate);
+                    var candidateInfo = new FileInfo(candidateFull);
+                    if (!candidateInfo.Exists)
+                    {
+                        chosenRelPath = candidate;
+                        break;
+                    }
+
+                    if (candidateInfo.LinkTarget is not null || (candidateInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                        continue;
+
+                    var diskBytes = await File.ReadAllBytesAsync(candidateFull, ct).ConfigureAwait(false);
                     var diskHash = Convert.ToHexStringLower(SHA256.HashData(diskBytes));
                     if (string.Equals(diskHash, sha256, StringComparison.OrdinalIgnoreCase))
                     {
+                        finalRelPath = candidate;
                         deduplicated = true;
                         return Array.Empty<(string, byte[])>();
                     }
-
-                    finalRelPath = $"{spec.Subfolder}/{baseSlug}-{sha256[..8]}{extLower}";
-                    if (!ArtifactPath.IsSafe(finalRelPath) || ArtifactPath.IsReserved(finalRelPath) || ArtifactPath.ForbiddenReason(finalRelPath) is not null)
-                        throw new InvalidDataException($"Collision-safe asset path `{finalRelPath}` is not allowed.");
                 }
+
+                if (chosenRelPath is null)
+                    throw new InvalidDataException("Could not allocate a unique collision-safe asset path.");
+                finalRelPath = chosenRelPath;
 
                 var entry = new JsonObject
                 {

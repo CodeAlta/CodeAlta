@@ -144,11 +144,11 @@ internal sealed partial class ArtifactsService
                     outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
                         allowCode: false, includeDiagnostics: false, cancellationToken).ConfigureAwait(false);
                 }
-                catch (ArtifactConflictException conflict) when (HasSpanConcurrencyGuard(input?.RootElement) && !string.IsNullOrEmpty(conflict.CurrentRevision))
+                catch (ArtifactConflictException conflict) when (SupportsGuardedDisjointRebase(request.Operation, input?.RootElement) && !string.IsNullOrEmpty(conflict.CurrentRevision))
                 {
-                    // Disjoint rebase once: when an edit carries an explicit span `beforeHash` guard, retry once at the
-                    // fresh revision so concurrent edits to disjoint slides/nodes commit cleanly while same-span collisions
-                    // still fail closed inside the operation with `conflict.spanChanged`.
+                    // Disjoint rebase once: ONLY for operations that explicitly validate BOTH content and structural
+                    // guards (`replace-text`, `set-cell`, `set-frames`). Retry once at the fresh revision so concurrent
+                    // edits to disjoint slides/nodes commit cleanly while same-span or structural collisions fail closed.
                     outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, conflict.CurrentRevision, place.Repository?.ProjectPath, place.OfProject,
                         allowCode: false, includeDiagnostics: false, cancellationToken).ConfigureAwait(false);
                 }
@@ -183,19 +183,34 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    private static bool HasSpanConcurrencyGuard(JsonElement? input)
+    private static bool SupportsGuardedDisjointRebase(string operation, JsonElement? input)
     {
         if (input is not { ValueKind: JsonValueKind.Object } obj) return false;
-        if (obj.TryGetProperty("beforeHash", out var bh) && bh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(bh.GetString()))
-            return true;
-        if ((obj.TryGetProperty("frames", out var frames) || obj.TryGetProperty("items", out frames)) && frames.ValueKind == JsonValueKind.Array && frames.GetArrayLength() > 0)
+        static bool HasNonEmptyString(JsonElement parent, string a, string? b = null)
+            => (parent.TryGetProperty(a, out var pa) && pa.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(pa.GetString()))
+               || (b is not null && parent.TryGetProperty(b, out var pb) && pb.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(pb.GetString()));
+
+        if (string.Equals(operation, "replace-text", StringComparison.Ordinal)
+            || string.Equals(operation, "set-cell", StringComparison.Ordinal))
         {
+            return HasNonEmptyString(obj, "beforeHash")
+                && HasNonEmptyString(obj, "structuralGuard", "beforeStructureHash");
+        }
+
+        if (string.Equals(operation, "set-frames", StringComparison.Ordinal))
+        {
+            if ((!obj.TryGetProperty("frames", out var frames) && !obj.TryGetProperty("items", out frames))
+                || frames.ValueKind != JsonValueKind.Array
+                || frames.GetArrayLength() == 0)
+            {
+                return false;
+            }
+
             foreach (var item in frames.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object) return false;
-                var hasHash = (item.TryGetProperty("beforeHash", out var fh) && fh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(fh.GetString()))
-                              || (item.TryGetProperty("expectedOpeningLineSha256", out var eh) && eh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(eh.GetString()));
-                if (!hasHash) return false;
+                if (!HasNonEmptyString(item, "beforeHash", "expectedOpeningLineSha256")) return false;
+                if (!HasNonEmptyString(item, "structuralGuard", "expectedStructuralGuard")) return false;
             }
 
             return true;

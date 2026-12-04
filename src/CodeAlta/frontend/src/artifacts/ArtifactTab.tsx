@@ -17,7 +17,7 @@ import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { ArtifactInlineComposer, ArtifactInlineThreadPopover, matchingThreadsForPin, type InlineAnchorBox } from "./ArtifactInlineComment";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactPresentShow, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
+import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactPresentShow, type ArtifactsApi, type ArtifactStagePresence, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, resolveStageAdapter, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 import { NotesDrawer, extractNotesFromInspect } from "./slides/NotesDrawer";
@@ -44,6 +44,41 @@ export const artifactShownMilliseconds = 400;
 export const artifactShownLatestMilliseconds = 2000;
 /** The most documents of one artifact whose scroll position the tab keeps. */
 export const maximumScrolls = 64;
+
+/** Derives bounded stage presence metadata (never notes or draft text) for `artifacts.context`. */
+export function buildStagePresence(
+  board: BoardManifest | null,
+  viewMode: StageViewMode,
+  activeSlideId: string | null,
+  selection: readonly string[],
+): ArtifactStagePresence | null {
+  if (!board) return null;
+  let selectedSlideCount = 0;
+  let selectedNodeCount = 0;
+  for (const item of selection) {
+    if (item.startsWith("board:")) selectedSlideCount += 1;
+    else if (item.length > 0) selectedNodeCount += 1;
+  }
+  return {
+    activeSlideId: activeSlideId ?? null,
+    viewMode,
+    selectedSlideCount,
+    selectedNodeCount,
+  };
+}
+
+/** Builds a persisted `TypeAnchor` JSON payload for a picked slide comment when possible. */
+export function buildSlideCommentTypeAnchor(
+  viewTypeId: string | null | undefined,
+  slideId: string | null | undefined,
+  selector: string | null | undefined,
+): string | null {
+  if (viewTypeId !== "slides" || !slideId) return null;
+  const nodeMatch = selector ? /data-alta-id=["']([^"']+)["']/u.exec(selector) : null;
+  const payload: { slideId: string; nodeId?: string } = { slideId };
+  if (nodeMatch?.[1]) payload.nodeId = nodeMatch[1];
+  return JSON.stringify(payload);
+}
 
 /** How the trust of an artifact reads: its short label, what it means, and whether it is a warning. Null when nothing of it needs trust. */
 export function trustLook(trust: string): Readonly<{ label: MessageKey; detail: MessageKey; warning: boolean }> | null {
@@ -482,7 +517,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   // What they point at is told while its document shows: a selection made in one document is not one of the next.
   const anchor = draft?.anchor && draft.anchor.page === page ? draft.anchor : null;
   const problemCount = errors.length, lastProblem = errors.at(-1)?.message, dirty = changedTweaks(declaredTweaks, tweakValues).length > 0;
-  const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty, selection };
+  const presenceRef = useRef<ArtifactStagePresence | null>(null);
+  const shownNow = { page, commenting, selector: anchor?.selector ?? null, text: anchor?.text ?? null, problems: errors.map(error => error.message), dirty, selection, presence: presenceRef.current };
   const shownLatest = useRef(shownNow); shownLatest.current = shownNow;
   const shownDue = useRef<number | null>(null);
   // Which session the tab shows beside is said at once: a run of the session before is not told of this tab any more.
@@ -491,6 +527,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     host.shows(view, visible && sessionId ? sessionId : null, shownLatest.current);
   }, [host, view, visible, sessionId]);
   // What it shows there is said once it settles: a page that reports problem after problem is told of once it stops.
+  const [presenceKey, setPresenceKey] = useState("");
   useEffect(() => {
     if (!host || !view || !visible || !sessionId) return;
     // Not put off for ever: a page that keeps changing what it reports is told of at least every few seconds.
@@ -498,7 +535,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     shownDue.current ??= now + artifactShownLatestMilliseconds;
     const timer = setTimeout(() => { shownDue.current = null; host.shows(view, sessionId, shownLatest.current); }, Math.max(0, Math.min(artifactShownMilliseconds, shownDue.current - now)));
     return () => clearTimeout(timer);
-  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty, selection]);
+  }, [host, view, visible, sessionId, page, commenting, anchor?.selector, anchor?.text, problemCount, lastProblem, dirty, selection, presenceKey]);
   // The editor of the type: its calls run operations at the revision the tab shows, or the one its last operation gave.
   const revisionOf = useRef("");
   useLayoutEffect(() => { revisionOf.current = view?.revision ?? ""; }, [view]);
@@ -1162,7 +1199,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
     return { inlineBox, region };
   };
-  handleCommentPickRef.current = (pick, iframe, _artboard, headerRect) => {
+  handleCommentPickRef.current = (pick, iframe, artboard, headerRect) => {
     if (!pick) {
       setPointing(false);
       setDraft(null);
@@ -1170,10 +1207,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       return;
     }
     setActivePin(null);
-    const anchor = { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect };
+    const currentView = open.current ?? viewShown.current;
+    const typeAnchor = buildSlideCommentTypeAnchor(currentView?.typeId, artboard?.id ?? lastFocusedBoardId, pick.selector);
+    const anchor = { page: pick.page, selector: pick.selector, text: pick.text, rect: pick.rect, ...(typeAnchor ? { typeAnchor } : {}) };
     const { inlineBox, region } = computeInlineTarget(pick.seen, iframe, headerRect);
     setDraft({ anchor, box: inlineBox });
-    const currentView = open.current ?? viewShown.current;
     if (region && host && currentView) {
       void host.capture(currentView, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(picture => {
         if (picture) setDraft(current => current?.anchor === anchor ? { ...current, picture } : current);
@@ -1363,6 +1401,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     () => (board ? resolveFocusedArtboard(board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId) : null),
     [board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId],
   );
+  const stagePresence = useMemo(
+    () => buildStagePresence(board, stageViewMode, focusedBoard?.id ?? selectedBoardId, selection),
+    [board, stageViewMode, focusedBoard?.id, selectedBoardId, selection],
+  );
+  presenceRef.current = stagePresence;
+  shownLatest.current = { ...shownLatest.current, presence: stagePresence };
+  const nextPresenceKey = stagePresence ? `${stagePresence.activeSlideId ?? ""}|${stagePresence.viewMode ?? ""}|${stagePresence.selectedSlideCount ?? 0}|${stagePresence.selectedNodeCount ?? 0}` : "";
+  useEffect(() => {
+    setPresenceKey(prev => prev === nextPresenceKey ? prev : nextPresenceKey);
+  }, [nextPresenceKey]);
   useEffect(() => {
     if (stageViewMode === "focused" && focusedBoard && focusedBoard.id !== lastFocusedBoardId) {
       setLastFocusedBoardId(focusedBoard.id);

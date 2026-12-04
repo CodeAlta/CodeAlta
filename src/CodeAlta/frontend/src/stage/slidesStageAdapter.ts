@@ -66,7 +66,7 @@ export const slidesStageAdapter: StageHostAdapter = {
       onInsertBlock: async (slideId, kind) => {
         const res = await ctx.invokeOperation("insert-block", { slideId, kind }).catch(() => null) as { output?: { nodeId?: string } } | null;
         if (res?.output?.nodeId) {
-          ctx.setSelection([res.output.nodeId]);
+          ctx.setSelection([`board:${slideId}`, res.output.nodeId]);
         }
       },
     };

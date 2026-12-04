@@ -26,7 +26,7 @@ public sealed partial class SlidesArtifactType
         var slideId = GetRequiredString(context.Input, "slideId");
         var nodeId = GetRequiredString(context.Input, "nodeId");
         var beforeHash = GetRequiredString(context.Input, "beforeHash");
-        var structuralGuard = GetString(context.Input, "structuralGuard");
+        var structuralGuard = GetString(context.Input, "structuralGuard") ?? GetString(context.Input, "beforeStructureHash");
         var markdown = TryGetRawString(context.Input, "markdown")
             ?? TryGetRawString(context.Input, "text")
             ?? throw new ArtifactOperationException("slides.invalidInput", "Required string property `markdown` (or `text`) is missing.");
@@ -63,7 +63,7 @@ public sealed partial class SlidesArtifactType
         var row = GetRequiredInt(context.Input, "row");
         var column = GetRequiredInt(context.Input, "column");
         var beforeHash = GetRequiredString(context.Input, "beforeHash");
-        var structuralGuard = GetString(context.Input, "structuralGuard");
+        var structuralGuard = GetString(context.Input, "structuralGuard") ?? GetString(context.Input, "beforeStructureHash");
         var markdown = TryGetRawString(context.Input, "markdown")
             ?? TryGetRawString(context.Input, "text")
             ?? throw new ArtifactOperationException("slides.invalidInput", "Required string property `markdown` (or `text`) is missing.");
@@ -189,16 +189,21 @@ public sealed partial class SlidesArtifactType
         var changed = new List<string> { seg.SourceFile };
         changed.AddRange(compiled.WrittenFiles);
 
-        var undoJson = new JsonObject
+        // Identify the actual parsed node ID inside the inserted byte range (handles table/video/SVG/math/raw Markdown).
+        var resolvedNodeId = nodeId;
+        var updatedSeg = compiled.Ast.Segments.FirstOrDefault(s => string.Equals(s.SlideId, slideId, StringComparison.Ordinal));
+        if (updatedSeg is not null)
         {
-            ["slideId"] = slideId,
-            ["nodeIds"] = new JsonArray(nodeId),
-        };
-        using var undoDoc = JsonDocument.Parse(undoJson.ToJsonString());
+            var foundInRange = FindFirstNodeInByteRange(updatedSeg.Nodes, insertOffset, insertOffset + payload.Length);
+            if (foundInRange is not null) resolvedNodeId = foundInRange.NodeId;
+        }
+
+        // Guarded byte-exact inverse: removes exact inserted bytes (including any slot wrapper & whitespace) only if unchanged.
+        var undo = CreatePatchSpanUndo(seg.SourceFile, insertOffset, payload.Length, payload, [], $"Insert {kind}");
         using var outDoc = JsonDocument.Parse(new JsonObject
         {
             ["slideId"] = slideId,
-            ["nodeId"] = nodeId,
+            ["nodeId"] = resolvedNodeId,
             ["kind"] = kind,
         }.ToJsonString());
 
@@ -206,7 +211,7 @@ public sealed partial class SlidesArtifactType
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
-            Undo = new ArtifactUndoOperation("delete-nodes", undoDoc.RootElement.Clone(), $"Insert {kind}"),
+            Undo = undo,
             Diagnostics = compiled.Diagnostics,
         });
     }
@@ -221,30 +226,79 @@ public sealed partial class SlidesArtifactType
             throw new ArtifactOperationException("slides.invalidInput", "At least one nodeId is required.");
 
         var seg = ast.Segments[FindSegmentIndex(ast, slideId)];
-        var spans = new List<SourceSpan>(nodeIds.Count);
+        var rawSpans = new List<SourceSpan>(nodeIds.Count);
         foreach (var id in nodeIds.Distinct(StringComparer.Ordinal))
         {
             var node = FindNodeRecursive(seg.Nodes, id)
                 ?? throw new ArtifactOperationException("slides.nodeNotFound", $"Node `{id}` was not found on slide `{slideId}`.");
-            spans.Add(node.OuterSpan);
+            rawSpans.Add(node.OuterSpan);
         }
 
-        spans.Sort(static (a, b) => a.ByteOffset.CompareTo(b.ByteOffset));
+        // Collapse contained child spans into their owning container span; reject partial overlaps.
+        rawSpans.Sort(static (a, b) =>
+        {
+            var cmp = a.ByteOffset.CompareTo(b.ByteOffset);
+            return cmp != 0 ? cmp : b.ByteLength.CompareTo(a.ByteLength);
+        });
+        var spans = new List<SourceSpan>(rawSpans.Count);
+        foreach (var sp in rawSpans)
+        {
+            if (spans.Count > 0)
+            {
+                var prev = spans[^1];
+                var prevEnd = prev.ByteOffset + prev.ByteLength;
+                var spEnd = sp.ByteOffset + sp.ByteLength;
+                if (sp.ByteOffset >= prev.ByteOffset && spEnd <= prevEnd)
+                {
+                    // Completely contained inside an already-selected ancestor container.
+                    continue;
+                }
+                if (sp.ByteOffset < prevEnd)
+                {
+                    throw new ArtifactOperationException("slides.overlappingSelection", "Selected node spans partially overlap and cannot be deleted together.");
+                }
+            }
+            spans.Add(sp);
+        }
+
         var srcBytes = ast.SourceFiles[seg.SourceFile];
-        var updated = srcBytes;
-        for (var i = spans.Count - 1; i >= 0; i--)
+        var contentEndLimit = seg.NotesSpan is { } ns
+            ? ns.ByteOffset
+            : seg.ContentSpan.ByteOffset + seg.ContentSpan.ByteLength;
+
+        // Compute the bounding range [minStart, maxEnd) so we can emit a single guarded byte-exact Undo/Redo patch-span.
+        var deletionRanges = new List<(int Start, int End)>(spans.Count);
+        for (var i = 0; i < spans.Count; i++)
         {
             var sp = spans[i];
             var end = sp.ByteOffset + sp.ByteLength;
-            while (end < updated.Length && (updated[end] == (byte)'\r' || updated[end] == (byte)'\n')) end++;
-            updated = SlidesSourcePatcher.SpliceBytes(updated, sp.ByteOffset, end - sp.ByteOffset, []);
+            var upperBound = i + 1 < spans.Count ? spans[i + 1].ByteOffset : contentEndLimit;
+            // Absorb at most one trailing line ending (CRLF or LF) belonging to the deleted block — never eat blank lines or `---`.
+            if (end < upperBound && srcBytes[end] == (byte)'\r') end++;
+            if (end < upperBound && srcBytes[end] == (byte)'\n') end++;
+            deletionRanges.Add((sp.ByteOffset, end));
         }
+
+        var minStart = deletionRanges[0].Start;
+        var maxEnd = deletionRanges[^1].End;
+        var originalRegion = srcBytes.AsSpan(minStart, maxEnd - minStart).ToArray();
+
+        var updated = srcBytes;
+        for (var i = deletionRanges.Count - 1; i >= 0; i--)
+        {
+            var (start, end) = deletionRanges[i];
+            updated = SlidesSourcePatcher.SpliceBytes(updated, start, end - start, []);
+        }
+
+        var newRegionLen = updated.Length - (srcBytes.Length - originalRegion.Length);
+        var newRegionBytes = updated.AsSpan(minStart, newRegionLen).ToArray();
 
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updated);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { seg.SourceFile };
         changed.AddRange(compiled.WrittenFiles);
 
+        var undo = CreatePatchSpanUndo(seg.SourceFile, minStart, newRegionLen, newRegionBytes, originalRegion, $"Delete {spans.Count} node(s)");
         using var outDoc = JsonDocument.Parse(new JsonObject
         {
             ["slideId"] = slideId,
@@ -255,6 +309,7 @@ public sealed partial class SlidesArtifactType
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
+            Undo = undo,
             Diagnostics = compiled.Diagnostics,
         });
     }
@@ -277,26 +332,38 @@ public sealed partial class SlidesArtifactType
         if (node.Kind == SlideNodeKind.Frame)
             throw new ArtifactOperationException("slides.alreadyAFrame", $"Node `{nodeId}` is already a `::: frame`.");
 
+        // Mint a distinct wrapper frame ID so the wrapper and its child NEVER collide on the same ID!
+        var existingIds = CollectAllNodeIds(seg.Nodes);
+        var frameId = MintUniqueSlideId(existingIds, "frame");
+
         var srcBytes = ast.SourceFiles[seg.SourceFile];
-        var rawOuter = Encoding.UTF8.GetString(srcBytes, node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength).TrimEnd('\r', '\n');
+        var originalBytes = srcBytes.AsSpan(node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength).ToArray();
+        var rawOuter = Encoding.UTF8.GetString(originalBytes).TrimEnd('\r', '\n');
         var eol = ast.DefaultLineEnding;
         var fence = ComputeSafeColonFence(rawOuter);
-        var wrapped = $"{fence} frame {{#{nodeId} x={FmtNum(x)} y={FmtNum(y)} w={FmtNum(w)} h={FmtNum(h)} layer={layer}}}{eol}{rawOuter}{eol}{fence}";
-        var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength, Utf8.GetBytes(wrapped));
+        var wrapped = $"{fence} frame {{#{frameId} x={FmtNum(x)} y={FmtNum(y)} w={FmtNum(w)} h={FmtNum(h)} layer={layer}}}{eol}{rawOuter}{eol}{fence}";
+        var wrappedBytes = Utf8.GetBytes(wrapped);
+        var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength, wrappedBytes);
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updated);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { seg.SourceFile };
         changed.AddRange(compiled.WrittenFiles);
 
-        using var undoDoc = JsonDocument.Parse(new JsonObject { ["slideId"] = slideId, ["nodeId"] = nodeId }.ToJsonString());
-        using var outDoc = JsonDocument.Parse(new JsonObject { ["slideId"] = slideId, ["nodeId"] = nodeId }.ToJsonString());
+        var undo = CreatePatchSpanUndo(seg.SourceFile, node.OuterSpan.ByteOffset, wrappedBytes.Length, wrappedBytes, originalBytes, $"Promote {nodeId} to frame");
+        using var outDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["slideId"] = slideId,
+            ["nodeId"] = frameId,
+            ["frameId"] = frameId,
+            ["childNodeId"] = nodeId,
+        }.ToJsonString());
 
         return new(new ArtifactOperationResult
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
-            Undo = new ArtifactUndoOperation("return-to-flow", undoDoc.RootElement.Clone(), $"Promote {nodeId} to frame"),
+            Undo = undo,
             Diagnostics = compiled.Diagnostics,
         });
     }
@@ -311,40 +378,133 @@ public sealed partial class SlidesArtifactType
         var seg = ast.Segments[FindSegmentIndex(ast, slideId)];
         var node = FindNodeRecursive(seg.Nodes, nodeId)
             ?? throw new ArtifactOperationException("slides.nodeNotFound", $"Frame `{nodeId}` was not found on slide `{slideId}`.");
-        if (node.Kind != SlideNodeKind.Frame || node.Frame is not { } frame)
+        if (node.Kind != SlideNodeKind.Frame || node.Frame is null)
             throw new ArtifactOperationException("slides.notAFrame", $"Node `{nodeId}` is not a `::: frame`.");
 
         var srcBytes = ast.SourceFiles[seg.SourceFile];
-        var rawOuter = Encoding.UTF8.GetString(srcBytes, node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength);
+        var originalFencedBytes = srcBytes.AsSpan(node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength).ToArray();
+        var rawOuter = Encoding.UTF8.GetString(originalFencedBytes);
         var lines = rawOuter.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var innerLines = lines.Length >= 3 ? lines[1..^1] : Array.Empty<string>();
         var unwrapped = string.Join(ast.DefaultLineEnding, innerLines).Trim();
-        var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength, Utf8.GetBytes(unwrapped));
+        var unwrappedBytes = Utf8.GetBytes(unwrapped);
+        var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, node.OuterSpan.ByteOffset, node.OuterSpan.ByteLength, unwrappedBytes);
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updated);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { seg.SourceFile };
         changed.AddRange(compiled.WrittenFiles);
 
-        using var undoDoc = JsonDocument.Parse(new JsonObject
-        {
-            ["slideId"] = slideId,
-            ["nodeId"] = nodeId,
-            ["x"] = frame.X,
-            ["y"] = frame.Y,
-            ["w"] = frame.Width,
-            ["h"] = frame.Height,
-            ["layer"] = frame.Layer,
-        }.ToJsonString());
+        // Guarded byte-exact inverse restores the EXACT original fenced frame source (preserving #id, rotation, motion attrs).
+        var undo = CreatePatchSpanUndo(seg.SourceFile, node.OuterSpan.ByteOffset, unwrappedBytes.Length, unwrappedBytes, originalFencedBytes, $"Return {nodeId} to flow");
         using var outDoc = JsonDocument.Parse(new JsonObject { ["slideId"] = slideId, ["nodeId"] = nodeId }.ToJsonString());
 
         return new(new ArtifactOperationResult
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
-            Undo = new ArtifactUndoOperation("promote-to-frame", undoDoc.RootElement.Clone(), $"Return {nodeId} to flow"),
+            Undo = undo,
             Diagnostics = compiled.Diagnostics,
         });
+    }
+
+    private static ValueTask<ArtifactOperationResult> PatchSpanAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var sourceFile = GetRequiredString(context.Input, "sourceFile").Replace('\\', '/');
+        if (!ArtifactPath.IsSafe(sourceFile)
+            || (!string.Equals(sourceFile, SlidesMarkdownParser.RootFileName, StringComparison.Ordinal) && !sourceFile.StartsWith("slides/", StringComparison.Ordinal))
+            || !SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, sourceFile, out var fullPath)
+            || !File.Exists(fullPath))
+        {
+            throw new ArtifactOperationException("slides.invalidInput", $"Source file `{sourceFile}` is not a valid deck Markdown file.");
+        }
+
+        var byteOffset = GetRequiredInt(context.Input, "byteOffset");
+        var deleteLength = GetRequiredInt(context.Input, "deleteLength");
+        var expectedSha = GetRequiredString(context.Input, "expectedSpanSha256");
+        var replacementBase64 = TryGetRawString(context.Input, "replacementBase64")
+            ?? throw new ArtifactOperationException("slides.invalidInput", "Required string property `replacementBase64` is missing.");
+        var label = GetString(context.Input, "label") ?? "Restore span";
+
+        byte[] replacementBytes;
+        try
+        {
+            replacementBytes = Convert.FromBase64String(replacementBase64);
+        }
+        catch (FormatException)
+        {
+            throw new ArtifactOperationException("slides.invalidInput", "`replacementBase64` is not valid base64.");
+        }
+
+        var srcBytes = File.ReadAllBytes(fullPath);
+        if (byteOffset < 0 || deleteLength < 0 || byteOffset + deleteLength > srcBytes.Length)
+            throw new ArtifactOperationException("conflict.spanChanged", "Target byte span is no longer valid in the current source file.");
+
+        var currentSlice = srcBytes.AsSpan(byteOffset, deleteLength).ToArray();
+        var currentSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(currentSlice));
+        if (!string.Equals(currentSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+            throw new ArtifactOperationException("conflict.spanChanged", "Target source span changed since the undo operation was recorded.");
+
+        var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, byteOffset, deleteLength, replacementBytes);
+        File.WriteAllBytes(fullPath, updated);
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        EnsureNoFatalRootErrors(compiled.Ast);
+
+        var changed = new List<string> { sourceFile };
+        changed.AddRange(compiled.WrittenFiles);
+
+        var redo = CreatePatchSpanUndo(sourceFile, byteOffset, replacementBytes.Length, replacementBytes, currentSlice, label);
+        using var outDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["sourceFile"] = sourceFile,
+            ["byteOffset"] = byteOffset,
+            ["writtenBytes"] = replacementBytes.Length,
+        }.ToJsonString());
+
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Output = outDoc.RootElement.Clone(),
+            Undo = redo,
+            Diagnostics = compiled.Diagnostics,
+        });
+    }
+
+    private static ArtifactUndoOperation CreatePatchSpanUndo(
+        string sourceFile,
+        int byteOffset,
+        int deleteLength,
+        byte[] postEditSliceBytes,
+        byte[] restoreOriginalBytes,
+        string label)
+    {
+        var expectedSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(postEditSliceBytes));
+        using var undoDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["sourceFile"] = sourceFile,
+            ["byteOffset"] = byteOffset,
+            ["deleteLength"] = deleteLength,
+            ["expectedSpanSha256"] = expectedSha,
+            ["replacementBase64"] = Convert.ToBase64String(restoreOriginalBytes),
+            ["label"] = label,
+        }.ToJsonString());
+        return new ArtifactUndoOperation("patch-span", undoDoc.RootElement.Clone(), label);
+    }
+
+    private static SlideNodeAst? FindFirstNodeInByteRange(IReadOnlyList<SlideNodeAst> nodes, int start, int end)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.OuterSpan.ByteOffset >= start && n.OuterSpan.ByteOffset + n.OuterSpan.ByteLength <= end)
+                return n;
+            if (n.Children is { Count: > 0 } children)
+            {
+                var found = FindFirstNodeInByteRange(children, start, end);
+                if (found is not null) return found;
+            }
+        }
+        return null;
     }
 
     private static ValueTask<ArtifactOperationResult> SetNodeStyleAsync(ArtifactOperationContext context, CancellationToken ct)
@@ -367,12 +527,9 @@ public sealed partial class SlidesArtifactType
                 if (prop.Value.ValueKind == JsonValueKind.Null) continue;
                 var val = prop.Value.GetString()?.Trim();
                 if (string.IsNullOrEmpty(val)) continue;
-                if (val.Length > 160 || val.Contains(';') || val.Contains('{') || val.Contains('}') || val.Contains('<')
-                    || val.Contains("url(", StringComparison.OrdinalIgnoreCase)
-                    || val.Contains("@import", StringComparison.OrdinalIgnoreCase)
-                    || val.Contains("expression(", StringComparison.OrdinalIgnoreCase))
+                if (!IsValidNodeStyleValue(prop.Name, val))
                 {
-                    throw new ArtifactOperationException("slides.invalidStyle", $"Unsafe CSS value for `{prop.Name}`.");
+                    throw new ArtifactOperationException("slides.invalidStyle", $"Unsafe or invalid CSS value for `{prop.Name}`.");
                 }
                 decls[prop.Name.ToLowerInvariant()] = val;
             }
@@ -468,13 +625,38 @@ public sealed partial class SlidesArtifactType
             var layoutsIdx = lines.FindIndex(1, closingIdx - 1, static l => l.TrimEnd() == "layouts:");
             if (layoutsIdx >= 0)
             {
+                var layoutsIndent = CountLeadingSpaces(lines[layoutsIdx]);
                 var replaced = false;
                 var scan = layoutsIdx + 1;
-                while (scan < closingIdx && lines[scan].StartsWith("  ", StringComparison.Ordinal))
+                while (scan < closingIdx)
                 {
-                    if (lines[scan].TrimStart().StartsWith(name + ":", StringComparison.Ordinal))
+                    var line = lines[scan];
+                    if (string.IsNullOrWhiteSpace(line))
                     {
-                        lines[scan] = entryLine;
+                        scan++;
+                        continue;
+                    }
+                    var indent = CountLeadingSpaces(line);
+                    if (indent <= layoutsIndent) break;
+
+                    var trimmed = line.TrimStart();
+                    if (trimmed.StartsWith(name + ":", StringComparison.Ordinal))
+                    {
+                        // Remove the key line AND all nested multiline child lines belonging to this mapping entry!
+                        var removeEnd = scan + 1;
+                        while (removeEnd < closingIdx)
+                        {
+                            var childLine = lines[removeEnd];
+                            if (string.IsNullOrWhiteSpace(childLine))
+                            {
+                                removeEnd++;
+                                continue;
+                            }
+                            if (CountLeadingSpaces(childLine) <= indent) break;
+                            removeEnd++;
+                        }
+                        lines.RemoveRange(scan, removeEnd - scan);
+                        lines.Insert(scan, entryLine);
                         replaced = true;
                         break;
                     }
@@ -498,6 +680,8 @@ public sealed partial class SlidesArtifactType
         }
 
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
+        var reparsed = SlidesMarkdownParser.Parse(context.Folder);
+        EnsureNoFatalRootErrors(reparsed);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { ast.RootFile };
         changed.AddRange(compiled.WrittenFiles);
@@ -857,6 +1041,80 @@ public sealed partial class SlidesArtifactType
             Diagnostics = losses,
         });
     }
+
+    private static int CountLeadingSpaces(string line)
+    {
+        var count = 0;
+        while (count < line.Length && line[count] == ' ') count++;
+        return count;
+    }
+
+    private static bool IsValidNodeStyleValue(string propertyName, string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 160) return false;
+        // Reject CSS comments, backslash escapes, statement/block delimiters, HTML tags, at-rules, and resource functions.
+        if (value.Contains("/*", StringComparison.Ordinal)
+            || value.Contains("*/", StringComparison.Ordinal)
+            || value.Contains('\\')
+            || value.Contains(';')
+            || value.Contains('{')
+            || value.Contains('}')
+            || value.Contains('<')
+            || value.Contains('>')
+            || value.Contains('@')
+            || value.Contains('\r')
+            || value.Contains('\n'))
+        {
+            return false;
+        }
+
+        // Only allow approved CSS functions (`var`, `rgb`, `rgba`, `hsl`, `hsla`, `oklch`, `oklab`, `color-mix`, `linear-gradient`, `calc`).
+        foreach (Match m in CssFunctionCallRegex().Matches(value))
+        {
+            var fn = m.Groups[1].Value;
+            if (!ApprovedCssFunctions.Contains(fn)) return false;
+        }
+
+        return propertyName.ToLowerInvariant() switch
+        {
+            "color" or "background-color" => CssColorValueRegex().IsMatch(value),
+            "background" => CssBackgroundValueRegex().IsMatch(value),
+            "font-size" or "line-height" or "letter-spacing" or "border-radius" or "padding" => CssLengthListRegex().IsMatch(value),
+            "font-weight" => CssFontWeightRegex().IsMatch(value),
+            "text-align" => value is "left" or "center" or "right" or "justify" or "start" or "end" or "inherit",
+            "opacity" => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var op) && op is >= 0 and <= 1,
+            "object-fit" => value is "contain" or "cover" or "fill" or "none" or "scale-down",
+            "font-family" => CssFontFamilyRegex().IsMatch(value),
+            "border" or "box-shadow" => CssBorderOrShadowRegex().IsMatch(value),
+            _ => false,
+        };
+    }
+
+    private static readonly HashSet<string> ApprovedCssFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "var", "rgb", "rgba", "hsl", "hsla", "oklch", "oklab", "color-mix", "linear-gradient", "calc",
+    };
+
+    [GeneratedRegex(@"([a-zA-Z_-][a-zA-Z0-9_-]*)\s*\(", RegexOptions.CultureInvariant)]
+    private static partial Regex CssFunctionCallRegex();
+
+    [GeneratedRegex(@"^(?:#[0-9a-fA-F]{3,8}|(?:transparent|currentcolor|inherit|white|black|none)|(?:var|rgb|rgba|hsl|hsla|oklch|oklab|color-mix)\([a-zA-Z0-9\s,.\-%#/()]+\))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CssColorValueRegex();
+
+    [GeneratedRegex(@"^(?:#[0-9a-fA-F]{3,8}|(?:transparent|currentcolor|inherit|white|black|none)|(?:var|rgb|rgba|hsl|hsla|oklch|oklab|color-mix|linear-gradient)\([a-zA-Z0-9\s,.\-%#/()]+\))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CssBackgroundValueRegex();
+
+    [GeneratedRegex(@"^(?:(?:0|-?\d+(?:\.\d+)?(?:px|em|rem|%|vw|vh|pt|ch)?|normal|inherit|auto|var\(--[a-zA-Z0-9_-]+(?:\s*,\s*[^()]+)?\)|calc\([0-9a-zA-Z\s.+\-*/%()]+\))(?:\s+|$)){1,4}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CssLengthListRegex();
+
+    [GeneratedRegex(@"^(?:normal|bold|bolder|lighter|inherit|[1-9]00)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CssFontWeightRegex();
+
+    [GeneratedRegex(@"^(?:var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z0-9\s,'""\-]+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex CssFontFamilyRegex();
+
+    [GeneratedRegex(@"^(?:none|inherit|[a-zA-Z0-9\s,.\-%#()]+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex CssBorderOrShadowRegex();
 
     private static string ComputeSafeColonFence(string body)
     {
