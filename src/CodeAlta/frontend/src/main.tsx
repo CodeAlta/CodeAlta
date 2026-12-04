@@ -2261,7 +2261,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       return { status: pick.status, path: pick.status === "ok" ? pick.path : null };
     },
     pickFile: async request => {
-      const pick = await pickFolder(file => desktopShell.pickFile({ ...file, kind: request.kind, extension: request.extension }, { timeoutMilliseconds: folderPickTimeoutMilliseconds }),
+      const pick = await pickFolder(file => desktopShell.pickFile({ ...file, kind: request.kind, extension: request.extension, extensions: null }, { timeoutMilliseconds: folderPickTimeoutMilliseconds }),
         request.title ?? "Select a file", null);
       return { status: pick.status, path: pick.status === "ok" ? pick.path : null };
     },
@@ -7167,6 +7167,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))}
                 onOpenLink={url => { openMessageLink(url, null); return true; }}
                 onShowSession={id => showHostSession.current(id)}
+                onPickFile={async req => {
+                  const extList = req.extensions && req.extensions.length > 0 ? [...req.extensions] : req.extension ? [req.extension] : [];
+                  const pick = await pickFolder(file => desktopShell.pickFile({ ...file, kind: req.kind ?? null, extension: extList[0] ?? null, extensions: extList.length > 0 ? extList : null }, { timeoutMilliseconds: folderPickTimeoutMilliseconds }),
+                    req.title ?? "Select a file", null);
+                  return { status: pick.status, path: pick.status === "ok" ? pick.path : null };
+                }}
                 sessionId={selectedSession && !selectedSession.archived ? selectedSession.id : null}
                 sessionsOf={projectId => {
                   if (!snapshot) return [];

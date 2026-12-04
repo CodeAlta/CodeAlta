@@ -144,6 +144,13 @@ public sealed class SlidesSlice2CoreTests
             Assert.AreEqual("ok", impMp4.Status);
             Assert.AreEqual("assets/video/clip.mp4", impMp4.Path);
 
+            // Dropped file import via FileName + ContentBase64 deduplicates against existing SHA-256 and refuses spoofed bytes.
+            var impDropDup = await rpc.ImportAssetAsync(new ArtifactImportAssetRequest(epoch, view.Token, FileName: "dropped-hero.gif", ContentBase64: Convert.ToBase64String(gifBytes1)), CancellationToken.None);
+            Assert.AreEqual("ok", impDropDup.Status);
+            Assert.AreEqual(imp1.Path, impDropDup.Path, "Dropped bytes matching an existing asset must deduplicate.");
+            var impDropSpoof = await rpc.ImportAssetAsync(new ArtifactImportAssetRequest(epoch, view.Token, FileName: "fake.png", ContentBase64: Convert.ToBase64String("NOTAPNG"u8.ToArray())), CancellationToken.None);
+            Assert.AreEqual("refused", impDropSpoof.Status);
+
             // 4. Disjoint rebase once: inspect slide-a at rev0, mutate slide-b (advancing revision to rev1),
             // then edit slide-a via OperateAsync using STALE rev0 + BOTH beforeHash AND structuralGuard -> succeeds!
             var rev0 = artifacts.Open(folder).Revision!;

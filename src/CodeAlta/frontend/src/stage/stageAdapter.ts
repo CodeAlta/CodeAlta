@@ -15,6 +15,8 @@ export type StageAdapterContext = Readonly<{
   optimisticMoveArtboards: (moves: readonly ArtboardMove[]) => void;
   reloadBoard?: () => Promise<void>;
   reportError?: (message: string) => void;
+  /** Opens a file picker and imports the chosen media file into `assets/`, or returns canceled/failed. */
+  pickAndImportAsset?: (kind: "image" | "video") => Promise<Readonly<{ status: "ok"; path: string } | { status: "canceled" | "failed" }>>;
 }>;
 
 /** Dry-run preview of applying spatial storyboard coordinates to canonical deck slide order. */

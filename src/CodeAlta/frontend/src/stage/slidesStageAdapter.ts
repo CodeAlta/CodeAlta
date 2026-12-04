@@ -64,7 +64,14 @@ export const slidesStageAdapter: StageHostAdapter = {
         ctx.setSelection([`board:${slideId}`]);
       },
       onInsertBlock: async (slideId, kind) => {
-        const res = await ctx.invokeOperation("insert-block", { slideId, kind }).catch(() => null) as { output?: { nodeId?: string } } | null;
+        let src: string | undefined;
+        if ((kind === "image" || kind === "video") && ctx.pickAndImportAsset) {
+          const imported = await ctx.pickAndImportAsset(kind);
+          if (imported.status !== "ok") return;
+          src = imported.path;
+        }
+        const payload: Record<string, unknown> = src ? { slideId, kind, src } : { slideId, kind };
+        const res = await ctx.invokeOperation("insert-block", payload).catch(() => null) as { output?: { nodeId?: string } } | null;
         if (res?.output?.nodeId) {
           ctx.setSelection([`board:${slideId}`, res.output.nodeId]);
         }

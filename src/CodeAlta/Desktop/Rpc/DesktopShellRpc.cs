@@ -198,11 +198,27 @@ internal sealed class DesktopShellService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_shell is null) return new("unavailable", null);
-        // (An extension is letters and digits: it names a kind of file to the dialog, and nothing else.)
-        if (request.Extension is not { Length: > 0 and <= 16 } extension || !extension.All(char.IsAsciiLetterOrDigit)) return new("failed", null);
-        var kind = string.IsNullOrWhiteSpace(request.Kind) ? extension.ToUpperInvariant() : Title(request.Kind);
+        // (Extensions are letters and digits: they name kinds of file to the dialog, and nothing else.)
+        List<string> extensions = [];
+        if (request.Extensions is { Length: > 0 and <= 16 } list)
+        {
+            foreach (var item in list)
+            {
+                if (item is not { Length: > 0 and <= 16 } clean || !clean.All(char.IsAsciiLetterOrDigit)) return new("failed", null);
+                if (!extensions.Contains(clean, StringComparer.OrdinalIgnoreCase)) extensions.Add(clean);
+            }
+        }
+        else if (request.Extension is { Length: > 0 and <= 16 } single && single.All(char.IsAsciiLetterOrDigit))
+        {
+            extensions.Add(single);
+        }
+        else
+        {
+            return new("failed", null);
+        }
+        var kind = string.IsNullOrWhiteSpace(request.Kind) ? extensions[0].ToUpperInvariant() : Title(request.Kind);
         var title = string.IsNullOrWhiteSpace(request.Title) ? "Select a file" : Title(request.Title);
-        return Picked(await _shell.PickFileAsync(title, kind, extension, request.InitialDirectory, cancellationToken).ConfigureAwait(false));
+        return Picked(await _shell.PickFileAsync(title, kind, extensions, request.InitialDirectory, cancellationToken).ConfigureAwait(false));
     }
 
     private static DesktopShellPickFolderResponse Picked(DesktopFolderPick? pick)
@@ -297,7 +313,7 @@ internal sealed record DesktopShellPickFolderRequest(string? Title, string? Init
 /// <param name="Kind">The name of the kind of file the dialog shows, such as <c>Zip</c>; the extension when blank.</param>
 /// <param name="Extension">The extension of the files that can be chosen, without a dot.</param>
 /// <param name="InitialDirectory">The folder shown first; ignored unless it is an existing absolute folder.</param>
-internal sealed record DesktopShellPickFileRequest(string? Title, string? Kind, string? Extension, string? InitialDirectory);
+internal sealed record DesktopShellPickFileRequest(string? Title, string? Kind, string? Extension, string? InitialDirectory, string[]? Extensions = null);
 
 /// <param name="Status">
 /// <c>ok</c>, <c>canceled</c> (the user chose nothing), <c>busy</c> (a dialog is already open),

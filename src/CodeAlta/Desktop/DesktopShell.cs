@@ -181,12 +181,15 @@ internal sealed class DesktopShell
     /// <param name="initialDirectory">The folder shown first, when it exists.</param>
     /// <param name="cancellationToken">Cancels the wait where the platform dialog can be canceled.</param>
     /// <returns>The pick, whose path is the file; null while another dialog is open.</returns>
-    internal async Task<DesktopFolderPick?> PickFileAsync(string title, string kind, string extension, string? initialDirectory, CancellationToken cancellationToken)
+    internal Task<DesktopFolderPick?> PickFileAsync(string title, string kind, string extension, string? initialDirectory, CancellationToken cancellationToken)
+        => PickFileAsync(title, kind, [extension], initialDirectory, cancellationToken);
+
+    internal async Task<DesktopFolderPick?> PickFileAsync(string title, string kind, IReadOnlyList<string> extensions, string? initialDirectory, CancellationToken cancellationToken)
     {
         if (Interlocked.CompareExchange(ref _pickingFolder, 1, 0) != 0) return null;
         try
         {
-            return await DesktopFolderPicker.PickFileAsync(DialogOwner?.Invoke() ?? _window, Dialogs, title, kind, extension, DesktopFolderPicker.ExistingDirectory(initialDirectory),
+            return await DesktopFolderPicker.PickFileAsync(DialogOwner?.Invoke() ?? _window, Dialogs, title, kind, extensions, DesktopFolderPicker.ExistingDirectory(initialDirectory),
                 cancellationToken).ConfigureAwait(false);
         }
         finally

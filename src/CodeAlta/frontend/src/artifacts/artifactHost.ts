@@ -189,6 +189,7 @@ export type ArtifactsApi = Readonly<{
   inputsStatus?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; slots?: readonly ArtifactInputSlotStatus[] | null }>>;
   inputsUpdate?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   inputsDetach?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+  importAsset?(request: { expectedEpoch: string; token: string; sourcePath?: string | null; rights?: string; family?: string | null; weight?: string | null; license?: string | null; fileName?: string | null; contentBase64?: string | null }): Promise<Readonly<{ status: string; path?: string | null; revision?: string | null; error?: string | null }>>;
   board?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; boardJson?: string | null }>>;
   presentStart?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{
     status: string; showId?: string | null; frozenRevision?: string | null; slideCount?: number | null; audienceUrl?: string | null; error?: string | null;
@@ -282,6 +283,8 @@ export type ArtifactsHost = Readonly<{
   inputsUpdate?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   /** Atomically detaches an optional input slot. */
   inputsDetach?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
+  /** Imports a local or dropped media asset into `assets/` with magic-byte checks, deduplication, and rights tracking. */
+  importAsset?(view: ArtifactViewOpened, request: Readonly<{ sourcePath?: string; fileName?: string; contentBase64?: string; rights?: string }>): Promise<Readonly<{ status: string; path: string | null; revision: string | null; error: string | null }>>;
   /** Reads a bounded, link-safe `generated/board.json` via RPC without violating Desktop's connect-src CSP. */
   board?(view: ArtifactViewOpened): Promise<unknown | null>;
   /** Starts a frozen, allowlisted audience-only presentation snapshot (`/p/<showToken>/index.html`). */
@@ -521,6 +524,30 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     },
     async download(view, name, content) {
       try { return (await api.download({ expectedEpoch: epoch, token: view.token, name, content })).status; } catch { return "failed"; }
+    },
+    async importAsset(view, request) {
+      if (!api.importAsset) return { status: "unavailable", path: null, revision: null, error: null };
+      try {
+        const reply = await api.importAsset({
+          expectedEpoch: epoch,
+          token: view.token,
+          sourcePath: request.sourcePath ?? null,
+          rights: request.rights ?? "unknown",
+          family: null,
+          weight: null,
+          license: null,
+          fileName: request.fileName ?? null,
+          contentBase64: request.contentBase64 ?? null,
+        });
+        return {
+          status: reply.status,
+          path: reply.path ?? null,
+          revision: reply.revision ?? null,
+          error: reply.error ?? null,
+        };
+      } catch {
+        return { status: "failed", path: null, revision: null, error: "Could not import asset." };
+      }
     },
     async saveTweaks(view, values) {
       try { return (await api.saveTweaks({ expectedEpoch: epoch, token: view.token, values: values.map(value => ({ id: value.id, value: value.value })) })).status; } catch { return "failed"; }

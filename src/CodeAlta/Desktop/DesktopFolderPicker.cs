@@ -108,16 +108,21 @@ internal static class DesktopFolderPicker
     /// <param name="initial">The folder shown first; null for the one the system chooses.</param>
     /// <param name="cancellationToken">Cancels the wait where the platform dialog can be canceled.</param>
     /// <returns>The pick, whose path is the file; this method does not throw for a dialog that fails.</returns>
-    internal static async Task<DesktopFolderPick> PickFileAsync(NeoWindow? window, INeoDialogs? dialogs, string title, string kind, string extension, string? initial,
+    internal static Task<DesktopFolderPick> PickFileAsync(NeoWindow? window, INeoDialogs? dialogs, string title, string kind, string extension, string? initial,
+        CancellationToken cancellationToken)
+        => PickFileAsync(window, dialogs, title, kind, [extension], initial, cancellationToken);
+
+    internal static async Task<DesktopFolderPick> PickFileAsync(NeoWindow? window, INeoDialogs? dialogs, string title, string kind, IReadOnlyList<string> extensions, string? initial,
         CancellationToken cancellationToken)
     {
         if (dialogs is null) return new(DesktopFolderPickStatus.Unavailable);
+        if (extensions.Count == 0) return new(DesktopFolderPickStatus.Failed);
         try
         {
             var result = await dialogs.OpenFilesAsync(new NeoFileDialogOptions
             {
                 Owner = window, Title = title, InitialDirectory = initial, AllowMultiple = false,
-                Filters = [new NeoFileDialogFilter(kind, [extension])], Scope = new NeoFileScope(Roots(initial)),
+                Filters = [new NeoFileDialogFilter(kind, [.. extensions])], Scope = new NeoFileScope(Roots(initial)),
             }, cancellationToken).ConfigureAwait(false);
             return result.Status switch
             {

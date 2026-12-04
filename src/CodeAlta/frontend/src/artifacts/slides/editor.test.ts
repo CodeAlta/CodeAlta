@@ -68,6 +68,30 @@ test("NotesDrawer helpers estimate speaking time and unwrap inspect notes payloa
   assert.equal(extractNotesFromInspect(null), null);
 });
 
+test("slidesStageAdapter.onInsertBlock picks and imports image/video and cancels cleanly without inserting a placeholder", async () => {
+  const calls: { op: string; input: Record<string, unknown> }[] = [];
+  const board = {
+    schemaVersion: 1 as const, kind: "slides" as const, defaultView: "focused" as const, railMode: "filmstrip" as const, coverArtboard: "s1",
+    pages: [{ id: "deck", name: "Deck" }], sections: [],
+    artboards: [{ id: "s1", page: "deck", title: "Slide 1", file: "generated/slides/s1.html", x: 0, y: 0, width: 1920, height: 1080, sizing: "fixed" as const, radius: 0 }],
+  };
+  const make = (pick: "ok" | "canceled") => slidesStageAdapter.bindActions({
+    board,
+    invokeOperation: async (op, input) => { calls.push({ op, input }); return { output: { nodeId: "img-1" } }; },
+    getRevision: () => "rev-1", setActivePage: () => {}, setSelection: () => {}, startEditArtboard: () => {}, discardEditArtboard: () => {},
+    editingBoardId: null, setPendingEditBoardId: () => {}, optimisticMoveArtboards: () => {},
+    pickAndImportAsset: async kind => pick === "ok" ? { status: "ok", path: kind === "video" ? "assets/video/demo.mp4" : "assets/images/hero.png" } : { status: "canceled" },
+  }, true);
+  await make("canceled").onInsertBlock?.("s1", "image");
+  assert.equal(calls.length, 0, "Canceling the file picker must not insert a broken placeholder.");
+  await make("ok").onInsertBlock?.("s1", "image");
+  await make("ok").onInsertBlock?.("s1", "video");
+  assert.deepEqual(calls, [
+    { op: "insert-block", input: { slideId: "s1", kind: "image", src: "assets/images/hero.png" } },
+    { op: "insert-block", input: { slideId: "s1", kind: "video", src: "assets/video/demo.mp4" } },
+  ]);
+});
+
 test("slidesStageAdapter.onInsertBlock preserves owning board:<slideId> alongside inserted nodeId on slide 2", async () => {
   const selections: (readonly string[])[] = [];
   const actions = slidesStageAdapter.bindActions({

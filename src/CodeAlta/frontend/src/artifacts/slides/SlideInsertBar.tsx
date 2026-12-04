@@ -15,7 +15,7 @@ export type SlideInsertBarProps = Readonly<{
 /** The blocks the bar adds with one click: what each is called (its accessible name) and what its tooltip says. */
 export const insertBarItems: readonly Readonly<{ kind: SlideInsertKind; label: string; icon: IconName; hint: string }>[] = [
   { kind: "text", label: "Text", icon: "fileText", hint: "Text — add a paragraph" },
-  { kind: "image", label: "Image", icon: "fileImage", hint: "Image — shows a placeholder until its file is under assets/" },
+  { kind: "image", label: "Image", icon: "fileImage", hint: "Image — choose an image file to insert" },
   { kind: "shape", label: "Frame", icon: "window", hint: "Frame — a block you place anywhere on the slide" },
   { kind: "table", label: "Table", icon: "grid", hint: "Table" },
 ];

@@ -26,6 +26,7 @@ import { SlideInsertBar } from "./slides/SlideInsertBar";
 import { SlideSorter } from "./slides/SlideSorter";
 import { PresenterView } from "./slides/PresenterView";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
+import { slideHostDropEvent, type SlideHostDropDetail } from "../hostDrops";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
 // no popup, no top navigation. With an origin of its own it keeps what it stores (`allow-same-origin`), apart from
@@ -139,7 +140,7 @@ export function messagePreview(text: string): string {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null }: {
+export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null, onPickFile }: {
   api: ArtifactsApi;
   /** The space the window shows: a plugin brings the type of an artifact, its stores and its formats to the spaces it is assigned to. */
   spaceId?: string | null;
@@ -161,6 +162,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   sessionId?: string | null;
   /** Shows a session of the window, with its prompt: where a message the page proposed was put. */
   onShowSession?: (sessionId: string) => void;
+  /** Native file picker for importing media assets (images, video) into the artifact. */
+  onPickFile?: (request: Readonly<{ title?: string; kind?: string; extension?: string; extensions?: readonly string[] }>) => Promise<Readonly<{ status: string; path: string | null }>>;
 }) {
   const { t } = useShellLanguage();
   // (The space as it is when a view is opened: a view is not opened again because the window shows another space.)
@@ -1434,6 +1437,27 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   useEffect(() => {
     if (activePin && threads && activePinThreads.length === 0) setActivePin(null);
   }, [activePin, threads, activePinThreads.length]);
+  useEffect(() => {
+    const el = stageWrapRef.current;
+    if (!el || !stageAdapter?.supportsSlideInsertBar || stageViewMode !== "focused" || !focusedBoard || !view || view.fromOutside || !host?.importAsset || !editorCalls) return;
+    const slideId = focusedBoard.id;
+    const onHostDrop = (event: Event) => {
+      const files = (event as CustomEvent<SlideHostDropDetail>).detail?.files ?? [];
+      if (files.length === 0) return;
+      void (async () => {
+        for (const file of files) {
+          const res = await host.importAsset!(view, { fileName: file.name, contentBase64: file.base64 });
+          if (res.status !== "ok" || !res.path) { setEditingError(res.error || `Could not import ${file.name}.`); continue; }
+          if (res.revision) revisionOf.current = res.revision;
+          const kind = /\.(?:mp4|webm)$/iu.test(file.name) ? "video" : "image";
+          const opRes = await editorCalls.rpc.invoke("artifact.operate", { operation: "insert-block", input: { slideId, kind, src: res.path }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { nodeId?: string } } | null;
+          if (opRes?.output?.nodeId) setSelection([`board:${slideId}`, opRes.output.nodeId]);
+        }
+      })();
+    };
+    el.addEventListener(slideHostDropEvent, onHostDrop);
+    return () => el.removeEventListener(slideHostDropEvent, onHostDrop);
+  }, [stageAdapter, stageViewMode, focusedBoard, view, host, editorCalls]);
   const submitDraftComment = (body: string) => {
     const currentDraft = draft;
     const keepPointing = commenting && Boolean(currentDraft?.anchor && currentDraft?.box);
@@ -1722,7 +1746,33 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           </>;
           })()}
           <div className="artifact-stage-column">
-          <div ref={stageWrapRef} className="artifact-stage-wrap">
+          <div ref={stageWrapRef} className="artifact-stage-wrap"
+            data-slide-drop-target={stageAdapter?.supportsSlideInsertBar && stageViewMode === "focused" && focusedBoard && view && !view.fromOutside && host?.importAsset && editorCalls ? "true" : undefined}
+            onDragOver={event => {
+              if (!stageAdapter?.supportsSlideInsertBar || stageViewMode !== "focused" || !focusedBoard || !view || view.fromOutside || !host?.importAsset || !editorCalls) return;
+              if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }
+            }}
+            onDrop={event => {
+              if (!stageAdapter?.supportsSlideInsertBar || stageViewMode !== "focused" || !focusedBoard || !view || view.fromOutside || !host?.importAsset || !editorCalls) return;
+              const dropped = Array.from(event.dataTransfer?.files ?? []).filter(f => /\.(?:png|jpe?g|webp|gif|svg|mp4|webm)$/iu.test(f.name));
+              if (dropped.length === 0) return;
+              event.preventDefault();
+              const slideId = focusedBoard.id;
+              void (async () => {
+                for (const file of dropped) {
+                  const buf = await file.arrayBuffer();
+                  const bytes = new Uint8Array(buf);
+                  let bin = "";
+                  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                  const res = await host.importAsset!(view, { fileName: file.name, contentBase64: btoa(bin) });
+                  if (res.status !== "ok" || !res.path) { setEditingError(res.error || `Could not import ${file.name}.`); continue; }
+                  if (res.revision) revisionOf.current = res.revision;
+                  const kind = /\.(?:mp4|webm)$/iu.test(file.name) ? "video" : "image";
+                  const opRes = await editorCalls.rpc.invoke("artifact.operate", { operation: "insert-block", input: { slideId, kind, src: res.path }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { nodeId?: string } } | null;
+                  if (opRes?.output?.nodeId) setSelection([`board:${slideId}`, opRes.output.nodeId]);
+                }
+              })();
+            }}>
             {board && view && stageAdapter?.supportsSlideSorter && stageViewMode === "grid" ? (() => {
               const boundSorter = stageAdapter.bindActions({
                 board,
@@ -1785,6 +1835,26 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                   if (parsed) setBoard(parsed);
                 },
                 reportError: message => { setEditingError(message); console.warn("[slides]", message); },
+                pickAndImportAsset: onPickFile && host?.importAsset ? async kind => {
+                  const isVideo = kind === "video";
+                  const picked = await onPickFile({
+                    title: isVideo ? "Select a video" : "Select an image",
+                    kind: isVideo ? "Video" : "Image",
+                    extensions: isVideo ? ["mp4", "webm"] : ["png", "jpg", "jpeg", "webp", "gif", "svg"],
+                  });
+                  if (picked.status === "canceled") return { status: "canceled" };
+                  if (picked.status !== "ok" || !picked.path) {
+                    setEditingError(isVideo ? "Could not open the video picker." : "Could not open the image picker.");
+                    return { status: "failed" };
+                  }
+                  const res = await host.importAsset!(view, { sourcePath: picked.path });
+                  if (res.status !== "ok" || !res.path) {
+                    setEditingError(res.error || `Could not import ${kind} (${res.status}).`);
+                    return { status: "failed" };
+                  }
+                  if (res.revision) revisionOf.current = res.revision;
+                  return { status: "ok", path: res.path };
+                } : undefined,
               }, Boolean(editorCalls && !view.fromOutside)) ?? {};
               return (
               <>

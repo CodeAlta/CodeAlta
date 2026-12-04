@@ -308,19 +308,52 @@ internal sealed partial class ArtifactsService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
-        if (string.IsNullOrWhiteSpace(request.SourcePath) || !Path.IsPathFullyQualified(request.SourcePath)) return new("invalid");
-        var sourceFull = Path.GetFullPath(request.SourcePath);
-        if (!File.Exists(sourceFull)) return new("not_found");
 
-        var ext = Path.GetExtension(sourceFull);
+        string? sourceFull = null;
+        string displayFileName;
+        byte[]? inlineBytes = null;
+        if (!string.IsNullOrWhiteSpace(request.SourcePath))
+        {
+            if (!Path.IsPathFullyQualified(request.SourcePath)) return new("invalid");
+            sourceFull = Path.GetFullPath(request.SourcePath);
+            if (!File.Exists(sourceFull)) return new("not_found");
+            displayFileName = Path.GetFileName(sourceFull);
+        }
+        else if (!string.IsNullOrWhiteSpace(request.FileName) && !string.IsNullOrWhiteSpace(request.ContentBase64))
+        {
+            displayFileName = Path.GetFileName(request.FileName.Trim());
+            if (string.IsNullOrWhiteSpace(displayFileName)) return new("invalid");
+            // Bound base64 input before decoding (~4/3 of 32 MiB).
+            if (request.ContentBase64.Length > 45 * 1024 * 1024)
+                return new("refused", Error: "Asset file must be between 1 byte and 32 MiB.");
+            try
+            {
+                inlineBytes = Convert.FromBase64String(request.ContentBase64);
+            }
+            catch (FormatException)
+            {
+                return new("invalid", Error: "Asset content is not valid base64.");
+            }
+            if (inlineBytes.Length is 0 or > 32 * 1024 * 1024)
+                return new("refused", Error: "Asset file must be between 1 byte and 32 MiB.");
+        }
+        else
+        {
+            return new("invalid");
+        }
+
+        var ext = Path.GetExtension(displayFileName);
         if (!AllowedAssetExtensions.TryGetValue(ext, out var spec))
             return new("refused", Error: $"Unsupported asset file type `{ext}`. Supported: .woff2, .woff, .ttf, .otf, .svg, .png, .jpg, .webp, .gif, .mp4, .webm.");
 
-        var fileInfo = new FileInfo(sourceFull);
-        if (fileInfo.Length is 0 or > 32 * 1024 * 1024)
-            return new("refused", Error: "Asset file must be between 1 byte and 32 MiB.");
+        if (sourceFull is not null)
+        {
+            var fileInfo = new FileInfo(sourceFull);
+            if (fileInfo.Length is 0 or > 32 * 1024 * 1024)
+                return new("refused", Error: "Asset file must be between 1 byte and 32 MiB.");
+        }
 
-        var baseSlug = SanitizeAssetFileName(Path.GetFileNameWithoutExtension(sourceFull));
+        var baseSlug = SanitizeAssetFileName(Path.GetFileNameWithoutExtension(displayFileName));
         var extLower = ext.ToLowerInvariant();
         var relPath = $"{spec.Subfolder}/{baseSlug}{extLower}";
         if (!ArtifactPath.IsSafe(relPath) || ArtifactPath.IsReserved(relPath) || ArtifactPath.ForbiddenReason(relPath) is not null)
@@ -332,7 +365,7 @@ internal sealed partial class ArtifactsService
         {
             var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
             if (place.FromOutside) return new("read_only");
-            var bytes = await File.ReadAllBytesAsync(sourceFull, cancellationToken).ConfigureAwait(false);
+            var bytes = inlineBytes ?? await File.ReadAllBytesAsync(sourceFull!, cancellationToken).ConfigureAwait(false);
             if (!MatchesMagicBytes(ext, bytes))
                 return new("refused", Error: $"File bytes do not match expected `{ext}` format.");
 
@@ -709,11 +742,13 @@ internal sealed record ArtifactDependentsResponse(string Status, IReadOnlyList<A
 internal sealed record ArtifactImportAssetRequest(
     string ExpectedEpoch,
     string Token,
-    string SourcePath,
+    string? SourcePath = null,
     string Rights = "unknown",
     string? Family = null,
     string? Weight = null,
-    string? License = null);
+    string? License = null,
+    string? FileName = null,
+    string? ContentBase64 = null);
 
 /// <summary>Response for <c>artifacts.importAsset</c>.</summary>
 internal sealed record ArtifactImportAssetResponse(string Status, string? Path = null, string? Revision = null, string? Error = null);
