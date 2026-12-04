@@ -18,7 +18,7 @@ namespace CodeAlta.Desktop.Rpc;
 /// </content>
 internal sealed partial class ArtifactsService
 {
-    private const int MaximumBoardJsonBytes = 256 * 1024;
+    private const int MaximumBoardJsonBytes = 1024 * 1024;
 
     /// <summary>
     /// Reads a bounded, link-safe <c>generated/board.json</c> manifest for an open artifact view via RPC so the host

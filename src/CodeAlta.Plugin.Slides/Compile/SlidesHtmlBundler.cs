@@ -169,11 +169,13 @@ public static partial class SlidesHtmlBundler
         return ArtifactPath.IsSafe(normalized) ? normalized : null;
     }
 
-    internal static bool IsAllowlistedAssetPath(string artifactRelativePath)
+    /// <summary>Returns true when <paramref name="artifactRelativePath"/> is under the allowlisted <c>assets/</c> or <c>inputs/theme/</c> folders.</summary>
+    public static bool IsAllowlistedAssetPath(string artifactRelativePath)
         => artifactRelativePath.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)
            || artifactRelativePath.StartsWith("inputs/theme/", StringComparison.OrdinalIgnoreCase);
 
-    internal static string MimeTypeForExtension(string ext) => ext.ToLowerInvariant() switch
+    /// <summary>Maps a local asset file extension to its MIME media type.</summary>
+    public static string MimeTypeForExtension(string ext) => ext.ToLowerInvariant() switch
     {
         ".png" => "image/png",
         ".jpg" or ".jpeg" => "image/jpeg",

@@ -17,9 +17,9 @@ import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { ArtifactInlineComposer, ArtifactInlineThreadPopover, matchingThreadsForPin, type InlineAnchorBox } from "./ArtifactInlineComment";
 import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
-import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
+import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactPresentShow, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
-import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
+import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, resolveStageAdapter, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -567,10 +567,12 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     return () => observer.disconnect();
   }, [board]);
 
+  const stageAdapter = useMemo(() => resolveStageAdapter(view?.typeId), [view?.typeId]);
+
   useEffect(() => {
     if (!view || view.document || !host?.board) { setBoard(null); return; }
     // Load generated/board.json via view-token RPC so Desktop's connect-src CSP is never widened to artifact://.
-    if (!view.editor && view.typeId !== "design-system") { setBoard(null); return; }
+    if (!view.editor && !stageAdapter?.loadsBoardManifest) { setBoard(null); return; }
     let cancelled = false;
     void host.board(view)
       .then(data => {
@@ -587,7 +589,56 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       })
       .catch(() => { if (!cancelled) setBoard(null); });
     return () => { cancelled = true; };
-  }, [host, view]);
+  }, [host, stageAdapter, view]);
+
+  // Frozen, allowlisted fullscreen audience presentation show (e.g. type: "slides").
+  const [presentShow, setPresentShow] = useState<ArtifactPresentShow | null>(null);
+  const [presentBusy, setPresentBusy] = useState(false);
+  const [presentNote, setPresentNote] = useState<string | null>(null);
+  const presentShowRef = useRef<ArtifactPresentShow | null>(null);
+  presentShowRef.current = presentShow;
+
+  const stopPresent = () => {
+    const active = presentShowRef.current;
+    presentShowRef.current = null;
+    setPresentShow(null);
+    if (active && host?.presentStop) {
+      void host.presentStop(active.showId);
+    }
+  };
+
+  const startPresent = async () => {
+    const current = open.current ?? viewShown.current;
+    if (!host?.presentStart || !current || presentBusy) return;
+    setPresentBusy(true);
+    setPresentNote(null);
+    const res = await host.presentStart(current);
+    setPresentBusy(false);
+    if (res.show) {
+      setPresentShow(res.show);
+    } else {
+      setPresentNote(res.error || "Could not start presentation.");
+    }
+  };
+
+  useEffect(() => {
+    if (!presentShow) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        stopPresent();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [presentShow]);
+
+  useEffect(() => () => {
+    const active = presentShowRef.current;
+    if (active && host?.presentStop) {
+      void host.presentStop(active.showId);
+    }
+  }, [folder, host]);
 
   // Bound input statuses (to show non-blocking "Upstream input updated · Update pin" banner).
   const [inputSlots, setInputSlots] = useState<readonly ArtifactInputSlotStatus[]>([]);
@@ -1379,6 +1430,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           </span>
         </>
       )}
+      {!plain && stageAdapter?.supportsPresent && view && !view.fromOutside && host?.presentStart && (
+        <Button variant="minimal" size="small" intent="primary" loading={presentBusy} disabled={busy}
+          icon={<AppIcon name="play" size={14} />} aria-label="Present" title="Present deck in isolated audience view"
+          onClick={() => { void startPresent(); }}>Present</Button>
+      )}
       {!plain && <Button variant="minimal" size="small" active={exporting} disabled={!view} icon={<AppIcon name="download" size={16} />} aria-label={t("Export the artifact")}
         title={t("Export the artifact")} onClick={() => exporting ? setExporting(false) : startExport()} />}
       {!plain && <Button variant="minimal" size="small" disabled={!view || busy || !onOpenLink} icon={<AppIcon name="openExternal" size={16} />} aria-label={t("Open in the browser")}
@@ -1419,6 +1475,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       <AppIcon name="warning" size={16} /> {t("This page names libraries that are not here: {libraries}. What it draws with them is missing.", { libraries: view.missingLibraries.join(", ") })}
     </p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
+    {presentNote && <p className="artifact-strip" role="alert">{presentNote}</p>}
     {inputNote && <p className="artifact-strip" role="status">{inputNote}</p>}
     {driftedInputs.length > 0 && view && host?.inputsUpdate && !view.fromOutside && <div className="artifact-strip artifact-link" role="status">
       <AppIcon name="refresh" size={15} />
@@ -1483,7 +1540,31 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
       : <div ref={bodyRef} className="artifact-body" data-resizing={resizingPane || undefined}>
-          {board && view && <>
+          {board && view && (() => {
+            const boundStage = stageAdapter?.bindActions({
+              board,
+              invokeOperation: (operation, input, expectedRevision) => editorCalls
+                ? editorCalls.rpc.invoke("artifact.operate", { operation, input, expectedRevision: expectedRevision ?? revisionOf.current })
+                : Promise.resolve(null),
+              getRevision: () => revisionOf.current,
+              setActivePage: setActiveBoardPage,
+              setSelection: ids => setSelection([...ids]),
+              startEditArtboard: artboard => { void startEditArtboard(artboard); },
+              discardEditArtboard,
+              editingBoardId,
+              setPendingEditBoardId: id => { pendingEditBoardIdRef.current = id; },
+              optimisticMoveArtboards: moves => {
+                const moveMap = new Map(moves.map(m => [m.id, m] as const));
+                setBoard(prev => prev ? {
+                  ...prev,
+                  artboards: prev.artboards.map(b => {
+                    const moved = moveMap.get(b.id);
+                    return moved ? { ...b, x: moved.x, y: moved.y } : b;
+                  }),
+                } : prev);
+              },
+            }, Boolean(editorCalls && !view.fromOutside)) ?? {};
+            return <>
             <StageNavigatorRail
               board={board}
               activePage={activePageId}
@@ -1514,60 +1595,56 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 setActiveBoardPage(pageId);
                 setSelection([`board:${boardId}`]);
               }}
-              onEditArtboard={editorCalls && view.typeId === "design-system" ? artboard => {
-                void startEditArtboard(artboard);
-              } : undefined}
-              onAddPage={editorCalls && view.typeId === "design-system" ? async name => {
-                const res = await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-page", input: { name }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { id?: string } } | null;
-                if (res?.output?.id) setActiveBoardPage(res.output.id);
-              } : undefined}
-              onRenamePage={editorCalls && view.typeId === "design-system" ? async (pageId, nextName) => {
-                await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-page", input: { id: pageId, name: nextName }, expectedRevision: revisionOf.current }).catch(() => undefined);
-              } : undefined}
-              canDeletePage={pageId => !["overview", "foundations", "specimens", "guidelines"].includes(pageId)}
-              onDeletePage={editorCalls && view.typeId === "design-system" ? async pageId => {
-                await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-page", input: { id: pageId }, expectedRevision: revisionOf.current }).catch(() => undefined);
-              } : undefined}
-              onAddArtboard={editorCalls && view.typeId === "design-system" ? async (pageId, boardTitle) => {
-                const res = await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-artboard", input: { page: pageId, title: boardTitle, kind: "doc" }, expectedRevision: revisionOf.current }).catch(() => null) as { output?: { id?: string } } | null;
-                setActiveBoardPage(pageId);
-                if (res?.output?.id) {
-                  setSelection([`board:${res.output.id}`]);
-                  pendingEditBoardIdRef.current = res.output.id;
-                }
-              } : undefined}
-              onRenameArtboard={editorCalls && view.typeId === "design-system" ? async (boardId, nextTitle) => {
-                await editorCalls.rpc.invoke("artifact.operate", { operation: "upsert-artboard", input: { id: boardId, title: nextTitle }, expectedRevision: revisionOf.current }).catch(() => undefined);
-              } : undefined}
-              onDeleteArtboard={editorCalls && view.typeId === "design-system" ? async boardId => {
-                const target = board.artboards.find(b => b.id === boardId);
-                if (editingBoardId === boardId) discardEditArtboard();
-                if (target?.docKind === "doc" && target.docId && target.docId !== "overview") {
-                  await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-doc", input: { id: target.docId }, expectedRevision: revisionOf.current }).catch(() => undefined);
-                } else {
-                  await editorCalls.rpc.invoke("artifact.operate", { operation: "delete-artboard", input: { id: boardId }, expectedRevision: revisionOf.current }).catch(() => undefined);
-                }
-              } : undefined}
-              onReorderPages={editorCalls && view.typeId === "design-system" ? async pageIds => {
-                await editorCalls.rpc.invoke("artifact.operate", { operation: "reorder-pages", input: { pageIds }, expectedRevision: revisionOf.current }).catch(() => undefined);
-              } : undefined}
-              onOrganizeArtboard={editorCalls && view.typeId === "design-system" ? async (boardId, targetPageId, beforeBoardId) => {
-                const input = beforeBoardId
-                  ? { id: boardId, targetPage: targetPageId, beforeId: beforeBoardId }
-                  : { id: boardId, targetPage: targetPageId };
-                await editorCalls.rpc.invoke("artifact.operate", { operation: "organize-artboard", input, expectedRevision: revisionOf.current }).catch(() => undefined);
-                setActiveBoardPage(targetPageId);
-                setSelection([`board:${boardId}`]);
-              } : undefined}
+              onEditArtboard={boundStage.onEditArtboard}
+              onAddPage={boundStage.onAddPage}
+              onRenamePage={boundStage.onRenamePage}
+              canDeletePage={boundStage.canDeletePage}
+              onDeletePage={boundStage.onDeletePage}
+              onAddArtboard={boundStage.onAddArtboard}
+              onRenameArtboard={boundStage.onRenameArtboard}
+              onDeleteArtboard={boundStage.onDeleteArtboard}
+              onReorderPages={boundStage.onReorderPages}
+              onOrganizeArtboard={boundStage.onOrganizeArtboard}
+              onAddSlide={boundStage.onAddSlide}
+              onDuplicateSlide={boundStage.onDuplicateSlide}
+              onToggleSkipSlide={boundStage.onToggleSkipSlide}
+              onToggleExtractSlide={boundStage.onToggleExtractSlide}
+              onDeleteSlide={boundStage.onDeleteSlide}
+              onReorderSlide={boundStage.onReorderSlide}
             />
             {!railCollapsed && (
-              <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize pages rail"
+              <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label={board.railMode === "filmstrip" ? "Resize slides rail" : "Resize pages rail"}
                 data-dragging={resizingPane === "rail" || undefined}
-                onPointerDown={startPaneResize("rail", railWidth, "right", 150, 360, setRailWidth)} title="Drag to resize pages rail" />
+                onPointerDown={startPaneResize("rail", railWidth, "right", 150, 360, setRailWidth)} title={board.railMode === "filmstrip" ? "Drag to resize slides rail" : "Drag to resize pages rail"} />
             )}
-          </>}
+          </>;
+          })()}
           <div ref={stageWrapRef} className="artifact-stage-wrap">
-            {board && view ? (
+            {board && view ? (() => {
+              const boundCanvas = stageAdapter?.bindActions({
+                board,
+                invokeOperation: (operation, input, expectedRevision) => editorCalls
+                  ? editorCalls.rpc.invoke("artifact.operate", { operation, input, expectedRevision: expectedRevision ?? revisionOf.current })
+                  : Promise.resolve(null),
+                getRevision: () => revisionOf.current,
+                setActivePage: setActiveBoardPage,
+                setSelection: ids => setSelection([...ids]),
+                startEditArtboard: artboard => { void startEditArtboard(artboard); },
+                discardEditArtboard,
+                editingBoardId,
+                setPendingEditBoardId: id => { pendingEditBoardIdRef.current = id; },
+                optimisticMoveArtboards: moves => {
+                  const moveMap = new Map(moves.map(m => [m.id, m] as const));
+                  setBoard(prev => prev ? {
+                    ...prev,
+                    artboards: prev.artboards.map(b => {
+                      const moved = moveMap.get(b.id);
+                      return moved ? { ...b, x: moved.x, y: moved.y } : b;
+                    }),
+                  } : prev);
+                },
+              }, Boolean(editorCalls && !view.fromOutside)) ?? {};
+              return (
               <ArtboardCanvas
                 board={board}
                 viewPrefix={view.prefix}
@@ -1587,25 +1664,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 onActivePageChange={pageId => setActiveBoardPage(pageId)}
                 onSelect={ids => setSelection([...ids])}
                 onArtboardResizeStart={() => { resizeBaseRevRef.current = revisionOf.current; }}
-                onArtboardResize={(id, width, height) => {
+                onArtboardResize={boundCanvas.onArtboardResize ? (id, width, height) => {
                   const baseRev = resizeBaseRevRef.current || revisionOf.current;
                   resizeBaseRevRef.current = null;
-                  if (editorCalls) void editorCalls.rpc.invoke("artifact.operate", { operation: "resize-artboard", input: { id, width, height }, expectedRevision: baseRev }).catch(() => undefined);
-                }}
+                  boundCanvas.onArtboardResize?.(id, width, height, baseRev);
+                } : undefined}
                 onArtboardMoveStart={() => { moveBaseRevRef.current = revisionOf.current; }}
-                onArtboardMove={editorCalls && view.typeId === "design-system" ? moves => {
-                  if (moves.length === 0) return;
+                onArtboardMove={boundCanvas.onArtboardMove ? moves => {
                   const baseRev = moveBaseRevRef.current || revisionOf.current;
                   moveBaseRevRef.current = null;
-                  const moveMap = new Map(moves.map(m => [m.id, m] as const));
-                  setBoard(prev => prev ? {
-                    ...prev,
-                    artboards: prev.artboards.map(b => {
-                      const moved = moveMap.get(b.id);
-                      return moved ? { ...b, x: moved.x, y: moved.y } : b;
-                    }),
-                  } : prev);
-                  void editorCalls.rpc.invoke("artifact.operate", { operation: "move-artboards", input: { moves }, expectedRevision: baseRev }).catch(() => undefined);
+                  boundCanvas.onArtboardMove?.(moves, baseRev);
                 } : undefined}
                 onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
                 commenting={commenting}
@@ -1622,13 +1690,14 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 editingLoading={editingLoading}
                 editingError={editingError}
                 artboardEditorRef={artboardEditorRef}
-                onStartEditBoard={view.typeId === "design-system" && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
+                onStartEditBoard={stageAdapter?.supportsInlineDocEdit && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
                 onChangeEditMarkdown={next => { editingMarkdownRef.current = next; setEditingMarkdown(next); setEditingDirty(next !== editingSavedMarkdownRef.current); }}
                 onSaveEditBoard={() => { void saveEditArtboard(); }}
                 onDiscardEditBoard={discardEditArtboard}
                 onExitEditBoard={() => { void exitEditArtboard(); }}
               />
-            ) : (
+              );
+            })() : (
               <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>
                 <div className="artifact-device" style={box.box}>
                   {/* The page before stays in its frame, in front, until the new one is good: its view is closed, and it loads nothing more. */}
@@ -1718,5 +1787,22 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onSend={sendReview} onSelectThread={selectThreadInPanel} note={reviewNote} />
           </>}
         </div>}
+    {presentShow && (
+      <div className="slides-present-overlay" role="dialog" aria-modal="true" aria-label={`Presenting ${name}`}>
+        <div className="slides-present-bar">
+          <span>{presentShow.slideCount} {presentShow.slideCount === 1 ? "slide" : "slides"} · Esc to exit</span>
+          <Button size="small" minimal icon={<AppIcon name="close" size={14} />} onClick={stopPresent}>Exit</Button>
+        </div>
+        <iframe
+          key={presentShow.showId}
+          className="slides-present-frame"
+          src={presentShow.audienceUrl}
+          title={`Presentation of ${name}`}
+          sandbox="allow-scripts"
+          allow=""
+          referrerPolicy="no-referrer"
+        />
+      </div>
+    )}
   </div>;
 }

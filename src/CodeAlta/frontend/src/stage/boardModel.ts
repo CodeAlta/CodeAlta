@@ -4,13 +4,24 @@ export type StageViewMode = "board" | "focused" | "grid";
 /** Active pointer tool on the spatial stage. */
 export type StageTool = "select" | "hand" | "interact" | "comment";
 
+/** Logical kind of board manifest (`artboards` for design systems, `slides` for presentations). */
+export type BoardKind = "artboards" | "slides";
+
+/** Left rail layout mode (`tree` for grouped pages/artboards, `filmstrip` for ordered slides). */
+export type BoardRailMode = "tree" | "filmstrip";
+
+/** Hard parsing bounds for untrusted `generated/board.json` payloads. */
+export const MAX_BOARD_PAGES = 64;
+export const MAX_BOARD_SECTIONS = 256;
+export const MAX_BOARD_ARTBOARDS = 512;
+
 /** One logical page inside a multi-page board manifest (`generated/board.json`). */
 export type BoardPage = Readonly<{ id: string; name: string }>;
 
 /** One spatial section label placed above a group of artboards on a page. */
 export type BoardSection = Readonly<{ id: string; page: string; title: string; x: number; y: number }>;
 
-/** One spatial artboard placed on a page inside `generated/board.json`. */
+/** One spatial artboard (or slide) placed on a page inside `generated/board.json`. */
 export type BoardArtboard = Readonly<{
   id: string;
   page: string;
@@ -27,11 +38,22 @@ export type BoardArtboard = Readonly<{
   docId?: string | null;
   docPath?: string | null;
   docKind?: "doc" | "notes" | null;
+  /** Optional v2 slide metadata (populated when `BoardManifest.kind === "slides"`). */
+  slideIndex?: number | null;
+  section?: string | null;
+  skipped?: boolean;
+  hasNotes?: boolean;
+  stepCount?: number;
+  sourceFile?: string | null;
+  layout?: string | null;
+  thumbnailKey?: string | null;
 }>;
 
-/** Declarative multi-page artboard layout manifest (`generated/board.json`). */
+/** Declarative multi-page artboard / slide layout manifest (`generated/board.json`). */
 export type BoardManifest = Readonly<{
   schemaVersion: number;
+  kind?: BoardKind;
+  railMode?: BoardRailMode;
   defaultView: StageViewMode;
   coverArtboard: string;
   pages: readonly BoardPage[];
@@ -54,6 +76,8 @@ const safeRelFile = (value: unknown): value is string =>
   && !value.includes("://")
   && /^[A-Za-z0-9_./-]+$/u.test(value);
 const finite = (value: unknown, fallback: number): number => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+const shortText = (value: unknown, maxLen: number): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim().slice(0, maxLen) : null;
 
 /** Safely parses an untrusted `generated/board.json` payload into a bounded `BoardManifest`, or null when invalid. */
 export function parseBoardManifest(raw: unknown): BoardManifest | null {
@@ -61,7 +85,7 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
   const obj = raw as Record<string, unknown>;
   const pages: BoardPage[] = [];
   if (Array.isArray(obj.pages)) {
-    for (const p of obj.pages.slice(0, 64)) {
+    for (const p of obj.pages.slice(0, MAX_BOARD_PAGES)) {
       if (!p || typeof p !== "object") continue;
       const rec = p as Record<string, unknown>;
       if (safeId(rec.id) && typeof rec.name === "string" && rec.name.trim()) {
@@ -72,7 +96,7 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
 
   const sections: BoardSection[] = [];
   if (Array.isArray(obj.sections)) {
-    for (const s of obj.sections.slice(0, 128)) {
+    for (const s of obj.sections.slice(0, MAX_BOARD_SECTIONS)) {
       if (!s || typeof s !== "object") continue;
       const rec = s as Record<string, unknown>;
       if (safeId(rec.id) && safeId(rec.page) && typeof rec.title === "string") {
@@ -83,7 +107,7 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
 
   const artboards: BoardArtboard[] = [];
   if (Array.isArray(obj.artboards)) {
-    for (const a of obj.artboards.slice(0, 128)) {
+    for (const a of obj.artboards.slice(0, MAX_BOARD_ARTBOARDS)) {
       if (!a || typeof a !== "object") continue;
       const rec = a as Record<string, unknown>;
       if (!safeId(rec.id) || !safeId(rec.page) || !safeRelFile(rec.file)) continue;
@@ -108,6 +132,16 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
         docPath = `docs/${inferred}.md`;
         docKind = "doc";
       }
+
+      const slideIndex = typeof rec.slideIndex === "number" && Number.isInteger(rec.slideIndex) && rec.slideIndex >= 0 ? rec.slideIndex : null;
+      const section = shortText(rec.section, 80);
+      const skipped = rec.skipped === true ? true : undefined;
+      const hasNotes = rec.hasNotes === true ? true : undefined;
+      const stepCount = typeof rec.stepCount === "number" && Number.isInteger(rec.stepCount) && rec.stepCount >= 0 ? rec.stepCount : undefined;
+      const sourceFile = safeRelFile(rec.sourceFile) ? rec.sourceFile : null;
+      const layout = shortText(rec.layout, 64);
+      const thumbnailKey = typeof rec.thumbnailKey === "string" && /^[A-Za-z0-9_-]{4,64}$/u.test(rec.thumbnailKey) ? rec.thumbnailKey : null;
+
       artboards.push({
         id: rec.id,
         page: rec.page,
@@ -124,6 +158,14 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
         docId,
         docPath,
         docKind,
+        ...(slideIndex !== null ? { slideIndex } : {}),
+        ...(section !== null ? { section } : {}),
+        ...(skipped !== undefined ? { skipped } : {}),
+        ...(hasNotes !== undefined ? { hasNotes } : {}),
+        ...(stepCount !== undefined ? { stepCount } : {}),
+        ...(sourceFile !== null ? { sourceFile } : {}),
+        ...(layout !== null ? { layout } : {}),
+        ...(thumbnailKey !== null ? { thumbnailKey } : {}),
       });
     }
   }
@@ -134,10 +176,14 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
     pages.push({ id: firstPage, name: firstPage });
   }
 
+  const kind: BoardKind = obj.kind === "slides" ? "slides" : "artboards";
+  const railMode: BoardRailMode = obj.railMode === "filmstrip" ? "filmstrip" : "tree";
   const defaultView: StageViewMode = obj.defaultView === "focused" || obj.defaultView === "grid" ? obj.defaultView : "board";
   const coverArtboard = safeId(obj.coverArtboard) && artboards.some(b => b.id === obj.coverArtboard) ? obj.coverArtboard : artboards[0]!.id;
   return {
     schemaVersion: finite(obj.schemaVersion, 1),
+    kind,
+    railMode,
     defaultView,
     coverArtboard,
     pages,

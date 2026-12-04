@@ -154,6 +154,18 @@ export type ArtifactsApi = Readonly<{
   inputsUpdate?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   inputsDetach?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   board?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; boardJson?: string | null }>>;
+  presentStart?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{
+    status: string; showId?: string | null; frozenRevision?: string | null; slideCount?: number | null; audienceUrl?: string | null; error?: string | null;
+  }>>;
+  presentStop?(request: { expectedEpoch: string; showId: string }): Promise<Readonly<{ status: string }>>;
+}>;
+
+/** Frozen audience-only presentation show started via `presentStart`. */
+export type ArtifactPresentShow = Readonly<{
+  showId: string;
+  frozenRevision: string;
+  slideCount: number;
+  audienceUrl: string;
 }>;
 
 /** Live status of one bound input on a consumer artifact. */
@@ -206,6 +218,10 @@ export type ArtifactsHost = Readonly<{
   inputsDetach?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   /** Reads a bounded, link-safe `generated/board.json` via RPC without violating Desktop's connect-src CSP. */
   board?(view: ArtifactViewOpened): Promise<unknown | null>;
+  /** Starts a frozen, allowlisted audience-only presentation snapshot (`/p/<showToken>/index.html`). */
+  presentStart?(view: ArtifactViewOpened): Promise<Readonly<{ show: ArtifactPresentShow; error?: undefined } | { show?: undefined; error: string }>>;
+  /** Stops an active presentation show and immediately revokes its `/p/<showToken>/` audience route. */
+  presentStop?(showId: string): Promise<void>;
   /** Asks the person at the computer to trust what a view showed: the system asks them, and the page cannot answer for them. */
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
   /** Takes back the trust of the artifact of a view; false when it could not be. */
@@ -321,6 +337,37 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return JSON.parse(reply.boardJson) as unknown;
       } catch {
         return null;
+      }
+    },
+    async presentStart(view) {
+      if (!api.presentStart) return { error: "unavailable" };
+      try {
+        const reply = await api.presentStart({ expectedEpoch: epoch, token: view.token });
+        if (reply.status !== "ok" || !reply.showId || !reply.audienceUrl) {
+          return { error: reply.error || reply.status };
+        }
+        // Only accept a frozen `/p/<32-hex>/index.html` URL on the artifact scheme.
+        if (!/^artifact:\/\/[a-z0-9.-]+\/p\/[0-9a-f]{32}\/index\.html$/u.test(reply.audienceUrl)) {
+          return { error: "invalid_audience_url" };
+        }
+        return {
+          show: {
+            showId: reply.showId,
+            frozenRevision: reply.frozenRevision ?? "",
+            slideCount: reply.slideCount ?? 0,
+            audienceUrl: reply.audienceUrl,
+          },
+        };
+      } catch {
+        return { error: "failed" };
+      }
+    },
+    async presentStop(showId) {
+      if (!api.presentStop || !showId) return;
+      try {
+        await api.presentStop({ expectedEpoch: epoch, showId });
+      } catch {
+        // Best-effort revoke; closing the view also revokes any show owned by the view.
       }
     },
     async operate(view, operation, input, revision) {

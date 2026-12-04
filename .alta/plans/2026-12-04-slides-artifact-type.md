@@ -829,7 +829,7 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
     - `SlidesHtmlExporter` (`Id = "html"`, single self-contained offline HTML stripping notes/skipped/review; refuses with guidance toward `slides-web-zip` if media exceeds inline budget),
     - `SlidesWebZipExporter` (`Id = "slides-web-zip"`, `FileExtension = ".zip"`, separate audience-only offline Web bundle—never writing ZIP bytes to `.html` and never leaking source `deck.md`/notes like whole-artifact `.alta-artifact.zip`),
     - `SlidesNotesExporter` (`Id = "notes"`, clean `.md` speaker script).
-- [ ] **1.4 Core upgrade #2 (`StageHostAdapter`, lifted scale caps, filmstrip still cache) & Slice 1 Frozen Audience-Only Present**
+- [ ] **1.4 Core upgrade #2 (`StageHostAdapter`, lifted scale caps, filmstrip still cache) & Slice 1 Frozen Audience-Only Present** *(core Slice 1B landed: `boardModel` 512 cap + v2 fields, `MaximumBoardJsonBytes` 1 MiB, `StageHostAdapter` + `ArtifactTab` refactor, `StageNavigatorRail` filmstrip mode, and frozen `/p/<showToken>/` audience snapshot + fullscreen `sandbox="allow-scripts"` Present overlay; remaining: `SlideThumbnailCache.ts` still previews, `NotesDrawer` + Markdown split drawer, and `ArtifactBrowserServer` audience route)*
   - Lift `boardModel.ts` cap (`128 → 512`) and `ArtifactsRpc.Inputs.cs` `MaximumBoardJsonBytes` (`256 KiB → 1 MiB`), and add `kind`, `railMode`, `slideIndex`, `skipped`, `section`, `hasNotes`, `stepCount`, `sourceFile`, `thumbnailKey`.
   - Create `src/CodeAlta/frontend/src/stage/stageAdapter.ts` (`StageHostAdapter`), `designSystemStageAdapter.ts`, and `slidesStageAdapter.ts`; refactor `src/CodeAlta/frontend/src/artifacts/ArtifactTab.tsx` to eliminate all hardcoded `view.typeId === "design-system"` branches.
   - Add `SlideFilmstrip` mode to `StageNavigatorRail.tsx` backed by `SlideThumbnailCache.ts` (virtualized still thumbnails keyed by `(slideContent, theme, fontAssets, viewport, motionPhase)` with offscreen/stale cancellation—NOT one live iframe per card), slide numbers, section headers, skip slash badge, hover `+` insert, drag-reorder, multi-select, and `⋯` menu (Duplicate / Skip / Change Layout / Extract-Inline / Open Markdown / Delete).
@@ -838,7 +838,7 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
 - [x] **1.5 Built-in `artifact-slides` skill & agent prompt**
   - Create `src/CodeAlta.Catalog/BuiltinSkills/artifact-slides/SKILL.md` (presentation craft, 1920×1080 safe area, `deck.md` grammar, static-first motion, guarded ops, honest export reporting) and `src/CodeAlta.Orchestration/content/prompts/agents/artifact-slides.prompt.md`.
   - Update `src/CodeAlta.Catalog.Tests/SkillCatalogTests.cs` built-in skill assertions.
-- [ ] **1.6 Slice 1 verification & stop/go gate**
+- [ ] **1.6 Slice 1 verification & stop/go gate** *(automated parser/compiler/ops/exporter/isolation/129+300-slide tests green; remaining: live Debug `--dev` visual validation once `NotesDrawer` & `SlideThumbnailCache` land)*
   - Automated tests (`SlidesParserTests`, `SlidesCompilerTests`, `SlidesOperationTests`, `SlidesAudienceIsolationTests`, `stage.test.ts`):
     - Single/split/hybrid decks produce identical semantic snapshots; no-op compile writes 0 source bytes.
     - Grammar torture suite: `---` inside fenced code, multiline HTML comments, nested containers, fenced notes, Setext headings; duplicate YAML keys/aliases/depth limits; mixed LF/CRLF; BOM; astral Unicode; reserved OS device names & case-insensitive ID/file collisions; occupied include targets.

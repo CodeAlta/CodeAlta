@@ -25,6 +25,13 @@ export type StageNavigatorRailProps = Readonly<{
   onDeleteArtboard?: (boardId: string) => void | Promise<void>;
   onReorderPages?: (pageIds: readonly string[]) => void | Promise<void>;
   onOrganizeArtboard?: (boardId: string, targetPageId: string, beforeBoardId?: string | null) => void | Promise<void>;
+  /** Filmstrip-mode (slides) actions. */
+  onAddSlide?: (afterSlideId?: string | null) => void | Promise<void>;
+  onDuplicateSlide?: (slideId: string) => void | Promise<void>;
+  onToggleSkipSlide?: (slide: BoardArtboard) => void | Promise<void>;
+  onToggleExtractSlide?: (slide: BoardArtboard) => void | Promise<void>;
+  onDeleteSlide?: (slideId: string) => void | Promise<void>;
+  onReorderSlide?: (slideId: string, beforeSlideId: string | null) => void | Promise<void>;
 }>;
 
 type DragItem =
@@ -62,6 +69,12 @@ export function StageNavigatorRail({
   onDeleteArtboard,
   onReorderPages,
   onOrganizeArtboard,
+  onAddSlide,
+  onDuplicateSlide,
+  onToggleSkipSlide,
+  onToggleExtractSlide,
+  onDeleteSlide,
+  onReorderSlide,
 }: StageNavigatorRailProps) {
   const [addingPage, setAddingPage] = useState(false);
   const [newPageName, setNewPageName] = useState("");
@@ -80,11 +93,241 @@ export function StageNavigatorRail({
   }, [selectedBoardId, selectedBoardIds]);
 
   if (collapsed) {
+    const label = board.railMode === "filmstrip" ? "slides" : "pages";
     return (
-      <aside className="stage-rail stage-rail-collapsed" aria-label="Pages navigation">
-        <Tooltip content="Show pages rail" placement="right">
-          <Button size="small" minimal icon={<AppIcon name="sidebar" size={14} />} aria-label="Expand pages rail" onClick={onToggleCollapse} />
+      <aside className="stage-rail stage-rail-collapsed" aria-label={board.railMode === "filmstrip" ? "Slides navigation" : "Pages navigation"}>
+        <Tooltip content={`Show ${label} rail`} placement="right">
+          <Button size="small" minimal icon={<AppIcon name="sidebar" size={14} />} aria-label={`Expand ${label} rail`} onClick={onToggleCollapse} />
         </Tooltip>
+      </aside>
+    );
+  }
+
+  if (board.railMode === "filmstrip") {
+    const slides = board.artboards;
+    const activeSlideId = selectedBoardId ?? slides[0]?.id ?? null;
+
+    const moveSlideRelative = (slideId: string, targetSlideId: string, position: "before" | "after") => {
+      if (!onReorderSlide || slideId === targetSlideId) return;
+      const without = slides.filter(s => s.id !== slideId);
+      const targetIdx = without.findIndex(s => s.id === targetSlideId);
+      if (targetIdx < 0) return;
+      const insertAt = position === "before" ? targetIdx : targetIdx + 1;
+      const beforeId = insertAt < without.length ? without[insertAt]!.id : null;
+      const currentIdx = slides.findIndex(s => s.id === slideId);
+      if (currentIdx >= 0 && currentIdx === insertAt) return;
+      void onReorderSlide(slideId, beforeId);
+    };
+
+    const moveSlideByDelta = (slideIndex: number, delta: -1 | 1) => {
+      if (!onReorderSlide) return;
+      const targetIdx = slideIndex + delta;
+      if (targetIdx < 0 || targetIdx >= slides.length) return;
+      const moving = slides[slideIndex]!;
+      if (delta < 0) {
+        void onReorderSlide(moving.id, slides[targetIdx]!.id);
+      } else {
+        const afterTarget = slides[targetIdx + 1]?.id ?? null;
+        void onReorderSlide(moving.id, afterTarget);
+      }
+    };
+
+    let lastSection: string | null = null;
+
+    return (
+      <aside className="stage-rail stage-rail-filmstrip" aria-label="Slides navigation" style={width ? { width, maxWidth: "40%" } : undefined}>
+        <div className="stage-rail-head">
+          <span className="stage-rail-title">
+            Slides <Tag minimal round className="stage-rail-page-count">{slides.length}</Tag>
+          </span>
+          <div className="stage-rail-head-actions">
+            {onAddSlide && (
+              <Tooltip content="Add slide">
+                <Button
+                  size="small"
+                  minimal
+                  icon={<AppIcon name="plus" size={13} />}
+                  aria-label="Add slide"
+                  onClick={() => { void onAddSlide(activeSlideId); }}
+                />
+              </Tooltip>
+            )}
+            <Tooltip content="Hide slides rail">
+              <Button size="small" minimal icon={<AppIcon name="sidebar" size={13} />} aria-label="Collapse slides rail" onClick={onToggleCollapse} />
+            </Tooltip>
+          </div>
+        </div>
+
+        <div className="stage-rail-list stage-filmstrip-list" role="listbox" aria-label="Deck slides">
+          {slides.map((slide, idx) => {
+            const selected = selectedSet.has(slide.id);
+            const showSectionHeader = Boolean(slide.section && slide.section !== lastSection);
+            if (slide.section) lastSection = slide.section;
+            const slideMenuKey = `slide:${slide.id}`;
+            const isMenuOpen = openMenuKey === slideMenuKey;
+            const canDragSlide = Boolean(onReorderSlide && slides.length > 1);
+            const canDelete = Boolean(onDeleteSlide && slides.length > 1);
+            const isIncluded = Boolean(slide.sourceFile && slide.sourceFile !== "deck.md");
+            const dropPos = dropTarget?.kind === "board-order" && dropTarget.boardId === slide.id ? dropTarget.position : undefined;
+            const hasMenu = Boolean(onAddSlide || onDuplicateSlide || onToggleSkipSlide || onToggleExtractSlide || (onReorderSlide && slides.length > 1) || canDelete);
+
+            return (
+              <div key={slide.id} className="stage-filmstrip-item-wrap">
+                {showSectionHeader && (
+                  <div className="stage-filmstrip-section">{slide.section}</div>
+                )}
+                <div
+                  className="stage-rail-board-row stage-filmstrip-row"
+                  data-selected={selected || undefined}
+                  data-skipped={slide.skipped || undefined}
+                  data-menu-open={isMenuOpen || undefined}
+                  data-dragging={(dragItem?.kind === "board" && dragItem.id === slide.id) || undefined}
+                  data-drop-position={dropPos}
+                  draggable={canDragSlide}
+                  onDragStart={e => {
+                    if (!canDragSlide) return;
+                    e.stopPropagation();
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", `slide:${slide.id}`);
+                    setDragItem({ kind: "board", id: slide.id, pageId: slide.page });
+                  }}
+                  onDragEnd={clearDrag}
+                  onDragOver={e => {
+                    if (!dragItem || dragItem.kind !== "board" || !onReorderSlide || dragItem.id === slide.id) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = "move";
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position = (e.clientY - rect.top) < rect.height / 2 ? "before" : "after";
+                    setDropTarget({ kind: "board-order", boardId: slide.id, pageId: slide.page, position });
+                  }}
+                  onDragLeave={e => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDropTarget(prev => prev?.kind === "board-order" && prev.boardId === slide.id ? null : prev);
+                    }
+                  }}
+                  onDrop={e => {
+                    if (!dragItem || dragItem.kind !== "board" || dragItem.id === slide.id) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position = (e.clientY - rect.top) < rect.height / 2 ? "before" : "after";
+                    moveSlideRelative(dragItem.id, slide.id, position);
+                    clearDrag();
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className="stage-rail-board-btn stage-filmstrip-card"
+                    data-selected={selected || undefined}
+                    data-skipped={slide.skipped || undefined}
+                    onClick={e => onSelectArtboard(slide.id, slide.page, e.shiftKey)}
+                    title={[
+                      `${idx + 1}. ${slide.title}`,
+                      slide.layout ? `layout: ${slide.layout}` : null,
+                      slide.skipped ? "skipped in presentation" : null,
+                      slide.hasNotes ? "has speaker notes" : null,
+                      canDragSlide ? "drag to reorder" : null,
+                    ].filter(Boolean).join(" · ")}
+                  >
+                    <span className="stage-filmstrip-num">{String(idx + 1).padStart(2, "0")}</span>
+                    <span className="stage-filmstrip-meta">
+                      <span className="stage-rail-board-title">{slide.title}</span>
+                      <span className="stage-filmstrip-badges">
+                        {slide.layout && <span className="stage-filmstrip-layout">{slide.layout}</span>}
+                        {slide.skipped && <span className="stage-filmstrip-pill" data-kind="skipped">Skip</span>}
+                        {slide.hasNotes && (
+                          <span className="stage-filmstrip-notes" aria-label="Has speaker notes" title="Has speaker notes">
+                            <AppIcon name="notes" size={10} />
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                  {hasMenu && (
+                    <div className="stage-rail-row-actions">
+                      <PopoverNext
+                        isOpen={isMenuOpen}
+                        onInteraction={nextOpen => setOpenMenuKey(nextOpen ? slideMenuKey : null)}
+                        placement="bottom-end"
+                        arrow={false}
+                        content={
+                          <Menu>
+                            {onAddSlide && (
+                              <MenuItem
+                                icon={<AppIcon name="plus" size={13} />}
+                                text="Add slide after"
+                                onClick={() => { setOpenMenuKey(null); void onAddSlide(slide.id); }}
+                              />
+                            )}
+                            {onDuplicateSlide && (
+                              <MenuItem
+                                icon={<AppIcon name="duplicate" size={13} />}
+                                text="Duplicate slide"
+                                onClick={() => { setOpenMenuKey(null); void onDuplicateSlide(slide.id); }}
+                              />
+                            )}
+                            {onToggleSkipSlide && (
+                              <MenuItem
+                                icon={<AppIcon name={slide.skipped ? "eye" : "hide"} size={13} />}
+                                text={slide.skipped ? "Include in show" : "Skip in show"}
+                                onClick={() => { setOpenMenuKey(null); void onToggleSkipSlide(slide); }}
+                              />
+                            )}
+                            {onToggleExtractSlide && (
+                              <MenuItem
+                                icon={<AppIcon name={isIncluded ? "folderInput" : "fileText"} size={13} />}
+                                text={isIncluded ? "Inline into deck.md" : "Extract to slides/"}
+                                onClick={() => { setOpenMenuKey(null); void onToggleExtractSlide(slide); }}
+                              />
+                            )}
+                            {onReorderSlide && slides.length > 1 && (
+                              <>
+                                <MenuDivider />
+                                <MenuItem
+                                  icon={<AppIcon name="arrowUp" size={13} />}
+                                  text="Move up"
+                                  disabled={idx === 0}
+                                  onClick={() => { setOpenMenuKey(null); moveSlideByDelta(idx, -1); }}
+                                />
+                                <MenuItem
+                                  icon={<AppIcon name="arrowDown" size={13} />}
+                                  text="Move down"
+                                  disabled={idx === slides.length - 1}
+                                  onClick={() => { setOpenMenuKey(null); moveSlideByDelta(idx, 1); }}
+                                />
+                              </>
+                            )}
+                            {canDelete && (
+                              <>
+                                <MenuDivider />
+                                <MenuItem
+                                  icon={<AppIcon name="trash" size={13} />}
+                                  intent="danger"
+                                  text="Delete slide"
+                                  onClick={() => { setOpenMenuKey(null); void onDeleteSlide!(slide.id); }}
+                                />
+                              </>
+                            )}
+                          </Menu>
+                        }
+                      >
+                        <Button
+                          size="small"
+                          minimal
+                          icon={<AppIcon name="ellipsis" size={11} />}
+                          aria-label={`More actions for slide ${idx + 1}`}
+                        />
+                      </PopoverNext>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </aside>
     );
   }

@@ -33,12 +33,17 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     /// <summary>The most views open at once; opening one more closes the oldest, whose frame then gets nothing.</summary>
     internal const int MaximumViews = 64;
 
+    /// <summary>The most frozen audience snapshots open at once.</summary>
+    internal const int MaximumAudienceSnapshots = 16;
+
     private const string HelperPath = ArtifactPath.HostPrefix + "/helper.js";
     private const string HelperResource = "CodeAlta.Desktop.Artifacts.artifactHelper.js";
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, DesktopArtifactView> _views = new(StringComparer.Ordinal);
     private readonly Queue<string> _order = new();
+    private readonly Dictionary<string, DesktopAudienceSnapshot> _audienceSnapshots = new(StringComparer.Ordinal);
+    private readonly Queue<string> _audienceOrder = new();
     private readonly Func<ReadOnlyMemory<byte>> _profileSecret;
     private readonly ReadOnlyMemory<byte> _helper;
     private readonly string? _vendorRoot;
@@ -183,13 +188,80 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         lock (_gate) return _views.GetValueOrDefault(token);
     }
 
-    /// <summary>Tells whether an address is one of a document under the token of an open view, on the origin of that view.</summary>
+    /// <summary>
+    /// Opens a frozen, allowlisted audience-only presentation snapshot on <c>artifact://&lt;origin&gt;/p/&lt;token&gt;/</c>.
+    /// Serves ONLY the exact in-memory files provided, injects ZERO Desktop helper script, and never reads from disk.
+    /// </summary>
+    internal DesktopAudienceSnapshot OpenAudienceSnapshot(
+        string folder,
+        string revision,
+        IReadOnlyDictionary<string, (byte[] Bytes, string ContentType)> allowlistedFiles)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
+        ArgumentNullException.ThrowIfNull(allowlistedFiles);
+        var full = Path.GetFullPath(folder);
+        var frozen = new Dictionary<string, (byte[] Bytes, string ContentType)>(allowlistedFiles.Count, StringComparer.Ordinal);
+        foreach (var (rel, entry) in allowlistedFiles)
+        {
+            if (ArtifactPath.IsSafe(rel))
+                frozen[rel] = (entry.Bytes.ToArray(), entry.ContentType);
+        }
+
+        // Audience snapshots have zero external network origins and inject no Desktop helper script.
+        var snapshot = new DesktopAudienceSnapshot(
+            Token: NewToken(),
+            Origin: ArtifactOrigin.Compute(_profileSecret().Span, full),
+            Revision: revision,
+            Headers: ArtifactResponsePolicy.Build([], FrameAncestor),
+            Files: frozen);
+
+        lock (_gate)
+        {
+            _audienceSnapshots[snapshot.Token] = snapshot;
+            _audienceOrder.Enqueue(snapshot.Token);
+            while (_audienceSnapshots.Count > MaximumAudienceSnapshots && _audienceOrder.TryDequeue(out var oldest))
+                _audienceSnapshots.Remove(oldest);
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>Closes a frozen audience snapshot so its URL immediately returns 404.</summary>
+    internal bool CloseAudienceSnapshot(string? token)
+    {
+        if (string.IsNullOrEmpty(token)) return false;
+        lock (_gate) return _audienceSnapshots.Remove(token);
+    }
+
+    /// <summary>Gets an open frozen audience snapshot by its token, or null.</summary>
+    internal DesktopAudienceSnapshot? FindAudienceSnapshot(string? token)
+    {
+        if (string.IsNullOrEmpty(token)) return null;
+        lock (_gate) return _audienceSnapshots.GetValueOrDefault(token);
+    }
+
+    /// <summary>Tells whether an address is one of a document under the token of an open view or frozen audience snapshot.</summary>
     /// <param name="uri">The address a frame goes to.</param>
     /// <returns>Whether a frame that shows an artifact may go there: it stays in the view it shows, or in another open one.</returns>
     internal bool IsOfOpenView(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        return ViewOf(uri, out _) is not null;
+        return AudienceOf(uri, out _) is not null || ViewOf(uri, out _) is not null;
+    }
+
+    private DesktopAudienceSnapshot? AudienceOf(Uri uri, out string rest)
+    {
+        rest = string.Empty;
+        if (!uri.IsAbsoluteUri || uri.Scheme != Scheme || !string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort
+            || AudiencePath().Match(uri.AbsolutePath) is not { Success: true } match
+            || FindAudienceSnapshot(match.Groups[1].Value) is not { } snapshot
+            || !string.Equals(uri.Host, snapshot.Origin, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        rest = match.Groups[2].Value;
+        return snapshot;
     }
 
     // The open view an address is of, and what follows its token: the scheme of the views, the origin of that view
@@ -233,7 +305,21 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     {
         ArgumentNullException.ThrowIfNull(request);
         var head = request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
-        if ((!head && !request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)) || ViewOf(request.Uri, out var rest) is not { } view) return NotFound();
+        if (!head && !request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)) return NotFound();
+
+        // Frozen audience-only route (`/p/<showToken>/...`): serves ONLY allowlisted in-memory files, ZERO helper injection, ZERO disk reads.
+        if (AudienceOf(request.Uri, out var audienceRest) is { } audience)
+        {
+            string audiencePath;
+            try { audiencePath = Uri.UnescapeDataString(audienceRest); }
+            catch (UriFormatException) { return NotFound(); }
+            if (string.IsNullOrEmpty(audiencePath)) audiencePath = ArtifactContent.IndexDocument;
+            if (!ArtifactPath.IsSafe(audiencePath) || !audience.Files.TryGetValue(audiencePath, out var frozenFile))
+                return NotFound();
+            return NeoResourceResponse.FromBytes(head ? default : frozenFile.Bytes, frozenFile.ContentType, audience.Headers);
+        }
+
+        if (ViewOf(request.Uri, out var rest) is not { } view) return NotFound();
         // The folder of a plain document was found to be one of a project when the view opened: one that leads
         // elsewhere since (it, or a folder above it, became a link) is not the folder that was opened.
         if (view.PhysicalFolder is { } opened && !StillAt(view.Folder, opened)) return NotFound();
@@ -409,6 +495,24 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 
     [GeneratedRegex("^/v/([0-9a-f]{32})/(.*)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex ViewPath();
+
+    [GeneratedRegex("^/p/([0-9a-f]{32})/(.*)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex AudiencePath();
+}
+
+/// <summary>A frozen, allowlisted audience-only presentation snapshot served without Desktop helper injection or disk access.</summary>
+internal sealed record DesktopAudienceSnapshot(
+    string Token,
+    string Origin,
+    string Revision,
+    IReadOnlyDictionary<string, string> Headers,
+    IReadOnlyDictionary<string, (byte[] Bytes, string ContentType)> Files)
+{
+    /// <summary>Gets the root prefix of this frozen audience snapshot.</summary>
+    internal string Prefix => $"{DesktopArtifactViews.Scheme}://{Origin}/p/{Token}/";
+
+    /// <summary>Gets the URL of <c>index.html</c> inside this frozen audience snapshot.</summary>
+    internal string IndexUrl => Prefix + ArtifactContent.IndexDocument;
 }
 
 /// <summary>An open view of an artifact.</summary>

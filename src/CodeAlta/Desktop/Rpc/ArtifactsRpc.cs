@@ -31,6 +31,7 @@ internal sealed partial class ArtifactsService
     private readonly ArtifactBrowserServer? _browser;
     private readonly Func<string, string, CancellationToken, Task<string?>>? _send;
     private readonly DesktopArtifactContexts? _contexts;
+    private readonly PresentationShowController? _present;
     private readonly string _epoch = string.Empty;
 
     /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
@@ -56,6 +57,7 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(views);
         ArgumentNullException.ThrowIfNull(epoch);
         (_artifacts, _places, _views, _epoch, _tabs, _browser) = (artifacts, places, views, epoch, tabs, browser);
+        _present = new PresentationShowController(views);
     }
 
     /// <summary>
@@ -185,6 +187,7 @@ internal sealed partial class ArtifactsService
             if (outcome == ArtifactTrustOutcome.Trusted)
             {
                 TrustChanged(view.Folder);
+                _present?.StopForFolder(view.Folder);
                 _views.CloseFolder(view.Folder);
                 EndExportsOfClosedViews();
             }
@@ -226,6 +229,7 @@ internal sealed partial class ArtifactsService
             // the documents that had it, in this tab and in every other. They close first: what waits for a person on
             // one of them holds the artifact, and is ended, and nothing starts on a view that is closed, so that
             // taking a trust back waits for nobody.
+            _present?.StopForFolder(view.Folder);
             _views.CloseFolder(view.Folder);
             EndExportsOfClosedViews();
             bool revoked;
@@ -240,6 +244,7 @@ internal sealed partial class ArtifactsService
                 // the tabs open their views again as they were.) One that read the trust before and is registered
                 // after this is told by the count of the changes, and reads again.
                 TrustChanged(view.Folder);
+                _present?.StopForFolder(view.Folder);
                 _views.CloseFolder(view.Folder);
                 EndExportsOfClosedViews();
             }
@@ -281,6 +286,7 @@ internal sealed partial class ArtifactsService
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         _contexts?.ForgetView(request.Token);
         _editors.TryRemove(request.Token, out _);
+        _present?.StopForView(request.Token);
         // The view closes first: what starts on it after that finds it closed, and what started before is ended.
         var closed = _views.Close(request.Token);
         EndExport(request.Token);

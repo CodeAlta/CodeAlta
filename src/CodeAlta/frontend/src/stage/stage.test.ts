@@ -236,3 +236,128 @@ test("ArtboardCanvas and StageNavigatorRail support drag-move, multi-select alig
   assert.ok(railSource.includes("Move to page"), "Expected accessible Move to page menu in StageNavigatorRail.");
   assert.ok(railSource.includes('e.key === "F2"'), "Expected F2 inline rename shortcut in StageNavigatorRail.");
 });
+
+test("parseBoardManifest supports v2 slides metadata and preserves all slides past the legacy 128 cap (129 & 300 slides)", async () => {
+  const { MAX_BOARD_ARTBOARDS } = await import("./boardModel");
+  assert.equal(MAX_BOARD_ARTBOARDS, 512);
+
+  for (const count of [129, 300]) {
+    const artboards = Array.from({ length: count }, (_, i) => ({
+      id: `slide-${i + 1}`,
+      page: "deck",
+      title: `Slide ${i + 1}`,
+      file: `generated/slides/slide-${i + 1}.html`,
+      x: (i % 4) * 2040,
+      y: Math.floor(i / 4) * 1260,
+      width: 1920,
+      height: 1080,
+      sizing: "fixed",
+      radius: 12,
+      slideIndex: i,
+      section: i % 10 === 0 ? `Section ${i / 10 + 1}` : null,
+      skipped: i === 5,
+      hasNotes: i % 2 === 0,
+      stepCount: i % 3,
+      sourceFile: i === 2 ? "slides/custom.md" : "deck.md",
+      layout: "content",
+      thumbnailKey: `thumb_${String(i).padStart(4, "0")}`,
+    }));
+    const manifest = parseBoardManifest({
+      schemaVersion: 2,
+      kind: "slides",
+      railMode: "filmstrip",
+      defaultView: "focused",
+      coverArtboard: "slide-1",
+      pages: [{ id: "deck", name: "Large Deck" }],
+      sections: [],
+      artboards,
+    });
+    assert.ok(manifest);
+    assert.equal(manifest.schemaVersion, 2);
+    assert.equal(manifest.kind, "slides");
+    assert.equal(manifest.railMode, "filmstrip");
+    assert.equal(manifest.artboards.length, count, `Expected all ${count} slides without truncation.`);
+    assert.equal(manifest.artboards[count - 1]!.id, `slide-${count}`);
+    assert.equal(manifest.artboards[5]!.skipped, true);
+    assert.equal(manifest.artboards[0]!.hasNotes, true);
+    assert.equal(manifest.artboards[2]!.sourceFile, "slides/custom.md");
+    assert.equal(manifest.artboards[0]!.section, "Section 1");
+    assert.equal(manifest.artboards[0]!.layout, "content");
+  }
+});
+
+test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and dispatches slides + design-system operations", async () => {
+  await import("./designSystemStageAdapter");
+  await import("./slidesStageAdapter");
+  const { resolveStageAdapter } = await import("./stageAdapter");
+
+  const ds = resolveStageAdapter("design-system");
+  const slides = resolveStageAdapter("slides");
+  assert.ok(ds && slides);
+  assert.equal(ds.supportsPresent, false);
+  assert.equal(ds.supportsInlineDocEdit, true);
+  assert.equal(slides.supportsPresent, true);
+  assert.equal(slides.supportsInlineDocEdit, false);
+
+  const calls: Array<{ op: string; input: Record<string, unknown> }> = [];
+  const manifest = parseBoardManifest({
+    schemaVersion: 2,
+    kind: "slides",
+    railMode: "filmstrip",
+    defaultView: "focused",
+    coverArtboard: "intro",
+    pages: [{ id: "deck", name: "Deck" }],
+    sections: [],
+    artboards: [
+      { id: "intro", page: "deck", title: "Intro", file: "generated/slides/intro.html", x: 0, y: 0, width: 1920, height: 1080, sourceFile: "deck.md", skipped: false },
+      { id: "deep", page: "deck", title: "Deep Dive", file: "generated/slides/deep.html", x: 2040, y: 0, width: 1920, height: 1080, sourceFile: "slides/deep.md", skipped: true },
+    ],
+  })!;
+  const actions = slides.bindActions({
+    board: manifest,
+    invokeOperation: async (op, input) => {
+      calls.push({ op, input });
+      if (op === "insert-slide") return { output: { id: "new-slide" } };
+      if (op === "duplicate-slides") return { output: { ids: ["intro-copy"] } };
+      return { output: {} };
+    },
+    getRevision: () => "rev-1",
+    setActivePage: () => undefined,
+    setSelection: () => undefined,
+    startEditArtboard: () => undefined,
+    discardEditArtboard: () => undefined,
+    editingBoardId: null,
+    setPendingEditBoardId: () => undefined,
+    optimisticMoveArtboards: () => undefined,
+  }, true);
+
+  await actions.onAddSlide?.("intro");
+  await actions.onDuplicateSlide?.("intro");
+  await actions.onToggleSkipSlide?.(manifest.artboards[0]!);
+  await actions.onToggleExtractSlide?.(manifest.artboards[0]!);
+  await actions.onToggleExtractSlide?.(manifest.artboards[1]!);
+  await actions.onReorderSlide?.("deep", "intro");
+  await actions.onDeleteSlide?.("deep");
+
+  assert.deepEqual(calls.map(c => c.op), [
+    "insert-slide",
+    "duplicate-slides",
+    "set-slide",
+    "extract-slide",
+    "inline-slide",
+    "move-slides",
+    "delete-slides",
+  ]);
+  assert.deepEqual(calls[2]!.input, { id: "intro", skip: true });
+  assert.deepEqual(calls[5]!.input, { ids: ["deep"], before: "intro" });
+
+  // ArtifactTab must use resolveStageAdapter with zero hardcoded `view.typeId === "design-system"` branches,
+  // and render the audience presentation overlay with strict `sandbox="allow-scripts"`.
+  const tabSource = readFileSync(new URL("../artifacts/ArtifactTab.tsx", import.meta.url), "utf8");
+  assert.equal(/view\.typeId\s*===\s*["']design-system["']/.test(tabSource), false, "ArtifactTab must not hardcode view.typeId === 'design-system'.");
+  assert.ok(tabSource.includes("resolveStageAdapter"), "ArtifactTab must resolve stage adapters via registry.");
+  assert.ok(tabSource.includes('sandbox="allow-scripts"'), "Audience presentation iframe must enforce sandbox=\"allow-scripts\" without allow-same-origin.");
+
+  const railSource = readFileSync(new URL("./StageNavigatorRail.tsx", import.meta.url), "utf8");
+  assert.ok(railSource.includes('board.railMode === "filmstrip"'), "StageNavigatorRail must support filmstrip rail mode for slides.");
+});
