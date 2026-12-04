@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Checkbox, HTMLSelect } from "@blueprintjs/core";
+import { Button, Checkbox, Dialog, DialogBody, DialogFooter } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
+import { MenuSelect, type MenuSelectOption } from "../inspector/MenuSelect";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import type { ArtifactExportFinding, ArtifactExportFormat, ArtifactExportPlace, ArtifactExportPreviewResult, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
@@ -85,6 +86,12 @@ export function revisionLine(revision: ArtifactRevision, format: (date: Date) =>
   // (The id of a commit is shown as git shortens it.)
   const id = /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(revision.id) ? revision.id.slice(0, 10) : revision.id;
   return [when && !Number.isNaN(when.getTime()) ? format(when) : null, revision.author || null, revision.summary || null, id].filter(part => part).join(" — ");
+}
+
+/** A format in the list: its name and its extension, said once when the name already ends with it. */
+export function exportFormatLabel(name: string, extension: string): string {
+  const shown = name.trim();
+  return !extension || shown.toLowerCase().includes(extension.toLowerCase()) ? shown : `${shown} (${extension})`;
 }
 
 /** Where a secret was found, in a line: the file and its line, and what was recognized. */
@@ -237,9 +244,18 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   };
   const found = waiting?.findings ?? refused;
 
-  return <section className="artifact-export" aria-label={t("Export the artifact")}>
-    <AppIcon name="download" size={18} />
-    <div className="artifact-export-body">
+  // What can be chosen: the formats of a file, then the places of the stores the person connected.
+  const choiceOptions: MenuSelectOption[] = [
+    ...(formats ?? []).map(candidate => ({ value: `format:${candidate.id}`, label: exportFormatLabel(candidate.name, candidate.extension), group: places.length > 0 ? t("A file") : undefined })),
+    ...places.map(candidate => ({ value: placeKey(candidate), label: placeLabel(candidate, store => t("New revision in {store}", { store })), group: t("A store") })),
+  ];
+  const done = written !== null || !!refused;
+  const close = () => { if (waiting) decide(false); else onClose(); };
+
+  // The dialog carries the class of the export: what is in it (its lists, its buttons, what it says) is found under it.
+  return <Dialog isOpen className="artifact-export" title={t("Export the artifact")} icon={<AppIcon name="download" size={18} />}
+    canOutsideClickClose={!busy && !waiting} canEscapeKeyClose={!busy} isCloseButtonShown={!busy} onClose={close}>
+    <DialogBody className="artifact-export-body">
       {written !== null ? <p role="status">{stored
           ? t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps what both wrote." : "Kept in {place}", { place: written })
           : t("Exported to {file}", { file: written })}</p>
@@ -248,70 +264,54 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
           <ul className="artifact-export-findings">{found.map((finding, index) => <li key={`${index}:${findingLine(finding)}`}>{findingLine(finding)}</li>)}</ul>
           {waiting && <p className="artifact-trust-note">{t(busy ? "Your computer asks you to confirm: nothing leaves until you do." : "Remove them from the artifact, or let them leave: your computer then asks you to confirm.")}</p>}
         </>
-        : <div className="artifact-export-choice">
-          <HTMLSelect aria-label={t(places.length > 0 ? "Format or place" : "Format")} value={chosen} disabled={!formats || busy} onChange={event => setChoice(event.currentTarget.value)}>
-            {places.length === 0 ? (formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>) : <>
-              <optgroup label={t("A file")}>
-                {(formats ?? []).map(candidate => <option key={candidate.id} value={`format:${candidate.id}`}>{candidate.name} ({candidate.extension})</option>)}
-              </optgroup>
-              <optgroup label={t("A store")}>
-                {places.map(candidate => <option key={placeKey(candidate)} value={placeKey(candidate)}>{placeLabel(candidate, store => t("New revision in {store}", { store }))}</option>)}
-              </optgroup>
-            </>}
-          </HTMLSelect>
-          <Checkbox inline checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
-          {leaving?.kept ? <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>
-            : leaving && inProject && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("History in git")}</Button>}
-        </div>}
-      {!written && !found && selectedFormat && optionFields.length > 0 && currentOptions && (
-        <div className="artifact-export-options" style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center", marginTop: 6 }}>
-          {optionFields.map(field => field.type === "enum" ? (
-            <label key={field.key} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }} title={field.description}>
-              <span>{field.label}</span>
-              <HTMLSelect
+        : <>
+          <div className="artifact-export-row">
+            <span className="artifact-export-label">{t(places.length > 0 ? "Format or place" : "Format")}</span>
+            <MenuSelect className="artifact-export-format" ariaLabel={t(places.length > 0 ? "Format or place" : "Format")} value={chosen} options={choiceOptions}
+              disabled={!formats || busy} onChange={setChoice} />
+          </div>
+          {selectedFormat && optionFields.length > 0 && currentOptions && optionFields.filter(field => field.type === "enum").map(field => (
+            <div key={field.key} className="artifact-export-row" title={field.description}>
+              <span className="artifact-export-label">{field.label}</span>
+              <MenuSelect
+                ariaLabel={field.label}
                 disabled={busy}
                 value={String(currentOptions[field.key] ?? field.defaultValue)}
-                onChange={e => {
-                  const nextValue = e.currentTarget.value;
+                options={(field.options ?? []).map(option => ({ value: option, label: exportOptionWords(option) }))}
+                onChange={next => {
                   const fmtId = selectedFormat.id;
                   const fieldKey = field.key;
-                  setOptionValuesByFormat(prev => ({
-                    ...prev,
-                    [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextValue },
-                  }));
+                  setOptionValuesByFormat(prev => ({ ...prev, [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: next } }));
                 }}
-              >
-                {(field.options ?? []).map(opt => <option key={opt} value={opt}>{exportOptionWords(opt)}</option>)}
-              </HTMLSelect>
-            </label>
-          ) : (
-            <Checkbox
-              key={field.key}
-              inline
-              disabled={busy}
-              checked={currentOptions[field.key] === true}
-              title={field.description}
-              onChange={e => {
-                const nextChecked = e.currentTarget.checked;
-                const fmtId = selectedFormat.id;
-                const fieldKey = field.key;
-                setOptionValuesByFormat(prev => ({
-                  ...prev,
-                  [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextChecked },
-                }));
-              }}
-            >{field.label}</Checkbox>
+              />
+            </div>
           ))}
-        </div>
+          <div className="artifact-export-checks">
+            {selectedFormat && currentOptions && optionFields.filter(field => field.type === "boolean").map(field => (
+              <Checkbox
+                key={field.key}
+                disabled={busy}
+                checked={currentOptions[field.key] === true}
+                title={field.description}
+                onChange={e => {
+                  const nextChecked = e.currentTarget.checked;
+                  const fmtId = selectedFormat.id;
+                  const fieldKey = field.key;
+                  setOptionValuesByFormat(prev => ({ ...prev, [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextChecked } }));
+                }}
+              >{field.label}</Checkbox>
+            ))}
+            <Checkbox checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
+          </div>
+        </>}
+      {!done && !found && activePreview?.status === "loading" && (
+        <p className="artifact-trust-note" role="status">Checking what this format keeps…</p>
       )}
-      {!written && !found && activePreview?.status === "loading" && (
-        <p className="artifact-trust-note" role="status" style={{ marginTop: 6 }}>Checking what this format keeps…</p>
+      {!done && !found && activePreview?.status === "failed" && (
+        <p className="artifact-comments-problem" role="alert">What this format keeps could not be checked: change an option, or reload the artifact, then export.</p>
       )}
-      {!written && !found && activePreview?.status === "failed" && (
-        <p className="artifact-comments-problem" role="alert" style={{ marginTop: 6 }}>What this format keeps could not be checked: change an option, or reload the artifact, then export.</p>
-      )}
-      {!written && !found && preview && preview.status === "ok" && preview.totalLossCount > 0 && (
-        <div className="artifact-export-preview" style={{ marginTop: 6 }}>
+      {!done && !found && preview && preview.status === "ok" && preview.totalLossCount > 0 && (
+        <div className="artifact-export-preview">
           <p className="artifact-trust-note" role="status">
             {currentOptions?.profile === "strict"
               ? `The strict profile refuses this export: ${preview.totalLossCount} ${preview.totalLossCount === 1 ? "item" : "items"} would not stay editable. Choose Editable or Visual copy, or change what is listed:`
@@ -334,13 +334,14 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
         {totalLossCount > losses.length && <p className="artifact-trust-note">Showing {losses.length} of {totalLossCount} fidelity notes.</p>}
         <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>{losses.map((loss, idx) => <li key={`${idx}:${loss}`}>{loss}</li>)}</ul>
       </>}
-    </div>
-    <div className="artifact-export-actions">
-      {written !== null || refused ? <Button onClick={onClose}>{t("Close")}</Button> : <>
-        <Button variant="minimal" disabled={busy} onClick={() => waiting ? decide(false) : onClose()}>{t("Cancel")}</Button>
-        {waiting ? <Button intent="warning" variant="outlined" disabled={busy} onClick={() => decide(true)}>{t("Let them leave…")}</Button>
-          : <Button intent="primary" disabled={busy || !chosen || previewBlocksExport} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
-      </>}
-    </div>
-  </section>;
+    </DialogBody>
+    <DialogFooter actions={done ? <Button intent="primary" onClick={onClose}>{t("Close")}</Button> : <>
+      <Button disabled={busy} onClick={close}>{t("Cancel")}</Button>
+      {waiting ? <Button intent="warning" variant="outlined" disabled={busy} onClick={() => decide(true)}>{t("Let them leave…")}</Button>
+        : <Button intent="primary" disabled={busy || !chosen || previewBlocksExport} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
+    </>}>
+      {!done && !found && (leaving?.kept ? <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>
+        : leaving && inProject && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("History in git")}</Button>)}
+    </DialogFooter>
+  </Dialog>;
 }

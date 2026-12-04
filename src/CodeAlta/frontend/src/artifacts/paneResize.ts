@@ -1,18 +1,24 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 
-/** Direction a drag increases a side pane's width: `"right"` for left-edge rails, `"left"` for right-edge panes. */
-export type PaneResizeEdge = "left" | "right";
+/**
+ * The edge a pane is dragged by, which says which way a drag makes it larger: `"right"` for a rail on the left,
+ * `"left"` for a pane on the right, `"top"` for a drawer at the bottom (its size is then its height, and the drag is vertical).
+ */
+export type PaneResizeEdge = "left" | "right" | "top";
 
-/** Pure width calculation for a clamped horizontal pane resize drag. */
+/**
+ * Pure size calculation for a clamped pane resize drag: the width of a side pane, or the height of a bottom drawer.
+ * The start and current positions are along the axis of the drag (x for a side pane, y for a drawer).
+ */
 export function computeResizedPaneWidth(
   startWidth: number,
-  startClientX: number,
-  currentClientX: number,
+  startClient: number,
+  currentClient: number,
   edge: PaneResizeEdge,
   minWidth: number,
   maxWidth: number,
 ): number {
-  const delta = currentClientX - startClientX;
+  const delta = currentClient - startClient;
   const raw = edge === "right" ? startWidth + delta : startWidth - delta;
   return Math.max(minWidth, Math.min(maxWidth, Math.round(raw)));
 }
@@ -28,7 +34,7 @@ export type BeginPaneResizeOptions = Readonly<{
 }>;
 
 /**
- * Starts a pointer-captured horizontal pane resize drag that cannot be hijacked by nested iframes
+ * Starts a pointer-captured pane resize drag (horizontal, or vertical for the `"top"` edge) that cannot be hijacked by nested iframes
  * and always cleans up on pointerup, pointercancel, lostpointercapture, window blur, or unmount.
  * Returns a cleanup callback suitable for storing in a ref for unmount disposal.
  */
@@ -46,7 +52,8 @@ export function beginPaneResize({
   event.stopPropagation();
   const target = event.currentTarget;
   const pointerId = event.pointerId;
-  const startX = event.clientX;
+  const along = (pointer: Readonly<{ clientX: number; clientY: number }>) => edge === "top" ? pointer.clientY : pointer.clientX;
+  const startX = along(event);
   try { target.setPointerCapture(pointerId); } catch { /* synthetic/non-capturable pointer */ }
 
   let finished = false;
@@ -65,7 +72,7 @@ export function beginPaneResize({
   };
   const onMove = (moveEvent: PointerEvent) => {
     if (moveEvent.pointerId !== pointerId) return;
-    onWidth(computeResizedPaneWidth(startWidth, startX, moveEvent.clientX, edge, minWidth, maxWidth));
+    onWidth(computeResizedPaneWidth(startWidth, startX, along(moveEvent), edge, minWidth, maxWidth));
   };
   const onEndEvent = (endEvent: PointerEvent) => {
     if (endEvent.pointerId !== pointerId) return;

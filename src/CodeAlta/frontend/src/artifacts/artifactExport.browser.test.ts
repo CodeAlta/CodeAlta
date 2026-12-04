@@ -7,19 +7,18 @@ import { testLimit } from "../testTime";
 const fixture = "window.exportFixture";
 const strip = `document.querySelector(".artifact-export")`;
 const button = (text: string) => `[...document.querySelectorAll(".artifact-export button")].find(candidate => candidate.textContent.includes(${JSON.stringify(text)}))`;
-// Chooses the place of the store in the list, as a person does, then asks to keep the artifact there.
-const keep = `(() => {
-  const list = document.querySelector(".artifact-export select");
-  const place = [...list.options].find(option => option.value.startsWith("place:"));
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(list, place.value);
-  list.dispatchEvent(new Event("change", { bubbles: true }));
-})()`;
+// The list of formats and places: a button that opens a menu of options.
+const list = `document.querySelector(".artifact-export .artifact-export-format:not(:disabled)")`;
+const options = `[...document.querySelectorAll(".ca-menu-select-menu [role=option]")]`;
 const finding = { path: "notes.md", line: 3, rule: "known-secret", preview: "(28 characters)" };
 
 test("what waits to leave an artifact is answered when its strip goes, and a place that changed is read again", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
-  const page = await openReviewPage(new URL("./artifactExport.mount.tsx", import.meta.url), `${strip}?.querySelector("select")?.options.length === 2`);
+  const page = await openReviewPage(new URL("./artifactExport.mount.tsx", import.meta.url), `!!${list}`);
+  // Chooses the place of the store in the list, as a person does, then asks to keep the artifact there.
   const push = async (pushes: number) => {
-    await page.evaluate(keep);
+    await page.evaluate(`if (${options}.length === 0) ${list}.click()`);
+    await page.until(`${options}.length === 2`);
+    await page.evaluate(`${options}.at(-1).querySelector(".bp6-menu-item").click()`);
     await page.until(`!!${button("Keep in the store")}`);
     await page.evaluate(`${button("Keep in the store")}.click()`);
     await page.until(`${fixture}.pushes.length === ${pushes} && !!${fixture}.answer`);
@@ -27,7 +26,10 @@ test("what waits to leave an artifact is answered when its strip goes, and a pla
   const answer = (result: object) => page.evaluate(`(() => { const give = ${fixture}.answer; ${fixture}.answer = null; give(${JSON.stringify(result)}); })()`);
   try {
     // A place says who its store is signed in as, and is named to the host by what the list gave for it.
-    assert.equal(await page.value(`[...${strip}.querySelectorAll("option")].at(-1).textContent`), "Acme Drive (ada@example.com) — My Drive");
+    await page.evaluate(`${list}.click()`);
+    await page.until(`${options}.length === 2`);
+    assert.equal(await page.value(`${options}.at(-1).textContent`), "Acme Drive (ada@example.com) — My Drive");
+    assert.equal(await page.value(`${options}[0].textContent`), "CodeAlta artifact (.alta-artifact.zip)");
     await push(1);
     assert.deepEqual(await page.value(`${fixture}.pushes`), [{ choice: "c1", includeReview: false }]);
 
@@ -41,7 +43,7 @@ test("what waits to leave an artifact is answered when its strip goes, and a pla
 
     // Secrets found while the strip is there wait for the person; the strip goes before they decide: no, once.
     await page.evaluate(`${fixture}.render(true)`);
-    await page.until(`${strip}?.querySelector("select")?.options.length === 2`);
+    await page.until(`!!${list}`);
     await push(2);
     await answer({ status: "secrets", exportId: "x2", findings: [finding], losses: [] });
     await page.until(`!!${button("Let them leave")}`);
@@ -53,7 +55,7 @@ test("what waits to leave an artifact is answered when its strip goes, and a pla
     // What was chosen is no longer what the list showed (somebody signed in as another account): it is said, and
     // the list is read again.
     await page.evaluate(`${fixture}.render(true)`);
-    await page.until(`${strip}?.querySelector("select")?.options.length === 2`);
+    await page.until(`!!${list}`);
     await push(3);
     await answer({ status: "changed", findings: [], losses: [], stored: { revision: null, currentRevision: null, conflict: false } });
     await page.until(`${fixture}.changed === 1 && ${strip}.querySelector('[role="alert"]')?.textContent.includes("Choose again")`);

@@ -20,7 +20,8 @@ import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, t
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactPresentShow, type ArtifactsApi, type ArtifactStagePresence, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, resolveStageAdapter, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
-import { NotesDrawer, extractNotesFromInspect } from "./slides/NotesDrawer";
+import { NotesDrawer } from "./slides/NotesDrawer";
+import { extractNotesFromInspect } from "./slides/notesModel";
 import { SlideInsertBar } from "./slides/SlideInsertBar";
 import { SlideSorter } from "./slides/SlideSorter";
 import { PresenterView } from "./slides/PresenterView";
@@ -733,7 +734,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [inspectorWidth, setInspectorWidth] = useState(304);
   const [commentsWidth, setCommentsWidth] = useState(340);
   const [tweaksWidth, setTweaksWidth] = useState(320);
-  const [resizingPane, setResizingPane] = useState<"rail" | "inspector" | "comments" | "tweaks" | null>(null);
+  const [resizingPane, setResizingPane] = useState<"rail" | "inspector" | "comments" | "tweaks" | "notes" | null>(null);
   const paneResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => paneResizeCleanupRef.current?.(), []);
   const startPaneResize = (
@@ -1913,6 +1914,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               hasNotes={Boolean(focusedBoard.hasNotes)}
               revision={view.revision}
               readOnly={Boolean(view.fromOutside || !editorCalls)}
+              onResizing={active => setResizingPane(active ? "notes" : null)}
               onLoadNotes={async targetSlideId => {
                 if (!editorCalls) return null;
                 const raw = await editorCalls.rpc.invoke("artifact.operate", {

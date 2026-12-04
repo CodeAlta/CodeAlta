@@ -802,7 +802,15 @@ public static class SlidesCompiler
             window.addEventListener('resize', fit);
             // The position and the pointer show while the pointer moves; two seconds later the slide is alone again.
             let idleTimer = 0;
+            let toldAt = 0;
+            const embedded = window.parent && window.parent !== window;
+            if (embedded) hud.style.display = 'none';
             const wake = () => {
+              // The window that shows the player has its own controls: it is told that the pointer moves, at most twice a second.
+              if (embedded && Date.now() - toldAt > 400) {
+                toldAt = Date.now();
+                try { window.parent.postMessage({ type: 'codealta.slides.present.activity' }, '*'); } catch {}
+              }
               hud.setAttribute('data-show', 'true');
               document.documentElement.dataset.pointerIdle = 'false';
               clearTimeout(idleTimer);

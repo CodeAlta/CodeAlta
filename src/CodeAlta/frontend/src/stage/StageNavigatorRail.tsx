@@ -275,26 +275,24 @@ export function StageNavigatorRail({
                     data-selected={selected || undefined}
                     data-skipped={slide.skipped || undefined}
                     onClick={e => onSelectArtboard(slide.id, slide.page, e.shiftKey)}
+                    aria-label={`Slide ${idx + 1}: ${slide.title}`}
                     title={[
                       `${idx + 1}. ${slide.title}`,
-                      slide.layout ? `layout: ${slide.layout}` : null,
-                      slide.skipped ? "skipped in presentation" : null,
-                      slide.hasNotes ? "has speaker notes" : null,
-                      canDragSlide ? "drag to reorder" : null,
-                    ].filter(Boolean).join(" · ")}
+                      slide.section ? `Section: ${slide.section}` : null,
+                      slide.layout ? `Layout: ${slide.layout}` : null,
+                      slide.skipped ? "Skipped when presenting" : null,
+                      slide.hasNotes ? "Has speaker notes" : null,
+                    ].filter(Boolean).join("\n")}
                   >
                     <span className="stage-filmstrip-num">{idx + 1}</span>
-                    <SlideThumb slide={slide} src={previewPrefix ? `${previewPrefix}${slide.file}` : null} className="stage-filmstrip-thumb" />
-                    <span className="stage-filmstrip-meta">
-                      <span className="stage-rail-board-title">{slide.title}</span>
-                      <span className="stage-filmstrip-badges">
-                        {slide.skipped && <span className="stage-filmstrip-pill" data-kind="skipped">Skip</span>}
-                        {slide.hasNotes && (
-                          <span className="stage-filmstrip-notes" aria-label="Has speaker notes" title="Has speaker notes">
-                            <AppIcon name="notes" size={10} />
-                          </span>
-                        )}
-                      </span>
+                    <span className="stage-filmstrip-frame">
+                      <SlideThumb slide={slide} src={previewPrefix ? `${previewPrefix}${slide.file}` : null} className="stage-filmstrip-thumb" />
+                      {(slide.skipped || slide.hasNotes) && (
+                        <span className="stage-filmstrip-marks" aria-hidden="true">
+                          {slide.skipped && <AppIcon name="hide" size={11} />}
+                          {slide.hasNotes && <AppIcon name="notes" size={11} />}
+                        </span>
+                      )}
                     </span>
                   </button>
                   {hasMenu && (

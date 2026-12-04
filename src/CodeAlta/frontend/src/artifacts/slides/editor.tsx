@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
+import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
 import { useAlta } from "../../pluginScript/PluginScript";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
-import { InspectorHeader, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
+import { InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
 
 type SlideNodeFrame = Readonly<{
   x: number;
@@ -386,39 +386,35 @@ export default function SlidesEditor() {
             <>
               <PropertySection title={`Slide ${slide.index + 1}: ${slide.title}`} defaultOpen>
                 <PropertyRow label="Layout">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={slide.layout}
                     options={labelled(data.availableLayouts.includes(slide.layout) ? data.availableLayouts : [...data.availableLayouts, slide.layout])}
-                    onChange={e => void runOp("change-layout", { slideId: slide.id, layout: e.currentTarget.value })}
+                    onChange={next => void runOp("change-layout", { slideId: slide.id, layout: next })}
                   />
                 </PropertyRow>
                 <PropertyRow label="Tone">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={slide.tone}
                     options={labelled(["surface", "surface-alt", "accent", "inverted"])}
-                    onChange={e => void runOp("set-slide", { id: slide.id, tone: e.currentTarget.value })}
+                    onChange={next => void runOp("set-slide", { id: slide.id, tone: next })}
                   />
                 </PropertyRow>
                 <PropertyRow label="Mode">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={slide.mode}
                     options={labelled(["dark", "light"])}
-                    onChange={e => void runOp("set-slide", { id: slide.id, mode: e.currentTarget.value })}
+                    onChange={next => void runOp("set-slide", { id: slide.id, mode: next })}
                   />
                 </PropertyRow>
                 <PropertyRow label="Transition" hint="How this slide arrives when presenting">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={slide.transition}
                     options={labelled(["fade", "push", "magic", "none"])}
-                    onChange={e => void runOp("set-slide", { id: slide.id, transition: e.currentTarget.value })}
+                    onChange={next => void runOp("set-slide", { id: slide.id, transition: next })}
                   />
                 </PropertyRow>
                 <PropertyRow label="Skip in show">
@@ -464,12 +460,11 @@ export default function SlidesEditor() {
             <>
               <PropertySection title="Selected Element" defaultOpen>
                 <PropertyRow label="Node">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={activeNode?.id ?? ""}
                     options={nodes.map(n => ({ label: `${n.id} (${n.kind})`, value: n.id }))}
-                    onChange={e => setSelectedNodeId(e.currentTarget.value)}
+                    onChange={next => setSelectedNodeId(next)}
                   />
                 </PropertyRow>
 
@@ -681,7 +676,7 @@ export default function SlidesEditor() {
                     <InputGroup size="small" placeholder="32px" value={styleFontSize} onValueChange={setStyleFontSize} />
                   </PropertyRow>
                   <PropertyRow label="Align">
-                    <HTMLSelect fill value={styleAlign} options={[{ label: "(inherit)", value: "" }, { label: "left", value: "left" }, { label: "center", value: "center" }, { label: "right", value: "right" }]} onChange={e => setStyleAlign(e.currentTarget.value)} />
+                    <MenuSelect value={styleAlign} options={[{ label: "Inherit", value: "" }, { label: "Left", value: "left" }, { label: "Center", value: "center" }, { label: "Right", value: "right" }]} onChange={next => setStyleAlign(next)} />
                   </PropertyRow>
                   <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
                     <Button size="small" minimal disabled={busy} onClick={() => void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles: null })}>
@@ -713,12 +708,11 @@ export default function SlidesEditor() {
             <>
               <PropertySection title="Slide Transition & Magic Move" defaultOpen>
                 <PropertyRow label="Transition" hint="How this slide arrives when presenting">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={slide.transition}
                     options={labelled(["fade", "push", "magic", "none"])}
-                    onChange={e => void runOp("set-slide", { id: slide.id, transition: e.currentTarget.value })}
+                    onChange={next => void runOp("set-slide", { id: slide.id, transition: next })}
                   />
                 </PropertyRow>
                 <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
@@ -736,12 +730,11 @@ export default function SlidesEditor() {
               {activeNode && (activeNode.kind === "Frame" || activeNode.kind === "Block" || activeNode.kind === "Shader") && (
                 <PropertySection title={`Element Motion (${activeNode.id})`} defaultOpen>
                   <PropertyRow label="Entrance">
-                    <HTMLSelect
-                      fill
+                    <MenuSelect
                       disabled={busy}
                       value={activeNode.motion?.enter ?? "none"}
                       options={labelled(["none", "fade", "rise", "pop", "slide-in", "grow"])}
-                      onChange={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, enter: e.currentTarget.value === "none" ? null : e.currentTarget.value })}
+                      onChange={next => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, enter: next === "none" ? null : next })}
                     />
                   </PropertyRow>
                   <PropertyRow label="Click Step">
@@ -773,12 +766,11 @@ export default function SlidesEditor() {
               {activeNode?.shader && (
                 <PropertySection title={`Shader Background (${activeNode.id})`} defaultOpen>
                   <PropertyRow label="Preset">
-                    <HTMLSelect
-                      fill
+                    <MenuSelect
                       disabled={busy}
                       value={activeNode.shader.preset}
                       options={labelled(["aurora", "ripple", "kenburns", "mesh", "waves", "custom"])}
-                      onChange={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, preset: e.currentTarget.value })}
+                      onChange={next => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, preset: next })}
                     />
                   </PropertyRow>
                   <PropertyRow label="Image">
@@ -841,12 +833,11 @@ export default function SlidesEditor() {
             <>
               <PropertySection title="Theme & Chrome" defaultOpen>
                 <PropertyRow label="Theme">
-                  <HTMLSelect
-                    fill
+                  <MenuSelect
                     disabled={busy}
                     value={data.themeId}
                     options={labelled(data.availableThemes)}
-                    onChange={e => void runOp("update-master", { theme: e.currentTarget.value })}
+                    onChange={next => void runOp("update-master", { theme: next })}
                   />
                 </PropertyRow>
                 {data.themeBound && (

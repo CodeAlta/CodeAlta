@@ -28,6 +28,7 @@ export {
   SpacingBoxInput,
 } from "./InspectorPrimitives";
 export { TokenColorPicker } from "./TokenColorPicker";
+export { MenuSelect, type MenuSelectOption } from "./MenuSelect";
 export { FontPicker, TextStylePicker } from "./TypographyControls";
 export { TokenMatrixTable, type TokenMatrixRow } from "./TokenMatrixTable";
 export { OutlineTree, type OutlineItem } from "./OutlineTree";

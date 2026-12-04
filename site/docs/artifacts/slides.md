@@ -17,10 +17,11 @@ In CodeAlta Desktop:
 
 A deck opens in **Focus** view, between the **Slides** filmstrip and the **Inspector**:
 
-- **Focus** shows the slide at full size. The bar at its bottom adds a block (**Text**, **Image**, **Frame**, **Table**, and **More** for a heading, a callout, a data chart, an SVG diagram, a video or an animated background), and has **Comment** and **Ask AI**.
+- **Focus** shows the slide at full size. The icons of the bar at its bottom add a block (text, an image, a frame, a table, and **More blocks** for a heading, a callout, a data chart, an SVG diagram, a video or an animated background), then comment the slide or ask an agent to change it; each icon says what it does when the pointer rests on it.
 - **Sorter** shows every slide as a card. Drag a card to reorder, select several with `Ctrl` or `Shift`, then duplicate, skip or delete them.
 - **Board** is a free canvas: drag slides anywhere to lay out a story. Positions are saved in `storyboard.yaml` and do not change the order of the deck until you choose **Apply board order to deck…**.
-- **Speaker notes**, under the focused slide, holds the private notes of the slide. Notes are never part of what the audience sees, and leave with an export only when you ask.
+- **Speaker notes**, under the focused slide, opens a Markdown editor for the private notes of the slide; drag its top edge to give it more room. Notes are saved when you leave the editor, go to another slide or press `Ctrl`+`S`. They are never part of what the audience sees, and leave with an export only when you ask.
+- The **Slides** filmstrip shows each slide with its number; its title, section and layout are in its tooltip, and small marks say that it is skipped or has notes.
 
 | Key | Where | Does |
 | --- | --- | --- |
@@ -57,7 +58,7 @@ A deck can take its colors, type and chart colors from a **Design system** artif
 
 ## Present
 
-Select **Present** or press `F5`. The slides fill the window; the controls show while the pointer is at the top.
+Select **Present** or press `F5`. The slides fill the window. A small bar of controls at the bottom shows while the pointer moves, then leaves the slide alone: previous and next, the position in the deck, blank the screen, pause animations, speaker view and exit.
 
 | Key | Does |
 | --- | --- |
@@ -69,11 +70,11 @@ Select **Present** or press `F5`. The slides fill the window; the controls show 
 | `P` | Pause animations |
 | `Esc` | End the show |
 
-**Speaker view** opens the slides in a second window for the audience, on the display you choose, and keeps for you the current and the next slide, your notes and a timer. Share the audience window in a call: your notes are only in the main window. The show presents the deck as it was when it started; when the deck changes meanwhile, the bar offers to restart.
+**Speaker view**, in the controls, opens the slides in a second window for the audience, on the display you choose, and keeps for you the current and the next slide, your notes and a timer. Share the audience window in a call: your notes are only in the main window. The show presents the deck as it was when it started; when the deck changes meanwhile, the bar offers to restart.
 
 ## Export
 
-Select **Export** in the header of the artifact, choose a format and its options. Before writing the file, CodeAlta lists what the format will not keep as written.
+Select **Export** in the header of the artifact: a dialog asks for the format and its options. Before writing the file, it lists what the format will not keep as written.
 
 | Format | Output |
 | --- | --- |

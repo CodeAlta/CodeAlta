@@ -669,6 +669,8 @@ public sealed partial class SlidesArtifactType : IArtifactType
         var eol = ast.DefaultLineEnding;
         var trimmedNotes = markdown.Trim();
         var prevNotes = seg.NotesMarkdown ?? string.Empty;
+        if (string.Equals(trimmedNotes.ReplaceLineEndings("\n"), prevNotes.Trim().ReplaceLineEndings("\n"), StringComparison.Ordinal))
+            return new(new ArtifactOperationResult { Changed = [], Diagnostics = ast.Diagnostics });
 
         // Choose a colon fence strictly longer than any colon run at line start inside the notes body so
         // `:::` inside speaker notes can NEVER close the private block early and leak into audience slides.

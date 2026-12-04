@@ -161,7 +161,7 @@ public static class SlideThemes
             text-wrap: balance;
           }
           .slide-root h1 { font-size: 76px; font-weight: 700; }
-          .slide-root h2 { font-size: 54px; font-weight: 650; }
+          .slide-root h2 { font-size: 50px; font-weight: 650; }
           .slide-root h3 { font-size: 42px; font-weight: 650; letter-spacing: -0.012em; }
           .slide-root h4 { font-size: 36px; font-weight: 650; letter-spacing: 0; }
           .slide-root p { margin: 0; text-wrap: pretty; }
@@ -352,7 +352,7 @@ public static class SlideThemes
             gap: 28px;
             grid-template-areas: "kicker" "title" "subtitle" "meta";
           }
-          .slide-root[data-recipe="title"] .slot-title h1 { font-size: 108px; line-height: 1.04; letter-spacing: -0.03em; }
+          .slide-root[data-recipe="title"] .slot-title h1 { font-size: 104px; line-height: 1.04; letter-spacing: -0.03em; }
           .slide-root[data-recipe="title"] .slot-title { max-width: 1560px; }
           .slide-root[data-recipe="title"] .slot-meta { margin-top: 28px; }
           .slide-root[data-recipe="section"] {

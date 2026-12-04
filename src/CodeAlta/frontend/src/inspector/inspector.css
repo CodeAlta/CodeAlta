@@ -1034,3 +1034,29 @@
   cursor: pointer;
   flex: none;
 }
+
+/* A choice among a few options: a button that names what is chosen and opens a menu, in the place of the list of the system. */
+.ca-menu-select-target.ca-menu-select-fill {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+}
+
+.ca-menu-select.bp6-button {
+  justify-content: space-between;
+  min-width: 0;
+  font-weight: 400;
+}
+
+.ca-menu-select .bp6-button-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ca-menu-select-menu {
+  max-height: min(360px, 60vh);
+  overflow: auto;
+}

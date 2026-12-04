@@ -29,3 +29,10 @@ test("ArtifactTab wires consistent resize handles for Pages/Slides rail, Inspect
   assert.ok(tabSource.includes('aria-label="Resize comments"'));
   assert.ok(tabSource.includes('aria-label="Resize tweaks"'));
 });
+
+test("a drawer dragged by its top edge grows as the pointer goes up, within its bounds", () => {
+  // Positions are along the drag: y for the top edge. Up (a smaller y) makes the drawer taller.
+  assert.equal(computeResizedPaneWidth(200, 600, 540, "top", 120, 440), 260);
+  assert.equal(computeResizedPaneWidth(200, 600, 700, "top", 120, 440), 120);
+  assert.equal(computeResizedPaneWidth(200, 600, 100, "top", 120, 440), 440);
+});

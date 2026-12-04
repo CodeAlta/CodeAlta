@@ -258,6 +258,12 @@ public sealed class SlidesPolishTests
             await UndoAsync(svc, folder, merged);
             CollectionAssert.AreEqual(childBefore, File.ReadAllBytes(childPath));
 
+            // Notes saved as they are (a drawer that saves when it is left) write nothing and record no step.
+            var sameNotes = await RunOpAsync(svc, folder, "set-notes", """{"slideId":"intro","markdown":"Welcome the audience and frame the core message in 30 seconds.\n"}""");
+            Assert.IsNull(sameNotes.Undo);
+            Assert.AreEqual(0, sameNotes.Changed.Count);
+            CollectionAssert.AreEqual(deckBefore, File.ReadAllBytes(deckPath));
+
             // An undo recorded for other bytes touches nothing.
             var deletedAgain = await RunOpAsync(svc, folder, "delete-slides", """{"ids":["closing"]}""");
             File.AppendAllText(deckPath, "\n<!-- edited meanwhile -->\n", Utf8);

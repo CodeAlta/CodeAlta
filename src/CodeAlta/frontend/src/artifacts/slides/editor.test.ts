@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { optionLabel, unwrapInspectPayload } from "./editor";
-import { formatElapsed, presentPosition } from "./PresenterView";
+import { formatElapsed, presentCounter, presentPosition } from "./PresenterView";
+import { insertBarItems } from "./SlideInsertBar";
+import { menuSelectKeyTarget } from "../../inspector/MenuSelect";
 import { sorterDropBefore, sorterKeyTarget } from "./SlideSorter";
-import { exportOptionWords } from "../ArtifactExport";
+import { exportFormatLabel, exportOptionWords } from "../ArtifactExport";
 import { acquireLiveSlideThumb, maximumLiveSlideThumbs, releaseLiveSlideThumb } from "../../stage/SlideThumb";
-import { estimateSpeakingDuration, extractNotesFromInspect } from "./NotesDrawer";
+import { clampNotesDrawerHeight, estimateSpeakingDuration, extractNotesFromInspect, notesDrawerDefaultHeight, notesDrawerMinimumHeight, restoreNotesDrawer, storeNotesDrawer } from "./notesModel";
 import { slidesStageAdapter } from "../../stage/slidesStageAdapter";
 
 test("unwrapInspectPayload unwraps the { revision, changed, output } RPC operation envelope", () => {
@@ -107,6 +109,12 @@ test("Ids of the deck format read as names in the inspector and the export optio
   assert.equal(exportOptionWords("includeBuildSteps"), "Include build steps");
   assert.equal(exportOptionWords("visual-copy"), "Visual copy");
   assert.equal(exportOptionWords("strict"), "Strict");
+
+  // A format is named with its extension once, also when its name already says it.
+  assert.equal(exportFormatLabel("PowerPoint deck", ".pptx"), "PowerPoint deck (.pptx)");
+  assert.equal(exportFormatLabel("PowerPoint deck (.pptx)", ".pptx"), "PowerPoint deck (.pptx)");
+  assert.equal(exportFormatLabel("CodeAlta artifact", ".alta-artifact.zip"), "CodeAlta artifact (.alta-artifact.zip)");
+  assert.equal(exportFormatLabel("Notes", ""), "Notes");
 });
 
 test("The sorter lands a dragged slide on the half it is dropped on, and its arrow keys walk the grid", () => {
@@ -132,6 +140,9 @@ test("The presenter says where the show is and how long it has run", () => {
   assert.equal(presentPosition(0, 14, 0, 0), "1 / 14");
   assert.equal(presentPosition(4, 14, 2, 3), "5 / 14 · step 2/3");
   assert.equal(presentPosition(0, 0, 0, 0), "No slides");
+  assert.equal(presentCounter(4, 14), "5/14");
+  assert.equal(presentCounter(20, 14), "14/14");
+  assert.equal(presentCounter(0, 0), "0/0");
   assert.equal(formatElapsed(0), "00:00");
   assert.equal(formatElapsed(754), "12:34");
   assert.equal(formatElapsed(3725), "1:02:05");
@@ -149,4 +160,33 @@ test("Only so many slide thumbnails load the compiled slide at once, and a place
   } finally {
     for (const owner of owners) releaseLiveSlideThumb(owner);
   }
+});
+
+test("The notes drawer keeps how it was left, and its height stays between its minimum and what the slide leaves", () => {
+  let stored: string | null = null;
+  assert.deepEqual(restoreNotesDrawer(() => stored), { open: false, height: notesDrawerDefaultHeight });
+  storeNotesDrawer({ open: true, height: 312 }, value => { stored = value; });
+  assert.deepEqual(restoreNotesDrawer(() => stored), { open: true, height: 312 });
+  assert.deepEqual(restoreNotesDrawer(() => "{not json"), { open: false, height: notesDrawerDefaultHeight });
+  assert.deepEqual(restoreNotesDrawer(() => JSON.stringify({ open: "yes", height: 4 })), { open: false, height: notesDrawerMinimumHeight });
+  storeNotesDrawer({ open: true, height: 200 }, () => { throw new Error("storage refused"); });
+
+  // In a column of 800 pixels the slide keeps at least 45 %: the drawer has 440 at most.
+  assert.equal(clampNotesDrawerHeight(1000, 800), 440);
+  assert.equal(clampNotesDrawerHeight(10, 800), notesDrawerMinimumHeight);
+  assert.equal(clampNotesDrawerHeight(260.4, 800), 260);
+  assert.equal(clampNotesDrawerHeight(300, 100), notesDrawerMinimumHeight, "A column too small for both still shows the drawer at its minimum.");
+});
+
+test("The insert bar is icons with names, and a dropdown moves through its options as a list does", () => {
+  assert.deepEqual(insertBarItems.map(item => item.label), ["Text", "Image", "Frame", "Table"]);
+  for (const item of insertBarItems) assert.ok(item.hint.startsWith(item.label), `The tooltip of ${item.label} starts with its name.`);
+
+  assert.equal(menuSelectKeyTarget("ArrowDown", 0, 4), 1);
+  assert.equal(menuSelectKeyTarget("ArrowDown", 3, 4), 3);
+  assert.equal(menuSelectKeyTarget("ArrowUp", -1, 4), 0);
+  assert.equal(menuSelectKeyTarget("End", 0, 4), 3);
+  assert.equal(menuSelectKeyTarget("Home", 2, 4), 0);
+  assert.equal(menuSelectKeyTarget("a", 2, 4), null);
+  assert.equal(menuSelectKeyTarget("ArrowDown", 0, 0), null);
 });

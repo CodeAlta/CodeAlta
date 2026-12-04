@@ -859,103 +859,87 @@
 
 .stage-filmstrip-row .stage-rail-row-actions {
   position: absolute;
-  top: 9px;
-  right: 9px;
+  top: 8px;
+  right: 8px;
   z-index: 2;
   border-radius: 5px;
   background: var(--panel);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
 }
 
+/* A row of the filmstrip: the number of the slide in a narrow gutter, then the slide itself. Nothing is written
+   beside it: its title, section and layout are in its tooltip, and two small marks say skipped and notes. */
 .stage-filmstrip-card {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
   column-gap: 6px;
-  row-gap: 4px;
   align-items: start;
-  padding: 6px 6px 6px 2px;
-  border: 1px solid transparent;
+  padding: 5px 6px 5px 0;
   border-radius: 6px;
 }
 
-.stage-filmstrip-card[data-selected] {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+.stage-filmstrip-card.stage-rail-board-btn:hover,
+.stage-filmstrip-card.stage-rail-board-btn[data-selected] {
+  background: transparent;
 }
 
 .stage-filmstrip-card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.stage-filmstrip-card[data-skipped] {
-  opacity: 0.58;
+  outline: none;
 }
 
 .stage-filmstrip-num {
-  grid-column: 1;
-  grid-row: 1;
+  padding-top: 1px;
   text-align: right;
   font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-  padding-top: 1px;
 }
 
 .stage-filmstrip-card[data-selected] .stage-filmstrip-num {
   color: var(--accent);
 }
 
-.stage-filmstrip-card[data-skipped] .stage-filmstrip-num {
-  text-decoration: line-through;
-}
-
-.stage-filmstrip-thumb {
-  grid-column: 2;
-  grid-row: 1;
-  width: 100%;
-  border-radius: 4px;
+.stage-filmstrip-frame {
+  position: relative;
+  display: block;
+  border-radius: 5px;
   box-shadow: 0 0 0 1px var(--line);
+  transition: box-shadow 120ms ease;
 }
 
-.stage-filmstrip-card[data-selected] .stage-filmstrip-thumb {
+.stage-filmstrip-card:hover .stage-filmstrip-frame {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+
+.stage-filmstrip-card[data-selected] .stage-filmstrip-frame {
   box-shadow: 0 0 0 2px var(--accent);
 }
 
-.stage-filmstrip-meta {
-  grid-column: 2;
-  grid-row: 2;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 11.5px;
+.stage-filmstrip-card:focus-visible .stage-filmstrip-frame {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
-.stage-filmstrip-badges {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
+.stage-filmstrip-thumb {
+  width: 100%;
+  border-radius: 5px;
 }
 
-.stage-filmstrip-pill {
-  flex: none;
-  font-size: 9px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--muted) 18%, transparent);
-  color: var(--muted);
+.stage-filmstrip-card[data-skipped] .stage-filmstrip-thumb {
+  opacity: 0.4;
 }
 
-.stage-filmstrip-notes {
+.stage-filmstrip-marks {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
   display: inline-flex;
-  align-items: center;
-  color: var(--accent);
-  opacity: 0.85;
+  gap: 3px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  line-height: 0;
 }
 
 /* Presenting: the audience view over the window, or the speaker console once the audience has its own window */
@@ -973,72 +957,85 @@
   background: #0b0f17;
 }
 
-/* In one window the controls wait at the top edge: they show when the show starts and while the pointer is there. */
-.slides-present-hotzone {
+/* The controls: a low pill at the bottom center, away from the buttons of the window. It shows when the show starts
+   and while the pointer moves, and leaves the slide alone a moment later. */
+.slides-present-hud {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 2;
-  padding: 10px 12px 26px;
-}
-
-.slides-present-hotzone > .slides-present-bar {
-  margin: 0 auto;
-  max-width: max-content;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  left: 50%;
+  bottom: 18px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.86);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(10px);
+  color: rgba(248, 250, 252, 0.86);
   opacity: 0;
-  transform: translateY(-6px);
-  transition: opacity 160ms ease, transform 160ms ease;
+  transform: translate(-50%, 6px);
+  pointer-events: none;
+  transition: opacity 260ms ease, transform 260ms ease;
 }
 
-.slides-present-hotzone:hover > .slides-present-bar,
-.slides-present-hotzone:focus-within > .slides-present-bar,
-.slides-present-hotzone[data-intro] > .slides-present-bar {
+.slides-present-hud[data-visible],
+.slides-present-hud:hover,
+.slides-present-hud:focus-within {
   opacity: 1;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+}
+
+.slides-present-overlay[data-speaker] .slides-present-hud {
+  position: static;
+  flex: none;
+  align-self: center;
+  margin: 0 0 12px;
   transform: none;
 }
 
-.slides-present-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
+.slides-present-hud .slides-present-hud-button.bp6-button {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 999px;
+  color: inherit;
+}
+
+.slides-present-hud .slides-present-hud-button.bp6-button:not([class*="bp6-intent-"]):hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.slides-present-hud .slides-present-hud-button.bp6-button.bp6-active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.slides-present-hud .slides-present-hud-button.bp6-button.bp6-disabled {
+  color: rgba(248, 250, 252, 0.3);
+}
+
+.slides-present-counter {
+  min-width: 44px;
+  padding: 0 4px;
+  text-align: center;
   font-size: 12px;
-  color: #f8fafc;
-}
-
-.slides-present-overlay[data-speaker] > .slides-present-bar {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  background: #111827;
-}
-
-.slides-present-bar .bp6-button:not([class*="bp6-intent-"]),
-.slides-present-bar .bp6-html-select select {
-  color: #e2e8f0;
-}
-
-.slides-present-position {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.slides-present-clock {
-  font-variant-numeric: tabular-nums;
-}
-
-.slides-present-bar-space {
-  flex: 1 1 12px;
+.slides-present-hud-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .slides-present-error {
   position: absolute;
-  top: 54px;
+  bottom: 64px;
   left: 50%;
   z-index: 3;
   transform: translateX(-50%);
@@ -1120,12 +1117,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.slides-speaker-nav {
-  display: grid;
-  grid-template-columns: 1fr 1.6fr;
-  gap: 8px;
 }
 
 .slides-speaker-timer {
@@ -1251,8 +1242,9 @@
   min-height: 0;
 }
 
-/* Collapsible private speaker notes drawer */
+/* Speaker notes under the slide: a bar that opens the drawer, a splitter on its top edge, the Markdown editor */
 .slides-notes-drawer {
+  position: relative;
   flex: none;
   border-top: 1px solid var(--line);
   background: var(--panel);
@@ -1261,7 +1253,32 @@
   flex-direction: column;
 }
 
+.slides-notes-resizer {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  height: 6px;
+  cursor: row-resize;
+  background: transparent;
+  transition: background 120ms ease;
+  touch-action: none;
+}
+
+.slides-notes-resizer:hover,
+.slides-notes-resizer:focus-visible,
+.artifact-body[data-resizing="notes"] .slides-notes-resizer {
+  outline: none;
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+div.artifact-body[data-resizing="notes"] {
+  cursor: row-resize;
+}
+
 .slides-notes-bar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1291,13 +1308,18 @@
   outline-offset: 1px;
 }
 
-.slides-notes-slide-ref {
+.slides-notes-toggle > span {
+  white-space: nowrap;
+}
+
+.slides-notes-toggle > .slides-notes-slide-ref {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 280px;
   color: var(--muted);
   font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 280px;
 }
 
 .slides-notes-tag {
@@ -1307,9 +1329,10 @@
 
 .slides-notes-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
-  flex: none;
+  max-width: 60%;
 }
 
 .slides-notes-stats {
@@ -1319,28 +1342,31 @@
   white-space: nowrap;
 }
 
-.slides-notes-body {
-  padding: 0 10px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .slides-notes-error {
-  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11.5px;
   color: var(--danger, #e11d48);
 }
 
-.slides-notes-input {
-  min-height: 92px;
-  max-height: 240px;
-  resize: vertical;
-  font-size: 13px;
-  line-height: 1.5;
+.slides-notes-body {
+  flex: none;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+  overflow: hidden;
 }
 
-/* Floating quick-insert pill bar (focused slides): its labels leave when the stage is narrow, its icons stay */
+.slides-notes-body[data-loading] {
+  opacity: 0.6;
+}
+
+.slides-notes-editor {
+  height: 100%;
+}
+
+/* Floating quick-insert bar of the focused slide: icons only */
 .slides-insert-bar.bp6-card {
   bottom: 14px;
   z-index: 15;
@@ -1354,8 +1380,9 @@
   white-space: nowrap;
 }
 
-.slides-insert-bar[data-compact] .slides-insert-label {
-  display: none;
+.slides-insert-group .bp6-button.bp6-small {
+  min-width: 28px;
+  min-height: 28px;
 }
 
 /* Slide Sorter: every slide as a card that shows the slide itself */

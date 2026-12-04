@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button, Card, Divider, Menu, MenuItem, PopoverNext, Tooltip } from "@blueprintjs/core";
 import { AppIcon, type IconName } from "../../AppIcon";
 
@@ -12,19 +12,17 @@ export type SlideInsertBarProps = Readonly<{
   onAskAi?: () => void;
 }>;
 
-/** The stage width under which the bar keeps its icons and drops their labels. */
-export const insertBarCompactWidth = 600;
-
-const primary: readonly Readonly<{ kind: SlideInsertKind; label: string; icon: IconName; hint: string }>[] = [
-  { kind: "text", label: "Text", icon: "fileText", hint: "Add a paragraph" },
-  { kind: "image", label: "Image", icon: "fileImage", hint: "Add a picture: it shows a placeholder until its file is under assets/" },
-  { kind: "shape", label: "Frame", icon: "canvases", hint: "Add a frame you place anywhere on the slide" },
-  { kind: "table", label: "Table", icon: "grid", hint: "Add a table" },
+/** The blocks the bar adds with one click: what each is called (its accessible name) and what its tooltip says. */
+export const insertBarItems: readonly Readonly<{ kind: SlideInsertKind; label: string; icon: IconName; hint: string }>[] = [
+  { kind: "text", label: "Text", icon: "fileText", hint: "Text — add a paragraph" },
+  { kind: "image", label: "Image", icon: "fileImage", hint: "Image — shows a placeholder until its file is under assets/" },
+  { kind: "shape", label: "Frame", icon: "window", hint: "Frame — a block you place anywhere on the slide" },
+  { kind: "table", label: "Table", icon: "grid", hint: "Table" },
 ];
 
 /**
- * Floating quick-insert bar docked at the bottom of the focused slide: one click adds a block to the slide, then the
- * Elements tab of the inspector edits it. Its labels leave when the stage is narrow; the icons and their tooltips stay.
+ * Floating quick-insert bar docked at the bottom of the focused slide: icons only, each with its name as accessible
+ * label and tooltip. One click adds a block to the slide, then the Elements tab of the inspector edits it.
  */
 export function SlideInsertBar({
   slideId,
@@ -34,18 +32,6 @@ export function SlideInsertBar({
   onAskAi,
 }: SlideInsertBarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
-  const [compact, setCompact] = useState(false);
-  const barRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const stage = barRef.current?.parentElement;
-    if (!stage) return;
-    const measure = () => setCompact(stage.clientWidth < insertBarCompactWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(stage);
-    return () => observer.disconnect();
-  }, []);
 
   const run = (kind: SlideInsertKind) => {
     setMoreOpen(false);
@@ -53,20 +39,11 @@ export function SlideInsertBar({
   };
 
   return (
-    <Card
-      ref={barRef}
-      className="stage-floating-toolbar slides-insert-bar"
-      elevation={2}
-      role="toolbar"
-      aria-label={`Insert on slide ${slideId}`}
-      data-compact={compact || undefined}
-    >
+    <Card className="stage-floating-toolbar slides-insert-bar" elevation={2} role="toolbar" aria-label={`Insert on slide ${slideId}`}>
       <div className="slides-insert-group">
-        {primary.map(item => (
+        {insertBarItems.map(item => (
           <Tooltip key={item.kind} content={item.hint} placement="top">
-            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name={item.icon} size={13} />} aria-label={item.label} onClick={() => run(item.kind)}>
-              <span className="slides-insert-label">{item.label}</span>
-            </Button>
+            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name={item.icon} size={15} />} aria-label={item.label} onClick={() => run(item.kind)} />
           </Tooltip>
         ))}
 
@@ -79,32 +56,28 @@ export function SlideInsertBar({
             <Menu>
               <MenuItem icon={<AppIcon name="edit" size={13} />} text="Heading" onClick={() => run("heading")} />
               <MenuItem icon={<AppIcon name="notes" size={13} />} text="Callout frame" onClick={() => run("callout")} />
-              <MenuItem icon={<AppIcon name="grid" size={13} />} text="Data chart" onClick={() => run("chart")} />
+              <MenuItem icon={<AppIcon name="usage" size={13} />} text="Data chart" onClick={() => run("chart")} />
               <MenuItem icon={<AppIcon name="palette" size={13} />} text="SVG diagram" onClick={() => run("svg")} />
               <MenuItem icon={<AppIcon name="play" size={13} />} text="Video" onClick={() => run("video")} />
               <MenuItem icon={<AppIcon name="whatsNew" size={13} />} text="Animated background" onClick={() => run("shader")} />
             </Menu>
           }
         >
-          <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name="plus" size={13} />} aria-label="More blocks">
-            <span className="slides-insert-label">More</span>
-          </Button>
+          <Tooltip content="More blocks" placement="top" disabled={moreOpen}>
+            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name="plus" size={15} />} aria-label="More blocks" aria-haspopup="menu" />
+          </Tooltip>
         </PopoverNext>
 
         {(onComment || onAskAi) && <Divider />}
 
         {onComment && (
           <Tooltip content="Comment on this slide" placement="top">
-            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name="chat" size={13} />} aria-label="Comment" onClick={onComment}>
-              <span className="slides-insert-label">Comment</span>
-            </Button>
+            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name="chat" size={15} />} aria-label="Comment" onClick={onComment} />
           </Tooltip>
         )}
         {onAskAi && (
-          <Tooltip content="Change this slide with an agent, beside the deck" placement="top">
-            <Button size="small" variant="minimal" intent="primary" disabled={busy} icon={<AppIcon name="whatsNew" size={13} />} aria-label="Ask AI" onClick={onAskAi}>
-              <span className="slides-insert-label">Ask AI</span>
-            </Button>
+          <Tooltip content="Ask AI — change this slide with an agent, beside the deck" placement="top">
+            <Button size="small" variant="minimal" intent="primary" disabled={busy} icon={<AppIcon name="assistant" size={15} />} aria-label="Ask AI" onClick={onAskAi} />
           </Tooltip>
         )}
       </div>
