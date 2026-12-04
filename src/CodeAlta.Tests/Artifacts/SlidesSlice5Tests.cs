@@ -269,4 +269,171 @@ public sealed class SlidesSlice5Tests
         var artboards = boardDoc.RootElement.GetProperty("artboards");
         Assert.AreEqual(300, artboards.GetArrayLength());
     }
+
+    [TestMethod]
+    public async Task Slice5ReviewFixes_NestedNotes_UnmappedChart_SignedBarPie_XlsxSpreadsheetValidation_ZtoAA_AndByteExactAnonymousUndo()
+    {
+        var service = CreateService();
+        var folder = Path.Combine(_root, "s5-fixes");
+        await service.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "S5 Fixes" }, CancellationToken.None);
+
+        const string nestedSecret = "NESTED_CHART_NOTE_SENTINEL_NEVER_VISIBLE";
+        const string unmappedSecret = "UNMAPPED_SLOT_CHART_DATA_NEVER_EXPORTED";
+
+        // Build a 27-series CSV header (Series1..Series27 -> Excel cols B..AB covering Z -> AA!).
+        var colHeaders = "Cat," + string.Join(',', Enumerable.Range(1, 27).Select(i => $"S{i}"));
+        var colVals = "Row1," + string.Join(',', Enumerable.Range(1, 27).Select(i => (i * 2).ToString()));
+
+        File.WriteAllText(Path.Combine(folder, "deck.md"),
+            $$""""
+            ---
+            slides: 1
+            title: S5 Fixes
+            ---
+
+            <!-- slide id="version" layout="content" -->
+            # Signed Bar, Single Pie, Nested Note Guard & Unmapped Chart
+
+            :::: chart {#bad-note-chart type=column title="Leaked?"}
+            Cat,Val
+            A,10
+            ::: notes
+            {{nestedSecret}},99
+            :::
+            ::::
+
+            :::: slot {name=nonexistent-hidden-slot}
+            ::: chart {#hidden-chart type=column title="Hidden"}
+            Cat,Val
+            {{unmappedSecret}},42
+            :::
+            ::::
+
+            :::: block {#stepped-wrap step=2 match=chart-m}
+            ::: chart {#signed-bar type=bar title="Net Change"}
+            "Region ""West""",Delta
+            North,-15.5
+            South,24.0
+            :::
+            ::::
+
+            ::: chart {#single-pie type=pie title="100% Share"}
+            | Segment | Share | IgnoredSecond |
+            | --- | ---: | ---: |
+            | Core \| Primary | 100 | 50 |
+            | Other | 0 | 50 |
+            :::
+
+            ::: chart {#wide-27 type=column title="27 Series Z to AA"}
+            {{colHeaders}}
+            {{colVals}}
+            :::
+            """",
+            new UTF8Encoding(false));
+
+        var compiled = SlidesCompiler.Compile(folder, writeOutputs: true);
+        var html = File.ReadAllText(Path.Combine(folder, "generated", "slides", "version.html"), Encoding.UTF8);
+
+        // 1. Nested notes refused & never leaked; unmapped slot chart absent from HTML; pie single-series diagnostic emitted.
+        Assert.IsTrue(compiled.Diagnostics.Any(static d => d.Code == "slides.chart.nestedNotes"));
+        Assert.IsTrue(compiled.Diagnostics.Any(static d => d.Code == "slides.chart.pieSingleSeries"));
+        Assert.IsFalse(html.Contains(nestedSecret, StringComparison.Ordinal));
+        Assert.IsFalse(html.Contains(unmappedSecret, StringComparison.Ordinal));
+        // 2. CSV doubled quotes unescaped, escaped pipe unescaped, single-positive pie renders <circle>, signed bar renders horizontal <rect>.
+        StringAssert.Contains(html, "Core | Primary");
+        StringAssert.Contains(html, "<circle cx=\"320\" cy=\"220\" r=\"140\"");
+        StringAssert.Contains(html, "data-chart-id=\"signed-bar\"");
+
+        // 3. Browser-measured PPTX replaces duplicate SVG picture with ONE native chart at measured bounds, omits unmapped chart,
+        //    preserves inherited step=2, validates every embedded .xlsx with SpreadsheetDocument + OpenXmlValidator (including Z -> AA)!
+        var fakeMeasured = new CodeAlta.Browser.Tools.MeasuredDocumentLayout(
+            1920, 1080, "#0F172A",
+            [
+                new CodeAlta.Browser.Tools.MeasuredElementBox(
+                    ElementId: "signed-bar", TagName: "svg",
+                    DataAttributes: new Dictionary<string, string> { ["data-alta-id"] = "signed-bar", ["data-chart-id"] = "signed-bar", ["data-step"] = "2" },
+                    ZIndex: 1, Bounds: new(222, 333, 777, 444), RotationDeg: 0, Opacity: 1, FillHex: null, StrokeHex: null, StrokeWidthPx: 0, CornerRadiusPx: 0,
+                    Paragraphs: null, TableCells: null, ColumnWidthsPx: null, RowHeightsPx: null, ImageSrc: null, AltText: "Net Change", ObjectFit: null,
+                    InlineSvgMarkup: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>", MarkedAsCaptureIsland: false, CaptureId: null),
+            ],
+            [], []);
+
+        var ast = SlidesMarkdownParser.Parse(folder);
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [fakeMeasured], new SlidesPptxOptions(IncludeBuildSteps: true));
+        var s0Nodes = deckInput.Slides[0].Nodes;
+        Assert.AreEqual(1, s0Nodes.Count(n => n.Name == "signed-bar"), "Measured chart must not duplicate into both picture + native chart.");
+        var barChartNode = s0Nodes.Single(n => n.Name == "signed-bar");
+        Assert.AreEqual(SlidesPptxNodeKind.Chart, barChartNode.Kind);
+        Assert.AreEqual(222.0, barChartNode.X);
+        Assert.AreEqual(2, barChartNode.Step, "Native chart must inherit parent block step=2.");
+        Assert.IsFalse(s0Nodes.Any(n => n.Name == "hidden-chart"), "Unmapped slot chart must NOT be exported to PPTX.");
+
+        var pptxPath = Path.Combine(_root, "s5-fixes.pptx");
+        await using (var fs = File.Create(pptxPath))
+        {
+            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
+        }
+
+        using (var pres = PresentationDocument.Open(pptxPath, false))
+        {
+            var presErrors = new OpenXmlValidator().Validate(pres).ToList();
+            Assert.AreEqual(0, presErrors.Count, string.Join("\n", presErrors.Select(e => $"{e.Path?.XPath}: {e.Description}")));
+        }
+
+        using (var zip = ZipFile.OpenRead(pptxPath))
+        {
+            var xlsxEntries = zip.Entries.Where(e => e.FullName.EndsWith(".xlsx", StringComparison.Ordinal)).ToList();
+            Assert.AreEqual(3, xlsxEntries.Count, "Expected exactly 3 workbooks (signed-bar, single-pie, wide-27; zero hidden/nested-notes charts).");
+            var sawAA = false;
+            foreach (var xe in xlsxEntries)
+            {
+                using var ms = new MemoryStream();
+                using (var es = xe.Open()) es.CopyTo(ms);
+                ms.Position = 0;
+                using var ss = SpreadsheetDocument.Open(ms, false);
+                var ssErrors = new OpenXmlValidator().Validate(ss).ToList();
+                Assert.AreEqual(0, ssErrors.Count, $"{xe.FullName} OpenXML errors: " + string.Join("; ", ssErrors.Select(e => e.Description)));
+                var sheetXml = ss.WorkbookPart!.WorksheetParts.First().Worksheet!.OuterXml;
+                Assert.IsFalse(sheetXml.Contains(nestedSecret, StringComparison.Ordinal));
+                Assert.IsFalse(sheetXml.Contains(unmappedSecret, StringComparison.Ordinal));
+                Assert.IsFalse(sheetXml.Contains("IgnoredSecond", StringComparison.Ordinal), "Pie workbook must not leak dropped second series.");
+                if (sheetXml.Contains("r=\"AA1\"", StringComparison.Ordinal)) sawAA = true;
+            }
+            Assert.IsTrue(sawAA, "27-series workbook must emit valid Z -> AA column references.");
+        }
+
+        // 4. Storyboard SharpYaml supports slide ID named "version", save-storyboard Undo removes file on first save,
+        //    and malformed storyboard.yaml is rejected rather than silently overwritten!
+        using var sbIn = JsonDocument.Parse("""{"positions":[{"id":"version","x":500,"y":600}]}""");
+        var sbSave = await service.RunOperationAsync(folder, "save-storyboard", sbIn.RootElement, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
+        Assert.IsNotNull(sbSave.Undo);
+        using (var boardDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "generated", "board.json"), Encoding.UTF8)))
+        {
+            var vBoard = boardDoc.RootElement.GetProperty("artboards").EnumerateArray().Single(a => a.GetProperty("id").GetString() == "version");
+            Assert.AreEqual(500, vBoard.GetProperty("x").GetInt32());
+        }
+        await service.RunOperationAsync(folder, sbSave.Undo!.Operation, sbSave.Undo.Input, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
+        Assert.IsFalse(File.Exists(Path.Combine(folder, "storyboard.yaml")), "Undoing first save-storyboard must remove storyboard.yaml.");
+
+        File.WriteAllText(Path.Combine(folder, "storyboard.yaml"), "positions: [not-a-mapping", Encoding.UTF8);
+        await Assert.ThrowsExactlyAsync<CodeAlta.Plugins.Abstractions.ArtifactOperationException>(async () =>
+            await service.RunOperationAsync(folder, "save-storyboard", sbIn.RootElement, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None));
+        File.Delete(Path.Combine(folder, "storyboard.yaml"));
+
+        // 5. Anonymous slide-1 / slide-2 reorder Undo restores EXACT original bytes & body order!
+        var anonFolder = Path.Combine(_root, "anon-reorder");
+        await service.CreateAsync(new() { Folder = anonFolder, Type = SlidesArtifactType.TypeId, Title = "Anon" }, CancellationToken.None);
+        const string origAnonDeck = "---\nslides: 1\ntitle: Anon\n---\n\n# Alpha Body\n\n  Indented line A.\n\n---\n\n# Beta Body\n\n  Indented line B.\n";
+        File.WriteAllText(Path.Combine(anonFolder, "deck.md"), origAnonDeck, new UTF8Encoding(false));
+        await service.RunOperationAsync(anonFolder, "sync", null, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
+        var origBytes = File.ReadAllBytes(Path.Combine(anonFolder, "deck.md"));
+
+        using var swapIn = JsonDocument.Parse("""{"orderedIds":["slide-2","slide-1"],"dryRun":false}""");
+        var swapRes = await service.RunOperationAsync(anonFolder, "apply-storyboard-order", swapIn.RootElement, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
+        StringAssert.Contains(File.ReadAllText(Path.Combine(anonFolder, "deck.md")).Split("---")[2], "Beta Body");
+        Assert.IsNotNull(swapRes.Undo);
+
+        await service.RunOperationAsync(anonFolder, swapRes.Undo!.Operation, swapRes.Undo.Input, expectedRevision: null, projectPath: null, ofProject: false, allowCode: false, CancellationToken.None);
+        CollectionAssert.AreEqual(origBytes, File.ReadAllBytes(Path.Combine(anonFolder, "deck.md")), "Anonymous slide reorder Undo must restore exact original deck.md bytes!");
+    }
 }

@@ -73,7 +73,40 @@ export const slidesStageAdapter: StageHostAdapter = {
         if (moves.length === 0) return;
         ctx.optimisticMoveArtboards(moves);
         const positions = moves.map(m => ({ id: m.id, x: Math.round(m.x), y: Math.round(m.y) }));
-        void ctx.invokeOperation("save-storyboard", { positions }, baseRevision || ctx.getRevision()).catch(() => undefined);
+        void ctx.invokeOperation("save-storyboard", { positions }, baseRevision || ctx.getRevision())
+          .then(res => {
+            const reply = res as { status?: string; error?: string } | null;
+            if (reply && reply.status && reply.status !== "ok") {
+              void ctx.reloadBoard?.();
+              ctx.reportError?.(reply.error || `Could not save storyboard layout (${reply.status}).`);
+            }
+          })
+          .catch(() => {
+            void ctx.reloadBoard?.();
+            ctx.reportError?.("Could not save storyboard layout; reloaded authoritative board.");
+          });
+      },
+      onPreviewApplyBoardOrder: async orderedIds => {
+        if (orderedIds.length === 0) return null;
+        const rev = ctx.getRevision();
+        const res = await ctx.invokeOperation("apply-storyboard-order", { orderedIds: [...orderedIds], dryRun: true }, rev)
+          .catch(() => null) as { output?: { changedCount?: number; beforeOrder?: readonly string[]; afterOrder?: readonly string[] } } | null;
+        if (!res?.output) return null;
+        return {
+          changedCount: res.output.changedCount ?? 0,
+          beforeOrder: res.output.beforeOrder ?? [],
+          afterOrder: res.output.afterOrder ?? [],
+          revision: rev,
+        };
+      },
+      onConfirmApplyBoardOrder: async (orderedIds, expectedRevision) => {
+        if (orderedIds.length === 0) return false;
+        const res = await ctx.invokeOperation("apply-storyboard-order", { orderedIds: [...orderedIds], dryRun: false }, expectedRevision)
+          .catch(() => null) as { status?: string; error?: string } | null;
+        if (res && (!res.status || res.status === "ok")) return true;
+        void ctx.reloadBoard?.();
+        ctx.reportError?.(res?.error || "Could not apply board order to deck.md.");
+        return false;
       },
     };
   },

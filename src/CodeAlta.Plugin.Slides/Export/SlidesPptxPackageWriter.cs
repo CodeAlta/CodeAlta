@@ -132,45 +132,64 @@ public sealed class SlidesPptxPackageWriter
                 }
             }
 
-            // Map any `::: chart` nodes to genuine native OpenXML charts (ppt/charts/chartN.xml + embedded .xlsx workbook)!
+            // Map visible `::: chart` nodes (resolved layout slots + frames ONLY; never unmapped hidden slots!) to native OOXML charts!
             if (options.Profile != SlidesExportProfile.VisualCopy)
             {
-                void CollectCharts(IReadOnlyList<SlideNodeAst> list, FrameGeometry? parentFrame)
+                var (chartRecipe, _) = CodeAlta.Plugin.Slides.Compile.SlideLayoutRecipes.Resolve(seg.Header.Layout ?? ast.Frontmatter.Defaults.Layout, ast.Frontmatter);
+                var chartAssign = CodeAlta.Plugin.Slides.Compile.SlideLayoutRecipes.Assign(chartRecipe, seg.Nodes);
+                var visibleChartRootNodes = new List<SlideNodeAst>();
+                foreach (var slotName in chartRecipe.Slots)
+                {
+                    if (chartAssign.Slots.TryGetValue(slotName, out var bucket))
+                        visibleChartRootNodes.AddRange(bucket);
+                }
+                visibleChartRootNodes.AddRange(chartAssign.Frames);
+
+                void CollectCharts(IReadOnlyList<SlideNodeAst> list, FrameGeometry? parentFrame, int? inheritedStep, string? inheritedMatch)
                 {
                     foreach (var n in list)
                     {
                         var effFrame = n.Frame ?? parentFrame;
-                        if (n.Kind == SlideNodeKind.Chart && CodeAlta.Plugin.Slides.Compile.SlidesChartRenderer.TryParse(n) is { } parsedChart)
+                        var effStep = n.Motion?.Step ?? inheritedStep;
+                        var effMatch = !string.IsNullOrWhiteSpace(n.Motion?.Match) ? n.Motion.Match : inheritedMatch;
+                        if (n.Kind == SlideNodeKind.Chart)
                         {
-                            var chartInput = new SlidesPptxChartInput(
-                                parsedChart.ChartType,
-                                parsedChart.Title,
-                                parsedChart.Categories,
-                                [.. parsedChart.Series.Select(static s => new SlidesPptxChartSeriesInput(s.Name, s.Values))]);
+                            var chartDiags = new List<ArtifactProblem>();
+                            var parsedChart = CodeAlta.Plugin.Slides.Compile.SlidesChartRenderer.TryParse(n, chartDiags);
+                            losses.AddRange(chartDiags);
                             var existingIdx = nodes.FindIndex(x => string.Equals(x.Name, n.NodeId, StringComparison.Ordinal));
                             var bounds = existingIdx >= 0
                                 ? (nodes[existingIdx].X, nodes[existingIdx].Y, nodes[existingIdx].Width, nodes[existingIdx].Height)
                                 : effFrame is { } fg
                                     ? (fg.X, fg.Y, fg.Width, fg.Height)
                                     : (160.0, 240.0, 1600.0, 680.0);
-                            var chartNode = new SlidesPptxNodeInput(
-                                Name: n.NodeId,
-                                Kind: SlidesPptxNodeKind.Chart,
-                                X: bounds.Item1,
-                                Y: bounds.Item2,
-                                Width: bounds.Item3,
-                                Height: bounds.Item4,
-                                Step: n.Motion?.Step,
-                                MatchKey: n.Motion?.Match,
-                                Chart: chartInput);
-                            if (existingIdx >= 0) nodes[existingIdx] = chartNode;
-                            else nodes.Add(chartNode);
+                            nodes.RemoveAll(x => string.Equals(x.Name, n.NodeId, StringComparison.Ordinal));
+                            if (parsedChart is not null)
+                            {
+                                var chartInput = new SlidesPptxChartInput(
+                                    parsedChart.ChartType,
+                                    parsedChart.Title,
+                                    parsedChart.Categories,
+                                    [.. parsedChart.Series.Select(static s => new SlidesPptxChartSeriesInput(s.Name, s.Values))]);
+                                var chartNode = new SlidesPptxNodeInput(
+                                    Name: n.NodeId,
+                                    Kind: SlidesPptxNodeKind.Chart,
+                                    X: bounds.Item1,
+                                    Y: bounds.Item2,
+                                    Width: bounds.Item3,
+                                    Height: bounds.Item4,
+                                    Step: effStep,
+                                    MatchKey: effMatch,
+                                    Chart: chartInput);
+                                if (existingIdx >= 0 && existingIdx <= nodes.Count) nodes.Insert(existingIdx, chartNode);
+                                else nodes.Add(chartNode);
+                            }
                             continue;
                         }
-                        if (n.Children is { Count: > 0 } ch) CollectCharts(ch, effFrame);
+                        if (n.Children is { Count: > 0 } ch) CollectCharts(ch, effFrame, effStep, effMatch);
                     }
                 }
-                CollectCharts(seg.Nodes, null);
+                CollectCharts(visibleChartRootNodes, null, null, null);
             }
 
             // If this slide has a shader background and we are in Editable mode without a captured shader island, emit its static poster/fallback behind content.

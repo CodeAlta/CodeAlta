@@ -1745,6 +1745,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                     }),
                   } : prev);
                 },
+                reloadBoard: async () => {
+                  if (!view || !host?.board) return;
+                  const fresh = await host.board(view).catch(() => null);
+                  const parsed = parseBoardManifest(fresh);
+                  if (parsed) setBoard(parsed);
+                },
+                reportError: message => { setEditingError(message); console.warn("[slides]", message); },
               }, Boolean(editorCalls && !view.fromOutside)) ?? {};
               return (
               <>
@@ -1778,6 +1785,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                   moveBaseRevRef.current = null;
                   boundCanvas.onArtboardMove?.(moves, baseRev);
                 } : undefined}
+                onPreviewApplyBoardOrder={boundCanvas.onPreviewApplyBoardOrder}
+                onConfirmApplyBoardOrder={boundCanvas.onConfirmApplyBoardOrder}
                 onRegisterPreviewForwarder={fn => { boardPreviewRef.current = fn; }}
                 commenting={commenting}
                 pointing={pointing}

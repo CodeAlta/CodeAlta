@@ -1275,79 +1275,83 @@ public sealed partial class SlidesArtifactType
     {
         var ast = SlidesMarkdownParser.Parse(context.Folder);
         EnsureNoFatalRootErrors(ast);
-        if (context.Input is not { ValueKind: JsonValueKind.Object } obj
-            || !obj.TryGetProperty("positions", out var posEl)
-            || posEl.ValueKind != JsonValueKind.Array)
-        {
+        if (context.Input is not { ValueKind: JsonValueKind.Object } obj)
+            throw new ArtifactOperationException("slides.invalidInput", "Object input is required.");
+
+        var replaceAll = obj.TryGetProperty("replaceAll", out var raEl) && raEl.ValueKind == JsonValueKind.True;
+        var removeFile = obj.TryGetProperty("removeFile", out var rmEl) && rmEl.ValueKind == JsonValueKind.True;
+        var hasPositions = obj.TryGetProperty("positions", out var posEl) && posEl.ValueKind == JsonValueKind.Array;
+        if (!removeFile && !hasPositions)
             throw new ArtifactOperationException("slides.invalidInput", "`positions` array is required.");
-        }
 
         var validSlideIds = new HashSet<string>(ast.Segments.Select(static s => s.SlideId), StringComparer.Ordinal);
-        var merged = new SortedDictionary<string, (int X, int Y)>(StringComparer.Ordinal);
-
-        // Preserve any previously saved positions for slides not included in this incremental move.
-        var sbPath = ArtifactPath.Combine(context.Folder, "storyboard.yaml");
+        var sbPath = ArtifactPath.Combine(context.Folder, SlidesStoryboardYaml.FileName);
         if (File.Exists(sbPath) || Directory.Exists(sbPath))
         {
-            if (!SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "storyboard.yaml", out var safeSb))
-            {
+            if (!SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, SlidesStoryboardYaml.FileName, out var safeSb))
                 throw new ArtifactOperationException("slides.invalidPath", "storyboard.yaml cannot be a symbolic link or outside the artifact folder.");
-            }
             sbPath = safeSb;
         }
-        if (File.Exists(sbPath))
+
+        var hadFileBefore = File.Exists(sbPath);
+        var priorPositions = new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
+        if (hadFileBefore)
         {
-            foreach (var raw in File.ReadAllText(sbPath, Encoding.UTF8).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+            var existingText = File.ReadAllText(sbPath, Encoding.UTF8);
+            if (!SlidesStoryboardYaml.TryRead(existingText, out priorPositions, out var parseErr))
+                throw new ArtifactOperationException("slides.invalidStoryboard", parseErr ?? "Existing storyboard.yaml is malformed; refusing to overwrite.");
+        }
+
+        var merged = replaceAll
+            ? new SortedDictionary<string, (int X, int Y)>(StringComparer.Ordinal)
+            : new SortedDictionary<string, (int X, int Y)>(priorPositions.Where(kv => validSlideIds.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal), StringComparer.Ordinal);
+
+        if (!removeFile && hasPositions)
+        {
+            foreach (var item in posEl.EnumerateArray())
             {
-                var line = raw.Trim();
-                var colon = line.IndexOf(':');
-                if (colon <= 0) continue;
-                var id = line[..colon].Trim();
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var id = GetRequiredString(item, "id");
                 if (!validSlideIds.Contains(id)) continue;
-                var rest = line[(colon + 1)..];
-                var xm = Regex.Match(rest, @"\bx\s*:\s*(-?\d+)");
-                var ym = Regex.Match(rest, @"\by\s*:\s*(-?\d+)");
-                if (xm.Success && ym.Success
-                    && int.TryParse(xm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ex)
-                    && int.TryParse(ym.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ey))
-                {
-                    merged[id] = (ex, ey);
-                }
+                var rawX = GetOptionalDouble(item, "x") ?? 0;
+                var rawY = GetOptionalDouble(item, "y") ?? 0;
+                if (!double.IsFinite(rawX) || !double.IsFinite(rawY))
+                    throw new ArtifactOperationException("slides.invalidInput", "Storyboard coordinates must be finite numbers.");
+                var x = (int)Math.Clamp(Math.Round(rawX), -100_000, 100_000);
+                var y = (int)Math.Clamp(Math.Round(rawY), -100_000, 100_000);
+                merged[id] = (x, y);
             }
         }
 
-        foreach (var item in posEl.EnumerateArray())
+        if (removeFile)
         {
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            var id = GetRequiredString(item, "id");
-            if (!validSlideIds.Contains(id)) continue;
-            var rawX = GetOptionalDouble(item, "x") ?? 0;
-            var rawY = GetOptionalDouble(item, "y") ?? 0;
-            if (!double.IsFinite(rawX) || !double.IsFinite(rawY))
-                throw new ArtifactOperationException("slides.invalidInput", "Storyboard coordinates must be finite numbers.");
-            var x = (int)Math.Clamp(Math.Round(rawX), -100_000, 100_000);
-            var y = (int)Math.Clamp(Math.Round(rawY), -100_000, 100_000);
-            merged[id] = (x, y);
+            if (File.Exists(sbPath)) File.Delete(sbPath);
+        }
+        else
+        {
+            File.WriteAllText(sbPath, SlidesStoryboardYaml.Serialize(merged), Utf8);
         }
 
-        var sb = new StringBuilder();
-        sb.Append("version: 1\npositions:\n");
-        foreach (var (id, (x, y)) in merged)
-        {
-            sb.Append("  ").Append(id).Append(": { x: ").Append(x.ToString(CultureInfo.InvariantCulture))
-              .Append(", y: ").Append(y.ToString(CultureInfo.InvariantCulture)).Append(" }\n");
-        }
-
-        File.WriteAllText(sbPath, sb.ToString(), Utf8);
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
-        var changed = new List<string> { "storyboard.yaml" };
+        var changed = new List<string> { SlidesStoryboardYaml.FileName };
         changed.AddRange(compiled.WrittenFiles);
 
-        using var outDoc = JsonDocument.Parse(new JsonObject { ["savedCount"] = merged.Count }.ToJsonString());
+        var priorArr = new JsonArray();
+        foreach (var (id, (px, py)) in priorPositions)
+        {
+            priorArr.Add((JsonNode)new JsonObject { ["id"] = id, ["x"] = px, ["y"] = py });
+        }
+        var undoObj = hadFileBefore
+            ? new JsonObject { ["positions"] = priorArr, ["replaceAll"] = true }
+            : new JsonObject { ["positions"] = new JsonArray(), ["removeFile"] = true };
+        using var undoDoc = JsonDocument.Parse(undoObj.ToJsonString());
+
+        using var outDoc = JsonDocument.Parse(new JsonObject { ["savedCount"] = removeFile ? 0 : merged.Count }.ToJsonString());
         return new(new ArtifactOperationResult
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
+            Undo = new ArtifactUndoOperation("save-storyboard", undoDoc.RootElement.Clone()),
             Diagnostics = compiled.Diagnostics,
         });
     }
@@ -1397,6 +1401,9 @@ public sealed partial class SlidesArtifactType
             return new(new ArtifactOperationResult { Output = dryDoc.RootElement.Clone() });
         }
 
+        var rootPath = ArtifactPath.Combine(context.Folder, SlidesMarkdownParser.RootFileName);
+        var origDeckBytes = File.ReadAllBytes(rootPath);
+
         // Reorder deck.md cleanly in exact afterOrder sequence, preserving includes and separators.
         var entries = ExtractRootSegmentEntries(ast);
         var byId = new Dictionary<string, string>(ast.Segments.Count, StringComparer.Ordinal);
@@ -1406,18 +1413,19 @@ public sealed partial class SlidesArtifactType
         }
         var reorderedEntries = afterOrder.Select(id => byId[id]).ToList();
         WriteRootFromEntries(context.Folder, ast, reorderedEntries);
+        var newDeckBytes = File.ReadAllBytes(rootPath);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         var changed = new List<string> { SlidesMarkdownParser.RootFileName };
         changed.AddRange(compiled.WrittenFiles);
 
-        var undoOrderArr = new JsonArray();
-        foreach (var id in beforeOrder) undoOrderArr.Add((JsonNode)JsonValue.Create(id)!);
-        using var undoDoc = JsonDocument.Parse(new JsonObject
-        {
-            ["orderedIds"] = undoOrderArr,
-            ["dryRun"] = false,
-        }.ToJsonString());
+        var undo = CreatePatchSpanUndo(
+            SlidesMarkdownParser.RootFileName,
+            0,
+            newDeckBytes.Length,
+            newDeckBytes,
+            origDeckBytes,
+            "Restore deck slide order");
 
         using var outDoc = JsonDocument.Parse(new JsonObject
         {
@@ -1430,7 +1438,7 @@ public sealed partial class SlidesArtifactType
         {
             Changed = changed,
             Output = outDoc.RootElement.Clone(),
-            Undo = new ArtifactUndoOperation("apply-storyboard-order", undoDoc.RootElement.Clone()),
+            Undo = undo,
             Diagnostics = compiled.Diagnostics,
         });
     }

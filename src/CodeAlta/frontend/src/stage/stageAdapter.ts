@@ -13,6 +13,16 @@ export type StageAdapterContext = Readonly<{
   editingBoardId: string | null;
   setPendingEditBoardId: (boardId: string | null) => void;
   optimisticMoveArtboards: (moves: readonly ArtboardMove[]) => void;
+  reloadBoard?: () => Promise<void>;
+  reportError?: (message: string) => void;
+}>;
+
+/** Dry-run preview of applying spatial storyboard coordinates to canonical deck slide order. */
+export type BoardOrderPreview = Readonly<{
+  changedCount: number;
+  beforeOrder: readonly string[];
+  afterOrder: readonly string[];
+  revision: string;
 }>;
 
 /** Concrete bound actions exposed to `StageNavigatorRail` and `ArtboardCanvas` by an artifact type's stage adapter. */
@@ -42,6 +52,8 @@ export type StageAdapterActions = Readonly<{
   onDeleteSlides?: (slideIds: readonly string[]) => Promise<void>;
   onReorderSlide?: (slideId: string, beforeSlideId: string | null) => Promise<void>;
   onInsertBlock?: (slideId: string, kind: string) => Promise<void>;
+  onPreviewApplyBoardOrder?: (orderedIds: readonly string[]) => Promise<BoardOrderPreview | null>;
+  onConfirmApplyBoardOrder?: (orderedIds: readonly string[], expectedRevision: string) => Promise<boolean>;
 }>;
 
 /**

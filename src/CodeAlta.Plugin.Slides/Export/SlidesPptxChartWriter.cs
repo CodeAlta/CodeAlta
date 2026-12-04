@@ -258,11 +258,15 @@ internal static class SlidesPptxChartWriter
                 w.WriteStartElement("worksheet", NsSs);
                 w.WriteStartElement("sheetData", NsSs);
 
+                var effectiveSeriesCount = string.Equals(chart.ChartType, "pie", StringComparison.OrdinalIgnoreCase)
+                    ? Math.Min(1, chart.Series.Count)
+                    : chart.Series.Count;
+
                 // Row 1: header (Category + Series names)
                 w.WriteStartElement("row", NsSs);
                 w.WriteAttributeString("r", "1");
                 WriteInlineStringCell(w, "A1", "Category");
-                for (var s = 0; s < chart.Series.Count; s++)
+                for (var s = 0; s < effectiveSeriesCount; s++)
                 {
                     WriteInlineStringCell(w, $"{ColLetter(s + 1)}1", chart.Series[s].Name);
                 }
@@ -275,7 +279,7 @@ internal static class SlidesPptxChartWriter
                     w.WriteStartElement("row", NsSs);
                     w.WriteAttributeString("r", rowNum.ToString(CultureInfo.InvariantCulture));
                     WriteInlineStringCell(w, $"A{rowNum}", chart.Categories[r]);
-                    for (var s = 0; s < chart.Series.Count; s++)
+                    for (var s = 0; s < effectiveSeriesCount; s++)
                     {
                         var v = r < chart.Series[s].Values.Count ? chart.Series[s].Values[r] : 0.0;
                         w.WriteStartElement("c", NsSs);

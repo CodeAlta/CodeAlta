@@ -158,13 +158,13 @@ public static class SlidesCompiler
                 UnmappedSlots: unmappedNames);
             compiledSlides.Add(model);
 
-            var bodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, seg.Header.Skip ? i + 1 : visibleNumber, totalVisible, assetPrefix: "../../");
+            var bodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, seg.Header.Skip ? i + 1 : visibleNumber, totalVisible, assetPrefix: "../../", diagnostics);
             var slideDocHtml = WrapSlideHtmlDocument(model, ast.Frontmatter, theme, bodyHtml, deckCss, dsTokensCss, dsSlidesCss, assetPrefix: "../../");
             pendingFiles[htmlFile] = Utf8.GetBytes(slideDocHtml);
 
             if (!seg.Header.Skip)
             {
-                var rootBodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, visibleNumber, totalVisible, assetPrefix: "");
+                var rootBodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, visibleNumber, totalVisible, assetPrefix: "", diagnostics: null);
                 visibleSlideHtmlFragments.Add((model, rootBodyHtml));
             }
         }
@@ -185,7 +185,7 @@ public static class SlidesCompiler
         pendingFiles["generated/deck.json"] = JsonSerializer.SerializeToUtf8Bytes(scene, SlidesCompileJsonContext.Default.SlidesScene);
 
         // Emit generated/board.json (shared Stage v2 manifest, honoring optional storyboard.yaml coordinates).
-        pendingFiles["generated/board.json"] = BuildBoardManifestBytes(fullFolder, scene);
+        pendingFiles["generated/board.json"] = BuildBoardManifestBytes(fullFolder, scene, diagnostics);
 
         // Emit standalone offline audience index.html (strips notes, skipped slides, review, host RPC).
         var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss);
@@ -252,7 +252,8 @@ public static class SlidesCompiler
         string chromeMode,
         int slideNumber,
         int totalVisible,
-        string assetPrefix)
+        string assetPrefix,
+        List<ArtifactProblem>? diagnostics)
     {
         var sb = new StringBuilder();
         sb.Append("<section class=\"slide-root\" data-slide-id=\"").Append(Enc(model.Id))
@@ -299,7 +300,7 @@ public static class SlidesCompiler
             sb.Append("  <div class=\"slot-").Append(Enc(slotName)).Append("\" data-slot=\"").Append(Enc(slotName)).Append("\">\n");
             foreach (var node in slotNodes)
             {
-                RenderNodeHtml(sb, node, assetPrefix);
+                RenderNodeHtml(sb, node, assetPrefix, diagnostics);
             }
             sb.Append("  </div>\n");
         }
@@ -324,7 +325,7 @@ public static class SlidesCompiler
             if (frame.Children is { Count: > 0 } children)
             {
                 foreach (var child in children)
-                    RenderNodeHtml(sb, child, assetPrefix);
+                    RenderNodeHtml(sb, child, assetPrefix, diagnostics);
             }
             sb.Append("  </div>\n");
         }
@@ -333,7 +334,7 @@ public static class SlidesCompiler
         return sb.ToString();
     }
 
-    private static void RenderNodeHtml(StringBuilder sb, SlideNodeAst node, string assetPrefix)
+    private static void RenderNodeHtml(StringBuilder sb, SlideNodeAst node, string assetPrefix, List<ArtifactProblem>? diagnostics)
     {
         if (node.Kind == SlideNodeKind.Shader)
         {
@@ -343,7 +344,7 @@ public static class SlidesCompiler
 
         if (node.Kind == SlideNodeKind.Chart)
         {
-            sb.Append(SlidesChartRenderer.RenderSvgHtml(node));
+            sb.Append(SlidesChartRenderer.RenderSvgHtml(node, diagnostics));
             return;
         }
 
@@ -369,7 +370,7 @@ public static class SlidesCompiler
                 {
                     var innerSb = new StringBuilder();
                     foreach (var child in children)
-                        RenderNodeHtml(innerSb, child, assetPrefix);
+                        RenderNodeHtml(innerSb, child, assetPrefix, diagnostics);
                     // Assign deterministic compile-time data-step="1..N" onto each <li> so browser measurement & PPTX timing match player runtime!
                     var stepIdx = 0;
                     var annotated = System.Text.RegularExpressions.Regex.Replace(
@@ -382,7 +383,7 @@ public static class SlidesCompiler
                 else
                 {
                     foreach (var child in children)
-                        RenderNodeHtml(sb, child, assetPrefix);
+                        RenderNodeHtml(sb, child, assetPrefix, diagnostics);
                 }
             }
             sb.Append("</div>\n");
@@ -790,12 +791,12 @@ public static class SlidesCompiler
         return sb.ToString();
     }
 
-    private static byte[] BuildBoardManifestBytes(string fullFolder, SlidesScene scene)
+    private static byte[] BuildBoardManifestBytes(string fullFolder, SlidesScene scene, List<ArtifactProblem> diagnostics)
     {
         var pages = new List<SlideBoardPage> { new("deck", scene.Title) };
         var sections = new List<SlideBoardSection>();
         var artboards = new List<SlideBoardArtboard>(scene.Slides.Count);
-        var savedPositions = ReadStoryboardPositions(fullFolder);
+        var savedPositions = ReadStoryboardPositions(fullFolder, diagnostics);
 
         const int cols = 4;
         const int gapX = 120;
@@ -961,38 +962,23 @@ public static class SlidesCompiler
         }
     }
 
-    private static Dictionary<string, (int X, int Y)> ReadStoryboardPositions(string fullFolder)
+    private static Dictionary<string, (int X, int Y)> ReadStoryboardPositions(string fullFolder, List<ArtifactProblem> diagnostics)
     {
-        var map = new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
-        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, "storyboard.yaml", out var sbPath) || !File.Exists(sbPath))
-            return map;
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, SlidesStoryboardYaml.FileName, out var sbPath) || !File.Exists(sbPath))
+            return new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
         try
         {
-            var lines = File.ReadAllText(sbPath, Encoding.UTF8).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-            foreach (var raw in lines)
-            {
-                var line = raw.Trim();
-                if (line.Length == 0 || line.StartsWith('#') || line == "positions:" || line.StartsWith("version:", StringComparison.Ordinal))
-                    continue;
-                var colon = line.IndexOf(':');
-                if (colon <= 0) continue;
-                var id = line[..colon].Trim();
-                var rest = line[(colon + 1)..];
-                var xm = System.Text.RegularExpressions.Regex.Match(rest, @"\bx\s*:\s*(-?\d+)");
-                var ym = System.Text.RegularExpressions.Regex.Match(rest, @"\by\s*:\s*(-?\d+)");
-                if (xm.Success && ym.Success
-                    && int.TryParse(xm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var x)
-                    && int.TryParse(ym.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var y))
-                {
-                    map[id] = (x, y);
-                }
-            }
+            var text = File.ReadAllText(sbPath, Encoding.UTF8);
+            if (SlidesStoryboardYaml.TryRead(text, out var map, out var err))
+                return map;
+            if (!string.IsNullOrWhiteSpace(err))
+                diagnostics.Add(new ArtifactProblem("slides.invalidStoryboard", err, SlidesStoryboardYaml.FileName));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
 
-        return map;
+        return new Dictionary<string, (int X, int Y)>(StringComparer.Ordinal);
     }
 
     private static string? ReadOptionalThemeFile(string artifactFolder, string relPath)

@@ -77,4 +77,4 @@ Speaker notes, skipped slides, and review comments are excluded from exports by 
 
 ## CodeAlta TUI and the command line
 
-CodeAlta TUI and `altacli` share the complete `slides` compiler, all typed operations (`alta artifact op <ref> <op>`), Design System binding (`alta artifact inputs`), validation (`alta artifact check <ref>`), and all five exporters (`alta artifact export <ref> --format slides-pptx|slides-pdf|slides-html|slides-web-zip|slides-notes-md`).
+CodeAlta TUI and `altacli` share the complete `slides` compiler, all typed operations (`alta artifact op <ref> <op>`), Design System binding (`alta artifact inputs`), validation (`alta artifact check <ref>`), and all five exporters (`pptx`, `pdf`, `html`, `slides-web-zip`, and `notes`) — for example, `alta artifact export <ref> --format pptx --out deck.pptx`.

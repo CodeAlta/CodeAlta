@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { Button, ButtonGroup, Card, Divider, Tag, Tooltip } from "@blueprintjs/core";
+import { Alert, Button, ButtonGroup, Card, Divider, Intent, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { ArtifactBridge, originOfView, pageOfPath, type ArtifactPick, type ArtifactPreviewPatch, type ArtifactThreadClick } from "../artifacts/artifactBridge";
 import { threadMarks } from "../artifacts/ArtifactComments";
@@ -17,6 +17,11 @@ import {
   type SnapGuide,
 } from "./boardLayout";
 import { boundsOfArtboards, isArtboardVisible, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
+import { buildSlideThumbnailSvgDataUri } from "./SlideThumbnailCache";
+import type { BoardOrderPreview } from "./stageAdapter";
+
+/** Hard cap on simultaneous live iframes mounted in Slides Board mode so 300-slide decks stay fast when zoomed out. */
+export const MAX_SLIDES_BOARD_LIVE_IFRAMES = 12;
 import { screenToWorld, useCanvasCamera } from "./useCanvasCamera";
 
 export type ArtboardCanvasProps = Readonly<{
@@ -41,6 +46,8 @@ export type ArtboardCanvasProps = Readonly<{
   onArtboardResize?: (id: string, width: number, height: number) => void;
   onArtboardMoveStart?: () => void;
   onArtboardMove?: (moves: readonly ArtboardMove[]) => void;
+  onPreviewApplyBoardOrder?: (orderedIds: readonly string[]) => Promise<BoardOrderPreview | null>;
+  onConfirmApplyBoardOrder?: (orderedIds: readonly string[], expectedRevision: string) => Promise<boolean>;
   onRegisterPreviewForwarder?: (fn: ((patch: ArtifactPreviewPatch) => void) | null) => void;
   /** Inline commenting state wired from ArtifactTab so pointing & pin badges work on every artboard. */
   commenting?: boolean;
@@ -107,6 +114,8 @@ export function ArtboardCanvas({
   onArtboardResize,
   onArtboardMoveStart,
   onArtboardMove,
+  onPreviewApplyBoardOrder,
+  onConfirmApplyBoardOrder,
   onRegisterPreviewForwarder,
   commenting = false,
   pointing = false,
@@ -132,6 +141,8 @@ export function ArtboardCanvas({
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const { camera, cameraRef, panBy, zoomByFactor, fitBounds, resetZoom, rememberPage, restorePage } = useCanvasCamera();
   const [spacePanning, setSpacePanning] = useState(false);
+  const [boardOrderPreview, setBoardOrderPreview] = useState<BoardOrderPreview | null>(null);
+  const [applyingOrder, setApplyingOrder] = useState(false);
   const [panning, setPanning] = useState(false);
   const panStart = useRef<{ x: number; y: number } | null>(null);
   const prevPageRef = useRef<string>(activePage);
@@ -862,6 +873,59 @@ export function ArtboardCanvas({
     </div>
   );
 
+  const requestApplyBoardOrder = useCallback(async () => {
+    if (!onPreviewApplyBoardOrder) return;
+    // Derive spatial reading order (top-to-bottom row buckets, then left-to-right) from selected boards (if >= 2) or all page boards.
+    const source = selectedPageBoards.length >= 2 ? selectedPageBoards : pageBoards;
+    const rowBucket = 540;
+    const orderedIds = [...source]
+      .sort((a, b) => {
+        const ra = Math.round(a.y / rowBucket);
+        const rb = Math.round(b.y / rowBucket);
+        return ra !== rb ? ra - rb : a.x - b.x;
+      })
+      .map(b => b.id);
+    const preview = await onPreviewApplyBoardOrder(orderedIds);
+    if (preview) setBoardOrderPreview(preview);
+  }, [onPreviewApplyBoardOrder, selectedPageBoards, pageBoards]);
+
+  const confirmApplyBoardOrder = useCallback(async () => {
+    if (!boardOrderPreview || !onConfirmApplyBoardOrder || applyingOrder) return;
+    setApplyingOrder(true);
+    try {
+      await onConfirmApplyBoardOrder(boardOrderPreview.afterOrder, boardOrderPreview.revision);
+      setBoardOrderPreview(null);
+    } finally {
+      setApplyingOrder(false);
+    }
+  }, [boardOrderPreview, onConfirmApplyBoardOrder, applyingOrder]);
+
+  // Enforce a hard live-iframe budget in Slides Board mode so zooming out on a 300-slide deck never floods iframes.
+  const slidesBoardLiveIds = useMemo(() => {
+    if (board.kind !== "slides") return null;
+    const live = new Set<string>();
+    const add = (id: string | null | undefined) => {
+      if (id && live.size < MAX_SLIDES_BOARD_LIVE_IFRAMES) live.add(id);
+    };
+    add(editingBoardId);
+    if (dragging) for (const id of dragging.ids) add(id);
+    for (const id of selectedBoardIdSet) add(id);
+    const centerX = camera.x + (viewport.width / Math.max(0.05, camera.zoom)) / 2;
+    const centerY = camera.y + (viewport.height / Math.max(0.05, camera.zoom)) / 2;
+    const visible = pageBoards
+      .filter(b => !live.has(b.id) && isArtboardVisible(b, camera, viewport))
+      .sort((a, b) => {
+        const da = Math.hypot((a.x + a.width / 2) - centerX, (a.y + a.height / 2) - centerY);
+        const db = Math.hypot((b.x + b.width / 2) - centerX, (b.y + b.height / 2) - centerY);
+        return da - db;
+      });
+    for (const b of visible) {
+      if (live.size >= MAX_SLIDES_BOARD_LIVE_IFRAMES) break;
+      live.add(b.id);
+    }
+    return live;
+  }, [board.kind, editingBoardId, dragging, selectedBoardIdSet, pageBoards, camera, viewport]);
+
   // Focused View: full-bleed standalone specimen (or active artboard) with zero overlay pill occlusion.
   if (viewMode === "focused") {
     const focusedUrl = focusedBoard ? `${viewPrefix}${focusedBoard.file}` : viewUrl;
@@ -943,7 +1007,8 @@ export function ArtboardCanvas({
           const h = resizing?.id === b.id ? resizing.height : b.height;
           const isSelected = selectedBoardIdSet.has(b.id);
           const isEditingBoard = editingBoardId === b.id;
-          const mounted = isEditingBoard || isDraggingBoard || isArtboardVisible(b, camera, viewport);
+          const inViewport = isEditingBoard || isDraggingBoard || isArtboardVisible(b, camera, viewport);
+          const mounted = slidesBoardLiveIds ? slidesBoardLiveIds.has(b.id) : inViewport;
           const boardCommentCount = commenting && threads
             ? threads.filter(th => th.status === "open" && th.page === b.file && !th.selector && th.kind !== "area").length
             : 0;
@@ -1033,6 +1098,18 @@ export function ArtboardCanvas({
                     referrerPolicy="no-referrer"
                     style={{ width: w, height: h }}
                   />
+                ) : board.kind === "slides" ? (
+                  <img
+                    src={buildSlideThumbnailSvgDataUri({
+                      title: b.title,
+                      layout: b.layout,
+                      skipped: b.skipped,
+                      mode: b.mode,
+                    })}
+                    alt={b.title}
+                    draggable={false}
+                    style={{ width: w, height: h, display: "block", objectFit: "cover" }}
+                  />
                 ) : (
                   <div className="stage-artboard-culled" style={{ width: w, height: h }}>
                     <span>{b.title}</span>
@@ -1102,6 +1179,51 @@ export function ArtboardCanvas({
           onAutoArrange={() => handleAutoArrange(selectedPageBoards)}
         />
       )}
+
+      {board.kind === "slides" && onPreviewApplyBoardOrder && onConfirmApplyBoardOrder && pageBoards.length > 1 && (
+        <div style={{ position: "absolute", top: 12, right: 16, zIndex: 15 }}>
+          <Button
+            size="small"
+            intent="primary"
+            icon={<AppIcon name="list" size={13} />}
+            onClick={() => { void requestApplyBoardOrder(); }}
+          >
+            {selectedPageBoards.length >= 2 ? `Apply selected order (${selectedPageBoards.length})…` : "Apply board order to deck…"}
+          </Button>
+        </div>
+      )}
+
+      <Alert
+        isOpen={Boolean(boardOrderPreview)}
+        intent={Intent.PRIMARY}
+        confirmButtonText={boardOrderPreview && boardOrderPreview.changedCount > 0 ? "Apply order to deck.md" : "Close"}
+        cancelButtonText={boardOrderPreview && boardOrderPreview.changedCount > 0 ? "Cancel" : undefined}
+        loading={applyingOrder}
+        onCancel={() => setBoardOrderPreview(null)}
+        onConfirm={() => {
+          if (boardOrderPreview && boardOrderPreview.changedCount > 0) {
+            void confirmApplyBoardOrder();
+          } else {
+            setBoardOrderPreview(null);
+          }
+        }}
+      >
+        {boardOrderPreview && (
+          <div>
+            <p style={{ marginTop: 0 }}>
+              {boardOrderPreview.changedCount > 0
+                ? `Reorder ${boardOrderPreview.changedCount} slide(s) in deck.md to match the spatial board layout?`
+                : "deck.md already matches the current spatial board order."}
+            </p>
+            {boardOrderPreview.changedCount > 0 && (
+              <div style={{ fontSize: 12, opacity: 0.85, maxHeight: 200, overflowY: "auto" }}>
+                <div><strong>Before:</strong> {boardOrderPreview.beforeOrder.join(" → ")}</div>
+                <div style={{ marginTop: 6 }}><strong>After:</strong> {boardOrderPreview.afterOrder.join(" → ")}</div>
+              </div>
+            )}
+          </div>
+        )}
+      </Alert>
 
       <FloatingStageToolbar
         tool={effectiveHand ? "hand" : tool}
