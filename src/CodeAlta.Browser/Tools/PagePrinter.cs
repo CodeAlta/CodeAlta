@@ -95,6 +95,9 @@ public static class PagePrinter
         (async () => {
           const frame = () => new Promise(done => { requestAnimationFrame(() => done()); setTimeout(done, 250); });
           try { await document.fonts.ready; } catch { }
+          if (typeof window.__codealtaFreezeShadersAsync === 'function') {
+            try { await window.__codealtaFreezeShadersAsync(null); } catch { }
+          }
           await frame();
           await frame();
         })()

@@ -1938,6 +1938,9 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         title={name}
         show={presentShow}
         currentDraftRevision={view?.revision}
+        onListDisplays={host?.presentDisplays}
+        onOpenAudienceWindow={host?.presentOpenAudienceWindow}
+        onAudienceCommand={host?.presentCommand}
         onRestartShow={() => {
           stopPresent();
           void startPresent();

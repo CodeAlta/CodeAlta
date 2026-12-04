@@ -56,15 +56,65 @@ internal sealed partial class ArtifactsService
         }
     }
 
-    /// <summary>Stops an active presentation show and immediately revokes its audience route.</summary>
+    /// <summary>Stops an active presentation show, closes any separate audience window, and immediately revokes its audience route.</summary>
     [NeoRpcMethod("presentStop")]
-    public ArtifactPresentStopResponse PresentStop(ArtifactPresentStopRequest request)
+    public async Task<ArtifactPresentStopResponse> PresentStopAsync(ArtifactPresentStopRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.ExpectedEpoch != _epoch) return new("stale_epoch");
         if (_present is null) return new("unavailable");
         _present.Stop(request.ShowId);
+        if (_windows is not null)
+        {
+            try { await _windows.CloseAudienceWindowAsync(request.ShowId).ConfigureAwait(false); } catch { }
+        }
         return new("ok");
+    }
+
+    /// <summary>Lists connected OS displays so the presenter can pick an external audience screen.</summary>
+    [NeoRpcMethod("presentDisplays")]
+    public async Task<ArtifactPresentDisplaysResponse> PresentDisplaysAsync(ArtifactPresentDisplaysRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ExpectedEpoch != _epoch) return new("stale_epoch");
+        if (_windows is null) return new("unavailable");
+        var displays = await _windows.DisplaysAsync().ConfigureAwait(false);
+        var list = displays.Select(static d => new ArtifactPresentDisplayDto(d.Id, d.Name, d.IsPrimary)).ToArray();
+        return new("ok", list);
+    }
+
+    /// <summary>Opens a separate RPC-free audience OS window for an active presentation show.</summary>
+    [NeoRpcMethod("presentOpenAudienceWindow")]
+    public async Task<ArtifactPresentOpenWindowResponse> PresentOpenAudienceWindowAsync(ArtifactPresentOpenWindowRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ExpectedEpoch != _epoch) return new("stale_epoch");
+        if (_present is null || _windows is null) return new("unavailable");
+        if (string.IsNullOrWhiteSpace(request.ShowId) || string.IsNullOrWhiteSpace(request.AudienceUrl))
+            return new("invalid", Error: "Missing showId or audienceUrl.");
+        if (!request.AudienceUrl.StartsWith("artifact://", StringComparison.OrdinalIgnoreCase)
+            || !request.AudienceUrl.Contains("/p/", StringComparison.Ordinal))
+            return new("invalid", Error: "Audience window may only navigate to a frozen /p/ audience route.");
+
+        var (opened, displayId, error) = await _windows.OpenAudienceWindowAsync(
+            request.ShowId,
+            request.Title ?? "Presentation",
+            request.AudienceUrl,
+            request.DisplayId,
+            revokedId => _present.Stop(revokedId)).ConfigureAwait(false);
+
+        return opened ? new("ok", displayId) : new("failed", Error: error ?? "Could not open audience window.");
+    }
+
+    /// <summary>Sends a control command to the separate RPC-free audience window and returns its acknowledged state JSON.</summary>
+    [NeoRpcMethod("presentCommand")]
+    public async Task<ArtifactPresentCommandResponse> PresentCommandAsync(ArtifactPresentCommandRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ExpectedEpoch != _epoch) return new("stale_epoch");
+        if (_windows is null) return new("unavailable");
+        var stateJson = await _windows.SendAudienceCommandAsync(request.ShowId, request.CommandJson, cancellationToken).ConfigureAwait(false);
+        return stateJson is null ? new("closed") : new("ok", stateJson);
     }
 }
 
@@ -91,3 +141,11 @@ internal sealed record ArtifactPresentStopRequest(string ExpectedEpoch, string S
 
 /// <summary>Result of stopping an active presentation show.</summary>
 internal sealed record ArtifactPresentStopResponse(string Status);
+
+internal sealed record ArtifactPresentDisplaysRequest(string ExpectedEpoch);
+internal sealed record ArtifactPresentDisplayDto(string Id, string Name, bool IsPrimary);
+internal sealed record ArtifactPresentDisplaysResponse(string Status, IReadOnlyList<ArtifactPresentDisplayDto>? Displays = null);
+internal sealed record ArtifactPresentOpenWindowRequest(string ExpectedEpoch, string ShowId, string AudienceUrl, string? Title = null, string? DisplayId = null);
+internal sealed record ArtifactPresentOpenWindowResponse(string Status, string? DisplayId = null, string? Error = null);
+internal sealed record ArtifactPresentCommandRequest(string ExpectedEpoch, string ShowId, string CommandJson);
+internal sealed record ArtifactPresentCommandResponse(string Status, string? StateJson = null);

@@ -39,7 +39,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         FileExtension = ".pptx",
         MediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","default":false},"includeSkipped":{"type":"boolean","default":false},"includeBuildSteps":{"type":"boolean","default":true}},"additionalProperties":false}""",
+        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","default":false},"includeSkipped":{"type":"boolean","default":false},"includeBuildSteps":{"type":"boolean","default":true},"oneSlidePerBuildStep":{"type":"boolean","default":false}},"additionalProperties":false}""",
         Handler = new SlidesPptxExporter(),
     };
 
@@ -212,7 +212,8 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         var includeNotes = obj.TryGetProperty("includeNotes", out var n) && n.ValueKind == JsonValueKind.True;
         var includeSkipped = obj.TryGetProperty("includeSkipped", out var s) && s.ValueKind == JsonValueKind.True;
         var includeBuildSteps = !obj.TryGetProperty("includeBuildSteps", out var b) || b.ValueKind != JsonValueKind.False;
-        return new SlidesPptxOptions(profile, includeNotes, includeSkipped, includeBuildSteps);
+        var oneSlidePerBuildStep = obj.TryGetProperty("oneSlidePerBuildStep", out var os) && os.ValueKind == JsonValueKind.True;
+        return new SlidesPptxOptions(profile, includeNotes, includeSkipped, includeBuildSteps, oneSlidePerBuildStep);
     }
 }
 
@@ -231,7 +232,7 @@ public sealed class SlidesPdfExporter : IArtifactExporter
         FileExtension = ".pdf",
         MediaType = "application/pdf",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","default":false}},"additionalProperties":false}""",
+        OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","default":false},"oneSlidePerBuildStep":{"type":"boolean","default":false}},"additionalProperties":false}""",
         Handler = new SlidesPdfExporter(),
     };
 
@@ -251,8 +252,15 @@ public sealed class SlidesPdfExporter : IArtifactExporter
         var handoutWithNotes = context.Options is { ValueKind: JsonValueKind.Object } optObj
             && optObj.TryGetProperty("handoutWithNotes", out var hwn)
             && hwn.ValueKind == JsonValueKind.True;
+        var oneSlidePerBuildStep = context.Options is { ValueKind: JsonValueKind.Object } optObj2
+            && optObj2.TryGetProperty("oneSlidePerBuildStep", out var osp)
+            && osp.ValueKind == JsonValueKind.True;
 
         var (bundled, problems, _) = SlidesHtmlBundler.BundleHtml(context.Folder, ArtifactContent.IndexDocument);
+        if (oneSlidePerBuildStep)
+        {
+            bundled = ExpandPdfBuildStepsHtml(bundled);
+        }
         if (handoutWithNotes)
         {
             bundled = InjectHandoutNotesHtml(bundled, compiled.Scene);
@@ -286,6 +294,47 @@ public sealed class SlidesPdfExporter : IArtifactExporter
 
         await output.WriteAsync(pdfBytes, cancellationToken).ConfigureAwait(false);
         return problems;
+    }
+
+    /// <summary>Expands each <c>.deck-slide</c> containing <c>[data-step]</c> elements into 1 printed page per build step (0..maxStep).</summary>
+    internal static byte[] ExpandPdfBuildStepsHtml(byte[] bundledHtml)
+    {
+        var parser = new AngleSharp.Html.Parser.HtmlParser();
+        var doc = parser.ParseDocument(Encoding.UTF8.GetString(bundledHtml));
+        var slides = doc.QuerySelectorAll(".deck-slide").ToList();
+        foreach (var slide in slides)
+        {
+            var stepEls = slide.QuerySelectorAll("[data-step]");
+            var maxStep = 0;
+            foreach (var el in stepEls)
+            {
+                if (int.TryParse(el.GetAttribute("data-step"), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var s) && s > maxStep)
+                    maxStep = s;
+            }
+            if (maxStep <= 0) continue;
+
+            var parent = slide.ParentElement;
+            if (parent is null) continue;
+
+            for (var k = 0; k <= maxStep; k++)
+            {
+                var clone = (AngleSharp.Dom.IElement)slide.Clone(deep: true);
+                foreach (var el in clone.QuerySelectorAll("[data-step]"))
+                {
+                    if (int.TryParse(el.GetAttribute("data-step"), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var s) && s > k)
+                    {
+                        el.SetAttribute("style", (el.GetAttribute("style") ?? string.Empty) + ";visibility:hidden !important;opacity:0 !important;");
+                    }
+                    else
+                    {
+                        el.SetAttribute("data-step-state", "current");
+                    }
+                }
+                parent.InsertBefore(clone, slide);
+            }
+            slide.Remove();
+        }
+        return new UTF8Encoding(false).GetBytes("<!doctype html>\n" + doc.DocumentElement.OuterHtml);
     }
 
     private static byte[] InjectHandoutNotesHtml(byte[] bundledHtml, SlidesScene scene)
@@ -398,17 +447,18 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
 
             foreach (var rel in referencedAssets.OrderBy(static r => r, StringComparer.Ordinal))
             {
-                var full = ArtifactPath.Combine(context.Folder, rel);
+                if (!SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, rel, out var full))
+                {
+                    var candidate = ArtifactPath.Combine(context.Folder, rel);
+                    if (!File.Exists(candidate))
+                        problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{rel}` was not found.", rel));
+                    else
+                        problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{rel}` was skipped.", rel));
+                    continue;
+                }
                 if (!File.Exists(full))
                 {
                     problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{rel}` was not found.", rel));
-                    continue;
-                }
-
-                var info = new FileInfo(full);
-                if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
-                {
-                    problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{rel}` was skipped.", rel));
                     continue;
                 }
 

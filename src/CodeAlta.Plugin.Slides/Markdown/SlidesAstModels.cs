@@ -57,7 +57,13 @@ public sealed record SlideHeaderAttrs(
     string? Transition = null,
     string? Tone = null,
     string? Chrome = null,
-    string? Mode = null);
+    string? Mode = null,
+    string? Shader = null,
+    string? ShaderImage = null,
+    string? ShaderPoster = null,
+    double? ShaderSpeed = null,
+    double? ShaderIntensity = null,
+    double? ShaderStillMs = null);
 
 /// <summary>Explicit pinned geometry for a <c>::: frame</c> container in logical slide CSS pixels.</summary>
 public sealed record FrameGeometry(

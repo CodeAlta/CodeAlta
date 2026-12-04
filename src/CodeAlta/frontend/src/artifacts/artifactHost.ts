@@ -195,6 +195,25 @@ export type ArtifactsApi = Readonly<{
     slides?: readonly ArtifactPresentSpeakerSlide[] | null;
   }>>;
   presentStop?(request: { expectedEpoch: string; showId: string }): Promise<Readonly<{ status: string }>>;
+  presentDisplays?(request: { expectedEpoch: string }): Promise<Readonly<{ status: string; displays?: readonly ArtifactPresentDisplay[] | null }>>;
+  presentOpenAudienceWindow?(request: { expectedEpoch: string; showId: string; audienceUrl: string; title?: string | null; displayId?: string | null }): Promise<Readonly<{ status: string; displayId?: string | null; error?: string | null }>>;
+  presentCommand?(request: { expectedEpoch: string; showId: string; commandJson: string }): Promise<Readonly<{ status: string; stateJson?: string | null }>>;
+}>;
+
+export type ArtifactPresentDisplay = Readonly<{
+  id: string;
+  name: string;
+  isPrimary: boolean;
+}>;
+
+export type ArtifactPresentAudienceState = Readonly<{
+  slideId: string;
+  index: number;
+  step: number;
+  maxStep: number;
+  slideCount: number;
+  blackout: boolean;
+  paused: boolean;
 }>;
 
 /** Speaker-console slide summary returned strictly to the Desktop host (never on the audience route). */
@@ -269,6 +288,12 @@ export type ArtifactsHost = Readonly<{
   presentStart?(view: ArtifactViewOpened): Promise<Readonly<{ show: ArtifactPresentShow; error?: undefined } | { show?: undefined; error: string }>>;
   /** Stops an active presentation show and immediately revokes its `/p/<showToken>/` audience route. */
   presentStop?(showId: string): Promise<void>;
+  /** Lists connected OS displays for dual-window Speaker View. */
+  presentDisplays?(): Promise<readonly ArtifactPresentDisplay[]>;
+  /** Opens a separate RPC-free audience OS window for an active show. */
+  presentOpenAudienceWindow?(showId: string, audienceUrl: string, title: string, displayId?: string | null): Promise<Readonly<{ ok: boolean; displayId?: string | null; error?: string }>>;
+  /** Sends a command to the separate RPC-free audience window and returns acknowledged audience state (or null if closed). */
+  presentCommand?(showId: string, command: Record<string, unknown>): Promise<ArtifactPresentAudienceState | null>;
   /** Asks the person at the computer to trust what a view showed: the system asks them, and the page cannot answer for them. */
   trust(view: ArtifactViewOpened): Promise<ArtifactTrustAnswer>;
   /** Takes back the trust of the artifact of a view; false when it could not be. */
@@ -450,6 +475,38 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         await api.presentStop({ expectedEpoch: epoch, showId });
       } catch {
         // Best-effort revoke; closing the view also revokes any show owned by the view.
+      }
+    },
+    async presentDisplays() {
+      if (!api.presentDisplays) return [];
+      try {
+        const res = await api.presentDisplays({ expectedEpoch: epoch });
+        return res.status === "ok" && res.displays ? res.displays : [];
+      } catch {
+        return [];
+      }
+    },
+    async presentOpenAudienceWindow(showId, audienceUrl, title, displayId) {
+      if (!api.presentOpenAudienceWindow) return { ok: false, error: "unavailable" };
+      try {
+        const res = await api.presentOpenAudienceWindow({ expectedEpoch: epoch, showId, audienceUrl, title, displayId: displayId ?? null });
+        return res.status === "ok" ? { ok: true, displayId: res.displayId } : { ok: false, error: res.error || res.status };
+      } catch {
+        return { ok: false, error: "failed" };
+      }
+    },
+    async presentCommand(showId, command) {
+      if (!api.presentCommand || !showId) return null;
+      try {
+        const res = await api.presentCommand({ expectedEpoch: epoch, showId, commandJson: JSON.stringify(command) });
+        if (res.status !== "ok" || !res.stateJson) return null;
+        // NeoAstra EvaluateScriptAsync wraps JSON string returns in quotes when script returns a JS string.
+        const raw = res.stateJson.startsWith('"') ? JSON.parse(res.stateJson) : res.stateJson;
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (!parsed || typeof parsed !== "object") return null;
+        return parsed as ArtifactPresentAudienceState;
+      } catch {
+        return null;
       }
     },
     async operate(view, operation, input, revision) {

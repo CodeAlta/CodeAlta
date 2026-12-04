@@ -256,7 +256,104 @@ public sealed class SlidesPptxPackageWriter
                 $"Strict Editable export refused before writing output: {deck.PreflightLosses[0].Message}");
         }
 
-        var visibleSlides = deck.Slides.Where(s => options.IncludeSkipped || !s.Skipped).ToList();
+        var rawVisibleSlides = deck.Slides.Where(s => options.IncludeSkipped || !s.Skipped).ToList();
+        var runtimeLosses = new List<ArtifactProblem>(deck.PreflightLosses);
+
+        // Optional handout mode: expand each slide with click-build steps into 1 static slide per build step (0..maxStep).
+        var visibleSlides = new List<SlidesPptxSlideInput>(rawVisibleSlides.Count);
+        if (options.OneSlidePerBuildStep)
+        {
+            foreach (var s in rawVisibleSlides)
+            {
+                var maxStep = s.Nodes.Count > 0 ? s.Nodes.Max(static n => n.Step ?? 0) : 0;
+                if (maxStep <= 0)
+                {
+                    visibleSlides.Add(s);
+                    continue;
+                }
+                for (var k = 0; k <= maxStep; k++)
+                {
+                    var stepNodes = s.Nodes
+                        .Where(n => (n.Step ?? 0) <= k)
+                        .Select(static n => n with { Step = null })
+                        .ToList();
+                    visibleSlides.Add(s with
+                    {
+                        SlideId = k == 0 ? s.SlideId : $"{s.SlideId}-step-{k}",
+                        Nodes = stepNodes,
+                        Transition = k == 0 ? s.Transition : "none",
+                    });
+                }
+            }
+        }
+        else
+        {
+            visibleSlides.AddRange(rawVisibleSlides);
+        }
+
+        // Validate Magic Move pairs across adjacent exported slides: only emit !!<match> on unique, type-compatible pairs;
+        // downgrade invalid, ambiguous, or incompatible Magic Move transitions cleanly to fade with an explicit loss receipt.
+        var approvedMorphPairsBySlide = new HashSet<string>[visibleSlides.Count];
+        for (var i = 0; i < visibleSlides.Count; i++) approvedMorphPairsBySlide[i] = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < visibleSlides.Count; i++)
+        {
+            var curr = visibleSlides[i];
+            if (!string.Equals(curr.Transition, "magic", StringComparison.OrdinalIgnoreCase)) continue;
+            if (i == 0)
+            {
+                visibleSlides[i] = curr with { Transition = "fade" };
+                runtimeLosses.Add(new ArtifactProblem(
+                    "slides.pptx.magicMoveFallback",
+                    $"Slide `{curr.SlideId}` is the first exported slide and cannot Morph; downgraded to fade.",
+                    "deck.md"));
+                continue;
+            }
+
+            var prev = visibleSlides[i - 1];
+            var prevByKey = prev.Nodes
+                .Where(static n => !string.IsNullOrWhiteSpace(n.MatchKey))
+                .GroupBy(static n => n.MatchKey!, StringComparer.Ordinal)
+                .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.Ordinal);
+            var currByKey = curr.Nodes
+                .Where(static n => !string.IsNullOrWhiteSpace(n.MatchKey))
+                .GroupBy(static n => n.MatchKey!, StringComparer.Ordinal)
+                .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.Ordinal);
+
+            var validKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (key, currNodes) in currByKey)
+            {
+                if (currNodes.Count != 1) continue;
+                if (!prevByKey.TryGetValue(key, out var prevNodes) || prevNodes.Count != 1) continue;
+                if (prevNodes[0].Kind != currNodes[0].Kind) continue;
+                validKeys.Add(key);
+            }
+
+            if (validKeys.Count == 0)
+            {
+                visibleSlides[i] = curr with { Transition = "fade" };
+                runtimeLosses.Add(new ArtifactProblem(
+                    "slides.pptx.magicMoveFallback",
+                    $"Slide `{curr.SlideId}` Magic Move had no unique type-compatible matched objects on preceding slide `{prev.SlideId}`; downgraded to fade.",
+                    "deck.md"));
+            }
+            else
+            {
+                foreach (var k in validKeys)
+                {
+                    approvedMorphPairsBySlide[i - 1].Add(k);
+                    approvedMorphPairsBySlide[i].Add(k);
+                }
+            }
+        }
+
+        // Strip MatchKey from any node not participating in an approved unique Morph pair so duplicate/invalid !! names are never emitted.
+        for (var i = 0; i < visibleSlides.Count; i++)
+        {
+            var approved = approvedMorphPairsBySlide[i];
+            var s = visibleSlides[i];
+            var sanitizedNodes = s.Nodes.Select(n => !string.IsNullOrWhiteSpace(n.MatchKey) && !approved.Contains(n.MatchKey!) ? n with { MatchKey = null } : n).ToList();
+            visibleSlides[i] = s with { Nodes = sanitizedNodes };
+        }
         var layouts = deck.Layouts.Count > 0 ? deck.Layouts : BuildDefaultLayouts();
         var layoutIndexById = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < layouts.Count; i++) layoutIndexById[layouts[i].Id] = i + 1;
@@ -383,7 +480,7 @@ public sealed class SlidesPptxPackageWriter
             }
         }
 
-        return new(deck.PreflightLosses);
+        return new(runtimeLosses);
     }
 
     private static void MapMeasuredSlide(
@@ -398,7 +495,17 @@ public sealed class SlidesPptxPackageWriter
 
         foreach (var el in measured.Elements)
         {
-            var name = el.ElementId ?? $"{el.TagName}-{++shapeSeq}";
+            var fallbackName = el.ElementId ?? $"{el.TagName}-{++shapeSeq}";
+            var name = !string.IsNullOrWhiteSpace(el.ElementId)
+                ? el.ElementId!
+                : el.DataAttributes.TryGetValue("data-alta-owner-id", out var ownerId) && !string.IsNullOrWhiteSpace(ownerId)
+                    ? ownerId
+                    : fallbackName;
+            int? measuredStep = el.DataAttributes.TryGetValue("data-step", out var dsRaw)
+                && int.TryParse(dsRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dsVal) && dsVal > 0
+                ? dsVal : null;
+            string? measuredMatch = el.DataAttributes.TryGetValue("data-match", out var dmRaw) && !string.IsNullOrWhiteSpace(dmRaw)
+                ? dmRaw.Trim() : null;
             if (el.MarkedAsCaptureIsland)
             {
                 if (el.CaptureId is null || !capturesById.TryGetValue(el.CaptureId, out var cap))
@@ -432,7 +539,9 @@ public sealed class SlidesPptxPackageWriter
                     Y: cap.Bounds.Y,
                     Width: cap.Bounds.Width,
                     Height: cap.Bounds.Height,
-                    Image: new SlidesPptxImageInput(cap.PngBytes, svgBytes, el.AltText ?? name)));
+                    Image: new SlidesPptxImageInput(cap.PngBytes, svgBytes, el.AltText ?? name),
+                    Step: measuredStep,
+                    MatchKey: measuredMatch));
                 continue;
             }
 
@@ -455,7 +564,9 @@ public sealed class SlidesPptxPackageWriter
                     Height: el.Bounds.Height,
                     TableCells: pptCells,
                     ColumnWidthsPx: el.ColumnWidthsPx,
-                    RowHeightsPx: el.RowHeightsPx));
+                    RowHeightsPx: el.RowHeightsPx,
+                    Step: measuredStep,
+                    MatchKey: measuredMatch));
                 continue;
             }
 
@@ -470,7 +581,9 @@ public sealed class SlidesPptxPackageWriter
                         Y: el.Bounds.Y,
                         Width: el.Bounds.Width,
                         Height: el.Bounds.Height,
-                        Image: imgInput with { AltText = el.AltText ?? name }));
+                        Image: imgInput with { AltText = el.AltText ?? name },
+                        Step: measuredStep,
+                        MatchKey: measuredMatch));
                 }
                 else
                 {
@@ -502,7 +615,9 @@ public sealed class SlidesPptxPackageWriter
                     Y: el.Bounds.Y,
                     Width: el.Bounds.Width,
                     Height: el.Bounds.Height,
-                    Image: new SlidesPptxImageInput(fallbackPng, svgBytes, el.AltText ?? name)));
+                    Image: new SlidesPptxImageInput(fallbackPng, svgBytes, el.AltText ?? name),
+                    Step: measuredStep,
+                    MatchKey: measuredMatch));
                 continue;
             }
 
@@ -520,7 +635,9 @@ public sealed class SlidesPptxPackageWriter
                 StrokeWidthPx: el.StrokeWidthPx,
                 CornerRadiusPx: el.CornerRadiusPx,
                 RotationDeg: el.RotationDeg,
-                Paragraphs: el.Paragraphs is { Count: > 0 } ? ConvertParagraphs(el.Paragraphs) : null));
+                Paragraphs: el.Paragraphs is { Count: > 0 } ? ConvertParagraphs(el.Paragraphs) : null,
+                Step: measuredStep,
+                MatchKey: measuredMatch));
         }
     }
 
@@ -1321,7 +1438,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("p", "nvPicPr", NsP);
         w.WriteStartElement("p", "cNvPr", NsP);
         w.WriteAttributeString("id", shapeId.ToString(CultureInfo.InvariantCulture));
-        w.WriteAttributeString("name", node.Name);
+        w.WriteAttributeString("name", string.IsNullOrWhiteSpace(node.MatchKey) ? node.Name : $"!!{node.MatchKey}");
         if (!string.IsNullOrWhiteSpace(node.Image?.AltText))
             w.WriteAttributeString("descr", node.Image.AltText);
         w.WriteEndElement();

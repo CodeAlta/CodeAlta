@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Artifacts;
+using CodeAlta.Desktop.Windows;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
 
@@ -32,6 +33,7 @@ internal sealed partial class ArtifactsService
     private readonly Func<string, string, CancellationToken, Task<string?>>? _send;
     private readonly DesktopArtifactContexts? _contexts;
     private readonly PresentationShowController? _present;
+    private readonly DesktopWindows? _windows;
     private readonly string _epoch = string.Empty;
 
     /// <summary>Creates a service that answers <c>unavailable</c>: the host has not started.</summary>
@@ -49,9 +51,10 @@ internal sealed partial class ArtifactsService
     /// <param name="send">Sends a prompt of the person to a session, by its id, and gives what went wrong or null; null for a host that sends none.</param>
     /// <param name="contexts">What records the artifact shown beside a session, for the note of its runs; null for a host that tells none.</param>
     internal ArtifactsService(ArtifactService artifacts, ArtifactPlaces places, DesktopArtifactViews views, string epoch, DesktopArtifactTabs? tabs = null,
-        ArtifactBrowserServer? browser = null, Func<string, string, CancellationToken, Task<string?>>? send = null, DesktopArtifactContexts? contexts = null)
+        ArtifactBrowserServer? browser = null, Func<string, string, CancellationToken, Task<string?>>? send = null, DesktopArtifactContexts? contexts = null,
+        DesktopWindows? windows = null)
     {
-        (_send, _contexts) = (send, contexts);
+        (_send, _contexts, _windows) = (send, contexts, windows);
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentNullException.ThrowIfNull(places);
         ArgumentNullException.ThrowIfNull(views);

@@ -359,6 +359,36 @@ public static partial class SlidesMarkdownParser
             siblingIndex++;
         }
 
+        // Normalize slide-header `shader="..."` shorthand into the same AST Shader node as `::: shader`.
+        if (!string.IsNullOrWhiteSpace(header.Shader)
+            && !nodes.Any(static n => n.Kind == SlideNodeKind.Shader)
+            && headerCommentSpan is { } hdrSpan)
+        {
+            var shaderMeta = new ShaderMetadata(
+                Preset: header.Shader.Trim().ToLowerInvariant(),
+                Image: header.ShaderImage,
+                Poster: header.ShaderPoster,
+                Speed: header.ShaderSpeed ?? 0.6,
+                Intensity: header.ShaderIntensity ?? 0.5,
+                Opacity: 1.0,
+                StillMs: header.ShaderStillMs ?? 1500.0,
+                CustomFragmentGlsl: null);
+            nodes.Insert(0, new SlideNodeAst(
+                NodeId: $"{slideId}-shader",
+                HasExplicitId: false,
+                Kind: SlideNodeKind.Shader,
+                SlotName: null,
+                Frame: null,
+                Motion: null,
+                OuterSpan: hdrSpan,
+                InnerTextSpan: null,
+                OpeningLineSpan: hdrSpan,
+                MarkdownText: string.Empty,
+                SpanSha256: ComputeSha256Hex(Encoding.UTF8.GetBytes(header.Shader)),
+                StructuralGuardSha256: ComputeSha256Hex(Encoding.UTF8.GetBytes($"shader:{slideId}:{header.Shader}")),
+                Shader: shaderMeta));
+        }
+
         return new SlideSegmentAst(
             Index: index,
             SlideId: slideId,
@@ -759,24 +789,52 @@ public static partial class SlidesMarkdownParser
             Layer: (int)TryParseDouble(attrs, "layer", 0),
             Rotation: TryParseDouble(attrs, "rotate", 0));
 
+    /// <summary>
+    /// Parses a finite, bounded CSS time value (<c>0..60000ms</c> or <c>0..60s</c>) and returns canonical numeric
+    /// <c>&lt;N&gt;ms</c> text to prevent CSS declaration or resource injection.
+    /// </summary>
+    internal static bool TryNormalizeCssTimeMs(string? raw, out string canonicalMs)
+    {
+        canonicalMs = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 24) return false;
+        double ms;
+        if (trimmed.EndsWith("ms", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!double.TryParse(trimmed[..^2], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out ms))
+                return false;
+        }
+        else if (trimmed.EndsWith("s", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!double.TryParse(trimmed[..^1], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var sec))
+                return false;
+            ms = sec * 1000.0;
+        }
+        else
+        {
+            if (!double.TryParse(trimmed, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out ms))
+                return false;
+        }
+
+        if (!double.IsFinite(ms) || ms < 0 || ms > 60_000) return false;
+        canonicalMs = $"{Math.Round(ms).ToString(CultureInfo.InvariantCulture)}ms";
+        return true;
+    }
+
     private static MotionMetadata? ParseMotionMetadata(IReadOnlyDictionary<string, string> attrs)
     {
-        int? step = attrs.TryGetValue("step", out var stepRaw) && int.TryParse(stepRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var s) ? s : null;
+        int? step = attrs.TryGetValue("step", out var stepRaw) && int.TryParse(stepRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var s) && s >= 0 ? s : null;
         attrs.TryGetValue("enter", out var enter);
-        attrs.TryGetValue("delay", out var delay);
-        attrs.TryGetValue("duration", out var duration);
+        string? delay = attrs.TryGetValue("delay", out var delayRaw) && TryNormalizeCssTimeMs(delayRaw, out var normDelay) ? normDelay : null;
+        string? duration = attrs.TryGetValue("duration", out var durRaw) && TryNormalizeCssTimeMs(durRaw, out var normDur) ? normDur : null;
         attrs.TryGetValue("match", out var match);
         attrs.TryGetValue("poster", out var poster);
         double? stillMs = null;
-        if (attrs.TryGetValue("still", out var stillRaw))
+        if (attrs.TryGetValue("still", out var stillRaw) && TryNormalizeCssTimeMs(stillRaw, out var normStill) && normStill.EndsWith("ms", StringComparison.Ordinal))
         {
-            var trimmed = stillRaw.Trim();
-            if (trimmed.EndsWith("ms", StringComparison.OrdinalIgnoreCase) && double.TryParse(trimmed[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var ms))
+            if (double.TryParse(normStill[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var ms))
                 stillMs = ms;
-            else if (trimmed.EndsWith('s') && double.TryParse(trimmed[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var sec))
-                stillMs = sec * 1000.0;
-            else if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var plain))
-                stillMs = plain;
         }
 
         if (step is null && enter is null && delay is null && duration is null && match is null && stillMs is null && poster is null)
@@ -792,6 +850,9 @@ public static partial class SlidesMarkdownParser
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ParseBraceAttributeTokens(attrText, map);
+        double? shaderStill = null;
+        if (map.TryGetValue("shader-still", out var ssRaw) && TryNormalizeCssTimeMs(ssRaw, out var ssNorm) && double.TryParse(ssNorm[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var ssVal))
+            shaderStill = ssVal;
         return new SlideHeaderAttrs(
             Id: map.GetValueOrDefault("id"),
             Layout: map.GetValueOrDefault("layout"),
@@ -800,7 +861,13 @@ public static partial class SlidesMarkdownParser
             Transition: map.GetValueOrDefault("transition"),
             Tone: map.GetValueOrDefault("tone"),
             Chrome: map.GetValueOrDefault("chrome"),
-            Mode: map.GetValueOrDefault("mode"));
+            Mode: map.GetValueOrDefault("mode"),
+            Shader: map.GetValueOrDefault("shader"),
+            ShaderImage: map.GetValueOrDefault("shader-image"),
+            ShaderPoster: map.GetValueOrDefault("shader-poster"),
+            ShaderSpeed: map.ContainsKey("shader-speed") ? TryParseDouble(map, "shader-speed", 0.6) : null,
+            ShaderIntensity: map.ContainsKey("shader-intensity") ? TryParseDouble(map, "shader-intensity", 0.5) : null,
+            ShaderStillMs: shaderStill);
     }
 
     private static bool ValidateIncludePath(string relPath, HashSet<string> seenIncludes, List<ArtifactProblem> diagnostics, int line)

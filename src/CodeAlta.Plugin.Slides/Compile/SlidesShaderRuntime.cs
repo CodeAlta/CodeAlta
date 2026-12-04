@@ -65,7 +65,9 @@ public static class SlidesShaderRuntime
             return false;
         }
 
-        return ArtifactPath.IsSafe(norm) && norm.StartsWith("assets/", StringComparison.OrdinalIgnoreCase);
+        return ArtifactPath.IsSafe(norm)
+               && norm.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)
+               && SlidesHtmlBundler.IsAllowedImageExtension(Path.GetExtension(norm));
     }
 
     /// <summary>Emits the HTML markup for one full-bleed <c>::: shader</c> background layer inside a slide.</summary>
@@ -83,14 +85,14 @@ public static class SlidesShaderRuntime
         var stillMs = Math.Clamp(meta.StillMs, 0.0, 60_000.0);
 
         sb.Append("  <div class=\"slide-shader-bg\" data-alta-id=\"").Append(Enc(node.NodeId))
-          .Append("\" data-layout-capture=\"island\" data-shader-preset=\"").Append(Enc(preset))
+          .Append("\" data-layout-capture=\"island\" data-layout-capture-isolated=\"true\" data-shader-preset=\"").Append(Enc(preset))
           .Append("\" data-shader-speed=\"").Append(speed.ToString("0.###", CultureInfo.InvariantCulture))
           .Append("\" data-shader-intensity=\"").Append(intensity.ToString("0.###", CultureInfo.InvariantCulture))
           .Append("\" data-still-ms=\"").Append(stillMs.ToString("0.##", CultureInfo.InvariantCulture)).Append('"');
 
         if (!string.IsNullOrEmpty(imageAttr))
             sb.Append(" data-shader-image=\"").Append(Enc(imageAttr)).Append('"');
-        if (!string.IsNullOrEmpty(posterAttr))
+        if (!string.IsNullOrEmpty(posterAttr) && !string.Equals(posterAttr, imageAttr, StringComparison.Ordinal))
             sb.Append(" data-shader-poster=\"").Append(Enc(posterAttr)).Append('"');
         if (!string.IsNullOrWhiteSpace(meta.CustomFragmentGlsl) && TryValidateCustomGlsl(meta.CustomFragmentGlsl, out _))
         {
@@ -248,18 +250,41 @@ public static class SlidesShaderRuntime
             return fallback;
           };
 
-          const instances = [];
-          for (const host of nodes) {
+          let frozen = false;
+          let frozenOverrideMs = null;
+          const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          const activeInstances = new Map();
+
+          const disposeInstance = (host) => {
+            const inst = activeInstances.get(host);
+            if (!inst) return;
+            activeInstances.delete(host);
+            try {
+              const lose = inst.gl.getExtension('WEBGL_lose_context');
+              if (lose) lose.loseContext();
+            } catch {}
+          };
+
+          const initInstance = (host, forceWebGl) => {
+            if (activeInstances.has(host)) return activeInstances.get(host);
             const canvas = host.querySelector('.slide-shader-canvas');
-            if (!canvas) continue;
+            if (!canvas) return null;
+            const poster = host.querySelector('.slide-shader-poster');
+            if (reducedMotion && !forceWebGl && poster && poster.getAttribute('src')) {
+              canvas.style.display = 'none';
+              return null;
+            }
             const gl = canvas.getContext('webgl', { alpha: false, antialias: true, preserveDrawingBuffer: true });
-            if (!gl) { canvas.style.display = 'none'; continue; }
+            if (!gl) { canvas.style.display = 'none'; return null; }
+            canvas.style.display = '';
             const preset = (host.dataset.shaderPreset || 'aurora').toLowerCase();
             let fsSource = PRESETS[preset] || PRESETS.aurora;
-            if (host.dataset.shaderGlsl) {
+            if (host.dataset.shaderGlsl && host.dataset.shaderAllowCustom !== 'false') {
               try {
                 const decoded = atob(host.dataset.shaderGlsl);
-                fsSource = decoded.includes('uniform float u_time') ? decoded : (HEADER + '\n' + decoded);
+                if (decoded.length <= 16384 && !/while\s*\(/i.test(decoded)) {
+                  fsSource = decoded.includes('uniform float u_time') ? decoded : (HEADER + '\n' + decoded);
+                }
               } catch {}
             }
             const compile = (type, src) => {
@@ -272,12 +297,12 @@ public static class SlidesShaderRuntime
             const vs = compile(gl.VERTEX_SHADER, VS);
             let fs = compile(gl.FRAGMENT_SHADER, fsSource);
             if (!fs && fsSource !== PRESETS.aurora) fs = compile(gl.FRAGMENT_SHADER, PRESETS.aurora);
-            if (!vs || !fs) { canvas.style.display = 'none'; continue; }
+            if (!vs || !fs) { canvas.style.display = 'none'; return null; }
             const prog = gl.createProgram();
             gl.attachShader(prog, vs);
             gl.attachShader(prog, fs);
             gl.linkProgram(prog);
-            if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { canvas.style.display = 'none'; continue; }
+            if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { canvas.style.display = 'none'; return null; }
             gl.useProgram(prog);
             const buf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -313,6 +338,7 @@ public static class SlidesShaderRuntime
               uColorA: gl.getUniformLocation(prog, 'u_colorA'),
               uColorB: gl.getUniformLocation(prog, 'u_colorB'),
               uAccent: gl.getUniformLocation(prog, 'u_accent'),
+              textureReady: Promise.resolve(),
             };
 
             const draw = (tSec) => {
@@ -333,47 +359,104 @@ public static class SlidesShaderRuntime
             };
             inst.draw = draw;
 
-            const imgSrc = host.dataset.shaderImage || host.querySelector('.slide-shader-poster')?.getAttribute('src');
+            const imgSrc = host.dataset.shaderImage || host.dataset.shaderPoster || poster?.getAttribute('src');
             if (imgSrc) {
-              const img = new Image();
-              if (!imgSrc.startsWith('data:')) img.crossOrigin = 'anonymous';
-              img.onload = () => {
-                try {
-                  gl.bindTexture(gl.TEXTURE_2D, tex);
-                  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-                  inst.hasImage = 1;
-                  draw((lockedMs !== null ? lockedMs : inst.stillMs) / 1000);
-                } catch {}
-              };
-              img.src = imgSrc;
+              inst.textureReady = new Promise((resolve) => {
+                const img = new Image();
+                if (!imgSrc.startsWith('data:')) img.crossOrigin = 'anonymous';
+                const done = () => resolve();
+                img.onload = () => {
+                  try {
+                    gl.bindTexture(gl.TEXTURE_2D, tex);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+                    inst.hasImage = 1;
+                    draw((frozen ? (frozenOverrideMs ?? inst.stillMs) : inst.stillMs) / 1000);
+                  } catch {}
+                  done();
+                };
+                img.onerror = done;
+                img.src = imgSrc;
+                setTimeout(done, 4000);
+              });
             }
-            instances.push(inst);
-          }
 
-          let lockedMs = null;
-          const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-          const isPaused = () => lockedMs !== null || reducedMotion || document.documentElement.dataset.motionPaused === 'true' || document.visibilityState === 'hidden';
-          const renderAll = (nowMs) => {
-            for (const inst of instances) {
-              const slideWrap = inst.host.closest('.deck-slide');
-              if (slideWrap && slideWrap.getAttribute('data-active') === 'false' && lockedMs === null) continue;
-              const t = lockedMs !== null ? lockedMs / 1000 : (reducedMotion ? inst.stillMs / 1000 : nowMs / 1000);
+            activeInstances.set(host, inst);
+            return inst;
+          };
+
+          const isHostActive = (host) => {
+            const slideWrap = host.closest('.deck-slide');
+            return !slideWrap || slideWrap.getAttribute('data-active') !== 'false';
+          };
+
+          const syncActiveShaders = () => {
+            if (frozen) return;
+            for (const host of nodes) {
+              if (isHostActive(host)) {
+                const inst = initInstance(host, false);
+                if (inst) inst.draw((reducedMotion ? inst.stillMs : 0) / 1000);
+              } else {
+                disposeInstance(host);
+              }
+            }
+          };
+
+          const isPaused = () => frozen || reducedMotion || document.documentElement.dataset.motionPaused === 'true' || document.visibilityState === 'hidden';
+          const renderActive = (nowMs) => {
+            for (const inst of activeInstances.values()) {
+              if (!frozen && !isHostActive(inst.host)) continue;
+              const t = frozen ? (frozenOverrideMs ?? inst.stillMs) / 1000 : (reducedMotion ? inst.stillMs / 1000 : nowMs / 1000);
               inst.draw(t);
             }
           };
 
-          window.__codealtaSeekShaders = (stillMs) => {
-            lockedMs = typeof stillMs === 'number' && Number.isFinite(stillMs) ? stillMs : null;
-            for (const inst of instances) {
-              inst.draw((lockedMs !== null ? lockedMs : inst.stillMs) / 1000);
+          // Freeze every shader across all slides at its deterministic still time (or explicit override) and keep frozen until resumed.
+          window.__codealtaFreezeShadersAsync = async (globalStillMs) => {
+            frozen = true;
+            frozenOverrideMs = typeof globalStillMs === 'number' && Number.isFinite(globalStillMs) ? globalStillMs : null;
+            for (const host of nodes) {
+              const inst = initInstance(host, true);
+              if (!inst) continue;
+              await inst.textureReady;
+              const targetMs = frozenOverrideMs !== null ? frozenOverrideMs : inst.stillMs;
+              inst.draw(targetMs / 1000);
+              // Bake deterministic WebGL frame into poster <img> so PDF/@media print renders exact shader output without exceeding WebGL context limits.
+              try {
+                const dataUrl = inst.canvas.toDataURL('image/png');
+                let poster = host.querySelector('.slide-shader-poster');
+                if (!poster) {
+                  poster = document.createElement('img');
+                  poster.className = 'slide-shader-poster';
+                  poster.alt = '';
+                  poster.setAttribute('aria-hidden', 'true');
+                  host.insertBefore(poster, inst.canvas);
+                }
+                poster.setAttribute('src', dataUrl);
+              } catch {}
+              // Release context on multi-slide decks after baking so 50+ shader slides never hit the browser WebGL context cap!
+              if (nodes.length > 4 && !isHostActive(host)) disposeInstance(host);
             }
+            return true;
           };
 
+          window.__codealtaResumeShaders = () => {
+            frozen = false;
+            frozenOverrideMs = null;
+            syncActiveShaders();
+          };
+
+          window.__codealtaSeekShaders = (stillMs) => {
+            void window.__codealtaFreezeShadersAsync(stillMs);
+          };
+
+          document.addEventListener('codealta:slide-changed', syncActiveShaders);
+          window.addEventListener('beforeprint', () => { void window.__codealtaFreezeShadersAsync(null); });
+
           const start = performance.now();
-          renderAll(0);
+          syncActiveShaders();
           if (!reducedMotion) {
             const tick = (now) => {
-              if (!isPaused()) renderAll(now - start);
+              if (!isPaused()) renderActive(now - start);
               requestAnimationFrame(tick);
             };
             requestAnimationFrame(tick);

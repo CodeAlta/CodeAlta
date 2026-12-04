@@ -1596,7 +1596,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
                             caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
                         return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
-                    }, artifactContexts)
+                    }, artifactContexts, windows)
                     {
                         Projects = host.ProjectCatalog,
                         RunAlta = async (arguments, stdin, token) =>

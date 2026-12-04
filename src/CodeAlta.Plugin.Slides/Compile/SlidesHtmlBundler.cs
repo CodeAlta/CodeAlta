@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
+using CodeAlta.Plugin.Slides.Markdown;
 
 namespace CodeAlta.Plugin.Slides.Compile;
 
@@ -36,10 +37,11 @@ public static partial class SlidesHtmlBundler
         var html = File.ReadAllText(fullHtmlPath, Encoding.UTF8);
         var doc = HtmlParser.ParseDocument(html);
         var problems = new List<ArtifactProblem>();
+        var inlinedByRelPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long totalInlined = 0;
         var exceeded = false;
 
-        string InlineUrl(string rawUrl)
+        string InlineUrl(string rawUrl, bool requireImageExt = false)
         {
             var trimmed = rawUrl.Trim();
             if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
@@ -59,7 +61,26 @@ public static partial class SlidesHtmlBundler
                 return "about:blank";
             }
 
-            var diskPath = ArtifactPath.Combine(fullFolder, resolvedRel);
+            if (requireImageExt && !IsAllowedImageExtension(Path.GetExtension(resolvedRel)))
+            {
+                problems.Add(new ArtifactProblem("slides.invalidShaderAsset", $"Shader asset `{resolvedRel}` must be an image file (.png, .jpg, .jpeg, .webp, .gif, .avif, .svg).", resolvedRel));
+                return "about:blank";
+            }
+
+            if (inlinedByRelPath.TryGetValue(resolvedRel, out var cachedDataUri))
+                return cachedDataUri;
+
+            // Enforce component-by-component symlink-free resolution so ancestor symlinks under assets/ cannot read private files.
+            if (!SlidesMarkdownParser.IsLinkFreeRelativePath(fullFolder, resolvedRel, out var diskPath))
+            {
+                var candidate = ArtifactPath.Combine(fullFolder, resolvedRel);
+                if (!File.Exists(candidate))
+                    problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{resolvedRel}` was not found.", resolvedRel));
+                else
+                    problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{resolvedRel}` was refused.", resolvedRel));
+                return "about:blank";
+            }
+
             if (!File.Exists(diskPath))
             {
                 problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{resolvedRel}` was not found.", resolvedRel));
@@ -67,12 +88,6 @@ public static partial class SlidesHtmlBundler
             }
 
             var info = new FileInfo(diskPath);
-            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{resolvedRel}` was refused.", resolvedRel));
-                return "about:blank";
-            }
-
             if (totalInlined + info.Length > maxInlineBytes)
             {
                 exceeded = true;
@@ -83,22 +98,38 @@ public static partial class SlidesHtmlBundler
             var bytes = File.ReadAllBytes(diskPath);
             totalInlined += bytes.Length;
             var mime = MimeTypeForExtension(Path.GetExtension(diskPath));
-            return $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
+            var dataUri = $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
+            inlinedByRelPath[resolvedRel] = dataUri;
+            return dataUri;
         }
 
         // Walk ONLY real DOM media attributes (ignoring code/pre prose text).
         foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href], image[xlink\\:href], [data-shader-image], [data-shader-poster]"))
         {
             if (el.GetAttribute("src") is { Length: > 0 } src)
-                el.SetAttribute("src", InlineUrl(src));
+                el.SetAttribute("src", InlineUrl(src, requireImageExt: el.ClassList.Contains("slide-shader-poster")));
             if (el.GetAttribute("poster") is { Length: > 0 } poster)
-                el.SetAttribute("poster", InlineUrl(poster));
+                el.SetAttribute("poster", InlineUrl(poster, requireImageExt: true));
             if (el.GetAttribute("href") is { Length: > 0 } href && !href.StartsWith('#'))
                 el.SetAttribute("href", InlineUrl(href));
-            if (el.GetAttribute("data-shader-image") is { Length: > 0 } shaderImg)
-                el.SetAttribute("data-shader-image", InlineUrl(shaderImg));
-            if (el.GetAttribute("data-shader-poster") is { Length: > 0 } shaderPoster)
-                el.SetAttribute("data-shader-poster", InlineUrl(shaderPoster));
+            var shaderImg = el.GetAttribute("data-shader-image");
+            var shaderPoster = el.GetAttribute("data-shader-poster");
+            if (shaderImg is { Length: > 0 })
+            {
+                var inlinedImg = InlineUrl(shaderImg, requireImageExt: true);
+                el.SetAttribute("data-shader-image", inlinedImg);
+                // Avoid emitting duplicate base64 strings when poster points to the same image; runtime reuses data-shader-image.
+                if (shaderPoster is { Length: > 0 } && string.Equals(
+                        ResolveRelativeToArtifact(baseDirRel, shaderPoster.Trim()),
+                        ResolveRelativeToArtifact(baseDirRel, shaderImg.Trim()),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    el.RemoveAttribute("data-shader-poster");
+                    shaderPoster = null;
+                }
+            }
+            if (shaderPoster is { Length: > 0 })
+                el.SetAttribute("data-shader-poster", InlineUrl(shaderPoster, requireImageExt: true));
         }
 
         // Walk ONLY <style> blocks for CSS url(...) references (never prose text).
@@ -179,6 +210,13 @@ public static partial class SlidesHtmlBundler
     public static bool IsAllowlistedAssetPath(string artifactRelativePath)
         => artifactRelativePath.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)
            || artifactRelativePath.StartsWith("inputs/theme/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Returns true when <paramref name="ext"/> is an allowlisted image file extension.</summary>
+    public static bool IsAllowedImageExtension(string ext) => ext.ToLowerInvariant() switch
+    {
+        ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".avif" or ".svg" => true,
+        _ => false,
+    };
 
     /// <summary>Maps a local asset file extension to its MIME media type.</summary>
     public static string MimeTypeForExtension(string ext) => ext.ToLowerInvariant() switch

@@ -1132,8 +1132,18 @@ public sealed partial class SlidesArtifactType
 
         UpdateStringAttr("enter", "enter", ["fade", "rise", "pop", "slide-in", "grow", "none"]);
         UpdateNumAttr("step", "step");
-        UpdateStringAttr("delay", "delay");
-        UpdateStringAttr("duration", "duration");
+        if (context.Input is { ValueKind: JsonValueKind.Object } objDelay && objDelay.TryGetProperty("delay", out var delayEl))
+        {
+            if (delayEl.ValueKind == JsonValueKind.Null || string.IsNullOrWhiteSpace(delayEl.GetString())) attrs.Remove("delay");
+            else if (SlidesMarkdownParser.TryNormalizeCssTimeMs(delayEl.GetString(), out var normDelay)) attrs["delay"] = normDelay;
+            else throw new ArtifactOperationException("slides.invalidInput", "Invalid CSS time for `delay` (expected e.g. 150ms or 0.5s, 0..60000ms).");
+        }
+        if (context.Input is { ValueKind: JsonValueKind.Object } objDur && objDur.TryGetProperty("duration", out var durEl))
+        {
+            if (durEl.ValueKind == JsonValueKind.Null || string.IsNullOrWhiteSpace(durEl.GetString())) attrs.Remove("duration");
+            else if (SlidesMarkdownParser.TryNormalizeCssTimeMs(durEl.GetString(), out var normDur)) attrs["duration"] = normDur;
+            else throw new ArtifactOperationException("slides.invalidInput", "Invalid CSS time for `duration` (expected e.g. 450ms or 0.5s, 0..60000ms).");
+        }
         UpdateStringAttr("match", "match");
         UpdateNumAttr("stillMs", "still", "ms");
         if (node.Kind == SlideNodeKind.Shader)
@@ -1156,14 +1166,17 @@ public sealed partial class SlidesArtifactType
             UpdateNumAttr("opacity", "opacity");
         }
 
-        var parts = new List<string> { $"#{node.NodeId}" };
+        var parts = new List<string>();
+        // Never materialize an auto-generated anonymous node ID back into Markdown source, or subsequent anonymous nodes shift IDs.
+        if (node.HasExplicitId)
+            parts.Add($"#{node.NodeId}");
         foreach (var (k, v) in attrs)
         {
             var needsQuotes = v.Contains(' ') || v.Contains('/') || v.Contains(':');
             parts.Add(needsQuotes ? $"{k}=\"{v.Replace("\"", "", StringComparison.Ordinal)}\"" : $"{k}={v}");
         }
 
-        var newLine = $"{prefix} {{{string.Join(' ', parts)}}}{eolSuffix}";
+        var newLine = parts.Count > 0 ? $"{prefix} {{{string.Join(' ', parts)}}}{eolSuffix}" : $"{prefix}{eolSuffix}";
         var newLineBytes = Utf8.GetBytes(newLine);
         var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, openSpan.ByteOffset, openSpan.ByteLength, newLineBytes);
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updated);
@@ -1190,20 +1203,46 @@ public sealed partial class SlidesArtifactType
         EnsureNoFatalRootErrors(ast);
         var seg = ast.Segments[FindSegmentIndex(ast, slideId)];
 
-        // 1. Ensure top-level frames on the source slide have stable `match=` keys so both slides share identical keys!
+        // 1. Collect ALL existing match keys across the parsed deck snapshot so newly allocated keys never collide.
+        var usedKeys = new HashSet<string>(StringComparer.Ordinal);
+        void CollectMatchKeys(IReadOnlyList<SlideNodeAst> list)
+        {
+            foreach (var n in list)
+            {
+                if (!string.IsNullOrWhiteSpace(n.Motion?.Match)) usedKeys.Add(n.Motion.Match);
+                if (n.Children is { Count: > 0 } ch) CollectMatchKeys(ch);
+            }
+        }
+        foreach (var s in ast.Segments) CollectMatchKeys(s.Nodes);
+
+        // Assign fresh match keys to unmatched top-level frames in reverse byte offset order from the single parsed snapshot.
         var matchCounter = 1;
         var changed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var frame in seg.Nodes.Where(static n => n.Kind == SlideNodeKind.Frame))
+        var unmatchedFrames = seg.Nodes
+            .Where(static n => n.Kind == SlideNodeKind.Frame && string.IsNullOrWhiteSpace(n.Motion?.Match) && n.OpeningLineSpan is not null)
+            .OrderByDescending(static n => n.OpeningLineSpan!.Value.ByteOffset)
+            .ToList();
+        if (unmatchedFrames.Count > 0)
         {
-            if (!string.IsNullOrWhiteSpace(frame.Motion?.Match)) continue;
-            using var matchIn = JsonDocument.Parse(new JsonObject
+            var srcPath = ArtifactPath.Combine(context.Folder, seg.SourceFile);
+            var srcBytes = File.ReadAllBytes(srcPath);
+            foreach (var frame in unmatchedFrames)
             {
-                ["slideId"] = slideId,
-                ["nodeId"] = frame.NodeId,
-                ["match"] = $"mm-{matchCounter++}",
-            }.ToJsonString());
-            var mRes = await SetMotionAsync(new ArtifactOperationContext(context.Folder, context.Manifest, matchIn.RootElement), ct).ConfigureAwait(false);
-            foreach (var c in mRes.Changed ?? []) changed.Add(c);
+                string nextKey;
+                do { nextKey = $"mm-{matchCounter++}"; } while (!usedKeys.Add(nextKey));
+                var openSpan = frame.OpeningLineSpan!.Value;
+                var origLine = Encoding.UTF8.GetString(srcBytes, openSpan.ByteOffset, openSpan.ByteLength);
+                var eolSuffix = origLine.EndsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : origLine.EndsWith('\n') ? "\n" : string.Empty;
+                var cleanLine = origLine[..(origLine.Length - eolSuffix.Length)];
+                var braceOpen = cleanLine.IndexOf('{');
+                var braceClose = cleanLine.LastIndexOf('}');
+                var updatedLine = (braceOpen >= 0 && braceClose > braceOpen)
+                    ? $"{cleanLine[..braceClose].TrimEnd()} match={nextKey}}}{eolSuffix}"
+                    : $"{cleanLine.TrimEnd()} {{match={nextKey}}}{eolSuffix}";
+                srcBytes = SlidesSourcePatcher.SpliceBytes(srcBytes, openSpan.ByteOffset, openSpan.ByteLength, Utf8.GetBytes(updatedLine));
+            }
+            File.WriteAllBytes(srcPath, srcBytes);
+            changed.Add(seg.SourceFile);
         }
 
         // 2. Duplicate the slide right after the source slide.

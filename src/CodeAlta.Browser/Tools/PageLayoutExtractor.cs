@@ -212,13 +212,66 @@ public static class PageLayoutExtractor
                 if ((long)pxW * pxH > options.MaximumIslandPixels)
                     throw new PagePrintException($"Captured island '{element.CaptureId}' ({pxW}x{pxH} px) exceeds the pixel budget ({options.MaximumIslandPixels:N0}).");
 
-                var png = await page.ScreenshotAsync(new ScreenshotRequest
+                var isolateLayer = element.DataAttributes.TryGetValue("data-layout-capture-isolated", out var isoFlag)
+                    && string.Equals(isoFlag, "true", StringComparison.OrdinalIgnoreCase);
+
+                byte[] png;
+                if (isolateLayer && !string.IsNullOrWhiteSpace(element.ElementId))
                 {
-                    Format = "png",
-                    Clip = (clipX, clipY, clipW, clipH),
-                    Scale = scale,
-                    MaximumPixels = options.MaximumIslandPixels,
-                }, token).ConfigureAwait(false);
+                    // Hide all non-background foreground layers while capturing the shader/backdrop island so editable PPTX
+                    // never bakes foreground text or frames into the background picture.
+                    var targetIdJson = JsonSerializer.Serialize(element.ElementId, PageLayoutJsonContext.Default.String);
+                    await page.EvaluateAsync(
+                        $$"""
+                        (() => {
+                          const target = document.querySelector('[data-alta-id=' + {{targetIdJson}} + ']');
+                          const root = target ? (target.closest('.slide-root') || document.body) : document.body;
+                          window.__codealtaHiddenForCapture = [];
+                          for (const child of Array.from(root.children)) {
+                            if (child === target || (target && child.contains(target))) continue;
+                            window.__codealtaHiddenForCapture.push([child, child.style.visibility]);
+                            child.style.visibility = 'hidden';
+                          }
+                        })()
+                        """,
+                        isFunction: false,
+                        [],
+                        token).ConfigureAwait(false);
+                    try
+                    {
+                        png = await page.ScreenshotAsync(new ScreenshotRequest
+                        {
+                            Format = "png",
+                            Clip = (clipX, clipY, clipW, clipH),
+                            Scale = scale,
+                            MaximumPixels = options.MaximumIslandPixels,
+                        }, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await page.EvaluateAsync(
+                            """
+                            (() => {
+                              const list = window.__codealtaHiddenForCapture || [];
+                              for (const [el, prev] of list) el.style.visibility = prev;
+                              window.__codealtaHiddenForCapture = [];
+                            })()
+                            """,
+                            isFunction: false,
+                            [],
+                            token).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    png = await page.ScreenshotAsync(new ScreenshotRequest
+                    {
+                        Format = "png",
+                        Clip = (clipX, clipY, clipW, clipH),
+                        Scale = scale,
+                        MaximumPixels = options.MaximumIslandPixels,
+                    }, token).ConfigureAwait(false);
+                }
 
                 captures.Add(new MeasuredIslandCapture(element.CaptureId!, new MeasuredRect(clipX, clipY, clipW, clipH), png, pxW, pxH));
             }
@@ -299,7 +352,9 @@ public static class PageLayoutExtractor
                 }
               } catch { }
             }
-            if (typeof window.__codealtaSeekShaders === 'function') {
+            if (typeof window.__codealtaFreezeShadersAsync === 'function') {
+              await withTimeout(window.__codealtaFreezeShadersAsync(stillMs), 'shaders.freeze');
+            } else if (typeof window.__codealtaSeekShaders === 'function') {
               try { window.__codealtaSeekShaders(stillMs); } catch { }
             }
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -336,6 +391,14 @@ public static class PageLayoutExtractor
             for (const attr of Array.from(el.attributes || [])) {
               if (attr.name.startsWith('data-')) out[attr.name] = attr.value;
             }
+            // Carry closest owning AST ID, click-build step, and Magic Move match key so browser-measured leaf shapes
+            // stay joined to their AST motion metadata even when their wrapper is unpainted.
+            const ownerEl = el.closest('[data-alta-id]');
+            if (ownerEl && !out['data-alta-owner-id']) out['data-alta-owner-id'] = ownerEl.getAttribute('data-alta-id') || '';
+            const stepEl = el.closest('[data-step]');
+            if (stepEl && !out['data-step']) out['data-step'] = stepEl.getAttribute('data-step') || '';
+            const matchEl = el.closest('[data-match]');
+            if (matchEl && !out['data-match']) out['data-match'] = matchEl.getAttribute('data-match') || '';
             return out;
           };
 
@@ -458,7 +521,7 @@ public static class PageLayoutExtractor
           let captureSeq = 0;
           let zSeq = 0;
 
-          const selector = '[data-layout-capture="island"], [data-alta-id], h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, img, svg';
+          const selector = '[data-layout-capture="island"], [data-alta-id], [data-steps="true"] li, h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, img, svg';
           const candidates = Array.from(document.querySelectorAll(selector));
 
           for (const el of candidates) {
@@ -477,8 +540,11 @@ public static class PageLayoutExtractor
             if (rect.width < 0.5 || rect.height < 0.5) continue;
 
             const tag = el.tagName.toLowerCase();
+            const isStepsList = (tag === 'ul' || tag === 'ol') && el.closest('[data-steps="true"]') !== null;
+            if (isStepsList) continue; // Measure each direct <li> step item individually so PPTX p:timing targets each step!
+            const isStepLi = tag === 'li' && el.closest('[data-steps="true"]') !== null;
             const isIsland = el.getAttribute('data-layout-capture') === 'island' || el.getAttribute('data-pptx-fallback') === 'island';
-            const hasDirectLeafContent = ['h1','h2','h3','h4','h5','h6','p','ul','ol','blockquote','pre','table','img','svg'].includes(tag);
+            const hasDirectLeafContent = isStepLi || ['h1','h2','h3','h4','h5','h6','p','ul','ol','blockquote','pre','table','img','svg'].includes(tag);
             const hasBoxPaint = !!(toHex(cs.backgroundColor) || (parseFloat(cs.borderTopWidth) > 0 && toHex(cs.borderTopColor)));
             if (!isIsland && !hasDirectLeafContent && !hasBoxPaint) continue;
 
@@ -567,4 +633,5 @@ public static class PageLayoutExtractor
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(PageLayoutExtractor.ReadinessProbeResult))]
 [JsonSerializable(typeof(PageLayoutExtractor.DomProbeResult))]
+[JsonSerializable(typeof(string))]
 internal sealed partial class PageLayoutJsonContext : JsonSerializerContext;
