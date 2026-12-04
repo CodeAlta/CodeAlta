@@ -1380,7 +1380,7 @@ function SelectionAlignBar({
         </Tooltip>
         <Divider />
         <Tooltip content="Auto-arrange selected artboards" placement="top">
-          <Button size="small" icon={<AppIcon name="grid" size={13} />} text="Arrange" aria-label="Auto-arrange selected artboards" onClick={onAutoArrange} />
+          <Button size="small" icon={<AppIcon name="grid" size={13} />} aria-label="Auto-arrange selected artboards" onClick={onAutoArrange} />
         </Tooltip>
       </ButtonGroup>
     </Card>
@@ -1424,19 +1424,19 @@ export function FloatingStageToolbar({
           <Button size="small" icon={<AppIcon name="zoomOut" size={13} />} aria-label="Zoom out" onClick={() => onZoomStep(-1)} />
         </Tooltip>
         <Tooltip content="Reset to 100% (Ctrl+0)" placement="top">
-          <Button size="small" className="stage-zoom-readout" onClick={onResetZoom}>{Math.round(zoom * 100)}%</Button>
+          <Button size="small" className="stage-zoom-readout" aria-label={`Zoom ${Math.round(zoom * 100)}%: reset to 100%`} onClick={onResetZoom}>{Math.round(zoom * 100)}%</Button>
         </Tooltip>
         <Tooltip content="Zoom in (Ctrl+=)" placement="top">
           <Button size="small" icon={<AppIcon name="zoomIn" size={13} />} aria-label="Zoom in" onClick={() => onZoomStep(1)} />
         </Tooltip>
         <Tooltip content="Fit all artboards (Shift+1)" placement="top">
-          <Button size="small" text="Fit" onClick={onFitAll} />
+          <Button size="small" icon={<AppIcon name="fit" size={13} />} aria-label="Fit all artboards" onClick={onFitAll} />
         </Tooltip>
         {onAutoArrange && (
           <>
             <Divider />
             <Tooltip content={autoArrangeTooltip ?? "Auto-arrange artboards"} placement="top">
-              <Button size="small" icon={<AppIcon name="grid" size={13} />} text="Arrange" aria-label="Auto-arrange artboards" onClick={onAutoArrange} />
+              <Button size="small" icon={<AppIcon name="grid" size={13} />} aria-label="Auto-arrange artboards" onClick={onAutoArrange} />
             </Tooltip>
           </>
         )}
