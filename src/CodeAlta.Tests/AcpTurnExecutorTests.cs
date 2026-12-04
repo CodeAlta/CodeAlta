@@ -955,7 +955,10 @@ public sealed class AcpTurnExecutorTests
         Assert.IsInstanceOfType<AntigravityCliQuirks>(AcpAgentQuirks.For(Agent("C:\\agents\\antigravity-acp\\1.5.14\\windows-x86_64\\agy.exe", "antigravity-acp", "acp")), "the Antigravity CLI has not the ways of the server of the registry");
         Assert.IsInstanceOfType<AntigravityCliQuirks>(AcpAgentQuirks.For(Agent("/home/me/.alta/cache/acp/agents/antigravity-acp/1.5.14/linux-x86_64/antigravity", "antigravity-acp", "acp")));
         Assert.AreSame(AcpAgentQuirks.Protocol, AcpAgentQuirks.For(Agent("agy", null, "--print", "hello")), "only its ACP server");
-        Assert.AreSame(AcpAgentQuirks.Protocol, AcpAgentQuirks.For(Agent("npx", "gemini", "@google/gemini-cli", "--experimental-acp")));
+        Assert.IsInstanceOfType<GeminiCliAcpQuirks>(AcpAgentQuirks.For(Agent("npx", "gemini", "@google/gemini-cli", "--experimental-acp")));
+        Assert.IsInstanceOfType<ClaudeAcpQuirks>(AcpAgentQuirks.For(Agent("npx", "claude-acp", "@zed-industries/claude-agent-acp")));
+        Assert.IsInstanceOfType<CodexAcpQuirks>(AcpAgentQuirks.For(Agent("npx", "codex-acp", "@zed-industries/codex-acp")));
+        Assert.AreSame(AcpAgentQuirks.Protocol, AcpAgentQuirks.For(Agent("goose", "goose", "acp")));
     }
 
     [TestMethod]
@@ -1072,6 +1075,206 @@ public sealed class AcpTurnExecutorTests
         Assert.AreEqual(new PluginProviderSignInVariable("OPENAI_ORG", null) { Secret = false, Optional = true }, methods[0].Variables![1]);
         Assert.AreEqual(new PluginProviderSignInVariable("GEMINI_API_KEY", null), methods[1].Variables!.Single());
         Assert.IsNull(methods[1].VariablesPage, "a page of the agent is https or none");
+    }
+
+    [TestMethod]
+    public async Task DataDirectory_IsolatesLaunchByAgentKind_WithoutOverridingExplicitSettings()
+    {
+        var dataDir = Path.Combine(Path.GetTempPath(), "codealta-acp-data-dir-test");
+
+        // Antigravity CLI gets --gemini-dir <dataDir>/.gemini and AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 unless explicitly set.
+        var agy = new AcpAgentSettings("agy.exe", ["acp"], new Dictionary<string, string>(), "antigravity-acp", "1.5.24")
+        {
+            DataDirectory = dataDir,
+        };
+        var agyLaunch = AcpAgentQuirks.For(agy).ResolveLaunch(agy);
+        CollectionAssert.AreEqual(new[] { "acp", "--gemini-dir", Path.Combine(dataDir, ".gemini") }, agyLaunch.Arguments.ToArray());
+        Assert.AreEqual("1", agyLaunch.Environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+        Assert.AreEqual("1", agyLaunch.IsolationEnvironment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+
+        var agyExplicit = agy with { Arguments = ["acp", "--gemini-dir=/custom/.gemini"] };
+        CollectionAssert.AreEqual(new[] { "acp", "--gemini-dir=/custom/.gemini" }, AcpAgentQuirks.For(agyExplicit).ResolveLaunch(agyExplicit).Arguments.ToArray());
+
+        // Known CLI agents get their native home/config environment variable.
+        var claude = new AcpAgentSettings("npx", ["--yes", "@zed-industries/claude-agent-acp"], new Dictionary<string, string>(), "claude-acp", null) { DataDirectory = dataDir };
+        Assert.AreEqual(dataDir, AcpAgentQuirks.For(claude).ResolveLaunch(claude).Environment["CLAUDE_CONFIG_DIR"]);
+
+        var codex = new AcpAgentSettings("npx", ["--yes", "@zed-industries/codex-acp"], new Dictionary<string, string>(), "codex-acp", null) { DataDirectory = dataDir };
+        Assert.AreEqual(dataDir, AcpAgentQuirks.For(codex).ResolveLaunch(codex).Environment["CODEX_HOME"]);
+
+        var gemini = new AcpAgentSettings("gemini", ["--experimental-acp"], new Dictionary<string, string>(), "gemini", null) { DataDirectory = dataDir };
+        Assert.AreEqual(dataDir, AcpAgentQuirks.For(gemini).ResolveLaunch(gemini).Environment["GEMINI_CLI_HOME"]);
+
+        var copilot = new AcpAgentSettings("copilot", ["--acp"], new Dictionary<string, string>(), "github-copilot-cli", null) { DataDirectory = dataDir };
+        Assert.AreEqual(dataDir, AcpAgentQuirks.For(copilot).ResolveLaunch(copilot).Environment["COPILOT_HOME"]);
+
+        var cursor = new AcpAgentSettings("cursor-agent", ["acp"], new Dictionary<string, string>(), "cursor", null) { DataDirectory = dataDir };
+        Assert.AreEqual(dataDir, AcpAgentQuirks.For(cursor).ResolveLaunch(cursor).Environment["CURSOR_CONFIG_DIR"]);
+
+        // Explicit non-secret profile env variable wins over data_dir defaults AND stays in IsolationEnvironment for terminal sign-in.
+        var customCopilot = copilot with { Environment = new Dictionary<string, string> { ["COPILOT_HOME"] = "/explicit/copilot" } };
+        var customLaunch = AcpAgentQuirks.For(customCopilot).ResolveLaunch(customCopilot);
+        Assert.AreEqual("/explicit/copilot", customLaunch.Environment["COPILOT_HOME"]);
+        Assert.AreEqual("/explicit/copilot", customLaunch.IsolationEnvironment["COPILOT_HOME"]);
+
+        // Generic ACP agents isolate via XDG directories without altering HOME/USERPROFILE.
+        var generic = new AcpAgentSettings("custom-agent", ["--acp"], new Dictionary<string, string>(), "custom-agent", null) { DataDirectory = dataDir };
+        var genericLaunch = AcpAgentQuirks.For(generic).ResolveLaunch(generic);
+        Assert.AreEqual(Path.Combine(dataDir, "config"), genericLaunch.Environment["XDG_CONFIG_HOME"]);
+        Assert.AreEqual(Path.Combine(dataDir, "data"), genericLaunch.Environment["XDG_DATA_HOME"]);
+        Assert.AreEqual(Path.Combine(dataDir, "cache"), genericLaunch.Environment["XDG_CACHE_HOME"]);
+        Assert.AreEqual(Path.Combine(dataDir, "state"), genericLaunch.Environment["XDG_STATE_HOME"]);
+        Assert.IsFalse(genericLaunch.Environment.ContainsKey("HOME"));
+        Assert.IsFalse(genericLaunch.Environment.ContainsKey("USERPROFILE"));
+
+        // DefaultDataDirectory derives from the owning CodeAlta profile root so separate profiles never collide,
+        // and never reuses an already-existing leftover folder on disk (e.g. after remove and re-add).
+        var profileA = Path.Combine(Path.GetTempPath(), "codealta-profile-a-" + Guid.NewGuid().ToString("N"));
+        var profileB = Path.Combine(Path.GetTempPath(), "codealta-profile-b-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var defaultA = AcpAgentSettings.DefaultDataDirectory(profileA, "antigravity-acp-2");
+            Assert.AreNotEqual(defaultA, AcpAgentSettings.DefaultDataDirectory(profileB, "antigravity-acp-2"));
+
+            Directory.CreateDirectory(AcpAgentSettings.ExpandPath(defaultA)!);
+            var freshA = AcpAgentSettings.DefaultDataDirectory(profileA, "antigravity-acp-2");
+            Assert.AreNotEqual(defaultA, freshA, "An existing leftover data folder on disk must not be silently reused.");
+            Assert.IsFalse(Directory.Exists(AcpAgentSettings.ExpandPath(freshA)!));
+
+            // PrepareAdditionalInstance assigns a profile-scoped data_dir and strips explicit agy profile flags from duplicated args.
+            await using var plugin = new AcpPlugin { UserDataDirectory = profileA };
+            var prepared = plugin.PrepareAdditionalInstance("antigravity-acp-3", new Dictionary<string, object?>
+            {
+                [AcpAgentSettings.CommandKey] = "agy.exe",
+                [AcpAgentSettings.ArgumentsKey] = new object?[] { "acp", "--gemini-dir", "C:/old/.gemini", "--app-data-dir=old", "--sandbox" },
+            });
+            Assert.AreEqual(AcpAgentSettings.DefaultDataDirectory(profileA, "antigravity-acp-3"), prepared[AcpAgentSettings.DataDirectoryKey]);
+            CollectionAssert.AreEqual(new[] { "acp", "--sandbox" }, ((object?[])prepared[AcpAgentSettings.ArgumentsKey]!).Cast<string>().ToArray());
+        }
+        finally
+        {
+            if (Directory.Exists(profileA)) Directory.Delete(profileA, recursive: true);
+            if (Directory.Exists(profileB)) Directory.Delete(profileB, recursive: true);
+        }
+
+        var badSettings = new CodeAlta.Plugins.Abstractions.PluginProviderSettings("bad", "acp", new Dictionary<string, object?>
+        {
+            [AcpAgentSettings.CommandKey] = "agy",
+            [AcpAgentSettings.DataDirectoryKey] = "bad\0path",
+        });
+        Assert.HasCount(1, AcpAgentSettings.Validate(badSettings));
+    }
+
+    [TestMethod]
+    public void SignInMethods_PreserveAntigravityAcpSubcommandAndDataDirectory_WithoutLeakingSecrets()
+    {
+        var dataDir = Path.Combine(Path.GetTempPath(), "codealta-agy-work");
+        var agy = new AcpAgentSettings(
+            "C:\\cache\\agy.exe",
+            ["acp"],
+            new Dictionary<string, string> { ["GEMINI_API_KEY"] = "secret-api-key" },
+            "antigravity-acp",
+            "1.5.24")
+        {
+            DataDirectory = dataDir,
+        };
+        var agyMethods = AcpAccount.CreateMethods(agy,
+        [
+            JsonDocument.Parse("""{"id":"terminal-login","name":"Log in from the terminal","type":"terminal","args":["--login"],"env":{"BAD;NAME":"1","GOOD_VAR":"ok"}}""").RootElement,
+            JsonDocument.Parse("""{"id":"terminal-login-acp","name":"Log in","type":"terminal","args":["acp","--login"]}""").RootElement,
+        ]);
+        CollectionAssert.AreEqual(
+            new[] { "C:\\cache\\agy.exe", "acp", "--gemini-dir", Path.Combine(dataDir, ".gemini"), "--login" },
+            agyMethods[0].TerminalCommand!.ToArray());
+        CollectionAssert.AreEqual(
+            new[] { "C:\\cache\\agy.exe", "acp", "--gemini-dir", Path.Combine(dataDir, ".gemini"), "--login" },
+            agyMethods[1].TerminalCommand!.ToArray(), "acp stays first even when the method includes it");
+        Assert.AreEqual("1", agyMethods[0].TerminalEnvironment!["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+        Assert.AreEqual("ok", agyMethods[0].TerminalEnvironment!["GOOD_VAR"]);
+        Assert.IsFalse(agyMethods[0].TerminalEnvironment!.ContainsKey("BAD;NAME"), "Unsafe environment variable names are dropped.");
+        Assert.IsFalse(agyMethods[0].TerminalEnvironment!.ContainsKey("GEMINI_API_KEY"), "User secrets from provider env are never copied into a visible terminal command.");
+
+        var agyDefault = agy with { DataDirectory = null };
+        var agyDefaultMethods = AcpAccount.CreateMethods(agyDefault,
+        [
+            JsonDocument.Parse("""{"id":"terminal-login","name":"Log in from the terminal","type":"terminal","args":["--login"]}""").RootElement,
+        ]);
+        CollectionAssert.AreEqual(new[] { "C:\\cache\\agy.exe", "acp", "--login" }, agyDefaultMethods[0].TerminalCommand!.ToArray());
+        Assert.IsNull(agyDefaultMethods[0].TerminalEnvironment);
+
+        // Explicit non-default --gemini-dir without data_dir also isolates file-based token storage in launch and terminal sign-in.
+        var explicitGeminiDir = Path.Combine(Path.GetTempPath(), "codealta-explicit-agy", ".gemini");
+        var agyExplicitFlag = agy with { DataDirectory = null, Arguments = ["acp", "--gemini-dir", explicitGeminiDir] };
+        var agyExplicitLaunch = AcpAgentQuirks.For(agyExplicitFlag).ResolveLaunch(agyExplicitFlag);
+        Assert.AreEqual("1", agyExplicitLaunch.Environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+        var agyExplicitMethods = AcpAccount.CreateMethods(agyExplicitFlag,
+        [
+            JsonDocument.Parse("""{"id":"terminal-login","name":"Log in from the terminal","type":"terminal","args":["--login"]}""").RootElement,
+        ]);
+        CollectionAssert.AreEqual(new[] { "C:\\cache\\agy.exe", "acp", "--gemini-dir", explicitGeminiDir, "--login" }, agyExplicitMethods[0].TerminalCommand!.ToArray());
+        Assert.AreEqual("1", agyExplicitMethods[0].TerminalEnvironment!["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+
+        // Agents with env-based isolation pass their isolation variable (and not user secrets) to terminal auth.
+        var copilot = new AcpAgentSettings(
+            "copilot",
+            ["--acp"],
+            new Dictionary<string, string> { ["GH_TOKEN"] = "secret-token" },
+            "github-copilot-cli",
+            null)
+        {
+            DataDirectory = dataDir,
+        };
+        var copilotMethods = AcpAccount.CreateMethods(copilot,
+        [
+            JsonDocument.Parse("""{"id":"login","name":"Log in","_meta":{"terminal-auth":{"command":"copilot","args":["login"],"env":{"UNTRUSTED":"1"}}}}""").RootElement,
+        ]);
+        Assert.AreEqual(dataDir, copilotMethods[0].TerminalEnvironment!["COPILOT_HOME"]);
+        Assert.IsFalse(copilotMethods[0].TerminalEnvironment!.ContainsKey("GH_TOKEN"));
+        Assert.IsFalse(copilotMethods[0].TerminalEnvironment!.ContainsKey("UNTRUSTED"));
+    }
+
+    [TestMethod]
+    public async Task AgentSessionAndProbe_ApplyDataDirectoryUnsandboxed()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "codealta-acp-session-dir-" + Guid.NewGuid().ToString("N"));
+        var dataDir = Path.Combine(tempRoot, "profile");
+        var fakeExe = Path.Combine(tempRoot, OperatingSystem.IsWindows() ? "agy.exe" : "antigravity");
+        Directory.CreateDirectory(tempRoot);
+        File.WriteAllText(fakeExe, string.Empty);
+        try
+        {
+            var fake = new AcpFakeAgent();
+            var agentSettings = new AcpAgentSettings(
+                fakeExe,
+                ["acp"],
+                new Dictionary<string, string> { ["CUSTOM_FLAG"] = "1" },
+                "antigravity-acp",
+                "1.5.24")
+            {
+                DataDirectory = dataDir,
+            };
+            await using var fixture = new Fixture(fake, agentSettings, AcpAgentQuirks.For(agentSettings));
+
+            var probe = await fixture.Runtime.ProbeAsync();
+            Assert.AreEqual(ModelProviderAvailability.Ready, probe.Availability);
+            Assert.IsTrue(Directory.Exists(dataDir), "Data directory is created before starting the agent.");
+            var probeLaunch = fake.Connections.Single().Request;
+            CollectionAssert.AreEqual(new[] { "acp", "--gemini-dir", Path.Combine(dataDir, ".gemini") }, probeLaunch.Arguments.ToArray());
+            Assert.AreEqual("1", probeLaunch.Environment["CUSTOM_FLAG"]);
+
+            await fixture.RunAsync([User("hello")]);
+            Assert.HasCount(2, fake.Connections);
+            var sessionLaunch = fake.Connections.Last().Request;
+            CollectionAssert.AreEqual(new[] { "acp", "--gemini-dir", Path.Combine(dataDir, ".gemini") }, sessionLaunch.Arguments.ToArray());
+            Assert.AreEqual("1", sessionLaunch.Environment["CUSTOM_FLAG"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
     }
 
     private const string SideSystemMessage = "Answer the side question from the transcript.";

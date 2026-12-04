@@ -795,40 +795,123 @@ internal sealed partial class GlobalConfigService
     }
 
     /// <summary>
-    /// Adds a copy of a provider under the first free key <c>&lt;key&gt;-2</c>, <c>&lt;key&gt;-3</c>…: the same type and
-    /// settings, a numbered name, and no folder of its own (<c>config_dir</c>, <c>codex_home</c>), which the user sets
-    /// for the other account. It is not the default provider. The providers are re-registered.
+    /// Adds a copy of a provider (built-in or of a running plugin) under the first free key <c>&lt;key&gt;-2</c>,
+    /// <c>&lt;key&gt;-3</c>…: the same type and settings, a numbered name, and without the source's spaces, credentials
+    /// or account folder. A plugin that isolates additional instances (such as ACP's <c>data_dir</c>) sets its copy
+    /// settings on the new key. It is not the default provider. The providers are re-registered.
     /// </summary>
     [NeoRpcMethod("duplicateProvider")]
     public GlobalConfigSaveResponse DuplicateProvider(GlobalConfigDuplicateProviderRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         string? created = null;
-        var response = Mutate(request.ExpectedEpoch, request.ExpectedRevision, applyProviders: true, (_, definitions) =>
+        var response = Mutate(request.ExpectedEpoch, request.ExpectedRevision, applyProviders: true, (store, definitions) =>
         {
-            var source = definitions.FirstOrDefault(value => string.Equals(value.ProviderKey, request.Key?.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (source is null) return (false, "The provider no longer exists in the configuration.");
-            var (key, number) = NextKey(source.ProviderKey, definitions);
-            var copy = CodeAltaConfigStore.CloneProviderDefinition(source);
-            copy.ProviderKey = key;
-            var name = source.DisplayName ?? (source.ProviderType is { } type ? CodeAltaConfigStore.CreateProviderTypeDefaults(type).DisplayName : null) ?? source.ProviderKey;
-            // The copy of "Claude Code 2" is "Claude Code 3".
-            var space = name.LastIndexOf(' ');
-            if (space > 0 && name.AsSpan(space + 1).IndexOfAnyExceptInRange('0', '9') < 0) name = name[..space];
-            copy.DisplayName = $"{name} {number}";
-            copy.ConfigDir = null;
-            // A token of the variables belongs to the account of the source, as its folder does.
-            copy.Env = null;
-            copy.CodexHome = null;
-            definitions.Add(copy);
-            created = key;
-            return (true, null);
+            var requestedKey = request.Key?.Trim();
+            var source = definitions.FirstOrDefault(value => string.Equals(value.ProviderKey, requestedKey, StringComparison.OrdinalIgnoreCase));
+            if (source is not null)
+            {
+                var (key, number) = NextKey(source.ProviderKey, store, definitions);
+                var copy = CodeAltaConfigStore.CloneProviderDefinition(source);
+                copy.ProviderKey = key;
+                var name = source.DisplayName ?? (source.ProviderType is { } type ? CodeAltaConfigStore.CreateProviderTypeDefaults(type).DisplayName : null) ?? source.ProviderKey;
+                copy.DisplayName = NextCopyDisplayName(name, number, store, definitions);
+                copy.ConfigDir = null;
+                // A token of the variables belongs to the account of the source, as its folder does.
+                copy.Env = null;
+                copy.CodexHome = null;
+                definitions.Add(copy);
+                created = key;
+                return (true, null);
+            }
+
+            var external = string.IsNullOrEmpty(requestedKey)
+                ? null
+                : store.LoadGlobalExternalProviders().FirstOrDefault(value => string.Equals(value.ProviderKey, requestedKey, StringComparison.OrdinalIgnoreCase));
+            if (external is null) return (false, "The provider no longer exists in the configuration.");
+            if (PluginProviderTypes?.Find(external.ProviderType) is not { } contribution)
+                return (false, "No running plugin provides this type of provider.");
+
+            var (externalKey, externalNumber) = NextKey(external.ProviderKey, store, definitions);
+            var values = CloneExternalValues(external.Values);
+            var sourceName = values.TryGetValue("display_name", out var displayName) && displayName is string text && !string.IsNullOrWhiteSpace(text)
+                ? text.Trim()
+                : contribution.DisplayName;
+            values["display_name"] = NextCopyDisplayName(sourceName, externalNumber, store, definitions);
+            // The copy starts outside the source's spaces and without its account credentials or folder.
+            values.Remove("spaces");
+            values.Remove("env");
+            foreach (var setting in contribution.Settings.Where(static setting => setting.OmitOnDuplicate))
+            {
+                values.Remove(setting.Key);
+            }
+
+            if (contribution.PrepareAdditionalInstance?.Invoke(externalKey, values) is { } prepared)
+            {
+                foreach (var (settingKey, settingValue) in prepared)
+                {
+                    Set(values, settingKey, settingValue);
+                }
+            }
+
+            store.SaveGlobalExternalProvider(externalKey, external.ProviderType, values);
+            created = externalKey;
+            return (false, null);
         });
         return response with { Key = response.Status is "ok" or "apply_failed" ? created : null };
     }
 
-    // The first key of the form <key>-<n> from 2 that no provider has, within the 64 characters of a key.
-    private static (string Key, int Number) NextKey(string key, List<CodeAltaProviderDocument> definitions)
+    // The copy of "Claude Code 2" is "Claude Code 3", bumping past any display name already used under another key.
+    private static string NextCopyDisplayName(string name, int startNumber, CodeAltaConfigStore store, List<CodeAltaProviderDocument> definitions)
+    {
+        var space = name.LastIndexOf(' ');
+        if (space > 0 && name.AsSpan(space + 1).IndexOfAnyExceptInRange('0', '9') < 0) name = name[..space];
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in definitions)
+        {
+            var display = definition.DisplayName
+                ?? (definition.ProviderType is { } type ? CodeAltaConfigStore.CreateProviderTypeDefaults(type).DisplayName : null)
+                ?? definition.ProviderKey;
+            existing.Add(display);
+        }
+
+        foreach (var external in store.LoadGlobalExternalProviders())
+        {
+            var display = external.Values.TryGetValue("display_name", out var raw) && raw is string text && !string.IsNullOrWhiteSpace(text)
+                ? text.Trim()
+                : external.ProviderKey;
+            existing.Add(display);
+        }
+
+        for (var number = startNumber; ; number++)
+        {
+            var candidate = $"{name} {number.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            if (!existing.Contains(candidate)) return candidate;
+        }
+    }
+
+    // Deep-copies the values table of an external provider so nested lists and tables are never shared with the source.
+    private static Dictionary<string, object?> CloneExternalValues(IReadOnlyDictionary<string, object?> source)
+    {
+        var copy = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in source)
+        {
+            copy[key] = CloneExternalValue(value);
+        }
+
+        return copy;
+    }
+
+    private static object? CloneExternalValue(object? value)
+        => value switch
+        {
+            IReadOnlyDictionary<string, object?> map => CloneExternalValues(map),
+            IEnumerable<object?> list => list.Select(CloneExternalValue).ToArray(),
+            _ => value,
+        };
+
+    // The first key of the form <key>-<n> from 2 that no provider (built-in or plugin) has, within the 64 characters of a key.
+    private static (string Key, int Number) NextKey(string key, CodeAltaConfigStore store, List<CodeAltaProviderDocument> definitions)
     {
         var stem = key;
         var dash = key.LastIndexOf('-');
@@ -844,7 +927,8 @@ internal sealed partial class GlobalConfigService
         {
             var suffix = "-" + next.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var candidate = (stem.Length + suffix.Length > 64 ? stem[..(64 - suffix.Length)] : stem) + suffix;
-            if (!definitions.Any(value => string.Equals(value.ProviderKey, candidate, StringComparison.OrdinalIgnoreCase))) return (candidate, next);
+            if (!definitions.Any(value => string.Equals(value.ProviderKey, candidate, StringComparison.OrdinalIgnoreCase)) && !Exists(store, candidate))
+                return (candidate, next);
         }
     }
 

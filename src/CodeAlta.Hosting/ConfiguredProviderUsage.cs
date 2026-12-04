@@ -1,8 +1,10 @@
+using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Claude;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.OpenAI.Codex;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Secrets;
 using CodeAlta.CodexAppServer;
 
 namespace CodeAlta.Hosting;
@@ -41,7 +43,7 @@ public static class ConfiguredProviderUsage
         if (string.Equals(provider.ProviderType, AcpType, StringComparison.Ordinal))
         {
             var arguments = provider.Values.TryGetValue("arguments", out var list) && list is System.Collections.IEnumerable items and not string
-                ? items.OfType<string>()
+                ? items.OfType<string>().ToList()
                 : [];
             return Value("command") is { } agent && AntigravityCli.IsAcpServer(agent, arguments)
                 ? new CodeAltaProviderDocument
@@ -50,6 +52,9 @@ public static class ConfiguredProviderUsage
                     ProviderType = provider.ProviderType,
                     Enabled = provider.Values.TryGetValue("enabled", out var on) && on is bool value ? value : null,
                     Command = agent,
+                    Arguments = arguments,
+                    ConfigDir = Value("data_dir"),
+                    Env = ReadEnvironment(provider),
                 }
                 : null;
         }
@@ -86,12 +91,23 @@ public static class ConfiguredProviderUsage
     /// <exception cref="System.Text.Json.JsonException">A provider answered with something else than its usage.</exception>
     /// <exception cref="InvalidOperationException">The CLI of Codex, of Claude Code or of Antigravity did not answer.</exception>
     /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
-    public static async Task<AgentSubscriptionUsageReading> ReadAsync(
+    public static Task<AgentSubscriptionUsageReading> ReadAsync(
         CodeAltaProviderDocument definition, string stateRootPath, HttpClient httpClient, CancellationToken cancellationToken)
+        => ReadAsync(definition, stateRootPath, httpClient, secretIssued: null, boundSecrets: null, cancellationToken);
+
+    /// <summary>Asks the provider of a definition for the usage of its subscription, resolving vault secrets when provided.</summary>
+    public static async Task<AgentSubscriptionUsageReading> ReadAsync(
+        CodeAltaProviderDocument definition,
+        string stateRootPath,
+        HttpClient httpClient,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
         ArgumentNullException.ThrowIfNull(httpClient);
+        var secrets = secretIssued is null && boundSecrets is null ? null : new ProviderSecretAccess(secretIssued, boundSecrets);
         switch (definition.ProviderType)
         {
             case "codex":
@@ -135,13 +151,72 @@ public static class ConfiguredProviderUsage
                     },
                     cancellationToken).ConfigureAwait(false);
             case AcpType:
-                // The Antigravity CLI the provider runs as its agent: its sign-in is the one of the agent.
+                // The Antigravity CLI the provider runs as its agent: its sign-in and profile are the ones of the provider.
                 return Text(definition.Command) is { } agy
-                    ? await AntigravityAccountUsage.ReadAsync(agy, cancellationToken).ConfigureAwait(false)
+                    ? await AntigravityAccountUsage.ReadAsync(
+                        agy,
+                        Text(definition.ConfigDir),
+                        definition.Arguments,
+                        ResolveEnvironment(definition.Env, stateRootPath, definition.ProviderKey, secrets),
+                        cancellationToken).ConfigureAwait(false)
                     : AgentSubscriptionUsageReading.NoTool;
             default:
                 throw new ArgumentException($"The provider type '{definition.ProviderType}' has no usage to read.", nameof(definition));
         }
+    }
+
+    private static Dictionary<string, string>? ReadEnvironment(CodeAltaExternalProvider provider)
+    {
+        if (!provider.Values.TryGetValue("env", out var raw) || raw is not IReadOnlyDictionary<string, object?> table || table.Count == 0)
+        {
+            return null;
+        }
+
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, item) in table)
+        {
+            if (item is null or IReadOnlyDictionary<string, object?> || (item is not string && item is System.Collections.IEnumerable))
+            {
+                continue;
+            }
+
+            environment[name] = Convert.ToString(item, CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
+        return environment.Count == 0 ? null : environment;
+    }
+
+    private static IReadOnlyDictionary<string, string>? ResolveEnvironment(
+        IReadOnlyDictionary<string, string>? environment,
+        string stateRootPath,
+        string providerKey,
+        ProviderSecretAccess? secrets)
+    {
+        if (environment is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        SecretReferenceResolver? resolver = null;
+        Dictionary<string, string>? resolved = null;
+        foreach (var (name, value) in environment)
+        {
+            if (!value.Contains("${", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            resolver ??= ProviderSecretAccess.Resolver(secrets, stateRootPath, providerKey, tellIssued: true);
+            if (!resolver.TryResolve(value, out var expanded, out var missing))
+            {
+                throw new InvalidOperationException($"The environment variable '{name}' refers to a missing value: {missing}");
+            }
+
+            resolved ??= new Dictionary<string, string>(environment, StringComparer.Ordinal);
+            resolved[name] = expanded;
+        }
+
+        return resolved ?? environment;
     }
 
     private static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

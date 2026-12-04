@@ -55,11 +55,25 @@ public sealed class ConfiguredProviderUsageTests
             var provider = new CodeAltaExternalProvider("antigravity-acp", "acp", new Dictionary<string, object?>
             {
                 ["agent"] = "antigravity-acp", ["command"] = missing, ["arguments"] = new object?[] { "acp" }, ["enabled"] = true,
+                ["data_dir"] = "~/antigravity-work",
+                ["env"] = new Dictionary<string, object?> { ["GOOGLE_CLOUD_PROJECT"] = "work-project" },
             });
             var definition = ConfiguredProviderUsage.DescribePluginProvider(provider)!;
             Assert.AreEqual("acp", definition.ProviderType);
             Assert.AreEqual(missing, definition.Command);
+            Assert.AreEqual("~/antigravity-work", definition.ConfigDir);
+            Assert.AreEqual("work-project", definition.Env!["GOOGLE_CLOUD_PROJECT"]);
             Assert.IsTrue(definition.Enabled);
+
+            // A missing secret referenced by env fails without leaking raw text.
+            var withMissingSecret = ConfiguredProviderUsage.DescribePluginProvider(new CodeAltaExternalProvider("antigravity-secret", "acp", new Dictionary<string, object?>
+            {
+                ["agent"] = "antigravity-acp", ["command"] = missing, ["arguments"] = new object?[] { "acp" },
+                ["env"] = new Dictionary<string, object?> { ["GEMINI_API_KEY"] = "private-${secret:NOT_SET}" },
+            }))!;
+            using var refusing = new HttpClient(new Refusing());
+            var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => ConfiguredProviderUsage.ReadAsync(withMissingSecret, root, refusing, default));
+            Assert.IsFalse(error.Message.Contains("private-", StringComparison.Ordinal));
 
             // Another agent, and the server of the registry, which has no usage to ask for.
             Assert.IsNull(ConfiguredProviderUsage.DescribePluginProvider(new CodeAltaExternalProvider("copilot-acp", "acp", new Dictionary<string, object?>

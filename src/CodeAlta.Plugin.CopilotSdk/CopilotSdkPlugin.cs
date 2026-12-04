@@ -19,12 +19,12 @@ public sealed class CopilotSdkPlugin : PluginBase
         {
             ProviderType = PluginId, DisplayName = "Copilot SDK", Tag = "Copilot", PermissionModes = CopilotSdkSession.PermissionModes,
             Settings = [
-                new("auth_source", "Authentication", PluginProviderSettingKind.Text) { Placeholder = CopilotSdkSettings.DeviceFlow, Description = "github-device-flow (GitHub sign-in), copilot-cli (local Copilot CLI sign-in), or github-token-env (environment variable)." },
-                new("github_token_env", "GitHub token variable", PluginProviderSettingKind.Text) { Advanced = true, Placeholder = "GITHUB_TOKEN" },
+                new("auth_source", "Authentication", PluginProviderSettingKind.Text) { Placeholder = CopilotSdkSettings.DeviceFlow, Description = "github-device-flow (GitHub sign-in), copilot-cli (local Copilot CLI sign-in), or github-token-env (environment variable).", OmitOnDuplicate = true },
+                new("github_token_env", "GitHub token variable", PluginProviderSettingKind.Text) { Advanced = true, Placeholder = "GITHUB_TOKEN", OmitOnDuplicate = true },
                 new("github_enterprise_url", "GitHub Enterprise URL", PluginProviderSettingKind.Text) { Advanced = true, Placeholder = "https://company.ghe.com" },
                 new("command", "Command", PluginProviderSettingKind.Path) { Advanced = true, Description = $"Leave empty to download Copilot {CopilotPinnedRuntime.Version}." },
-                new("copilot_home", "Copilot home", PluginProviderSettingKind.Path) { Advanced = true, Placeholder = "~/.alta/plugin-data/copilot-sdk/<provider key>" },
-                new("env", "Environment", PluginProviderSettingKind.Map) { Advanced = true },
+                new("copilot_home", "Copilot home", PluginProviderSettingKind.Path) { Advanced = true, Placeholder = "~/.alta/plugin-data/copilot-sdk/<provider key>", OmitOnDuplicate = true },
+                new("env", "Environment", PluginProviderSettingKind.Map) { Advanced = true, OmitOnDuplicate = true },
             ],
             Validate = CopilotSdkSettings.Validate,
             Account = new CopilotSdkAccount(() => Context.Host.UserDataDirectory), Catalog = new CopilotSdkCatalog(() => Installer),

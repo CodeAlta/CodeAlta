@@ -9,13 +9,14 @@ const provider: GlobalConfigProvider = { key: "copilot", type: "acp", enabled: t
   reasoningEffort: null, apiUrl: null, effectiveApiUrl: null, apiKeyEnv: null, hasApiKey: false,
   defaults: { displayName: "Copilot", model: null, reasoningEffort: null, apiUrl: null, apiKeyEnv: null }, icon: null, color: null, anthropicApiKey: null,
   permissionMode: null, configDir: null, command: null, environment: null, modelsOrder: null, plugin: { iconData: null, tag: null, values: [] } };
-const state = { probes: 0, details: 0, updated: false };
+const state = { probes: 0, details: 0, updated: false, duplicated: [] as string[] };
 const result = { status: "ok", message: null, revision: "revision", line: null, column: null, providersApplied: 1, key: null };
 const config = {
   providers: async () => ({ status: "ok", revision: "revision", defaultProvider: "copilot", startingProvider: "copilot", providers: [provider],
     providerTypes: ["acp"], reasoningEfforts: [], permissionModes: [], typeDefaults: [], builtIn: [], unsupported: [],
     pluginTypes: [{ type: "acp", name: "ACP agent", tag: null, catalogTitle: null, hasAccount: true, hasCatalog: false, modelsOrder: "provider", permissionModes: [], settings: [] }] }),
-  saveProvider: async () => result, deleteProvider: async () => result, addBuiltInProvider: async () => result, duplicateProvider: async () => result,
+  saveProvider: async () => result, deleteProvider: async () => result, addBuiltInProvider: async () => result,
+  duplicateProvider: async (request: { key: string | null }) => { state.duplicated.push(request.key ?? ""); return { ...result, key: "copilot-2" }; },
 };
 const plugins = {
   pluginProviderDetails: async () => {

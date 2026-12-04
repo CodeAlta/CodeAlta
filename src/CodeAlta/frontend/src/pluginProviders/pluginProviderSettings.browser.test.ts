@@ -27,3 +27,12 @@ test("the panel of a plugin provider shows what the provider runs after its upda
     assert.match(String(await page.evaluate(`document.querySelector('.plugin-provider-panel').textContent`)), /Updated to 1\.0\.2\./);
   }, options);
 });
+
+test("a plugin provider offers Duplicate in the footer", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`!!document.querySelector('.plugin-provider-panel')`, "the plugin provider form");
+    await page.clickText('.provider-settings-footer button', 'Duplicate');
+    await page.until(`pluginSettingsFixture.duplicated.length === 1`, "duplicateProvider was called");
+    assert.deepEqual(await page.evaluate<string[]>(`pluginSettingsFixture.duplicated`), ["copilot"]);
+  }, options);
+});

@@ -1335,6 +1335,312 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task DuplicateProvider_DuplicatesPluginProviderWithoutSecretsOrSpaces_AndIsolatesAcpDataFolder()
+    {
+        await using var fixture = new Fixture("""
+            [providers.antigravity-acp]
+            type = "acp"
+            display_name = "Google Antigravity"
+            enabled = true
+            agent = "antigravity-acp"
+            agent_version = "1.5.24"
+            command = "C:/cache/agy.exe"
+            arguments = ["acp", "--gemini-dir", "C:/personal/.gemini", "--app-data-dir", "personal-cli", "--sandbox"]
+            data_dir = "~/.alta/plugin-data/acp/personal"
+            spaces = ["personal"]
+            [providers.antigravity-acp.env]
+            GEMINI_API_KEY = "secret-personal"
+
+            [providers.other-key]
+            type = "acp"
+            display_name = "Google Antigravity 2"
+            command = "other"
+            """);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        var stateRoot = Path.GetDirectoryName(fixture.ConfigPath)!;
+        types.Attach(() => [new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+        {
+            ProviderType = "acp",
+            DisplayName = "ACP agent",
+            Tag = "ACP",
+            Settings =
+            [
+                new("command", "Command", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.Path),
+                new("arguments", "Arguments", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.List),
+                new("data_dir", "Data folder", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.Path) { OmitOnDuplicate = true },
+                new("env", "Environment", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.Map) { OmitOnDuplicate = true },
+            ],
+            CreateRuntime = static _ => throw new NotSupportedException("Not created in this test."),
+            PrepareAdditionalInstance = (key, values) =>
+            {
+                var result = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["data_dir"] = Path.Combine(stateRoot, "plugin-data", "acp", key),
+                };
+                if (values.TryGetValue("arguments", out var raw) && raw is IEnumerable<object?> list)
+                {
+                    result["arguments"] = CodeAlta.Agent.AntigravityCli.StripProfileFlags(list.OfType<string>()).Cast<object?>().ToArray();
+                }
+
+                return result;
+            },
+        }]);
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, stateRoot, Epoch) { PluginProviderTypes = types };
+        var listed = service.Providers(new(Epoch));
+
+        var first = service.DuplicateProvider(new(Epoch, listed.Revision, "antigravity-acp"));
+        Assert.AreEqual("ok", first.Status, first.Message);
+        Assert.AreEqual("antigravity-acp-2", first.Key);
+
+        var second = service.DuplicateProvider(new(Epoch, first.Revision, "antigravity-acp-2"));
+        Assert.AreEqual("ok", second.Status, second.Message);
+        Assert.AreEqual("antigravity-acp-3", second.Key, "Duplicating a numbered copy increments the number rather than chaining -2-2.");
+
+        var external = fixture.Store.LoadGlobalExternalProviders();
+        var copy2 = external.Single(static provider => provider.ProviderKey == "antigravity-acp-2");
+        Assert.AreEqual("Google Antigravity 3", copy2.Values["display_name"], "Bumps past 'Google Antigravity 2' already used by another key.");
+        Assert.AreEqual("C:/cache/agy.exe", copy2.Values["command"]);
+        Assert.AreEqual("antigravity-acp", copy2.Values["agent"]);
+        Assert.AreEqual(Path.Combine(stateRoot, "plugin-data", "acp", "antigravity-acp-2"), copy2.Values["data_dir"]);
+        CollectionAssert.AreEqual(new[] { "acp", "--sandbox" }, ((IEnumerable<object?>)copy2.Values["arguments"]!).Cast<string>().ToArray(), "Explicit source profile flags are stripped on duplicate.");
+        Assert.IsFalse(copy2.Values.ContainsKey("env"), "Account environment variables must not be copied.");
+        Assert.IsFalse(copy2.Values.ContainsKey("spaces"), "Space assignments must not be copied.");
+
+        var copy3 = external.Single(static provider => provider.ProviderKey == "antigravity-acp-3");
+        Assert.AreEqual("Google Antigravity 4", copy3.Values["display_name"]);
+        Assert.AreEqual(Path.Combine(stateRoot, "plugin-data", "acp", "antigravity-acp-3"), copy3.Values["data_dir"]);
+    }
+
+    [TestMethod]
+    public async Task PluginProviderDetails_ResolvesSecretReferencesBeforeInvokingAccount()
+    {
+        await using var fixture = new Fixture("""
+            [providers.secret-agent]
+            type = "fake-acp"
+            command = "agent"
+            [providers.secret-agent.env]
+            API_TOKEN = "${secret:MY_AGENT_TOKEN}"
+            """);
+        var stateRoot = Path.GetDirectoryName(fixture.ConfigPath)!;
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        string? observedToken = null;
+        var account = new CapturingAccount(settings => observedToken = settings.GetMap("env").GetValueOrDefault("API_TOKEN"));
+        types.Attach(() => [new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+        {
+            ProviderType = "fake-acp",
+            DisplayName = "Fake ACP",
+            CreateRuntime = static _ => throw new NotSupportedException("Not created in this test."),
+            Account = account,
+        }]);
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, stateRoot, Epoch) { PluginProviderTypes = types };
+
+        // Missing secret fails cleanly instead of handing literal "${secret:MY_AGENT_TOKEN}" to the account subprocess.
+        var missing = await service.PluginProviderDetailsAsync(new(Epoch, "secret-agent", SignIn: true), CancellationToken.None);
+        Assert.AreEqual("read_failed", missing.Status);
+        Assert.IsNull(observedToken);
+
+        // Once the secret exists, the account receives the resolved value for process launch, while any method whose
+        // terminal environment includes a referenced/secret variable is omitted instead of offering an incomplete or protocol-only button.
+        new CodeAlta.Catalog.Secrets.LocalSecretStore(stateRoot).SetSecret("MY_AGENT_TOKEN", "resolved-token-value", "test");
+        var resolved = await service.PluginProviderDetailsAsync(new(Epoch, "secret-agent", SignIn: true), CancellationToken.None);
+        Assert.AreEqual("ok", resolved.Status);
+        Assert.AreEqual("resolved-token-value", observedToken);
+        var safeMethod = resolved.SignInMethods.Single();
+        Assert.AreEqual("safe-login", safeMethod.Id);
+        CollectionAssert.AreEqual(new[] { "agent", "--login" }, safeMethod.TerminalCommand!.ToArray());
+        Assert.AreEqual("SAFE_VAR", safeMethod.TerminalEnvironment!.Single().Name);
+        Assert.AreEqual("ok-non-secret", safeMethod.TerminalEnvironment!.Single().Value);
+
+        // An exception message containing any resolved ${secret:...} or ${env:...} value is masked before returning to the UI.
+        Environment.SetEnvironmentVariable("CODEALTA_TEST_ENV_CRED", "resolved-env-credential");
+        try
+        {
+            fixture.Store.SaveGlobalExternalProvider("secret-agent", "fake-acp", new Dictionary<string, object?>
+            {
+                ["command"] = "agent",
+                ["env"] = new Dictionary<string, object?>
+                {
+                    ["API_TOKEN"] = "${secret:MY_AGENT_TOKEN}",
+                    ["AUTH_HEADER"] = "Bearer ${env:CODEALTA_TEST_ENV_CRED}",
+                },
+            });
+            var failingTypes = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+            failingTypes.Attach(() => [new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+            {
+                ProviderType = "fake-acp",
+                DisplayName = "Fake ACP",
+                CreateRuntime = static _ => throw new NotSupportedException("Not created in this test."),
+                Account = new CapturingAccount(settings =>
+                {
+                    // Rotate the env var after resolution to prove the masker captured the exact value at resolution time.
+                    Environment.SetEnvironmentVariable("CODEALTA_TEST_ENV_CRED", "rotated-new-credential");
+                    throw new InvalidOperationException(
+                        $"stderr leaked {settings.GetMap("env")["API_TOKEN"]} and {settings.GetMap("env")["AUTH_HEADER"].Replace("Bearer ", "", StringComparison.Ordinal)}");
+                }),
+            }]);
+            var failingService = new GlobalConfigService(fixture.Store, fixture.Registry, stateRoot, Epoch) { PluginProviderTypes = failingTypes };
+            var failed = await failingService.PluginProviderDetailsAsync(new(Epoch, "secret-agent", SignIn: true), CancellationToken.None);
+            Assert.AreEqual("read_failed", failed.Status);
+            Assert.IsFalse(failed.Detail!.Contains("resolved-token-value", StringComparison.Ordinal));
+            Assert.IsFalse(failed.Detail!.Contains("resolved-env-credential", StringComparison.Ordinal));
+            StringAssert.Contains(failed.Detail, "***");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODEALTA_TEST_ENV_CRED", null);
+        }
+    }
+
+    private sealed class CapturingAccount(Action<CodeAlta.Plugins.Abstractions.PluginProviderSettings> onRead) : CodeAlta.Plugins.Abstractions.IPluginProviderAccount
+    {
+        public Task<IReadOnlyList<CodeAlta.Plugins.Abstractions.PluginProviderSignInMethod>> GetSignInMethodsAsync(
+            CodeAlta.Plugins.Abstractions.PluginProviderSettings settings, CancellationToken cancellationToken)
+        {
+            onRead(settings);
+            var env = new Dictionary<string, string>(StringComparer.Ordinal) { ["SAFE_VAR"] = "ok-non-secret" };
+            foreach (var (name, value) in settings.GetMap("env"))
+            {
+                env[name] = value;
+            }
+
+            return Task.FromResult<IReadOnlyList<CodeAlta.Plugins.Abstractions.PluginProviderSignInMethod>>(
+            [
+                new("safe-login", "Safe log in", null)
+                {
+                    TerminalCommand = ["agent", "--login"],
+                    TerminalEnvironment = new Dictionary<string, string>(StringComparer.Ordinal) { ["SAFE_VAR"] = "ok-non-secret" },
+                },
+                new("leaked-login", "Leaked log in", null)
+                {
+                    TerminalCommand = ["agent", "--login"],
+                    TerminalEnvironment = env,
+                },
+            ]);
+        }
+
+        public Task SignInAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings, string methodId, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+    }
+
+    [TestMethod]
+    public async Task InstallPluginProvider_AllowsInstallingSameCatalogEntryMultipleTimes_WithIsolatedDataDirAndCounts()
+    {
+        await using var fixture = new Fixture();
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        types.Attach(static () => [new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+        {
+            ProviderType = "acp",
+            DisplayName = "ACP agent",
+            Tag = "ACP",
+            Settings =
+            [
+                new("command", "Command", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.Path),
+                new("data_dir", "Data folder", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.Path) { OmitOnDuplicate = true },
+            ],
+            CreateRuntime = static _ => throw new NotSupportedException("Not created in this test."),
+            Catalog = new MultiInstallCatalog(),
+            PrepareAdditionalInstance = static (key, _) => new Dictionary<string, object?>(StringComparer.Ordinal) { ["data_dir"] = $"~/.alta/plugin-data/acp/{key}" },
+        }]);
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, Path.GetDirectoryName(fixture.ConfigPath)!, Epoch) { PluginProviderTypes = types };
+
+        // First install: uses agent default folder (no data_dir).
+        var firstEvents = new List<GlobalConfigPluginInstallEvent>();
+        await foreach (var item in service.InstallAsync(new(Epoch, "acp", "antigravity-acp"), CancellationToken.None)) firstEvents.Add(item);
+        Assert.AreEqual("antigravity-acp", firstEvents.Single(static e => e.State == "done").Key);
+
+        // Second install of the same entry: numbered key & display name, plus isolated data_dir.
+        var secondEvents = new List<GlobalConfigPluginInstallEvent>();
+        await foreach (var item in service.InstallAsync(new(Epoch, "acp", "antigravity-acp"), CancellationToken.None)) secondEvents.Add(item);
+        Assert.AreEqual("antigravity-acp-2", secondEvents.Single(static e => e.State == "done").Key);
+
+        var external = fixture.Store.LoadGlobalExternalProviders();
+        var first = external.Single(static provider => provider.ProviderKey == "antigravity-acp");
+        var second = external.Single(static provider => provider.ProviderKey == "antigravity-acp-2");
+        Assert.AreEqual("Google Antigravity", first.Values["display_name"]);
+        Assert.IsFalse(first.Values.ContainsKey("data_dir"), "The first install keeps the agent default profile.");
+        Assert.AreEqual("Google Antigravity 2", second.Values["display_name"]);
+        Assert.AreEqual("~/.alta/plugin-data/acp/antigravity-acp-2", second.Values["data_dir"]);
+
+        var catalog = await service.PluginCatalogAsync(new(Epoch, "acp", false), CancellationToken.None);
+        var entry = catalog.Entries.Single(static e => e.Id == "antigravity-acp");
+        Assert.AreEqual("antigravity-acp", entry.InstalledKey);
+        Assert.AreEqual(2, entry.InstalledCount);
+
+        // Generic multi-entry catalogs without an "agent" field persist "catalog_entry" so reload & repeat install agree.
+        var genericTypes = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+        genericTypes.Attach(static () => [new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+        {
+            ProviderType = "custom-suite",
+            DisplayName = "Custom Suite",
+            Settings = [new("data_dir", "Data folder", CodeAlta.Plugins.Abstractions.PluginProviderSettingKind.Path) { OmitOnDuplicate = true }],
+            CreateRuntime = static _ => throw new NotSupportedException("Not created in this test."),
+            Catalog = new GenericMultiEntryCatalog(),
+            PrepareAdditionalInstance = static (key, _) => new Dictionary<string, object?>(StringComparer.Ordinal) { ["data_dir"] = $"~/suite/{key}" },
+        }]);
+        var genericService = new GlobalConfigService(fixture.Store, fixture.Registry, Path.GetDirectoryName(fixture.ConfigPath)!, Epoch) { PluginProviderTypes = genericTypes };
+        await foreach (var _ in genericService.InstallAsync(new(Epoch, "custom-suite", "alpha"), CancellationToken.None)) { }
+        await foreach (var _ in genericService.InstallAsync(new(Epoch, "custom-suite", "alpha"), CancellationToken.None)) { }
+        var genericCatalog = await genericService.PluginCatalogAsync(new(Epoch, "custom-suite", false), CancellationToken.None);
+        var alphaEntry = genericCatalog.Entries.Single(static e => e.Id == "alpha");
+        var betaEntry = genericCatalog.Entries.Single(static e => e.Id == "beta");
+        Assert.AreEqual(2, alphaEntry.InstalledCount);
+        Assert.AreEqual(0, betaEntry.InstalledCount);
+        var alpha2 = fixture.Store.LoadGlobalExternalProviders().Single(static p => p.ProviderKey == "alpha-tool-2");
+        Assert.AreEqual("~/suite/alpha-tool-2", alpha2.Values["data_dir"]);
+        Assert.AreEqual("alpha", alpha2.Values["catalog_entry"]);
+    }
+
+    private sealed class GenericMultiEntryCatalog : CodeAlta.Plugins.Abstractions.IPluginProviderCatalog
+    {
+        public string Title => "Suite catalog";
+
+        public Task<CodeAlta.Plugins.Abstractions.PluginProviderCatalogSnapshot> ListAsync(bool refresh, CancellationToken cancellationToken)
+            => Task.FromResult(new CodeAlta.Plugins.Abstractions.PluginProviderCatalogSnapshot(
+                [new("alpha", "Alpha Tool", "1.0"), new("beta", "Beta Tool", "1.0")], DateTimeOffset.UtcNow));
+
+        public Task<CodeAlta.Plugins.Abstractions.PluginProviderInstallResult> InstallAsync(string entryId,
+            IProgress<CodeAlta.Plugins.Abstractions.PluginProviderInstallProgress> progress, CancellationToken cancellationToken)
+            => Task.FromResult(new CodeAlta.Plugins.Abstractions.PluginProviderInstallResult(
+                $"{entryId}-tool", $"{entryId} Tool", new Dictionary<string, object?>(StringComparer.Ordinal)));
+
+        public Task<string?> GetUpdateAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings, CancellationToken cancellationToken)
+            => Task.FromResult<string?>(null);
+
+        public Task<IReadOnlyDictionary<string, object?>> UpdateAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings,
+            IProgress<CodeAlta.Plugins.Abstractions.PluginProviderInstallProgress> progress, CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyDictionary<string, object?>>(new Dictionary<string, object?>());
+    }
+
+    private sealed class MultiInstallCatalog : CodeAlta.Plugins.Abstractions.IPluginProviderCatalog
+    {
+        public string Title => "ACP registry";
+
+        public Task<CodeAlta.Plugins.Abstractions.PluginProviderCatalogSnapshot> ListAsync(bool refresh, CancellationToken cancellationToken)
+            => Task.FromResult(new CodeAlta.Plugins.Abstractions.PluginProviderCatalogSnapshot(
+                [new("antigravity-acp", "Google Antigravity", "1.5.24")], DateTimeOffset.UtcNow));
+
+        public Task<CodeAlta.Plugins.Abstractions.PluginProviderInstallResult> InstallAsync(string entryId,
+            IProgress<CodeAlta.Plugins.Abstractions.PluginProviderInstallProgress> progress, CancellationToken cancellationToken)
+            => Task.FromResult(new CodeAlta.Plugins.Abstractions.PluginProviderInstallResult(
+                "antigravity-acp", "Google Antigravity", new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["agent"] = "antigravity-acp",
+                    ["command"] = "agy",
+                    ["arguments"] = new object?[] { "acp" },
+                }));
+
+        public Task<string?> GetUpdateAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings, CancellationToken cancellationToken)
+            => Task.FromResult<string?>(null);
+
+        public Task<IReadOnlyDictionary<string, object?>> UpdateAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings,
+            IProgress<CodeAlta.Plugins.Abstractions.PluginProviderInstallProgress> progress, CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyDictionary<string, object?>>(new Dictionary<string, object?>());
+    }
+
+    [TestMethod]
     public async Task SaveProvider_WritesThePermissionModeOfACliProvider_AndTakesItForNoOtherType()
     {
         await using var fixture = new Fixture(ProvidersConfig);

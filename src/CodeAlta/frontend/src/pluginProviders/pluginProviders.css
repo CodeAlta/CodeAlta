@@ -35,7 +35,7 @@
 .provider-catalog-name small { color: var(--muted); font-size: 11px; }
 .provider-catalog-distribution.bp6-tag { font-size: 10px; }
 .provider-catalog-description { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 1.4; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.provider-catalog-actions { display: flex; align-items: center; gap: 6px; min-height: 26px; }
+.provider-catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 26px; }
 .provider-catalog-unavailable.bp6-tag { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .provider-catalog-link { display: inline-flex; color: var(--muted); }
 .provider-catalog-link:hover { color: var(--text); }

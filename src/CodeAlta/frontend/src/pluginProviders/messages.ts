@@ -4,6 +4,8 @@ export const pluginProviderMessages = {
   "{title}…": ["{title}…", "{title}…", "{title}…", "{title}…", "{title}…"],
   "Search the agents": ["Buscar agentes", "Rechercher des agents", "Agenten suchen", "エージェントを検索", "搜索代理"],
   "Add": ["Añadir", "Ajouter", "Hinzufügen", "追加", "添加"],
+  "Add another": ["Añadir otro", "En ajouter un autre", "Weiteren hinzufügen", "もう1つ追加", "再添加一个"],
+  "{count} added": ["{count} añadidos", "{count} ajoutés", "{count} hinzugefügt", "{count} 件追加済み", "已添加 {count} 个"],
   "Adding…": ["Añadiendo…", "Ajout…", "Wird hinzugefügt…", "追加中…", "正在添加…"],
   "No agent matches.": ["Ningún agente coincide.", "Aucun agent ne correspond.", "Kein Agent passt.", "一致するエージェントはありません。", "没有匹配的代理。"],
   "Loading the agents.": ["Cargando los agentes.", "Chargement des agents.", "Agenten werden geladen.", "エージェントを読み込んでいます。", "正在加载代理。"],

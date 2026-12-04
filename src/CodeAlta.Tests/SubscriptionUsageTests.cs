@@ -377,12 +377,77 @@ public sealed class SubscriptionUsageTests
             AntigravityAccountUsage.Parse(string.Empty, "Error: Please sign in to view your usage. Launch the CLI without arguments to sign in.", Now)!.Status);
         Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut,
             AntigravityAccountUsage.Parse("""{"status":"ERROR","response":"Please sign in to continue."}""", string.Empty, Now)!.Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut,
+            AntigravityAccountUsage.Parse(string.Empty, "Authentication required. Please visit the URL to log in:", Now)!.Status);
         // An API key has no plan: the answer has no group.
         Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable,
             AntigravityAccountUsage.Parse("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}""", string.Empty, Now)!.Status);
         // A CLI too old to know /usage answers the prompt as a model would, or not in JSON.
         Assert.IsNull(AntigravityAccountUsage.Parse("""{"status":"SUCCESS","response":"I do not know /usage."}""", string.Empty, Now));
         Assert.IsNull(AntigravityAccountUsage.Parse("unknown flag: --output-format", string.Empty, Now));
+    }
+
+    [TestMethod]
+    public async Task AntigravityUsage_PassesIsolatedProfileAndEnv_AndRejectsUnaddressableFlags()
+    {
+        using var temp = new TempDirectory();
+        var dataDir = Path.Combine(temp.Path, "work-profile");
+        var explicitParent = Path.Combine(temp.Path, "explicit-parent");
+        var explicitGemini = Path.Combine(explicitParent, ".gemini");
+
+        // Explicit --gemini-dir ending in .gemini resolves to its parent (even when it matches userHome, pinning HOME
+        // against provider env overrides); non-.gemini or custom --app-data-dir returns unsupported.
+        Assert.IsTrue(AntigravityCli.TryResolveUsageProfile(dataDir, ["acp", "--gemini-dir", explicitGemini], temp.Path, out var fromFlag, out var isolatedFlag));
+        Assert.AreEqual(explicitParent, fromFlag);
+        Assert.IsTrue(isolatedFlag);
+        Assert.IsTrue(AntigravityCli.TryResolveUsageProfile(null, ["acp", "--gemini-dir", Path.Combine(temp.Path, ".gemini")], temp.Path, out var defaultHomeFlag, out var defaultHomeIsolated));
+        Assert.AreEqual(temp.Path, defaultHomeFlag);
+        Assert.IsFalse(defaultHomeIsolated);
+        Assert.IsFalse(AntigravityCli.TryResolveUsageProfile(dataDir, ["acp", "--gemini-dir", Path.Combine(temp.Path, "custom-name")], temp.Path, out _, out _));
+        Assert.IsFalse(AntigravityCli.TryResolveUsageProfile(dataDir, ["acp", "--app-data-dir", "custom-app"], temp.Path, out _, out _));
+
+        // Real subprocess test: verifies HOME, USERPROFILE, AGY_CLI_FORCE_FILE_TOKEN_STORAGE and custom env reach the CLI.
+        var capturePath = Path.Combine(temp.Path, "captured-env.txt");
+        var scriptPath = Path.Combine(temp.Path, OperatingSystem.IsWindows() ? "fake-agy.cmd" : "fake-agy.sh");
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(scriptPath, $$$$"""
+                @echo off
+                if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="1" exit /b 9
+                if not "%CUSTOM_WORK%"=="yes" exit /b 8
+                > "{{{{capturePath}}}}" echo %HOME%^|%USERPROFILE%
+                echo {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"id":"b1","window":"5h","remaining_fraction":0.75}]}]}}}
+                """);
+        }
+        else
+        {
+            File.WriteAllText(scriptPath, $$$$"""
+                #!/bin/sh
+                [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 9
+                [ "$CUSTOM_WORK" = "yes" ] || exit 8
+                printf '%s|%s' "$HOME" "$USERPROFILE" > "{{{{capturePath}}}}"
+                printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"id":"b1","window":"5h","remaining_fraction":0.75}]}]}}}'
+                """);
+            File.SetUnixFileMode(scriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var reading = await AntigravityAccountUsage.ReadAsync(
+            scriptPath,
+            dataDir,
+            ["acp"],
+            new Dictionary<string, string>
+            {
+                ["CUSTOM_WORK"] = "yes",
+                ["HOME"] = Path.Combine(temp.Path, "wrong-home"),
+                ["USERPROFILE"] = Path.Combine(temp.Path, "wrong-profile"),
+            },
+            CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, reading.Status);
+        Assert.AreEqual($"{dataDir}|{dataDir}", File.ReadAllText(capturePath).Trim());
+
+        // Unaddressable explicit flag returns NotAvailable without spawning.
+        var unsupported = await AntigravityAccountUsage.ReadAsync(scriptPath, dataDir, ["acp", "--app-data-dir", "other"], null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, unsupported.Status);
     }
 
     [TestMethod]

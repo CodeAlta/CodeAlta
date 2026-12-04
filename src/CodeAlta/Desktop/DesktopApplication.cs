@@ -1387,7 +1387,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     // The policy of the organization of a Copilot account is read again once it signs in or out.
                     providerLogin = new ProviderLoginService(configStore, globalConfig, options.CatalogRoot, epoch, _ => _copilotPolicies?.RefreshSoon());
                     builder.AddProviderLoginService(providerLogin);
-                    providerUsage = new ProviderUsageService(configStore, options.CatalogRoot, epoch);
+                    providerUsage = new ProviderUsageService(configStore, options.CatalogRoot, epoch,
+                        host.ModelProviderRegistry.SecretIssued, host.ModelProviderRegistry.BoundSecrets);
                     builder.AddProviderUsageService(providerUsage);
                     builder.AddManagedPolicyService(new ManagedPolicyService(host.RuntimeService.ManagedPolicies, _copilotPolicies, epoch));
                     builder.AddSandboxSettingsService(new SandboxSettingsService(configStore, host.RuntimeService, host.Commands, host.ProjectCatalog, host.SpaceCatalog, epoch));

@@ -59,7 +59,12 @@ internal sealed class ProviderUsageService : IDisposable
     /// <param name="epoch">The host epoch that requests must name.</param>
     /// <exception cref="ArgumentNullException"><paramref name="store"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="stateRoot"/> or <paramref name="epoch"/> is blank.</exception>
-    internal ProviderUsageService(CodeAltaConfigStore store, string stateRoot, string epoch)
+    internal ProviderUsageService(
+        CodeAltaConfigStore store,
+        string stateRoot,
+        string epoch,
+        Action<string>? secretIssued = null,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(stateRoot);
@@ -69,7 +74,7 @@ internal sealed class ProviderUsageService : IDisposable
             // The providers of a built-in plugin whose usage is read too (Codex CLI, the Antigravity CLI) are sections of their own type.
             () => [.. store.LoadGlobalProviderDefinitions(includeDisabled: true),
                 .. store.LoadGlobalExternalProviders().Select(ConfiguredProviderUsage.DescribePluginProvider).OfType<CodeAltaProviderDocument>()],
-            (definition, cancellationToken) => ConfiguredProviderUsage.ReadAsync(definition, stateRoot, http, cancellationToken));
+            (definition, cancellationToken) => ConfiguredProviderUsage.ReadAsync(definition, stateRoot, http, secretIssued, boundSecrets, cancellationToken));
         _epoch = epoch;
     }
 

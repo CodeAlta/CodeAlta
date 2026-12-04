@@ -250,11 +250,15 @@ internal sealed partial class AcpAgentSession
         CancellationToken cancellationToken)
     {
         var workingDirectory = WorkingDirectoryOf(request);
-        var environment = CreateEnvironment(request);
+        // Inside a sandbox the host already gives the agent an isolated OwnHome per provider key; host data_dir paths do not apply there.
+        var launch = request.ProcessHost is null ? _options.Quirks.ResolveLaunch(_options.Agent) : null;
+        var arguments = launch?.Arguments ?? _options.Agent.Arguments;
+        var environment = CreateEnvironment(request, launch?.Environment ?? _options.Agent.Environment);
         var enableElicitationForm = !Standalone && HasInteractiveQuestionHandler();
 
         // A process in another sandbox, with different elicitation capability, or out of one, is another process.
         var launchKey = string.Join('\u001f', [workingDirectory, request.ProcessHost?.Key ?? "-", enableElicitationForm ? "elicitation-form" : "-",
+            .. arguments, "\u001e",
             .. environment.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => $"{pair.Key}={pair.Value}")]);
         if (_connection is { } running && !running.Client.HasExited && !running.Client.Completion.IsCompleted &&
             string.Equals(running.LaunchKey, launchKey, StringComparison.Ordinal) && running.AgentSessionId.Length > 0)
@@ -264,6 +268,11 @@ internal sealed partial class AcpAgentSession
 
         await CloseConnectionAsync().ConfigureAwait(false);
         var executable = ResolveExecutable();
+        if (launch?.DataDirectory is { } dataDirectory)
+        {
+            Directory.CreateDirectory(dataDirectory);
+        }
+
         if (_options.Agent.UsesPackageRunner)
         {
             await onSessionUpdate(new AgentTurnSessionUpdate { Kind = AgentSessionUpdateKind.Info, Message = $"Starting {_options.AgentName}…" }, cancellationToken).ConfigureAwait(false);
@@ -283,7 +292,7 @@ internal sealed partial class AcpAgentSession
         try
         {
             connection = await StartAgentAsync(
-                    new AcpConnectionRequest(executable, _options.Agent.Arguments, environment, workingDirectory, _options.InitializeTimeout)
+                    new AcpConnectionRequest(executable, arguments, environment, workingDirectory, _options.InitializeTimeout)
                     {
                         Host = request.ProcessHost,
                         Needs = needs,
@@ -324,9 +333,9 @@ internal sealed partial class AcpAgentSession
         => string.IsNullOrWhiteSpace(request.WorkingDirectory) ? Environment.CurrentDirectory : request.WorkingDirectory;
 
     // The variables of the provider, then those of the session over them.
-    private Dictionary<string, string> CreateEnvironment(AgentTurnRequest request)
+    private static Dictionary<string, string> CreateEnvironment(AgentTurnRequest request, IReadOnlyDictionary<string, string> baseEnvironment)
     {
-        var environment = new Dictionary<string, string>(_options.Agent.Environment, StringComparer.Ordinal);
+        var environment = new Dictionary<string, string>(baseEnvironment, StringComparer.Ordinal);
         if (request.Environment is { IsEmpty: false } sessionEnvironment)
         {
             foreach (var (name, value) in sessionEnvironment.Variables)

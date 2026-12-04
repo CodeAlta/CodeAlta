@@ -274,25 +274,38 @@ internal sealed partial class GlobalConfigService
             return new("read_failed", Bound(catalog.Title), [], null, Bound(exception.Message));
         }
 
-        var installed = InstalledEntries(request.Type!);
-        var entries = snapshot.Entries.Take(MaximumCatalogEntries).Select(entry => new GlobalConfigPluginCatalogEntry(
-            Bound(entry.Id)!, Bound(entry.Name)!, Bound(entry.Version), Bound(entry.Description), Bound(entry.Website), Bound(entry.Authors),
-            entry.IconSvg is { } svg ? PluginIcons.Sanitize(svg) : null, Bound(entry.Distribution), Bound(entry.Unavailable),
-            installed.GetValueOrDefault(entry.Id))).ToArray();
+        var installed = InstalledEntries(request.Type!, snapshot.Entries);
+        var entries = snapshot.Entries.Take(MaximumCatalogEntries).Select(entry =>
+        {
+            installed.TryGetValue(entry.Id, out var keys);
+            return new GlobalConfigPluginCatalogEntry(
+                Bound(entry.Id)!, Bound(entry.Name)!, Bound(entry.Version), Bound(entry.Description), Bound(entry.Website), Bound(entry.Authors),
+                entry.IconSvg is { } svg ? PluginIcons.Sanitize(svg) : null, Bound(entry.Distribution), Bound(entry.Unavailable),
+                keys is { Count: > 0 } ? keys[0] : null)
+            {
+                InstalledCount = keys?.Count ?? 0,
+            };
+        }).ToArray();
         return new("ok", Bound(catalog.Title), entries, snapshot.FetchedAt, Bound(snapshot.Error));
     }
 
     // The providers of the configuration that run an entry of the catalog, by the identifier of the entry: the
-    // dialog shows them as added. A plugin names the entry of a provider by its "agent" setting.
-    private Dictionary<string, string> InstalledEntries(string type)
+    // dialog shows how many were added and lets the user open one or add another. A provider records its entry in
+    // "catalog_entry" (or "agent" for ACP); a single-entry catalog (Codex CLI, Copilot SDK) also matches legacy configs
+    // of its type that predate "catalog_entry".
+    private Dictionary<string, List<string>> InstalledEntries(string type, IReadOnlyList<PluginProviderCatalogEntry> catalogEntries)
     {
-        var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var installed = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         if (_store is null) return installed;
         try
         {
+            var singleEntryId = catalogEntries.Count == 1 ? catalogEntries[0].Id : null;
             foreach (var provider in _store.LoadGlobalExternalProviders().Where(provider => string.Equals(provider.ProviderType, type, StringComparison.OrdinalIgnoreCase)))
             {
-                if (provider.Values.TryGetValue("agent", out var agent) && agent is string id && !installed.ContainsKey(id)) installed[id] = provider.ProviderKey;
+                var id = CatalogEntryId(provider) ?? singleEntryId;
+                if (id is null) continue;
+                if (!installed.TryGetValue(id, out var keys)) installed[id] = keys = [];
+                keys.Add(provider.ProviderKey);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -300,6 +313,44 @@ internal sealed partial class GlobalConfigService
         }
 
         return installed;
+    }
+
+    private static string? CatalogEntryId(CodeAltaExternalProvider provider)
+    {
+        if (provider.Values.TryGetValue("catalog_entry", out var catalogEntry) && catalogEntry is string entryText && !string.IsNullOrWhiteSpace(entryText))
+        {
+            return entryText.Trim();
+        }
+
+        if (provider.Values.TryGetValue("agent", out var agent) && agent is string agentText && !string.IsNullOrWhiteSpace(agentText))
+        {
+            return agentText.Trim();
+        }
+
+        return null;
+    }
+
+    private static bool HasInstalledEntry(CodeAltaConfigStore store, string providerType, string entryId)
+    {
+        var normalizedEntry = entryId.Trim();
+        var isSingleEntryFallback = string.Equals(normalizedEntry, providerType.Trim(), StringComparison.OrdinalIgnoreCase);
+        foreach (var provider in store.LoadGlobalExternalProviders().Where(provider => string.Equals(provider.ProviderType, providerType, StringComparison.OrdinalIgnoreCase)))
+        {
+            var existingId = CatalogEntryId(provider);
+            if (existingId is not null)
+            {
+                if (string.Equals(existingId, normalizedEntry, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            else if (isSingleEntryFallback)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -333,13 +384,25 @@ internal sealed partial class GlobalConfigService
                 string? added = null;
                 var saved = MutateExternal(request.ExpectedEpoch, null, applyProviders: true, store =>
                 {
+                    var normalizedEntry = request.EntryId!.Trim();
+                    var alreadyInstalled = HasInstalledEntry(store, contribution.ProviderType, normalizedEntry);
                     added = FreeKey(store, result.SuggestedKey);
                     var values = new Dictionary<string, object?>(result.Values, StringComparer.OrdinalIgnoreCase)
                     {
                         ["enabled"] = true,
-                        ["display_name"] = FreeDisplayName(result.DisplayName, contribution.Tag),
+                        ["display_name"] = FreeDisplayName(result.DisplayName, contribution.Tag, contribution.ProviderType, store),
                     };
+                    if (!values.TryGetValue("agent", out var agentRaw) || agentRaw is not string agentText || !string.Equals(agentText.Trim(), normalizedEntry, StringComparison.OrdinalIgnoreCase))
+                    {
+                        values["catalog_entry"] = normalizedEntry;
+                    }
+
                     if (result.Icon is { } icon) values["icon"] = icon;
+                    if (alreadyInstalled && contribution.PrepareAdditionalInstance?.Invoke(added, values) is { } prepared)
+                    {
+                        foreach (var (settingKey, settingValue) in prepared) Set(values, settingKey, settingValue);
+                    }
+
                     store.SaveGlobalExternalProvider(added, contribution.ProviderType, values);
                     return null;
                 }, checkRevision: false);
@@ -445,22 +508,38 @@ internal sealed partial class GlobalConfigService
         PluginProviderDescription? description = null;
         string? update = null;
         IReadOnlyList<PluginProviderSignInMethod> methods = [];
+        HashSet<string>? maskedValues = null;
+        HashSet<string>? referenceKeys = null;
         try
         {
             description = found.Contribution.Describe is { } describe ? await describe(found.Settings, cancellationToken).ConfigureAwait(false) : null;
             update = found.Contribution.Catalog is { } catalog ? await catalog.GetUpdateAsync(found.Settings, cancellationToken).ConfigureAwait(false) : null;
             if (request.SignIn && found.Contribution.Account is { } account)
-                methods = await account.GetSignInMethodsAsync(found.Settings, cancellationToken).ConfigureAwait(false);
+            {
+                referenceKeys = CollectReferenceVariableNames(found.Settings);
+                maskedValues = new HashSet<string>(StringComparer.Ordinal);
+                var accountSettings = ResolveForAccount(found.Settings, maskedValues, out var secretProblem);
+                if (accountSettings is null)
+                {
+                    return new("read_failed", Bound(description?.Summary), Bound(secretProblem ?? "A secret referenced by this provider is not set."), update, []);
+                }
+
+                methods = await account.GetSignInMethodsAsync(accountSettings, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
         {
-            return new("read_failed", Bound(description?.Summary), Bound(exception.Message), update, []);
+            return new("read_failed", Bound(description?.Summary), Bound(MaskSensitiveValues(exception.Message, maskedValues)), update, []);
         }
 
         return new("ok", Bound(description?.Summary), Bound(description?.Detail), Bound(update),
-            [.. methods.Take(8).Select(static method => new GlobalConfigPluginSignInMethod(Bound(method.Id)!, Bound(method.Label)!, Bound(method.Description),
-                method.TerminalCommand is { Count: > 0 } command ? [.. command.Take(32).Select(static part => Bound(part)!)] : null,
-                method.TerminalEnvironment is { Count: > 0 } environment ? [.. environment.Take(32).Select(static pair => new GlobalConfigPluginMapEntry(Bound(pair.Key)!, Bound(pair.Value)!))] : null))]);
+            [.. methods
+                .Where(method => !IsRedactedTerminalMethod(method, referenceKeys, maskedValues))
+                .Take(8)
+                .Select(static method => new GlobalConfigPluginSignInMethod(
+                    Bound(method.Id)!, Bound(method.Label)!, Bound(method.Description),
+                    method.TerminalCommand is { Count: > 0 } safeCommand ? [.. safeCommand.Take(32).Select(static part => Bound(part)!)] : null,
+                    method.TerminalEnvironment is { Count: > 0 } safeEnvironment ? [.. safeEnvironment.Take(32).Select(static pair => new GlobalConfigPluginMapEntry(Bound(pair.Key)!, Bound(pair.Value)!))] : null))]);
     }
 
     /// <summary>Opens an https address of a sign-in in the browser of the system; tests replace it.</summary>
@@ -493,9 +572,17 @@ internal sealed partial class GlobalConfigService
         var prompts = 0;
         var work = Task.Run(async () =>
         {
+            var maskedValues = new HashSet<string>(StringComparer.Ordinal);
             try
             {
-                await account.SignInAsync(found.Settings, request.MethodId!, (prompt, _) =>
+                var accountSettings = ResolveForAccount(found.Settings, maskedValues, out var secretProblem);
+                if (accountSettings is null)
+                {
+                    events.Writer.TryWrite(GlobalConfigPluginSignInEvent.Failed("failed", Bound(secretProblem ?? "A secret referenced by this provider is not set.")));
+                    return;
+                }
+
+                await account.SignInAsync(accountSettings, request.MethodId!, (prompt, _) =>
                 {
                     if (Interlocked.Increment(ref prompts) > 4) return ValueTask.CompletedTask;
                     var address = prompt.Uri.IsAbsoluteUri ? prompt.Uri.AbsoluteUri : null;
@@ -513,7 +600,7 @@ internal sealed partial class GlobalConfigService
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                events.Writer.TryWrite(GlobalConfigPluginSignInEvent.Failed("failed", Bound(exception.Message)));
+                events.Writer.TryWrite(GlobalConfigPluginSignInEvent.Failed("failed", Bound(MaskSensitiveValues(exception.Message, maskedValues))));
             }
             finally
             {
@@ -573,6 +660,77 @@ internal sealed partial class GlobalConfigService
             : null;
     }
 
+    // Resolves ${secret:...}, ${var:...} and ${env:...} references with the same resolver the provider runtime uses,
+    // before handing settings to IPluginProviderAccount (resolved values are captured in the single resolution pass
+    // and kept strictly on the process-launch path).
+    private PluginProviderSettings? ResolveForAccount(PluginProviderSettings settings, HashSet<string>? maskedValues, out string? problem)
+    {
+        if (string.IsNullOrWhiteSpace(_stateRoot))
+        {
+            problem = null;
+            return settings;
+        }
+
+        Action<string>? secretIssued = _registry?.SecretIssued;
+        Action<string>? valueResolved = null;
+        if (maskedValues is not null)
+        {
+            var hostIssued = secretIssued;
+            secretIssued = secret =>
+            {
+                if (!string.IsNullOrEmpty(secret)) maskedValues.Add(secret);
+                hostIssued?.Invoke(secret);
+            };
+            valueResolved = value =>
+            {
+                if (!string.IsNullOrEmpty(value)) maskedValues.Add(value);
+            };
+        }
+
+        return PluginModelProviderTypes.ResolveSettings(settings, _stateRoot, secretIssued, _registry?.BoundSecrets, valueResolved, out problem);
+    }
+
+    private static HashSet<string> CollectReferenceVariableNames(PluginProviderSettings rawSettings)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var value in rawSettings.Values.Values)
+        {
+            if (value is not IReadOnlyDictionary<string, object?> table) continue;
+            foreach (var (name, item) in table)
+            {
+                if (item is string text && text.Contains("${", StringComparison.Ordinal))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
+        return names;
+    }
+
+    private static bool IsRedactedTerminalMethod(PluginProviderSignInMethod method, HashSet<string>? referenceKeys, HashSet<string>? maskedValues)
+        => (method.TerminalCommand is { Count: > 0 } rawCommand && ContainsMaskedValue(rawCommand, maskedValues)) ||
+           (method.TerminalEnvironment is { Count: > 0 } rawEnvironment && rawEnvironment.Any(pair => IsReferencedOrMasked(pair.Key, pair.Value, referenceKeys, maskedValues)));
+
+    private static bool IsReferencedOrMasked(string name, string value, HashSet<string>? referenceKeys, HashSet<string>? maskedValues)
+        => (referenceKeys is { Count: > 0 } && referenceKeys.Contains(name)) ||
+           (maskedValues is { Count: > 0 } && maskedValues.Any(secret => secret.Length >= 4 && value.Contains(secret, StringComparison.Ordinal)));
+
+    private static bool ContainsMaskedValue(IReadOnlyList<string> parts, HashSet<string>? maskedValues)
+        => maskedValues is { Count: > 0 } && parts.Any(part => maskedValues.Any(secret => secret.Length >= 4 && part.Contains(secret, StringComparison.Ordinal)));
+
+    private static string MaskSensitiveValues(string text, HashSet<string>? maskedValues)
+    {
+        if (string.IsNullOrEmpty(text) || maskedValues is not { Count: > 0 }) return text;
+        var masked = text;
+        foreach (var secret in maskedValues.OrderByDescending(static value => value.Length))
+        {
+            if (secret.Length >= 4) masked = masked.Replace(secret, "***", StringComparison.Ordinal);
+        }
+
+        return masked;
+    }
+
     // Runs one edit of the sections of the providers of plugins under the epoch, revision and apply rules of the others.
     private GlobalConfigSaveResponse MutateExternal(string? expectedEpoch, string? expectedRevision, bool applyProviders, Func<CodeAltaConfigStore, string?> edit, bool checkRevision = true)
         => Mutate(expectedEpoch, expectedRevision, applyProviders, (store, _) => (false, edit(store)), checkRevision: checkRevision);
@@ -596,12 +754,64 @@ internal sealed partial class GlobalConfigService
         }
     }
 
-    // The name of an added provider, told apart by the tag of its type when another provider has it already: the agent
-    // Copilot of the ACP registry is "Copilot (ACP)" beside the provider Copilot of CodeAlta, in every list of providers.
+    // The name of an added provider, told apart by the tag of its type when another provider type has it already
+    // (the agent Copilot of the ACP registry is "Copilot (ACP)" beside the built-in Copilot), and numbered when an
+    // additional instance of the same name is added ("Google Antigravity 2", "Copilot (ACP) 2").
     internal string FreeDisplayName(string name, string? tag)
+        => FreeDisplayName(name, tag, providerType: null, store: null);
+
+    internal string FreeDisplayName(string name, string? tag, string? providerType, CodeAltaConfigStore? store)
     {
-        var taken = _registry?.ListProviders(includeDisabled: true).Any(provider => string.Equals(provider.DisplayName, name, StringComparison.OrdinalIgnoreCase)) == true;
-        return taken && !string.IsNullOrWhiteSpace(tag) ? $"{name} ({tag})" : name;
+        var existing = new List<(string Name, string Type)>();
+        if (_registry is not null)
+        {
+            foreach (var provider in _registry.ListProviders(includeDisabled: true))
+            {
+                existing.Add((provider.DisplayName, provider.ProviderType));
+            }
+        }
+
+        if (store is not null)
+        {
+            foreach (var definition in store.LoadGlobalProviderDefinitions(includeDisabled: true))
+            {
+                var display = definition.DisplayName
+                    ?? (definition.ProviderType is { } defType ? CodeAltaConfigStore.CreateProviderTypeDefaults(defType).DisplayName : null)
+                    ?? definition.ProviderKey;
+                existing.Add((display, definition.ProviderType ?? string.Empty));
+            }
+
+            foreach (var external in store.LoadGlobalExternalProviders())
+            {
+                var display = external.Values.TryGetValue("display_name", out var raw) && raw is string text && !string.IsNullOrWhiteSpace(text)
+                    ? text.Trim()
+                    : external.ProviderKey;
+                existing.Add((display, external.ProviderType));
+            }
+        }
+
+        var takenByOtherType = existing.Any(item =>
+            string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase) &&
+            (providerType is null || !string.Equals(item.Type, providerType, StringComparison.OrdinalIgnoreCase)));
+        var baseName = takenByOtherType && !string.IsNullOrWhiteSpace(tag) ? $"{name} ({tag})" : name;
+        if (!existing.Any(item => string.Equals(item.Name, baseName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return baseName;
+        }
+
+        if (store is null && string.IsNullOrWhiteSpace(tag))
+        {
+            return baseName;
+        }
+
+        for (var number = 2; ; number++)
+        {
+            var candidate = $"{baseName} {number.ToString(CultureInfo.InvariantCulture)}";
+            if (!existing.Any(item => string.Equals(item.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+            {
+                return candidate;
+            }
+        }
     }
 
     private static void Set(Dictionary<string, object?> values, string key, object? value)
@@ -716,7 +926,11 @@ internal sealed record GlobalConfigPluginCatalogResponse(string Status, string? 
 /// <param name="Unavailable">Why it cannot be added on this computer, or null.</param>
 /// <param name="InstalledKey">The key of the provider that runs it already, or null.</param>
 internal sealed record GlobalConfigPluginCatalogEntry(string Id, string Name, string? Version, string? Description, string? Website, string? Authors,
-    string? IconData, string? Distribution, string? Unavailable, string? InstalledKey);
+    string? IconData, string? Distribution, string? Unavailable, string? InstalledKey)
+{
+    /// <summary>How many configured providers currently run this catalog entry.</summary>
+    public int InstalledCount { get; init; }
+}
 
 internal sealed record GlobalConfigInstallPluginProviderRequest(string? ExpectedEpoch, string? Type, string? EntryId);
 
