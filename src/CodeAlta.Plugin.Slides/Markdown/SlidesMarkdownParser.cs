@@ -38,8 +38,7 @@ public static partial class SlidesMarkdownParser
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
         var fullFolder = System.IO.Path.GetFullPath(artifactFolder);
-        var deckPath = ArtifactPath.Combine(fullFolder, RootFileName);
-        if (!File.Exists(deckPath))
+        if (!IsLinkFreeRelativePath(fullFolder, RootFileName, out var deckPath) || !File.Exists(deckPath))
         {
             return new SlideDocumentAst(
                 fullFolder,
@@ -50,19 +49,63 @@ public static partial class SlidesMarkdownParser
                 Frontmatter: DefaultFrontmatter(),
                 Segments: [],
                 SourceFiles: new Dictionary<string, byte[]>(StringComparer.Ordinal),
-                Diagnostics: [new ArtifactProblem("slides.missingDeck", $"Required root deck file `{RootFileName}` was not found.", RootFileName)]);
+                Diagnostics: [new ArtifactProblem("slides.missingDeck", $"Required root deck file `{RootFileName}` was not found or is a symbolic link.", RootFileName)]);
         }
 
         var rootBytes = File.ReadAllBytes(deckPath);
         return ParseBytes(fullFolder, rootBytes, relPath =>
         {
-            var resolved = ArtifactPath.Combine(fullFolder, relPath);
-            if (!File.Exists(resolved)) return null;
-            var info = new FileInfo(resolved);
-            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (!IsLinkFreeRelativePath(fullFolder, relPath, out var resolved) || !File.Exists(resolved))
                 return null;
             return File.ReadAllBytes(resolved);
         });
+    }
+
+    /// <summary>
+    /// Validates that <paramref name="relPath"/> resolves strictly inside <paramref name="rootFolder"/> and that
+    /// neither the target file nor any intermediate directory component is a symbolic link or reparse point.
+    /// </summary>
+    internal static bool IsLinkFreeRelativePath(string rootFolder, string relPath, out string fullPath)
+    {
+        fullPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(relPath) || !ArtifactPath.IsSafe(relPath))
+            return false;
+
+        try
+        {
+            var normalizedRoot = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(rootFolder));
+            var combined = ArtifactPath.Combine(normalizedRoot, relPath);
+            var resolvedFull = System.IO.Path.GetFullPath(combined);
+            if (!resolvedFull.StartsWith(normalizedRoot + System.IO.Path.DirectorySeparatorChar,
+                    OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var current = normalizedRoot;
+            var parts = relPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 0; i < parts.Length; i++)
+            {
+                current = System.IO.Path.Combine(current, parts[i]);
+                var isLast = i == parts.Length - 1;
+                FileSystemInfo info = isLast ? new FileInfo(current) : new DirectoryInfo(current);
+                if (!info.Exists)
+                {
+                    fullPath = resolvedFull;
+                    return false;
+                }
+
+                if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return false;
+            }
+
+            fullPath = resolvedFull;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Parses a deck from raw UTF-8 bytes and an optional child-file resolver (ideal for in-memory tests).</summary>

@@ -867,6 +867,16 @@
   text-decoration: line-through;
 }
 
+.stage-filmstrip-thumb {
+  flex: none;
+  width: 56px;
+  height: 32px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  object-fit: cover;
+  background: var(--panel-2);
+}
+
 .stage-filmstrip-meta {
   display: flex;
   flex-direction: column;

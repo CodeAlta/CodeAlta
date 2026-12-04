@@ -52,17 +52,24 @@ public sealed class SlidesAudienceIsolationTests
             var controller = new PresentationShowController(views);
 
             var show = controller.Start(view, "rev-initial");
-            Assert.AreEqual(1, show.SlideCount, "Skipped slide must not be counted as visible.");
+            Assert.IsNotNull(show);
+            Assert.AreEqual(1, show!.SlideCount, "Skipped slide must not be counted as visible.");
+            Assert.AreEqual(1, views.AudienceSnapshotCount);
+            Assert.IsTrue(views.AudienceSnapshotTotalBytes > 0);
             var audiencePrefix = show.AudienceUrl[..^"index.html".Length];
 
             // Navigation gate allows audience URL in an iframe only while open, and never on main frame.
             Assert.AreEqual(NeoDecisionAction.Allow, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), false), views).Action);
             Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), true), views).Action);
 
-            // 1. Audience index.html and referenced asset return 200 OK with ZERO helper injection and ZERO leaks.
+            // 1. Audience index.html and referenced asset return 200 OK with ZERO helper injection, opaque-origin CORP/CORS, and ZERO leaks.
             var indexResp = views.GetResponse(Req(show.AudienceUrl, NeoResourceKind.Document));
             Assert.IsNotNull(indexResp);
             Assert.AreEqual(200, indexResp!.StatusCode);
+            Assert.AreEqual("cross-origin", indexResp.Headers["Cross-Origin-Resource-Policy"]);
+            Assert.AreEqual("*", indexResp.Headers["Access-Control-Allow-Origin"]);
+            StringAssert.Contains(indexResp.Headers["Content-Security-Policy"], $"img-src {audiencePrefix} data: blob:");
+            StringAssert.Contains(indexResp.Headers["Content-Security-Policy"], "sandbox allow-scripts");
             var indexBody = Text(indexResp);
             StringAssert.Contains(indexBody, "Frozen Public Title");
             Assert.IsFalse(indexBody.Contains("TAMPERED_INDEX_ON_DISK", StringComparison.Ordinal), "Start must compile audience HTML in memory, never trusting disk index.html.");
@@ -71,10 +78,13 @@ public sealed class SlidesAudienceIsolationTests
             Assert.IsFalse(indexBody.Contains(NotesSentinel, StringComparison.Ordinal), "Speaker notes must NEVER appear in audience HTML.");
             Assert.IsFalse(indexBody.Contains(SkippedSentinel, StringComparison.Ordinal), "Skipped slide must NEVER appear in audience HTML.");
             Assert.IsFalse(indexBody.Contains(ReviewSentinel, StringComparison.Ordinal), "Review comments must NEVER appear in audience HTML.");
+            Assert.IsFalse(indexBody.Contains("window.prompt(", StringComparison.Ordinal), "Audience player must use in-page jump UI instead of sandbox-blocked window.prompt.");
 
             var assetResp = views.GetResponse(Req(audiencePrefix + "assets/pixel.png", NeoResourceKind.Image));
             Assert.IsNotNull(assetResp);
             Assert.AreEqual(200, assetResp!.StatusCode);
+            Assert.AreEqual("cross-origin", assetResp.Headers["Cross-Origin-Resource-Policy"]);
+            Assert.AreEqual("*", assetResp.Headers["Access-Control-Allow-Origin"]);
 
             // 2. Source Markdown, review, unused assets, and Desktop helper path MUST all return 404 on the audience route.
             foreach (var blocked in new[] { "deck.md", "slides/intro.md", "review/comments.json", "assets/unused-secret.txt", "_codealta/helper.js", "__codealta/helper.js", "generated/deck.json" })
@@ -91,11 +101,41 @@ public sealed class SlidesAudienceIsolationTests
             StringAssert.Contains(frozenBody, "Frozen Public Title");
             Assert.IsFalse(frozenBody.Contains("MUTATED_AFTER_START", StringComparison.Ordinal), "Frozen audience route must ignore background disk edits.");
 
-            // 4. Stopping the show immediately revokes the audience URL (404) and closes the navigation gate.
+            // 4. Stopping the show immediately revokes the audience URL (404), resets retained bytes, and closes the navigation gate.
             Assert.IsTrue(controller.Stop(show.ShowId));
+            Assert.AreEqual(0, views.AudienceSnapshotCount);
+            Assert.AreEqual(0, views.AudienceSnapshotTotalBytes);
             var afterStop = views.GetResponse(Req(show.AudienceUrl, NeoResourceKind.Document));
             Assert.AreEqual(404, afterStop!.StatusCode, "Audience route must return 404 immediately after Stop.");
             Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), false), views).Action);
+
+            // 5. Closing the owner view automatically revokes any active audience snapshot, and starting on a closed view returns null.
+            var show2 = controller.Start(view, "rev-2");
+            Assert.IsNotNull(show2);
+            Assert.IsTrue(views.Close(view.Token));
+            Assert.AreEqual(0, views.AudienceSnapshotCount, "Closing owner view must automatically revoke dependent audience snapshots.");
+            Assert.AreEqual(404, views.GetResponse(Req(show2!.AudienceUrl, NeoResourceKind.Document))!.StatusCode);
+            Assert.IsNull(controller.Start(view, "rev-3"), "Start must refuse to publish a snapshot for a closed owner view.");
+
+            // 6. Symlinked deck.css pointing to a private review file must NEVER leak into compiled audience HTML.
+            var cssLink = Path.Combine(folder, "deck.css");
+            var createdLink = false;
+            try
+            {
+                File.CreateSymbolicLink(cssLink, Path.Combine(folder, "review", "comments.json"));
+                createdLink = true;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                // Unprivileged Windows environments without Developer Mode may disallow symlink creation.
+            }
+
+            if (createdLink)
+            {
+                var compiledWithLink = SlidesCompiler.Compile(folder, writeOutputs: false);
+                Assert.IsFalse(compiledWithLink.AudienceHtml.Contains(ReviewSentinel, StringComparison.Ordinal),
+                    "Symlinked deck.css pointing to review/comments.json must never leak into audience HTML.");
+            }
         }
         finally
         {

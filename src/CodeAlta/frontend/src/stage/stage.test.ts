@@ -300,6 +300,7 @@ test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and 
   assert.equal(slides.supportsInlineDocEdit, false);
 
   const calls: Array<{ op: string; input: Record<string, unknown> }> = [];
+  const selections: Array<readonly string[]> = [];
   const manifest = parseBoardManifest({
     schemaVersion: 2,
     kind: "slides",
@@ -317,13 +318,13 @@ test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and 
     board: manifest,
     invokeOperation: async (op, input) => {
       calls.push({ op, input });
-      if (op === "insert-slide") return { output: { id: "new-slide" } };
-      if (op === "duplicate-slides") return { output: { ids: ["intro-copy"] } };
+      if (op === "insert-slide") return { output: { slideId: "new-slide", index: 1 } };
+      if (op === "duplicate-slides") return { output: { createdIds: ["intro-copy"] } };
       return { output: {} };
     },
     getRevision: () => "rev-1",
     setActivePage: () => undefined,
-    setSelection: () => undefined,
+    setSelection: ids => { selections.push(ids); },
     startEditArtboard: () => undefined,
     discardEditArtboard: () => undefined,
     editingBoardId: null,
@@ -350,6 +351,7 @@ test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and 
   ]);
   assert.deepEqual(calls[2]!.input, { id: "intro", skip: true });
   assert.deepEqual(calls[5]!.input, { ids: ["deep"], before: "intro" });
+  assert.deepEqual(selections, [["board:new-slide"], ["board:intro-copy"], ["board:deep"]]);
 
   // ArtifactTab must use resolveStageAdapter with zero hardcoded `view.typeId === "design-system"` branches,
   // and render the audience presentation overlay with strict `sandbox="allow-scripts"`.
@@ -360,4 +362,33 @@ test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and 
 
   const railSource = readFileSync(new URL("./StageNavigatorRail.tsx", import.meta.url), "utf8");
   assert.ok(railSource.includes('board.railMode === "filmstrip"'), "StageNavigatorRail must support filmstrip rail mode for slides.");
+});
+
+test("SlideThumbnailCache enforces bounded LRU eviction, concurrency limit, and cancellation", async () => {
+  const { SlideThumbnailCache, buildSlideThumbnailSvgDataUri } = await import("./SlideThumbnailCache");
+  const cache = new SlideThumbnailCache({ maxEntries: 16, maxConcurrent: 1 });
+  let running = 0;
+  let maxObserved = 0;
+
+  const slowRender = (label: string) => async (signal: AbortSignal) => {
+    running += 1;
+    maxObserved = Math.max(maxObserved, running);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    running -= 1;
+    if (signal.aborted) return null;
+    return `data:text/plain,${label}`;
+  };
+
+  const a = cache.acquire({ key: "k1", render: slowRender("one") });
+  const b = cache.acquire({ key: "k2", render: slowRender("two") });
+  b.cancel();
+  assert.equal(await a.promise, "data:text/plain,one");
+  assert.equal(await b.promise, null);
+  assert.equal(maxObserved, 1);
+  assert.equal(cache.get("k1"), "data:text/plain,one");
+
+  for (let i = 0; i < 20; i++) cache.set(`bulk-${i}`, `v-${i}`);
+  assert.equal(cache.size, 16);
+  const uri = buildSlideThumbnailSvgDataUri({ title: "Hello <World>", layout: "two-column", skipped: true, mode: "dark" });
+  assert.ok(uri.startsWith("data:image/svg+xml;charset=utf-8,"));
 });

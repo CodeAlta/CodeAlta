@@ -52,3 +52,4 @@ export { designSystemStageAdapter } from "./designSystemStageAdapter";
 export { slidesStageAdapter } from "./slidesStageAdapter";
 export { ArtboardCanvas, FloatingStageToolbar, type ArtboardCanvasProps } from "./ArtboardCanvas";
 export { StageNavigatorRail, type StageNavigatorRailProps } from "./StageNavigatorRail";
+export { SlideThumbnailCache, buildSlideThumbnailSvgDataUri, type SlideThumbnailRequest } from "./SlideThumbnailCache";

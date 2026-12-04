@@ -223,7 +223,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     if (!host || !view) return;
     let asking = false, stopped = false;
     const timer = setInterval(() => {
-      if (asking || reloading.current > 0) return;
+      if (asking || reloading.current > 0 || presentShowRef.current) return;
       asking = true;
       void host.changed(view, stampOf.current || view.stamp).then(changed => {
         asking = false;
@@ -598,22 +598,44 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [presentNote, setPresentNote] = useState<string | null>(null);
   const presentShowRef = useRef<ArtifactPresentShow | null>(null);
   presentShowRef.current = presentShow;
+  const presentGenRef = useRef(0);
+  const presentFrameRef = useRef<HTMLIFrameElement>(null);
+  const presentReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const stopPresent = () => {
+    presentGenRef.current += 1;
     const active = presentShowRef.current;
     presentShowRef.current = null;
     setPresentShow(null);
+    setPresentBusy(false);
     if (active && host?.presentStop) {
       void host.presentStop(active.showId);
+    }
+    const returnEl = presentReturnFocusRef.current;
+    presentReturnFocusRef.current = null;
+    if (returnEl && returnEl.isConnected) {
+      returnEl.focus();
     }
   };
 
   const startPresent = async () => {
+    const presentHost = host;
     const current = open.current ?? viewShown.current;
-    if (!host?.presentStart || !current || presentBusy) return;
+    if (!presentHost?.presentStart || !current || presentBusy) return;
+    const ownerToken = current.token;
+    const gen = ++presentGenRef.current;
+    presentReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPresentBusy(true);
     setPresentNote(null);
-    const res = await host.presentStart(current);
+    const res = await presentHost.presentStart(current);
+    // Discard stale async replies if the tab changed folder/host/view, unmounted, or exited while starting.
+    const liveToken = (open.current ?? viewShown.current)?.token;
+    if (gen !== presentGenRef.current || liveToken !== ownerToken) {
+      if (res.show && presentHost.presentStop) {
+        void presentHost.presentStop(res.show.showId);
+      }
+      return;
+    }
     setPresentBusy(false);
     if (res.show) {
       setPresentShow(res.show);
@@ -630,15 +652,33 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         stopPresent();
       }
     };
+    const onFrameMessage = (event: MessageEvent) => {
+      if (event.source !== presentFrameRef.current?.contentWindow) return;
+      const data = event.data as { type?: unknown } | null;
+      if (data && data.type === "codealta.slides.present.exit") {
+        stopPresent();
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("message", onFrameMessage);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("message", onFrameMessage);
+    };
   }, [presentShow]);
 
-  useEffect(() => () => {
-    const active = presentShowRef.current;
-    if (active && host?.presentStop) {
-      void host.presentStop(active.showId);
-    }
+  useEffect(() => {
+    const activeHost = host;
+    return () => {
+      presentGenRef.current += 1;
+      const active = presentShowRef.current;
+      presentShowRef.current = null;
+      setPresentShow(null);
+      setPresentBusy(false);
+      if (active && activeHost?.presentStop) {
+        void activeHost.presentStop(active.showId);
+      }
+    };
   }, [folder, host]);
 
   // Bound input statuses (to show non-blocking "Upstream input updated · Update pin" banner).
@@ -1830,12 +1870,14 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         </div>
         <iframe
           key={presentShow.showId}
+          ref={presentFrameRef}
           className="slides-present-frame"
           src={presentShow.audienceUrl}
           title={`Presentation of ${name}`}
           sandbox="allow-scripts"
           allow=""
           referrerPolicy="no-referrer"
+          onLoad={() => { presentFrameRef.current?.focus(); }}
         />
       </div>
     )}

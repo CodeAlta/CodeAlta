@@ -36,6 +36,12 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     /// <summary>The most frozen audience snapshots open at once.</summary>
     internal const int MaximumAudienceSnapshots = 16;
 
+    /// <summary>Maximum retained in-memory bytes for one frozen audience snapshot (32 MiB).</summary>
+    internal const long MaximumAudienceShowBytes = 32L * 1024 * 1024;
+
+    /// <summary>Maximum retained in-memory bytes across all active frozen audience snapshots (128 MiB).</summary>
+    internal const long MaximumAudienceTotalBytes = 128L * 1024 * 1024;
+
     private const string HelperPath = ArtifactPath.HostPrefix + "/helper.js";
     private const string HelperResource = "CodeAlta.Desktop.Artifacts.artifactHelper.js";
 
@@ -44,6 +50,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     private readonly Queue<string> _order = new();
     private readonly Dictionary<string, DesktopAudienceSnapshot> _audienceSnapshots = new(StringComparer.Ordinal);
     private readonly Queue<string> _audienceOrder = new();
+    private long _audienceTotalBytes;
     private readonly Func<ReadOnlyMemory<byte>> _profileSecret;
     private readonly ReadOnlyMemory<byte> _helper;
     private readonly string? _vendorRoot;
@@ -168,7 +175,12 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         lock (_gate)
         {
             var tokens = _views.Values.Where(view => CopyNames.Equals(CopyOf(view.Folder), copy)).Select(static view => view.Token).ToArray();
-            foreach (var token in tokens) _views.Remove(token);
+            foreach (var token in tokens)
+            {
+                _views.Remove(token);
+                RevokeAudienceSnapshotsForOwnerLocked(token);
+            }
+            RevokeAudienceSnapshotsForFolderLocked(copy);
             return tokens.Length;
         }
     }
@@ -189,38 +201,70 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     }
 
     /// <summary>
-    /// Opens a frozen, allowlisted audience-only presentation snapshot on <c>artifact://&lt;origin&gt;/p/&lt;token&gt;/</c>.
-    /// Serves ONLY the exact in-memory files provided, injects ZERO Desktop helper script, and never reads from disk.
+    /// Atomically publishes a frozen, allowlisted audience-only presentation snapshot on
+    /// <c>artifact://&lt;origin&gt;/p/&lt;token&gt;/</c> only while <paramref name="ownerViewToken"/> is still live.
+    /// Transfers ownership of <paramref name="allowlistedFiles"/> byte arrays without duplicating them, enforces
+    /// per-show and total retained-byte budgets, injects ZERO Desktop helper script, and never reads from disk.
     /// </summary>
-    internal DesktopAudienceSnapshot OpenAudienceSnapshot(
+    internal DesktopAudienceSnapshot? TryOpenAudienceSnapshot(
+        string ownerViewToken,
         string folder,
         string revision,
-        IReadOnlyDictionary<string, (byte[] Bytes, string ContentType)> allowlistedFiles)
+        Dictionary<string, (byte[] Bytes, string ContentType)> allowlistedFiles)
     {
+        ArgumentException.ThrowIfNullOrEmpty(ownerViewToken);
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(allowlistedFiles);
         var full = Path.GetFullPath(folder);
+        var folderCopy = CopyOf(full);
         var frozen = new Dictionary<string, (byte[] Bytes, string ContentType)>(allowlistedFiles.Count, StringComparer.Ordinal);
+        long totalBytes = 0;
         foreach (var (rel, entry) in allowlistedFiles)
         {
-            if (ArtifactPath.IsSafe(rel))
-                frozen[rel] = (entry.Bytes.ToArray(), entry.ContentType);
+            if (!ArtifactPath.IsSafe(rel)) continue;
+            totalBytes += entry.Bytes.LongLength;
+            if (totalBytes > MaximumAudienceShowBytes)
+                throw new InvalidDataException($"Presentation snapshot exceeds the {MaximumAudienceShowBytes / (1024 * 1024)} MiB in-memory budget.");
+            frozen[rel] = entry;
         }
 
-        // Audience snapshots have zero external network origins and inject no Desktop helper script.
+        var token = NewToken();
+        var origin = ArtifactOrigin.Compute(_profileSecret().Span, full);
+        var headers = BuildAudienceHeaders(origin, token);
         var snapshot = new DesktopAudienceSnapshot(
-            Token: NewToken(),
-            Origin: ArtifactOrigin.Compute(_profileSecret().Span, full),
+            Token: token,
+            OwnerViewToken: ownerViewToken,
+            FolderCopy: folderCopy,
+            Origin: origin,
             Revision: revision,
-            Headers: ArtifactResponsePolicy.Build([], FrameAncestor),
+            TotalBytes: totalBytes,
+            Headers: headers,
             Files: frozen);
 
         lock (_gate)
         {
+            // Refuse to publish if the owning artifact view was closed or evicted while compiling.
+            if (!_views.ContainsKey(ownerViewToken))
+                return null;
+
             _audienceSnapshots[snapshot.Token] = snapshot;
             _audienceOrder.Enqueue(snapshot.Token);
-            while (_audienceSnapshots.Count > MaximumAudienceSnapshots && _audienceOrder.TryDequeue(out var oldest))
-                _audienceSnapshots.Remove(oldest);
+            _audienceTotalBytes += totalBytes;
+
+            while ((_audienceSnapshots.Count > MaximumAudienceSnapshots || _audienceTotalBytes > MaximumAudienceTotalBytes)
+                   && _audienceOrder.TryDequeue(out var oldest))
+            {
+                if (oldest == snapshot.Token)
+                {
+                    _audienceOrder.Enqueue(oldest);
+                    break;
+                }
+
+                if (_audienceSnapshots.Remove(oldest, out var evicted))
+                    _audienceTotalBytes = Math.Max(0, _audienceTotalBytes - evicted.TotalBytes);
+            }
+
+            PruneAudienceOrderLocked();
         }
 
         return snapshot;
@@ -230,7 +274,98 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     internal bool CloseAudienceSnapshot(string? token)
     {
         if (string.IsNullOrEmpty(token)) return false;
-        lock (_gate) return _audienceSnapshots.Remove(token);
+        lock (_gate)
+        {
+            if (!_audienceSnapshots.Remove(token, out var removed)) return false;
+            _audienceTotalBytes = Math.Max(0, _audienceTotalBytes - removed.TotalBytes);
+            PruneAudienceOrderLocked();
+            return true;
+        }
+    }
+
+    /// <summary>Gets the number of active frozen audience snapshots.</summary>
+    internal int AudienceSnapshotCount { get { lock (_gate) return _audienceSnapshots.Count; } }
+
+    /// <summary>Gets total retained in-memory bytes across active frozen audience snapshots.</summary>
+    internal long AudienceSnapshotTotalBytes { get { lock (_gate) return _audienceTotalBytes; } }
+
+    private void RevokeAudienceSnapshotsForOwnerLocked(string ownerViewToken)
+    {
+        var doomed = _audienceSnapshots.Values
+            .Where(s => string.Equals(s.OwnerViewToken, ownerViewToken, StringComparison.Ordinal))
+            .Select(static s => s.Token)
+            .ToArray();
+        foreach (var id in doomed)
+        {
+            if (_audienceSnapshots.Remove(id, out var removed))
+                _audienceTotalBytes = Math.Max(0, _audienceTotalBytes - removed.TotalBytes);
+        }
+
+        if (doomed.Length > 0) PruneAudienceOrderLocked();
+    }
+
+    private void RevokeAudienceSnapshotsForFolderLocked(string folderCopy)
+    {
+        var doomed = _audienceSnapshots.Values
+            .Where(s => CopyNames.Equals(s.FolderCopy, folderCopy))
+            .Select(static s => s.Token)
+            .ToArray();
+        foreach (var id in doomed)
+        {
+            if (_audienceSnapshots.Remove(id, out var removed))
+                _audienceTotalBytes = Math.Max(0, _audienceTotalBytes - removed.TotalBytes);
+        }
+
+        if (doomed.Length > 0) PruneAudienceOrderLocked();
+    }
+
+    private void PruneAudienceOrderLocked()
+    {
+        if (_audienceOrder.Count <= 2 * _audienceSnapshots.Count + 8) return;
+        var live = _audienceOrder.Where(_audienceSnapshots.ContainsKey).ToArray();
+        _audienceOrder.Clear();
+        foreach (var kept in live) _audienceOrder.Enqueue(kept);
+    }
+
+    /// <summary>
+    /// Builds response headers specifically for the frozen opaque-origin <c>/p/&lt;token&gt;/</c> audience route:
+    /// scopes CSP strictly to this show's prefix (never other views on the same artifact origin) and sets
+    /// opaque-origin-compatible CORP/CORS so images, fonts, video, and WebGL textures load inside
+    /// <c>sandbox="allow-scripts"</c> without <c>allow-same-origin</c>.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> BuildAudienceHeaders(string origin, string token)
+    {
+        var showPrefix = $"{Scheme}://{origin}/p/{token}/";
+        var csp = string.Join("; ",
+            "default-src 'none'",
+            "script-src 'unsafe-inline'",
+            $"style-src 'unsafe-inline' {showPrefix}",
+            $"img-src {showPrefix} data: blob:",
+            $"font-src {showPrefix} data:",
+            $"media-src {showPrefix} data: blob:",
+            "connect-src 'none'",
+            "worker-src 'none'",
+            "child-src 'none'",
+            "frame-src 'none'",
+            "object-src 'none'",
+            $"base-uri {showPrefix}",
+            "form-action 'none'",
+            $"frame-ancestors {FrameAncestor}",
+            "sandbox allow-scripts");
+
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Content-Security-Policy"] = csp,
+            ["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), hid=(), serial=(), bluetooth=(), midi=(), payment=(), clipboard-read=(), clipboard-write=()",
+            ["X-Content-Type-Options"] = "nosniff",
+            ["Referrer-Policy"] = "no-referrer",
+            ["Cross-Origin-Opener-Policy"] = "same-origin",
+            ["Cross-Origin-Resource-Policy"] = "cross-origin",
+            ["Access-Control-Allow-Origin"] = "*",
+            ["Vary"] = "Origin",
+            ["X-DNS-Prefetch-Control"] = "off",
+            ["Cache-Control"] = "no-store",
+        };
     }
 
     /// <summary>Gets an open frozen audience snapshot by its token, or null.</summary>
@@ -288,6 +423,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         lock (_gate)
         {
             if (!_views.Remove(token)) return false;
+            RevokeAudienceSnapshotsForOwnerLocked(token);
             // The order keeps the tokens of the open views only, so that it does not grow with each view opened and closed.
             if (_order.Count > 2 * _views.Count + 8)
             {
@@ -488,7 +624,11 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
     {
         _views[view.Token] = view;
         _order.Enqueue(view.Token);
-        while (_views.Count > MaximumViews && _order.TryDequeue(out var oldest)) _views.Remove(oldest);
+        while (_views.Count > MaximumViews && _order.TryDequeue(out var oldest))
+        {
+            if (_views.Remove(oldest))
+                RevokeAudienceSnapshotsForOwnerLocked(oldest);
+        }
     }
 
     private static string NewToken() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
@@ -503,8 +643,11 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
 /// <summary>A frozen, allowlisted audience-only presentation snapshot served without Desktop helper injection or disk access.</summary>
 internal sealed record DesktopAudienceSnapshot(
     string Token,
+    string OwnerViewToken,
+    string FolderCopy,
     string Origin,
     string Revision,
+    long TotalBytes,
     IReadOnlyDictionary<string, string> Headers,
     IReadOnlyDictionary<string, (byte[] Bytes, string ContentType)> Files)
 {

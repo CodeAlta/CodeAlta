@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Button, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { BoardArtboard, BoardManifest } from "./boardModel";
+import { buildSlideThumbnailSvgDataUri } from "./SlideThumbnailCache";
 
 export type StageNavigatorRailProps = Readonly<{
   board: BoardManifest;
@@ -233,6 +234,14 @@ export function StageNavigatorRail({
                     ].filter(Boolean).join(" · ")}
                   >
                     <span className="stage-filmstrip-num">{String(idx + 1).padStart(2, "0")}</span>
+                    <img
+                      className="stage-filmstrip-thumb"
+                      src={buildSlideThumbnailSvgDataUri(slide)}
+                      alt=""
+                      width={56}
+                      height={32}
+                      loading="lazy"
+                    />
                     <span className="stage-filmstrip-meta">
                       <span className="stage-rail-board-title">{slide.title}</span>
                       <span className="stage-filmstrip-badges">

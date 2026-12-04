@@ -90,8 +90,7 @@ public static class SlidesCompiler
         var hasFatalParseError = HasFatalCompileError(diagnostics);
         var theme = SlideThemes.Resolve(ast.Frontmatter.Theme);
         var deckCssRel = "deck.css";
-        var deckCssPath = ArtifactPath.Combine(fullFolder, deckCssRel);
-        var deckCss = File.Exists(deckCssPath) ? File.ReadAllText(deckCssPath, Encoding.UTF8) : null;
+        var deckCss = ReadOptionalThemeFile(fullFolder, deckCssRel);
 
         // Optional Design System inputs/theme/ stylesheets (resolved cleanly if bound).
         var dsTokensCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/tokens.css");
@@ -419,12 +418,15 @@ public static class SlidesCompiler
             .deck-blackout { position: fixed; inset: 0; background: #000; z-index: 9999; display: none; }
             .deck-blackout[data-on="true"] { display: block; }
             .deck-hud { position: fixed; bottom: 16px; right: 20px; z-index: 100; background: rgba(15,23,42,0.72); color: #f8fafc; padding: 6px 12px; border-radius: 999px; font: 13px/1.2 system-ui, sans-serif; opacity: 0.75; user-select: none; }
+            .deck-jump { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 10000; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; background: rgba(15,23,42,0.92); color: #f8fafc; border: 1px solid rgba(255,255,255,0.18); font: 13px/1.2 system-ui, sans-serif; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+            .deck-jump[data-open="true"] { display: flex; }
+            .deck-jump input { width: 64px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.08); color: #f8fafc; font: inherit; }
             @media print {
               html, body { display: block; width: auto; height: auto; background: none; overflow: visible; }
               .deck-viewport { width: auto; height: auto; transform: none !important; }
               .deck-slide { position: static; display: block !important; page-break-after: always; break-after: page; }
               .deck-slide:last-child { page-break-after: auto; break-after: auto; }
-              .deck-hud, .deck-blackout { display: none !important; }
+              .deck-hud, .deck-blackout, .deck-jump { display: none !important; }
             }
           </style>
         </head>
@@ -444,6 +446,10 @@ public static class SlidesCompiler
         sb.Append("""
           </main>
           <div class="deck-blackout" id="deck-blackout" data-on="false"></div>
+          <div class="deck-jump" id="deck-jump" data-open="false" role="dialog" aria-label="Jump to slide">
+            <label for="deck-jump-input">Go to slide</label>
+            <input id="deck-jump-input" type="number" min="1" step="1" />
+          </div>
           <div class="deck-hud" id="deck-hud"></div>
           <script>
           (() => {
@@ -451,6 +457,8 @@ public static class SlidesCompiler
             const slides = Array.from(document.querySelectorAll('.deck-slide'));
             const hud = document.getElementById('deck-hud');
             const blackout = document.getElementById('deck-blackout');
+            const jumpBox = document.getElementById('deck-jump');
+            const jumpInput = document.getElementById('deck-jump-input');
             const w = Number(vp.dataset.w) || 1920, h = Number(vp.dataset.h) || 1080;
             let idx = 0;
             const fit = () => {
@@ -463,18 +471,43 @@ public static class SlidesCompiler
               slides.forEach((el, i) => el.setAttribute('data-active', i === idx ? 'true' : 'false'));
               hud.textContent = `${idx + 1} / ${slides.length}`;
             };
+            const closeJump = () => {
+              jumpBox.setAttribute('data-open', 'false');
+              jumpInput.blur();
+            };
+            const openJump = () => {
+              if (!slides.length) return;
+              jumpInput.max = String(slides.length);
+              jumpInput.value = String(idx + 1);
+              jumpBox.setAttribute('data-open', 'true');
+              jumpInput.focus();
+              jumpInput.select();
+            };
+            jumpInput.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const n = Number(jumpInput.value);
+                if (Number.isInteger(n) && n >= 1 && n <= slides.length) show(n - 1);
+                closeJump();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeJump();
+              }
+            });
+            jumpInput.addEventListener('blur', closeJump);
             window.addEventListener('resize', fit);
             window.addEventListener('keydown', (e) => {
-              if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); show(idx + 1); }
+              if (jumpBox.getAttribute('data-open') === 'true') return;
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'codealta.slides.present.exit' }, '*'); } catch {}
+              } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); show(idx + 1); }
               else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); show(idx - 1); }
               else if (e.key === 'Home') { e.preventDefault(); show(0); }
               else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1); }
               else if (e.key === 'b' || e.key === 'B') { blackout.setAttribute('data-on', blackout.getAttribute('data-on') === 'true' ? 'false' : 'true'); }
-              else if (e.key === 'g' || e.key === 'G') {
-                const target = window.prompt(`Jump to slide (1-${slides.length}):`, String(idx + 1));
-                const n = Number(target);
-                if (Number.isInteger(n) && n >= 1 && n <= slides.length) show(n - 1);
-              }
+              else if (e.key === 'g' || e.key === 'G') { e.preventDefault(); openJump(); }
             });
             fit();
             show(0);
@@ -589,8 +622,9 @@ public static class SlidesCompiler
 
     private static string? ReadOptionalThemeFile(string artifactFolder, string relPath)
     {
-        var path = ArtifactPath.Combine(artifactFolder, relPath);
-        return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
+        if (!SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, relPath, out var path) || !File.Exists(path))
+            return null;
+        return File.ReadAllText(path, Encoding.UTF8);
     }
 
     /// <summary>Returns true when diagnostics contain a fatal source error that must block overwriting outputs or exporting.</summary>

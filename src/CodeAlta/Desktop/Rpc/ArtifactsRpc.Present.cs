@@ -20,13 +20,29 @@ internal sealed partial class ArtifactsService
 
         try
         {
-            var artifact = Of(view).Open(view.Folder);
-            if (artifact.Manifest.Manifest is not { } manifest || !string.Equals(manifest.Type, "slides", StringComparison.OrdinalIgnoreCase))
-                return new("unsupported");
+            var service = Of(view);
+            // Retry once if a concurrent edit lands between revision capture and snapshot publication so HTML and media
+            // are guaranteed to come from the exact same revision.
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var before = service.Open(view.Folder);
+                if (before.Manifest.Manifest is not { } manifest || !string.Equals(manifest.Type, "slides", StringComparison.OrdinalIgnoreCase))
+                    return new("unsupported");
 
-            var rev = artifact.Revision ?? view.Revision ?? string.Empty;
-            var show = _present.Start(view, rev);
-            return new("ok", show.ShowId, show.FrozenRevision, show.SlideCount, show.AudienceUrl);
+                var revBefore = before.Revision ?? view.Revision ?? string.Empty;
+                var show = _present.Start(view, revBefore);
+                if (show is null)
+                    return new("closed");
+
+                var after = service.Open(view.Folder);
+                if (string.Equals(after.Revision ?? string.Empty, revBefore, StringComparison.Ordinal))
+                    return new("ok", show.ShowId, show.FrozenRevision, show.SlideCount, show.AudienceUrl);
+
+                // Artifact changed mid-capture: immediately revoke the mixed-revision snapshot and retry once.
+                _present.Stop(show.ShowId);
+            }
+
+            return new("changed", Error: "The deck changed while starting presentation; try again.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {

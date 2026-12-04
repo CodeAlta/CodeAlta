@@ -16,14 +16,14 @@ export const slidesStageAdapter: StageHostAdapter = {
           after: afterSlideId ?? null,
           layout: "content",
           title: "New Slide",
-        }).catch(() => null) as { output?: { id?: string } } | null;
-        if (res?.output?.id) {
-          ctx.setSelection([`board:${res.output.id}`]);
+        }).catch(() => null) as { output?: { slideId?: string } } | null;
+        if (res?.output?.slideId) {
+          ctx.setSelection([`board:${res.output.slideId}`]);
         }
       },
       onDuplicateSlide: async slideId => {
-        const res = await ctx.invokeOperation("duplicate-slides", { ids: [slideId] }).catch(() => null) as { output?: { ids?: readonly string[] } } | null;
-        const createdId = res?.output?.ids?.[0];
+        const res = await ctx.invokeOperation("duplicate-slides", { ids: [slideId] }).catch(() => null) as { output?: { createdIds?: readonly string[] } } | null;
+        const createdId = res?.output?.createdIds?.[0];
         if (createdId) {
           ctx.setSelection([`board:${createdId}`]);
         }
