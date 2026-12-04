@@ -173,7 +173,7 @@ public static class SlideThemes
             text-underline-offset: 0.18em;
           }
           .slide-root ul, .slide-root ol { margin: 0; padding-left: 1.15em; }
-          .slide-root li + li { margin-top: 0.36em; }
+          .slide-root li + li { margin-top: 0.46em; }
           .slide-root li::marker { color: var(--slide-accent); }
           .slide-root li > ul, .slide-root li > ol { margin-top: 0.3em; font-size: 0.86em; }
           .slide-root li > ul li::marker, .slide-root li > ol li::marker { color: var(--slide-ink-muted); }
