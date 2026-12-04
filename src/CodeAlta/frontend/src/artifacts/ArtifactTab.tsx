@@ -23,6 +23,7 @@ import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedA
 import { NotesDrawer, extractNotesFromInspect } from "./slides/NotesDrawer";
 import { SlideInsertBar } from "./slides/SlideInsertBar";
 import { SlideSorter } from "./slides/SlideSorter";
+import { PresenterView } from "./slides/PresenterView";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -638,7 +639,6 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const presentShowRef = useRef<ArtifactPresentShow | null>(null);
   presentShowRef.current = presentShow;
   const presentGenRef = useRef(0);
-  const presentFrameRef = useRef<HTMLIFrameElement>(null);
   const presentReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const stopPresent = () => {
@@ -682,29 +682,6 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       setPresentNote(res.error || "Could not start presentation.");
     }
   };
-
-  useEffect(() => {
-    if (!presentShow) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        stopPresent();
-      }
-    };
-    const onFrameMessage = (event: MessageEvent) => {
-      if (event.source !== presentFrameRef.current?.contentWindow) return;
-      const data = event.data as { type?: unknown } | null;
-      if (data && data.type === "codealta.slides.present.exit") {
-        stopPresent();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("message", onFrameMessage);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("message", onFrameMessage);
-    };
-  }, [presentShow]);
 
   useEffect(() => {
     const activeHost = host;
@@ -1957,23 +1934,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           </>}
         </div>}
     {presentShow && (
-      <div className="slides-present-overlay" role="dialog" aria-modal="true" aria-label={`Presenting ${name}`}>
-        <div className="slides-present-bar">
-          <span>{presentShow.slideCount} {presentShow.slideCount === 1 ? "slide" : "slides"} · Esc to exit</span>
-          <Button size="small" minimal icon={<AppIcon name="close" size={14} />} onClick={stopPresent}>Exit</Button>
-        </div>
-        <iframe
-          key={presentShow.showId}
-          ref={presentFrameRef}
-          className="slides-present-frame"
-          src={presentShow.audienceUrl}
-          title={`Presentation of ${name}`}
-          sandbox="allow-scripts"
-          allow=""
-          referrerPolicy="no-referrer"
-          onLoad={() => { presentFrameRef.current?.focus(); }}
-        />
-      </div>
+      <PresenterView
+        title={name}
+        show={presentShow}
+        currentDraftRevision={view?.revision}
+        onRestartShow={() => {
+          stopPresent();
+          void startPresent();
+        }}
+        onExit={stopPresent}
+      />
     )}
   </div>;
 }

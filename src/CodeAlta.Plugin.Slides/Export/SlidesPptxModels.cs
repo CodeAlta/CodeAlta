@@ -121,7 +121,9 @@ public sealed record SlidesPptxNodeInput(
     IReadOnlyList<SlidesPptxTableCell>? TableCells = null,
     IReadOnlyList<double>? ColumnWidthsPx = null,
     IReadOnlyList<double>? RowHeightsPx = null,
-    SlidesPptxImageInput? Image = null);
+    SlidesPptxImageInput? Image = null,
+    int? Step = null,
+    string? MatchKey = null);
 
 /// <summary>One slide ready to be serialized into <c>ppt/slides/slideN.xml</c>.</summary>
 public sealed record SlidesPptxSlideInput(
@@ -130,7 +132,8 @@ public sealed record SlidesPptxSlideInput(
     bool Skipped,
     string? BackgroundHex,
     IReadOnlyList<SlidesPptxNodeInput> Nodes,
-    string? NotesText = null);
+    string? NotesText = null,
+    string? Transition = null);
 
 /// <summary>Full resolved deck ready for pure-C# OpenXML packaging.</summary>
 public sealed record SlidesPptxDeckInput(

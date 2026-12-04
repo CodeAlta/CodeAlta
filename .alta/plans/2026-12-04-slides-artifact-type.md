@@ -911,7 +911,7 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
 ### Slice 4 — 4-Tier Motion, Living Diagrams & Dual-Window Speaker View
 *Goal: Deliver smooth, accessible animations (including living SVG diagrams and Magic Move) and upgrade the Slice 1 audience snapshot boundary into a zero-leak dual-window Speaker View for live talks.*
 
-- [ ] **4.1 Unified Motion State Machine & Player Runtime**
+- [x] **4.1 Unified Motion State Machine & Player Runtime**
   - Implement pure deterministic `reduceMotionState` (`motionReducer.ts`) shared by Focus `▶ Preview Motion`, Presenter, and Export still captures.
   - Support all 4 motion tiers:
     1. **Arrival:** `enter=fade|rise|pop|slide-in|grow` + `delay`/`duration` + scoped `deck.css` `@keyframes` (base CSS = final resting pose).
@@ -919,15 +919,15 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
     3. **Transitions & Magic Move:** `transition="none|fade|push|magic"` + explicit `match="<key>"` FLIP interpolation (duplicate/broken pairs warn and degrade to `fade`); `Duplicate for Magic Move` rail command.
     4. **Living Diagrams & Animated Shader Backgrounds:** Safe inline `<svg>` (`<animate>`, `<animateMotion>`, `<animateTransform>`) + scoped CSS loops + **WebGL fragment shader backgrounds** (`shader="aurora|ripple|kenburns|mesh|custom"` or `::: shader {image="assets/hero.jpg" speed=0.6 still=1500ms poster="assets/hero.jpg"}` with safe built-in presets or optional inline GLSL fragment shader animating a local background image texture `u_image` + `u_time` + `u_resolution`), paused in thumbnails/background, deterministic `still=<ms>` / `poster=` phase capture (seeking shader `u_time` and SVG/Web Animations timeline before static PPTX/PDF capture), graceful fallback to static background image when WebGL is unavailable or `prefers-reduced-motion: reduce`, global **Pause motion** toggle, and WCAG ≤ 3 flashes/sec validator in `check-deck`.
   - Add Motion tab in `artifact-slides-editor` (entrance preset, delay/duration, reorderable click-step groups, Magic Move pair inspector, in-place `▶ Preview Motion`) and expose `Include build steps` / `One slide per build step` in `SlidesPptxExporter` & `SlidesPdfExporter` options.
-- [ ] **4.2 Native PPTX `p:timing` & Verified `p159:morph` Emission**
+- [x] **4.2 Native PPTX `p:timing` & Verified `p159:morph` Emission**
   - Implement `SlidesPptxTimingWriter` to emit native `<p:timing>` `mainSeq` on-click groups targeting exact emitted shape IDs for build steps (plus optional *1 slide per build step* mode for PDF & PPTX handouts).
   - Emit `<p:transition>` on the **incoming** slide (`p:fade`, `p:push`), and emit `<mc:AlternateContent><mc:Choice Requires="p159"><p:transition><p159:morph option="byObject"/></p:transition></mc:Choice><mc:Fallback><p:transition><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>` with PowerPoint `!!<match>` object names when adjacent matched objects share compatible native types (falling back cleanly to `fade` with a receipt note otherwise).
-- [ ] **4.3 Dual-Window Speaker View (`PresentationShowController` + `DesktopWindows`)**
+- [x] **4.3 Dual-Window Speaker View (`PresentationShowController` + `DesktopWindows`)**
   - Extend `src/CodeAlta/Desktop/Artifacts/PresentationShowController.cs` + `ArtifactsRpc.Present.cs` + `DesktopWindows.cs` on top of Slice 1's frozen audience snapshot route:
     - Single-monitor safe default: audience-only fullscreen.
     - Multi-monitor: host display picker with *"Share audience window only"* badge, secondary audience window explicitly created **without** application RPC binding (`DesktopWindows`) pointing strictly at the frozen audience route, and `PresenterView.tsx` Speaker Console (current slide/step, next step/slide preview, notes, elapsed timer, `B` blackout, `G` jump, pause motion, *"New draft saved — restart show"* banner when background edits occur).
     - External monitor disconnect immediately blanks/stops the show and invalidates the audience route token.
-- [ ] **4.4 Slice 4 verification & stop/go gate**
+- [x] **4.4 Slice 4 verification & stop/go gate** *(all automated Core, Desktop, OpenXmlValidator, and Frontend motionReducer tests green; interactive `--dev` validation runs in the final E2E pass)*
   - Automated state-machine tests (`motionReducer.test.ts`), deterministic `still=1500ms` capture repeatability test, dual-window audience-route isolation tests (including post-edit, stop, and display-disconnect revocation), PPTX `p:timing` (asserting target shape IDs exist) + incoming-slide `p159:morph` + older-reader fade fallback verification in PowerPoint & LibreOffice Impress, and two-monitor connect/disconnect manual test in Debug `--dev`.
 
 ---

@@ -39,7 +39,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         FileExtension = ".pptx",
         MediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","default":false},"includeSkipped":{"type":"boolean","default":false}},"additionalProperties":false}""",
+        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","default":false},"includeSkipped":{"type":"boolean","default":false},"includeBuildSteps":{"type":"boolean","default":true}},"additionalProperties":false}""",
         Handler = new SlidesPptxExporter(),
     };
 
@@ -162,7 +162,14 @@ public sealed class SlidesPptxExporter : IArtifactExporter
     {
         foreach (var node in nodes)
         {
-            if (node.Kind == SlideNodeKind.SvgIsland)
+            if (node.Kind == SlideNodeKind.Shader)
+            {
+                losses.Add(new ArtifactProblem(
+                    "slides.pptx.shaderStillFallback",
+                    $"Slide `{seg.SlideId}` animated shader `{node.NodeId}` exports as a deterministic static still frame in PPTX.",
+                    seg.SourceFile));
+            }
+            else if (node.Kind == SlideNodeKind.SvgIsland)
             {
                 losses.Add(new ArtifactProblem(
                     "slides.pptx.svgIslandFallback",
@@ -204,7 +211,8 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             : SlidesExportProfile.EditableDeck;
         var includeNotes = obj.TryGetProperty("includeNotes", out var n) && n.ValueKind == JsonValueKind.True;
         var includeSkipped = obj.TryGetProperty("includeSkipped", out var s) && s.ValueKind == JsonValueKind.True;
-        return new SlidesPptxOptions(profile, includeNotes, includeSkipped);
+        var includeBuildSteps = !obj.TryGetProperty("includeBuildSteps", out var b) || b.ValueKind != JsonValueKind.False;
+        return new SlidesPptxOptions(profile, includeNotes, includeSkipped, includeBuildSteps);
     }
 }
 

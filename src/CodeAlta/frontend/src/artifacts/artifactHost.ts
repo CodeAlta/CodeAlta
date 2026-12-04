@@ -192,8 +192,18 @@ export type ArtifactsApi = Readonly<{
   board?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; boardJson?: string | null }>>;
   presentStart?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{
     status: string; showId?: string | null; frozenRevision?: string | null; slideCount?: number | null; audienceUrl?: string | null; error?: string | null;
+    slides?: readonly ArtifactPresentSpeakerSlide[] | null;
   }>>;
   presentStop?(request: { expectedEpoch: string; showId: string }): Promise<Readonly<{ status: string }>>;
+}>;
+
+/** Speaker-console slide summary returned strictly to the Desktop host (never on the audience route). */
+export type ArtifactPresentSpeakerSlide = Readonly<{
+  id: string;
+  title: string;
+  stepCount: number;
+  notesMarkdown?: string | null;
+  transition: string;
 }>;
 
 /** Frozen audience-only presentation show started via `presentStart`. */
@@ -202,6 +212,7 @@ export type ArtifactPresentShow = Readonly<{
   frozenRevision: string;
   slideCount: number;
   audienceUrl: string;
+  slides?: readonly ArtifactPresentSpeakerSlide[];
 }>;
 
 /** Live status of one bound input on a consumer artifact. */
@@ -426,6 +437,7 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
             frozenRevision: reply.frozenRevision ?? "",
             slideCount: reply.slideCount ?? 0,
             audienceUrl: reply.audienceUrl,
+            ...(reply.slides ? { slides: reply.slides } : {}),
           },
         };
       } catch {

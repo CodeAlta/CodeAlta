@@ -87,7 +87,7 @@ public static partial class SlidesHtmlBundler
         }
 
         // Walk ONLY real DOM media attributes (ignoring code/pre prose text).
-        foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href], image[xlink\\:href]"))
+        foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href], image[xlink\\:href], [data-shader-image], [data-shader-poster]"))
         {
             if (el.GetAttribute("src") is { Length: > 0 } src)
                 el.SetAttribute("src", InlineUrl(src));
@@ -95,6 +95,10 @@ public static partial class SlidesHtmlBundler
                 el.SetAttribute("poster", InlineUrl(poster));
             if (el.GetAttribute("href") is { Length: > 0 } href && !href.StartsWith('#'))
                 el.SetAttribute("href", InlineUrl(href));
+            if (el.GetAttribute("data-shader-image") is { Length: > 0 } shaderImg)
+                el.SetAttribute("data-shader-image", InlineUrl(shaderImg));
+            if (el.GetAttribute("data-shader-poster") is { Length: > 0 } shaderPoster)
+                el.SetAttribute("data-shader-poster", InlineUrl(shaderPoster));
         }
 
         // Walk ONLY <style> blocks for CSS url(...) references (never prose text).
@@ -128,11 +132,13 @@ public static partial class SlidesHtmlBundler
                 refs.Add(resolved);
         }
 
-        foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href]"))
+        foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href], [data-shader-image], [data-shader-poster]"))
         {
             TryAdd(el.GetAttribute("src"));
             TryAdd(el.GetAttribute("poster"));
             TryAdd(el.GetAttribute("href"));
+            TryAdd(el.GetAttribute("data-shader-image"));
+            TryAdd(el.GetAttribute("data-shader-poster"));
         }
 
         foreach (var styleEl in doc.QuerySelectorAll("style"))

@@ -4,13 +4,22 @@ using CodeAlta.Plugin.Slides.Compile;
 
 namespace CodeAlta.Desktop.Artifacts;
 
+/// <summary>Speaker-only slide metadata returned strictly to the authenticated Desktop presenter console (NEVER served on the audience route).</summary>
+internal sealed record PresentationSpeakerSlide(
+    string Id,
+    string Title,
+    int StepCount,
+    string? NotesMarkdown,
+    string Transition);
+
 /// <summary>Snapshot metadata for an active audience-safe presentation show.</summary>
 internal sealed record PresentationShowSnapshot(
     string ShowId,
     string ArtifactToken,
     string FrozenRevision,
     int SlideCount,
-    string AudienceUrl);
+    string AudienceUrl,
+    IReadOnlyList<PresentationSpeakerSlide> Slides);
 
 /// <summary>
 /// Owns frozen, allowlisted audience-only presentation shows for <c>type: "slides"</c>. Compiles audience HTML directly
@@ -81,11 +90,14 @@ internal sealed class PresentationShowController
             allowlisted[rel] = (bytes, SlidesHtmlBundler.MimeTypeForExtension(Path.GetExtension(rel)));
         }
 
-        var visibleCount = compiled.Scene.Slides.Count(static s => !s.Skipped);
+        var speakerSlides = compiled.Scene.Slides
+            .Where(static s => !s.Skipped)
+            .Select(static s => new PresentationSpeakerSlide(s.Id, s.Title, s.StepCount, s.NotesMarkdown, s.Transition))
+            .ToArray();
         if (_views.TryOpenAudienceSnapshot(view.Token, view.Folder, revision, allowlisted) is not { } snapshot)
             return null;
 
-        return new PresentationShowSnapshot(snapshot.Token, view.Token, revision, visibleCount, snapshot.IndexUrl);
+        return new PresentationShowSnapshot(snapshot.Token, view.Token, revision, speakerSlides.Length, snapshot.IndexUrl, speakerSlides);
     }
 
     /// <summary>Stops an active presentation show and immediately revokes its frozen audience URL.</summary>

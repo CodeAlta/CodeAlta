@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Plugin.Slides.Compile;
 using Markdig;
 using Markdig.Extensions.CustomContainers;
 using Markdig.Extensions.GenericAttributes;
@@ -422,6 +423,7 @@ public static partial class SlidesMarkdownParser
                 "block" => SlideNodeKind.Block,
                 "steps" => SlideNodeKind.Steps,
                 "chart" => SlideNodeKind.Chart,
+                "shader" => SlideNodeKind.Shader,
                 _ => SlideNodeKind.Block,
             };
 
@@ -431,17 +433,21 @@ public static partial class SlidesMarkdownParser
 
             FrameGeometry? frame = kind == SlideNodeKind.Frame ? ParseFrameGeometry(attrs) : null;
             MotionMetadata? motion = ParseMotionMetadata(attrs);
+            ShaderMetadata? shader = kind == SlideNodeKind.Shader ? ParseShaderMetadata(attrs, rawMarkdown, slideId, sourceFile, diagnostics) : null;
 
             var children = new List<SlideNodeAst>();
-            var childIdx = 0;
-            foreach (var child in container)
+            if (kind != SlideNodeKind.Shader)
             {
-                var converted = ConvertBlock(
-                    child, slideId, effectiveLayout, slotName, $"{parentKey}/{nodeId}",
-                    childIdx++, container.Count,
-                    sourceFile, contentSpan, utf16ToUtf8, parseStartChar, mdStartLineOffset,
-                    sliceText, mdText, fileBytes, ref anonCounter, diagnostics);
-                if (converted is not null) children.Add(converted);
+                var childIdx = 0;
+                foreach (var child in container)
+                {
+                    var converted = ConvertBlock(
+                        child, slideId, effectiveLayout, slotName, $"{parentKey}/{nodeId}",
+                        childIdx++, container.Count,
+                        sourceFile, contentSpan, utf16ToUtf8, parseStartChar, mdStartLineOffset,
+                        sliceText, mdText, fileBytes, ref anonCounter, diagnostics);
+                    if (converted is not null) children.Add(converted);
+                }
             }
 
             var openingHash = ComputeSha256Hex(fileBytes.AsSpan(openingLineSpan.ByteOffset, openingLineSpan.ByteLength));
@@ -461,7 +467,8 @@ public static partial class SlidesMarkdownParser
                 SpanSha256: openingHash,
                 StructuralGuardSha256: structuralGuard,
                 Children: children,
-                RawAttributes: attrs);
+                RawAttributes: attrs,
+                Shader: shader);
         }
 
         if (block is HeadingBlock heading)
@@ -1163,6 +1170,80 @@ public static partial class SlidesMarkdownParser
         while (indent + count < line.Length && line[indent + count] == fenceChar) count++;
         if (count < minLen) return false;
         return string.IsNullOrWhiteSpace(line.Substring(indent + count));
+    }
+
+    private static ShaderMetadata ParseShaderMetadata(
+        IReadOnlyDictionary<string, string> attrs,
+        string rawMarkdown,
+        string slideId,
+        string sourceFile,
+        List<ArtifactProblem> diagnostics)
+    {
+        var preset = attrs.TryGetValue("preset", out var p) && !string.IsNullOrWhiteSpace(p) ? p.Trim().ToLowerInvariant() : "aurora";
+        if (!SlidesShaderRuntime.BuiltInPresets.Contains(preset, StringComparer.OrdinalIgnoreCase))
+        {
+            diagnostics.Add(new ArtifactProblem("slides.unknownShaderPreset", $"Slide `{slideId}` uses unknown shader preset `{preset}`; falling back to `aurora`.", sourceFile));
+            preset = "aurora";
+        }
+
+        string? image = null;
+        if (attrs.TryGetValue("image", out var img) && !string.IsNullOrWhiteSpace(img))
+        {
+            if (SlidesShaderRuntime.IsSafeShaderAssetPath(img)) image = img.Trim().Replace('\\', '/');
+            else diagnostics.Add(new ArtifactProblem("slides.invalidShaderAsset", $"Slide `{slideId}` shader `image` must be a local `assets/...` path.", sourceFile));
+        }
+
+        string? poster = null;
+        if (attrs.TryGetValue("poster", out var pst) && !string.IsNullOrWhiteSpace(pst))
+        {
+            if (SlidesShaderRuntime.IsSafeShaderAssetPath(pst)) poster = pst.Trim().Replace('\\', '/');
+            else diagnostics.Add(new ArtifactProblem("slides.invalidShaderAsset", $"Slide `{slideId}` shader `poster` must be a local `assets/...` path.", sourceFile));
+        }
+
+        var speed = attrs.TryGetValue("speed", out var sp) && double.TryParse(sp, NumberStyles.Float, CultureInfo.InvariantCulture, out var sv) && double.IsFinite(sv) ? Math.Clamp(sv, 0.0, 4.0) : 0.6;
+        var intensity = attrs.TryGetValue("intensity", out var it) && double.TryParse(it, NumberStyles.Float, CultureInfo.InvariantCulture, out var iv) && double.IsFinite(iv) ? Math.Clamp(iv, 0.0, 2.0) : 0.5;
+        var opacity = attrs.TryGetValue("opacity", out var op) && double.TryParse(op, NumberStyles.Float, CultureInfo.InvariantCulture, out var ov) && double.IsFinite(ov) ? Math.Clamp(ov, 0.05, 1.0) : 1.0;
+        var stillMs = 1500.0;
+        if (attrs.TryGetValue("still", out var st) && !string.IsNullOrWhiteSpace(st))
+        {
+            var trimmed = st.Trim();
+            if (trimmed.EndsWith("ms", StringComparison.OrdinalIgnoreCase) && double.TryParse(trimmed[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) && double.IsFinite(ms))
+                stillMs = Math.Clamp(ms, 0.0, 60_000.0);
+            else if (trimmed.EndsWith('s') && double.TryParse(trimmed[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var sec) && double.IsFinite(sec))
+                stillMs = Math.Clamp(sec * 1000.0, 0.0, 60_000.0);
+            else if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var rawMs) && double.IsFinite(rawMs))
+                stillMs = Math.Clamp(rawMs, 0.0, 60_000.0);
+        }
+
+        // Extract optional inline GLSL fragment shader from inner body (stripping outer ::: and optional ```glsl fences).
+        string? customGlsl = null;
+        var lines = rawMarkdown.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        if (lines.Length >= 3)
+        {
+            var inner = string.Join('\n', lines[1..^1]).Trim();
+            if (inner.StartsWith("```", StringComparison.Ordinal))
+            {
+                var innerLines = inner.Split('\n');
+                if (innerLines.Length >= 3 && innerLines[^1].TrimStart().StartsWith("```", StringComparison.Ordinal))
+                {
+                    inner = string.Join('\n', innerLines[1..^1]).Trim();
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(inner))
+            {
+                if (SlidesShaderRuntime.TryValidateCustomGlsl(inner, out var glslErr))
+                {
+                    customGlsl = inner;
+                }
+                else
+                {
+                    diagnostics.Add(new ArtifactProblem("slides.invalidShaderGlsl", $"Slide `{slideId}` custom shader was ignored: {glslErr}", sourceFile));
+                }
+            }
+        }
+
+        return new ShaderMetadata(preset, image, poster, speed, intensity, opacity, stillMs, customGlsl);
     }
 
     private static bool StartsMultilineHtmlCommentBlock(string line)

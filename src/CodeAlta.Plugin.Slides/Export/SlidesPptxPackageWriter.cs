@@ -110,6 +110,59 @@ public sealed class SlidesPptxPackageWriter
                 MapStructuralFallbackSlide(seg, ast.Frontmatter, nodes, losses, pngFallback);
             }
 
+            // Attach AST Step and MatchKey metadata (inheriting from ancestor frame/block containers) onto emitted PPTX nodes!
+            var motionById = new Dictionary<string, (int? Step, string? Match)>(StringComparer.Ordinal);
+            void IndexAst(IReadOnlyList<SlideNodeAst> list, int? inheritedStep, string? inheritedMatch)
+            {
+                foreach (var n in list)
+                {
+                    var effStep = n.Motion?.Step ?? inheritedStep;
+                    var effMatch = !string.IsNullOrWhiteSpace(n.Motion?.Match) ? n.Motion.Match : inheritedMatch;
+                    motionById[n.NodeId] = (effStep, effMatch);
+                    if (n.Children is { Count: > 0 } ch) IndexAst(ch, effStep, effMatch);
+                }
+            }
+            IndexAst(seg.Nodes, null, null);
+            for (var ni = 0; ni < nodes.Count; ni++)
+            {
+                var nd = nodes[ni];
+                if (motionById.TryGetValue(nd.Name, out var mot))
+                {
+                    nodes[ni] = nd with { Step = mot.Step ?? nd.Step, MatchKey = mot.Match ?? nd.MatchKey };
+                }
+            }
+
+            // If this slide has a shader background and we are in Editable mode without a captured shader island, emit its static poster/fallback behind content.
+            if (options.Profile != SlidesExportProfile.VisualCopy)
+            {
+                var shaderNode = seg.Nodes.FirstOrDefault(static n => n.Kind == SlideNodeKind.Shader);
+                if (shaderNode is not null && !nodes.Any(n => string.Equals(n.Name, shaderNode.NodeId, StringComparison.Ordinal)))
+                {
+                    byte[]? shaderImg = null;
+                    var captured = measured?.IslandCaptures.FirstOrDefault(c => string.Equals(c.CaptureId, shaderNode.NodeId, StringComparison.Ordinal));
+                    if (captured is not null)
+                    {
+                        shaderImg = captured.PngBytes;
+                    }
+                    else if ((shaderNode.Shader?.Poster ?? shaderNode.Shader?.Image) is { Length: > 0 } relImg
+                             && SlidesMarkdownParser.IsLinkFreeRelativePath(ast.ArtifactFolder, relImg, out var imgPath)
+                             && File.Exists(imgPath)
+                             && Path.GetExtension(imgPath).Equals(".png", StringComparison.OrdinalIgnoreCase))
+                    {
+                        shaderImg = File.ReadAllBytes(imgPath);
+                    }
+
+                    nodes.Insert(0, new SlidesPptxNodeInput(
+                        Name: shaderNode.NodeId,
+                        Kind: SlidesPptxNodeKind.Picture,
+                        X: 0,
+                        Y: 0,
+                        Width: ast.Frontmatter.Canvas.Width,
+                        Height: ast.Frontmatter.Canvas.Height,
+                        Image: new SlidesPptxImageInput(shaderImg ?? pngFallback, null, $"Shader background ({shaderNode.Shader?.Preset ?? "aurora"})")));
+                }
+            }
+
             var notes = options.IncludeNotes && !string.IsNullOrWhiteSpace(seg.NotesMarkdown)
                 ? seg.NotesMarkdown.Trim()
                 : null;
@@ -120,7 +173,8 @@ public sealed class SlidesPptxPackageWriter
                 Skipped: seg.Header.Skip,
                 BackgroundHex: measured?.BackgroundHex ?? "0F172A",
                 Nodes: nodes,
-                NotesText: notes));
+                NotesText: notes,
+                Transition: seg.Header.Transition ?? ast.Frontmatter.Defaults.Transition));
         }
 
         if (options.Profile == SlidesExportProfile.StrictEditable && losses.Count > 0)
@@ -247,7 +301,7 @@ public sealed class SlidesPptxPackageWriter
                 var layoutNum = layoutIndexById.TryGetValue(slide.LayoutId, out var li) ? li : 1;
                 var hasNotes = slideNotesIndices.Contains(sIdx);
 
-                WriteXmlEntry(zip, $"ppt/slides/slide{slideNum}.xml", w => WriteSlide(w, slide, sIdx, nodeMediaMap));
+                WriteXmlEntry(zip, $"ppt/slides/slide{slideNum}.xml", w => WriteSlide(w, slide, sIdx, nodeMediaMap, options));
                 WriteXmlEntry(zip, $"ppt/slides/_rels/slide{slideNum}.xml.rels", w => WriteSlideRels(w, layoutNum, hasNotes ? slideNum : null, slideMediaRels[sIdx]));
 
                 if (hasNotes)
@@ -956,7 +1010,8 @@ public sealed class SlidesPptxPackageWriter
         XmlWriter w,
         SlidesPptxSlideInput slide,
         int slideIndex,
-        Dictionary<(int SlideIdx, int NodeIdx), (string PngRelId, string? SvgRelId)> nodeMediaMap)
+        Dictionary<(int SlideIdx, int NodeIdx), (string PngRelId, string? SvgRelId)> nodeMediaMap,
+        SlidesPptxOptions options)
     {
         w.WriteStartElement("p", "sld", NsP);
         w.WriteAttributeString("xmlns", "a", null, NsA);
@@ -979,21 +1034,33 @@ public sealed class SlidesPptxPackageWriter
         WriteGroupShapeHeader(w);
 
         uint nextShapeId = 2;
+        var stepShapes = new List<(int Step, uint ShapeId)>();
         for (var nIdx = 0; nIdx < slide.Nodes.Count; nIdx++)
         {
             var node = slide.Nodes[nIdx];
+            uint? emittedId = null;
             switch (node.Kind)
             {
                 case SlidesPptxNodeKind.ShapeText:
-                    WriteShapeTextNode(w, nextShapeId++, node);
+                    emittedId = nextShapeId++;
+                    WriteShapeTextNode(w, emittedId.Value, node);
                     break;
                 case SlidesPptxNodeKind.Table:
-                    WriteTableNode(w, nextShapeId++, node);
+                    emittedId = nextShapeId++;
+                    WriteTableNode(w, emittedId.Value, node);
                     break;
                 case SlidesPptxNodeKind.Picture:
                     if (nodeMediaMap.TryGetValue((slideIndex, nIdx), out var media))
-                        WritePictureNode(w, nextShapeId++, node, media.PngRelId, media.SvgRelId);
+                    {
+                        emittedId = nextShapeId++;
+                        WritePictureNode(w, emittedId.Value, node, media.PngRelId, media.SvgRelId);
+                    }
                     break;
+            }
+
+            if (emittedId is { } id && node.Step is > 0)
+            {
+                stepShapes.Add((node.Step.Value, id));
             }
         }
 
@@ -1004,6 +1071,12 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("a", "masterClrMapping", NsA);
         w.WriteEndElement();
         w.WriteEndElement();
+
+        SlidesPptxTimingWriter.WriteTransition(w, slide.Transition);
+        if (options.IncludeBuildSteps && stepShapes.Count > 0)
+        {
+            SlidesPptxTimingWriter.WriteTiming(w, stepShapes);
+        }
 
         w.WriteEndElement();
     }
@@ -1026,7 +1099,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("p", "nvSpPr", NsP);
         w.WriteStartElement("p", "cNvPr", NsP);
         w.WriteAttributeString("id", shapeId.ToString(CultureInfo.InvariantCulture));
-        w.WriteAttributeString("name", node.Name);
+        w.WriteAttributeString("name", string.IsNullOrWhiteSpace(node.MatchKey) ? node.Name : $"!!{node.MatchKey}");
         w.WriteEndElement();
         w.WriteStartElement("p", "cNvSpPr", NsP);
         if (node.PlaceholderType is null)
@@ -1098,7 +1171,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("p", "nvGraphicFramePr", NsP);
         w.WriteStartElement("p", "cNvPr", NsP);
         w.WriteAttributeString("id", shapeId.ToString(CultureInfo.InvariantCulture));
-        w.WriteAttributeString("name", node.Name);
+        w.WriteAttributeString("name", string.IsNullOrWhiteSpace(node.MatchKey) ? node.Name : $"!!{node.MatchKey}");
         w.WriteEndElement();
         w.WriteStartElement("p", "cNvGraphicFramePr", NsP);
         w.WriteStartElement("a", "graphicFrameLocks", NsA);

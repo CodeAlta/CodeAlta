@@ -21,6 +21,27 @@ type SlideTableCellInfo = Readonly<{
   structuralGuardSha256?: string | null;
 }>;
 
+type SlideNodeMotion = Readonly<{
+  step?: number | null;
+  enter?: string | null;
+  delay?: string | null;
+  duration?: string | null;
+  match?: string | null;
+  stillMs?: number | null;
+  poster?: string | null;
+}>;
+
+type SlideNodeShader = Readonly<{
+  preset: string;
+  image?: string | null;
+  poster?: string | null;
+  speed: number;
+  intensity: number;
+  opacity: number;
+  stillMs: number;
+  hasCustomGlsl?: boolean;
+}>;
+
 type SlideNodeDetail = Readonly<{
   id: string;
   kind: string;
@@ -30,6 +51,8 @@ type SlideNodeDetail = Readonly<{
   structuralGuardSha256?: string | null;
   textEditable: boolean;
   frame?: SlideNodeFrame | null;
+  motion?: SlideNodeMotion | null;
+  shader?: SlideNodeShader | null;
   cells?: readonly SlideTableCellInfo[] | null;
 }>;
 
@@ -91,7 +114,7 @@ export default function SlidesEditor() {
   const alta = useAlta();
   const [state, setState] = useState<ArtifactEditorState | null>(null);
   const [data, setData] = useState<SlidesInspectPayload | null>(null);
-  const [tab, setTab] = useState<"slide" | "element" | "deck">("slide");
+  const [tab, setTab] = useState<"slide" | "element" | "motion" | "deck">("slide");
   const [notesDraft, setNotesDraft] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [textDraft, setTextDraft] = useState("");
@@ -290,7 +313,7 @@ export default function SlidesEditor() {
       <Tabs
         id="slides-inspector-tabs"
         selectedTabId={tab}
-        onChange={next => setTab(next as "slide" | "element" | "deck")}
+        onChange={next => setTab(next as "slide" | "element" | "motion" | "deck")}
         renderActiveTabPanelOnly
       >
         <Tab
@@ -635,6 +658,134 @@ export default function SlidesEditor() {
             </>
           ) : (
             <NonIdealState title="No elements on this slide" description="Use the insert bar below the canvas to add text, frames, tables, or diagrams." />
+          )}
+        />
+
+        <Tab
+          id="motion"
+          title="Motion"
+          panel={slide ? (
+            <>
+              <PropertySection title="Slide Transition & Magic Move" defaultOpen>
+                <PropertyRow label="Transition">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={slide.transition}
+                    options={["fade", "push", "magic", "none"].map(v => ({ label: v, value: v }))}
+                    onChange={e => void runOp("set-slide", { id: slide.id, transition: e.currentTarget.value })}
+                  />
+                </PropertyRow>
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <Button
+                    size="small"
+                    fill
+                    disabled={busy}
+                    onClick={() => void runOp("duplicate-for-magic-move", { slideId: slide.id })}
+                  >
+                    Duplicate for Magic Move
+                  </Button>
+                </div>
+              </PropertySection>
+
+              {activeNode && (activeNode.kind === "Frame" || activeNode.kind === "Block" || activeNode.kind === "Shader") && (
+                <PropertySection title={`Element Motion (${activeNode.id})`} defaultOpen>
+                  <PropertyRow label="Entrance">
+                    <HTMLSelect
+                      fill
+                      disabled={busy}
+                      value={activeNode.motion?.enter ?? "none"}
+                      options={["none", "fade", "rise", "pop", "slide-in", "grow"].map(v => ({ label: v, value: v }))}
+                      onChange={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, enter: e.currentTarget.value === "none" ? null : e.currentTarget.value })}
+                    />
+                  </PropertyRow>
+                  <PropertyRow label="Click Step">
+                    <NumericInput
+                      size="small"
+                      fill
+                      min={0}
+                      max={20}
+                      disabled={busy}
+                      value={activeNode.motion?.step ?? 0}
+                      onValueChange={v => {
+                        if (!Number.isFinite(v)) return;
+                        void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, step: v <= 0 ? null : Math.round(v) });
+                      }}
+                    />
+                  </PropertyRow>
+                  <PropertyRow label="Match Key">
+                    <InputGroup
+                      size="small"
+                      disabled={busy}
+                      defaultValue={activeNode.motion?.match ?? ""}
+                      placeholder="e.g. hero-card"
+                      onBlur={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, match: e.currentTarget.value.trim() || null })}
+                    />
+                  </PropertyRow>
+                </PropertySection>
+              )}
+
+              {activeNode?.shader && (
+                <PropertySection title={`Shader Background (${activeNode.id})`} defaultOpen>
+                  <PropertyRow label="Preset">
+                    <HTMLSelect
+                      fill
+                      disabled={busy}
+                      value={activeNode.shader.preset}
+                      options={["aurora", "ripple", "kenburns", "mesh", "waves", "custom"].map(v => ({ label: v, value: v }))}
+                      onChange={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, preset: e.currentTarget.value })}
+                    />
+                  </PropertyRow>
+                  <PropertyRow label="Image">
+                    <InputGroup
+                      size="small"
+                      disabled={busy}
+                      defaultValue={activeNode.shader.image ?? ""}
+                      placeholder="assets/images/hero.jpg"
+                      onBlur={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, image: e.currentTarget.value.trim() || null })}
+                    />
+                  </PropertyRow>
+                  <PropertyRow label="Speed / Int">
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <NumericInput
+                        size="small"
+                        fill
+                        min={0}
+                        max={4}
+                        stepSize={0.1}
+                        disabled={busy}
+                        value={activeNode.shader.speed}
+                        onValueChange={v => { if (Number.isFinite(v)) void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, speed: v }); }}
+                      />
+                      <NumericInput
+                        size="small"
+                        fill
+                        min={0}
+                        max={2}
+                        stepSize={0.1}
+                        disabled={busy}
+                        value={activeNode.shader.intensity}
+                        onValueChange={v => { if (Number.isFinite(v)) void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, intensity: v }); }}
+                      />
+                    </div>
+                  </PropertyRow>
+                  <PropertyRow label="Still (ms)">
+                    <NumericInput
+                      size="small"
+                      fill
+                      min={0}
+                      max={60000}
+                      stepSize={250}
+                      disabled={busy}
+                      value={activeNode.shader.stillMs}
+                      onValueChange={v => { if (Number.isFinite(v)) void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, stillMs: v }); }}
+                    />
+                  </PropertyRow>
+                </PropertySection>
+              )}
+            </>
+          ) : (
+            <NonIdealState title="No slide selected" />
           )}
         />
 

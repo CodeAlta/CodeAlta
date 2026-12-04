@@ -78,6 +78,17 @@ public sealed record MotionMetadata(
     double? StillMs = null,
     string? Poster = null);
 
+/// <summary>Animated WebGL shader background metadata attached to a <c>::: shader</c> container.</summary>
+public sealed record ShaderMetadata(
+    string Preset = "aurora",
+    string? Image = null,
+    string? Poster = null,
+    double Speed = 0.6,
+    double Intensity = 0.5,
+    double Opacity = 1.0,
+    double StillMs = 1500,
+    string? CustomFragmentGlsl = null);
+
 /// <summary>Semantic kind of a parsed slide AST node.</summary>
 public enum SlideNodeKind
 {
@@ -107,6 +118,8 @@ public enum SlideNodeKind
     Steps,
     /// <summary>Structured chart container (<c>::: chart</c>).</summary>
     Chart,
+    /// <summary>Animated WebGL fragment shader background (<c>::: shader</c>).</summary>
+    Shader,
     /// <summary>Raw sanitized HTML block.</summary>
     Html,
 }
@@ -137,7 +150,8 @@ public sealed record SlideNodeAst(
     string StructuralGuardSha256,
     IReadOnlyList<SlideTableCellAst>? Cells = null,
     IReadOnlyList<SlideNodeAst>? Children = null,
-    IReadOnlyDictionary<string, string>? RawAttributes = null);
+    IReadOnlyDictionary<string, string>? RawAttributes = null,
+    ShaderMetadata? Shader = null);
 
 /// <summary>One slide segment in a deck (either inline inside <c>deck.md</c> or included from <c>slides/*.md</c>).</summary>
 public sealed record SlideSegmentAst(

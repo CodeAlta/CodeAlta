@@ -60,11 +60,18 @@ public static class SlideLayoutRecipes
         foreach (var slot in recipe.Slots) slotMap[slot] = [];
 
         var frames = new List<SlideNodeAst>();
+        var shaders = new List<SlideNodeAst>();
         var unmapped = new List<(string SlotName, SlideNodeAst Node)>();
         var titleFilled = false;
 
         foreach (var node in nodes)
         {
+            if (node.Kind == SlideNodeKind.Shader)
+            {
+                shaders.Add(node);
+                continue;
+            }
+
             if (node.Kind == SlideNodeKind.Frame)
             {
                 frames.Add(node);
@@ -113,12 +120,13 @@ public static class SlideLayoutRecipes
             }
         }
 
-        return new SlideSlotAssignment(slotMap, frames, unmapped);
+        return new SlideSlotAssignment(slotMap, frames, unmapped, shaders);
     }
 }
 
-/// <summary>Result of assigning slide AST nodes to layout recipe slots, pinned frames, and unmapped overflow.</summary>
+/// <summary>Result of assigning slide AST nodes to layout recipe slots, pinned frames, shader backgrounds, and unmapped overflow.</summary>
 public sealed record SlideSlotAssignment(
     IReadOnlyDictionary<string, List<SlideNodeAst>> Slots,
     IReadOnlyList<SlideNodeAst> Frames,
-    IReadOnlyList<(string SlotName, SlideNodeAst Node)> UnmappedSlots);
+    IReadOnlyList<(string SlotName, SlideNodeAst Node)> UnmappedSlots,
+    IReadOnlyList<SlideNodeAst>? Shaders = null);

@@ -901,6 +901,20 @@ public sealed partial class SlidesArtifactType
                         ["poster"] = m.Poster,
                     };
                 }
+                if (n.Shader is { } sh)
+                {
+                    item["shader"] = new JsonObject
+                    {
+                        ["preset"] = sh.Preset,
+                        ["image"] = sh.Image,
+                        ["poster"] = sh.Poster,
+                        ["speed"] = sh.Speed,
+                        ["intensity"] = sh.Intensity,
+                        ["opacity"] = sh.Opacity,
+                        ["stillMs"] = sh.StillMs,
+                        ["hasCustomGlsl"] = !string.IsNullOrWhiteSpace(sh.CustomFragmentGlsl),
+                    };
+                }
                 if (n.Cells is { Count: > 0 } cells)
                 {
                     var cellsArr = new JsonArray();
@@ -1061,6 +1075,160 @@ public sealed partial class SlidesArtifactType
             Output = outDoc.RootElement.Clone(),
             Diagnostics = allDiagnostics,
         });
+    }
+
+    private static ValueTask<ArtifactOperationResult> SetMotionAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var ast = SlidesMarkdownParser.Parse(context.Folder);
+        EnsureNoFatalRootErrors(ast);
+        var slideId = GetRequiredString(context.Input, "slideId");
+        var nodeId = GetRequiredString(context.Input, "nodeId");
+        var seg = ast.Segments[FindSegmentIndex(ast, slideId)];
+        var node = FindNodeRecursive(seg.Nodes, nodeId)
+            ?? throw new ArtifactOperationException("slides.nodeNotFound", $"Node `{nodeId}` was not found on slide `{slideId}`.");
+
+        if (node.OpeningLineSpan is not { } openSpan)
+            throw new ArtifactOperationException("slides.notAContainer", $"Node `{nodeId}` must be a container (`::: block`, `::: frame`, or `::: shader`) to edit motion/shader attributes directly.");
+
+        var srcBytes = ast.SourceFiles[seg.SourceFile];
+        var origLineBytes = srcBytes.AsSpan(openSpan.ByteOffset, openSpan.ByteLength).ToArray();
+        var origLine = Encoding.UTF8.GetString(origLineBytes);
+        var eolSuffix = origLine.EndsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : origLine.EndsWith('\n') ? "\n" : "";
+        var cleanLine = origLine.TrimEnd('\r', '\n');
+
+        var braceOpen = cleanLine.IndexOf('{');
+        var braceClose = cleanLine.LastIndexOf('}');
+        var prefix = braceOpen >= 0 ? cleanLine[..braceOpen].TrimEnd() : cleanLine.TrimEnd();
+
+        var attrs = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (node.RawAttributes is not null)
+        {
+            foreach (var (k, v) in node.RawAttributes)
+            {
+                if (!string.Equals(k, "id", StringComparison.OrdinalIgnoreCase))
+                    attrs[k] = v;
+            }
+        }
+
+        void UpdateStringAttr(string inputKey, string attrKey, string[]? allowed = null)
+        {
+            if (context.Input is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty(inputKey, out var prop)) return;
+            if (prop.ValueKind == JsonValueKind.Null) { attrs.Remove(attrKey); return; }
+            var val = prop.GetString()?.Trim();
+            if (string.IsNullOrEmpty(val)) { attrs.Remove(attrKey); return; }
+            if (allowed is not null && !allowed.Contains(val, StringComparer.OrdinalIgnoreCase))
+                throw new ArtifactOperationException("slides.invalidInput", $"Invalid value `{val}` for `{inputKey}`.");
+            attrs[attrKey] = val;
+        }
+
+        void UpdateNumAttr(string inputKey, string attrKey, string suffix = "")
+        {
+            if (context.Input is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty(inputKey, out var prop)) return;
+            if (prop.ValueKind == JsonValueKind.Null) { attrs.Remove(attrKey); return; }
+            if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out var d) && double.IsFinite(d))
+                attrs[attrKey] = FmtNum(d) + suffix;
+        }
+
+        UpdateStringAttr("enter", "enter", ["fade", "rise", "pop", "slide-in", "grow", "none"]);
+        UpdateNumAttr("step", "step");
+        UpdateStringAttr("delay", "delay");
+        UpdateStringAttr("duration", "duration");
+        UpdateStringAttr("match", "match");
+        UpdateNumAttr("stillMs", "still", "ms");
+        if (node.Kind == SlideNodeKind.Shader)
+        {
+            UpdateStringAttr("preset", "preset", [.. SlidesShaderRuntime.BuiltInPresets]);
+            if (context.Input is { ValueKind: JsonValueKind.Object } objImg && objImg.TryGetProperty("image", out var imgEl))
+            {
+                if (imgEl.ValueKind == JsonValueKind.Null || string.IsNullOrWhiteSpace(imgEl.GetString())) attrs.Remove("image");
+                else if (SlidesShaderRuntime.IsSafeShaderAssetPath(imgEl.GetString())) attrs["image"] = imgEl.GetString()!.Trim().Replace('\\', '/');
+                else throw new ArtifactOperationException("slides.invalidInput", "Shader `image` must be a local `assets/...` path.");
+            }
+            if (context.Input is { ValueKind: JsonValueKind.Object } objPost && objPost.TryGetProperty("poster", out var postEl))
+            {
+                if (postEl.ValueKind == JsonValueKind.Null || string.IsNullOrWhiteSpace(postEl.GetString())) attrs.Remove("poster");
+                else if (SlidesShaderRuntime.IsSafeShaderAssetPath(postEl.GetString())) attrs["poster"] = postEl.GetString()!.Trim().Replace('\\', '/');
+                else throw new ArtifactOperationException("slides.invalidInput", "Shader `poster` must be a local `assets/...` path.");
+            }
+            UpdateNumAttr("speed", "speed");
+            UpdateNumAttr("intensity", "intensity");
+            UpdateNumAttr("opacity", "opacity");
+        }
+
+        var parts = new List<string> { $"#{node.NodeId}" };
+        foreach (var (k, v) in attrs)
+        {
+            var needsQuotes = v.Contains(' ') || v.Contains('/') || v.Contains(':');
+            parts.Add(needsQuotes ? $"{k}=\"{v.Replace("\"", "", StringComparison.Ordinal)}\"" : $"{k}={v}");
+        }
+
+        var newLine = $"{prefix} {{{string.Join(' ', parts)}}}{eolSuffix}";
+        var newLineBytes = Utf8.GetBytes(newLine);
+        var updated = SlidesSourcePatcher.SpliceBytes(srcBytes, openSpan.ByteOffset, openSpan.ByteLength, newLineBytes);
+        File.WriteAllBytes(ArtifactPath.Combine(context.Folder, seg.SourceFile), updated);
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        var changed = new List<string> { seg.SourceFile };
+        changed.AddRange(compiled.WrittenFiles);
+
+        var undo = CreatePatchSpanUndo(seg.SourceFile, openSpan.ByteOffset, newLineBytes.Length, newLineBytes, origLineBytes, $"Update motion on {nodeId}");
+        using var outDoc = JsonDocument.Parse(new JsonObject { ["slideId"] = slideId, ["nodeId"] = nodeId }.ToJsonString());
+        return new(new ArtifactOperationResult
+        {
+            Changed = changed,
+            Output = outDoc.RootElement.Clone(),
+            Undo = undo,
+            Diagnostics = compiled.Diagnostics,
+        });
+    }
+
+    private static async ValueTask<ArtifactOperationResult> DuplicateForMagicMoveAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var slideId = GetRequiredString(context.Input, "slideId");
+        var ast = SlidesMarkdownParser.Parse(context.Folder);
+        EnsureNoFatalRootErrors(ast);
+        var seg = ast.Segments[FindSegmentIndex(ast, slideId)];
+
+        // 1. Ensure top-level frames on the source slide have stable `match=` keys so both slides share identical keys!
+        var matchCounter = 1;
+        var changed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var frame in seg.Nodes.Where(static n => n.Kind == SlideNodeKind.Frame))
+        {
+            if (!string.IsNullOrWhiteSpace(frame.Motion?.Match)) continue;
+            using var matchIn = JsonDocument.Parse(new JsonObject
+            {
+                ["slideId"] = slideId,
+                ["nodeId"] = frame.NodeId,
+                ["match"] = $"mm-{matchCounter++}",
+            }.ToJsonString());
+            var mRes = await SetMotionAsync(new ArtifactOperationContext(context.Folder, context.Manifest, matchIn.RootElement), ct).ConfigureAwait(false);
+            foreach (var c in mRes.Changed ?? []) changed.Add(c);
+        }
+
+        // 2. Duplicate the slide right after the source slide.
+        using var dupIn = JsonDocument.Parse(new JsonObject { ["ids"] = new JsonArray((JsonNode)JsonValue.Create(slideId)!) }.ToJsonString());
+        var dupRes = await DuplicateSlidesAsync(new ArtifactOperationContext(context.Folder, context.Manifest, dupIn.RootElement), ct).ConfigureAwait(false);
+        foreach (var c in dupRes.Changed ?? []) changed.Add(c);
+        var createdId = dupRes.Output!.Value.GetProperty("createdIds")[0].GetString()!;
+
+        // 3. Set `transition="magic"` on the newly duplicated incoming slide.
+        using var transIn = JsonDocument.Parse(new JsonObject { ["id"] = createdId, ["transition"] = "magic" }.ToJsonString());
+        var transRes = await SetSlideAsync(new ArtifactOperationContext(context.Folder, context.Manifest, transIn.RootElement), ct).ConfigureAwait(false);
+        foreach (var c in transRes.Changed ?? []) changed.Add(c);
+
+        using var outDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["sourceSlideId"] = slideId,
+            ["createdSlideId"] = createdId,
+            ["transition"] = "magic",
+        }.ToJsonString());
+
+        return new ArtifactOperationResult
+        {
+            Changed = [.. changed],
+            Output = outDoc.RootElement.Clone(),
+            Diagnostics = transRes.Diagnostics,
+        };
     }
 
     private static ValueTask<ArtifactOperationResult> PreviewExportOpAsync(ArtifactOperationContext context, CancellationToken ct)

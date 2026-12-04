@@ -105,9 +105,16 @@ public static class SlidesCompiler
         var totalVisible = ast.Segments.Count(static s => !s.Header.Skip);
         var visibleNumber = 0;
 
+        // WCAG 2.3.1 Three Flashes check on user deck.css: flag infinite animations faster than 333ms (> 3 Hz).
+        if (!string.IsNullOrWhiteSpace(deckCss))
+        {
+            ValidateDeckCssFlashRisk(deckCss, diagnostics);
+        }
+
         for (var i = 0; i < ast.Segments.Count; i++)
         {
             var seg = ast.Segments[i];
+            ValidateDuplicateMatchKeys(seg, diagnostics);
             var (recipe, variant) = SlideLayoutRecipes.Resolve(seg.Header.Layout ?? ast.Frontmatter.Defaults.Layout, ast.Frontmatter);
             var assignment = SlideLayoutRecipes.Assign(recipe, seg.Nodes);
             var title = ExtractSlideTitle(seg, i);
@@ -251,8 +258,17 @@ public static class SlidesCompiler
         sb.Append("<section class=\"slide-root\" data-slide-id=\"").Append(Enc(model.Id))
           .Append("\" data-recipe=\"").Append(Enc(recipe.Id))
           .Append("\" data-tone=\"").Append(Enc(model.Tone))
+          .Append("\" data-transition=\"").Append(Enc(model.Transition))
           .Append("\" data-ds-mode=\"").Append(Enc(model.Mode))
           .Append("\">\n");
+
+        if (assignment.Shaders is { Count: > 0 } shaders)
+        {
+            foreach (var shader in shaders)
+            {
+                SlidesShaderRuntime.RenderShaderHtml(sb, shader, assetPrefix);
+            }
+        }
 
         if (!string.Equals(chromeMode, "hide", StringComparison.OrdinalIgnoreCase))
         {
@@ -292,9 +308,7 @@ public static class SlidesCompiler
         {
             var g = frame.Frame ?? new FrameGeometry(96, 96, 480, 240);
             sb.Append("  <div class=\"slide-frame\" data-alta-id=\"").Append(Enc(frame.NodeId)).Append("\"");
-            if (frame.Motion?.Step is { } st) sb.Append(" data-step=\"").Append(st.ToString(CultureInfo.InvariantCulture)).Append('"');
-            if (!string.IsNullOrWhiteSpace(frame.Motion?.Match)) sb.Append(" data-match=\"").Append(Enc(frame.Motion.Match)).Append('"');
-            if (frame.Motion?.StillMs is { } still) sb.Append(" data-still-ms=\"").Append(still.ToString("0.##", CultureInfo.InvariantCulture)).Append('"');
+            AppendMotionAttributes(sb, frame.Motion);
             sb.Append(" style=\"left:").Append(g.X.ToString("0.##", CultureInfo.InvariantCulture))
               .Append("px;top:").Append(g.Y.ToString("0.##", CultureInfo.InvariantCulture))
               .Append("px;width:").Append(g.Width.ToString("0.##", CultureInfo.InvariantCulture))
@@ -302,6 +316,10 @@ public static class SlidesCompiler
               .Append("px;z-index:").Append(g.Layer.ToString(CultureInfo.InvariantCulture));
             if (Math.Abs(g.Rotation) > 0.01)
                 sb.Append(";transform:rotate(").Append(g.Rotation.ToString("0.##", CultureInfo.InvariantCulture)).Append("deg)");
+            if (!string.IsNullOrWhiteSpace(frame.Motion?.Delay))
+                sb.Append(";--enter-delay:").Append(Enc(frame.Motion.Delay));
+            if (!string.IsNullOrWhiteSpace(frame.Motion?.Duration))
+                sb.Append(";--enter-duration:").Append(Enc(frame.Motion.Duration));
             sb.Append(";\">\n");
             if (frame.Children is { Count: > 0 } children)
             {
@@ -317,13 +335,25 @@ public static class SlidesCompiler
 
     private static void RenderNodeHtml(StringBuilder sb, SlideNodeAst node, string assetPrefix)
     {
+        if (node.Kind == SlideNodeKind.Shader)
+        {
+            SlidesShaderRuntime.RenderShaderHtml(sb, node, assetPrefix);
+            return;
+        }
+
         if (node.Kind is SlideNodeKind.Block or SlideNodeKind.Steps or SlideNodeKind.Chart)
         {
             sb.Append("<div data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
-            if (node.Motion?.Step is { } s) sb.Append(" data-step=\"").Append(s.ToString(CultureInfo.InvariantCulture)).Append('"');
-            if (!string.IsNullOrWhiteSpace(node.Motion?.Enter)) sb.Append(" data-enter=\"").Append(Enc(node.Motion.Enter)).Append('"');
+            AppendMotionAttributes(sb, node.Motion);
             if (node.Kind == SlideNodeKind.Steps) sb.Append(" data-steps=\"true\"");
             if (node.Kind == SlideNodeKind.Chart) sb.Append(" data-chart=\"true\"");
+            if (!string.IsNullOrWhiteSpace(node.Motion?.Delay) || !string.IsNullOrWhiteSpace(node.Motion?.Duration))
+            {
+                sb.Append(" style=\"");
+                if (!string.IsNullOrWhiteSpace(node.Motion?.Delay)) sb.Append("--enter-delay:").Append(Enc(node.Motion.Delay)).Append(';');
+                if (!string.IsNullOrWhiteSpace(node.Motion?.Duration)) sb.Append("--enter-duration:").Append(Enc(node.Motion.Duration)).Append(';');
+                sb.Append('"');
+            }
             sb.Append('>');
             if (node.Children is { Count: > 0 } children)
             {
@@ -338,7 +368,9 @@ public static class SlidesCompiler
         {
             var sanitized = SlideHtmlSanitizer.SanitizeFragment(node.MarkdownText, allowExternalLinks: false);
             sb.Append("<div class=\"slide-svg-island\" data-alta-id=\"").Append(Enc(node.NodeId))
-              .Append("\" data-layout-capture=\"island\">").Append(sanitized).Append("</div>\n");
+              .Append("\" data-layout-capture=\"island\"");
+            AppendMotionAttributes(sb, node.Motion);
+            sb.Append('>').Append(sanitized).Append("</div>\n");
             return;
         }
 
@@ -352,9 +384,18 @@ public static class SlidesCompiler
             clean = RewriteRelativeAssetSrc(clean, assetPrefix);
         }
 
-        sb.Append("<div class=\"slide-node\" data-alta-id=\"").Append(Enc(node.NodeId)).Append("\">")
-          .Append(clean)
-          .Append("</div>\n");
+        sb.Append("<div class=\"slide-node\" data-alta-id=\"").Append(Enc(node.NodeId)).Append("\"");
+        AppendMotionAttributes(sb, node.Motion);
+        sb.Append('>').Append(clean).Append("</div>\n");
+    }
+
+    private static void AppendMotionAttributes(StringBuilder sb, MotionMetadata? motion)
+    {
+        if (motion is null) return;
+        if (motion.Step is { } st) sb.Append(" data-step=\"").Append(st.ToString(CultureInfo.InvariantCulture)).Append('"');
+        if (!string.IsNullOrWhiteSpace(motion.Enter)) sb.Append(" data-enter=\"").Append(Enc(motion.Enter)).Append('"');
+        if (!string.IsNullOrWhiteSpace(motion.Match)) sb.Append(" data-match=\"").Append(Enc(motion.Match)).Append('"');
+        if (motion.StillMs is { } still) sb.Append(" data-still-ms=\"").Append(still.ToString("0.##", CultureInfo.InvariantCulture)).Append('"');
     }
 
     private static string RewriteRelativeAssetSrc(string html, string assetPrefix)
@@ -385,7 +426,12 @@ public static class SlidesCompiler
             sb.Append("@layer ds-slides {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssThemeUrls(dsSlidesCss, assetPrefix + "inputs/theme/"))).Append("\n}\n");
         if (!string.IsNullOrWhiteSpace(deckCss))
             sb.Append("@layer deck-theme {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssDeckAssetUrls(deckCss, assetPrefix))).Append("\n}\n");
-        sb.Append("  </style>\n</head>\n<body>\n").Append(bodyHtml).Append("\n</body>\n</html>\n");
+        sb.Append("  </style>\n</head>\n<body>\n").Append(bodyHtml).Append('\n');
+        if (bodyHtml.Contains("slide-shader-bg", StringComparison.Ordinal))
+        {
+            sb.Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');
+        }
+        sb.Append("</body>\n</html>\n");
         return sb.ToString();
     }
 
@@ -462,16 +508,108 @@ public static class SlidesCompiler
             const jumpBox = document.getElementById('deck-jump');
             const jumpInput = document.getElementById('deck-jump-input');
             const w = Number(vp.dataset.w) || 1920, h = Number(vp.dataset.h) || 1080;
-            let idx = 0;
+            let idx = 0, step = 0;
+
+            // Auto-assign sequential data-step on list items inside ::: steps containers.
+            for (const slideEl of slides) {
+              let autoStep = 1;
+              for (const stepsBox of slideEl.querySelectorAll('[data-steps="true"]')) {
+                for (const li of stepsBox.querySelectorAll('li')) {
+                  if (!li.hasAttribute('data-step')) li.setAttribute('data-step', String(autoStep++));
+                }
+              }
+            }
+
+            const maxStepOf = (slideEl) => {
+              let max = 0;
+              for (const el of slideEl.querySelectorAll('[data-step]')) {
+                const v = Number(el.getAttribute('data-step'));
+                if (Number.isFinite(v) && v > max) max = v;
+              }
+              return max;
+            };
+
+            const applySteps = (slideEl, currentStep) => {
+              for (const el of slideEl.querySelectorAll('[data-step]')) {
+                const s = Number(el.getAttribute('data-step')) || 0;
+                if (s > currentStep) {
+                  el.setAttribute('data-step-state', 'hidden');
+                  el.setAttribute('aria-hidden', 'true');
+                } else if (s === currentStep) {
+                  el.setAttribute('data-step-state', 'current');
+                  el.removeAttribute('aria-hidden');
+                } else {
+                  el.setAttribute('data-step-state', 'past');
+                  el.removeAttribute('aria-hidden');
+                }
+              }
+            };
+
+            const runMagicMove = (prevSlide, nextSlide) => {
+              if (!prevSlide || !nextSlide || prevSlide === nextSlide) return;
+              if (document.documentElement.dataset.motionPaused === 'true') return;
+              if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+              const trans = nextSlide.querySelector('.slide-root')?.getAttribute('data-transition');
+              if (trans !== 'magic') return;
+              const prevRects = new Map();
+              for (const el of prevSlide.querySelectorAll('[data-match]')) {
+                const k = el.getAttribute('data-match');
+                if (k && !prevRects.has(k)) prevRects.set(k, el.getBoundingClientRect());
+              }
+              requestAnimationFrame(() => {
+                for (const el of nextSlide.querySelectorAll('[data-match]')) {
+                  const k = el.getAttribute('data-match');
+                  const from = k ? prevRects.get(k) : null;
+                  if (!from || from.width <= 0 || from.height <= 0) continue;
+                  const to = el.getBoundingClientRect();
+                  if (to.width <= 0 || to.height <= 0) continue;
+                  const dx = from.left - to.left;
+                  const dy = from.top - to.top;
+                  const sx = from.width / to.width;
+                  const sy = from.height / to.height;
+                  el.animate([
+                    { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, transformOrigin: 'top left' },
+                    { transform: 'none', transformOrigin: 'top left' }
+                  ], { duration: 480, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+                }
+              });
+            };
+
             const fit = () => {
               const s = Math.min(window.innerWidth / w, window.innerHeight / h);
               vp.style.transform = `scale(${s})`;
             };
-            const show = (next) => {
+            const show = (nextIdx, nextStep = 0) => {
               if (!slides.length) { hud.textContent = '0 / 0'; return; }
-              idx = Math.max(0, Math.min(slides.length - 1, next));
+              const prevSlide = slides[idx];
+              idx = Math.max(0, Math.min(slides.length - 1, nextIdx));
+              const active = slides[idx];
+              const maxS = maxStepOf(active);
+              step = Math.max(0, Math.min(maxS, nextStep));
               slides.forEach((el, i) => el.setAttribute('data-active', i === idx ? 'true' : 'false'));
-              hud.textContent = `${idx + 1} / ${slides.length}`;
+              applySteps(active, step);
+              if (prevSlide && prevSlide !== active) runMagicMove(prevSlide, active);
+              hud.textContent = maxS > 0 ? `${idx + 1} / ${slides.length} · step ${step}/${maxS}` : `${idx + 1} / ${slides.length}`;
+              try {
+                if (window.parent && window.parent !== window) {
+                  window.parent.postMessage({ type: 'codealta.slides.present.state', slideId: active.dataset.slideId, index: idx, step, maxStep: maxS }, '*');
+                }
+              } catch {}
+            };
+            const advance = () => {
+              if (!slides.length) return;
+              const maxS = maxStepOf(slides[idx]);
+              if (step < maxS) show(idx, step + 1);
+              else if (idx < slides.length - 1) show(idx + 1, 0);
+            };
+            const retreat = () => {
+              if (!slides.length) return;
+              if (step > 0) show(idx, step - 1);
+              else if (idx > 0) show(idx - 1, maxStepOf(slides[idx - 1]));
+            };
+            const togglePauseMotion = (explicit) => {
+              const next = typeof explicit === 'boolean' ? explicit : document.documentElement.dataset.motionPaused !== 'true';
+              document.documentElement.dataset.motionPaused = next ? 'true' : 'false';
             };
             const closeJump = () => {
               jumpBox.setAttribute('data-open', 'false');
@@ -489,7 +627,7 @@ public static class SlidesCompiler
               if (e.key === 'Enter') {
                 e.preventDefault();
                 const n = Number(jumpInput.value);
-                if (Number.isInteger(n) && n >= 1 && n <= slides.length) show(n - 1);
+                if (Number.isInteger(n) && n >= 1 && n <= slides.length) show(n - 1, 0);
                 closeJump();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
@@ -499,22 +637,46 @@ public static class SlidesCompiler
             });
             jumpInput.addEventListener('blur', closeJump);
             window.addEventListener('resize', fit);
+            window.addEventListener('message', (e) => {
+              if (e.source !== window.parent) return;
+              const msg = e.data;
+              if (!msg || msg.type !== 'codealta.slides.present.command') return;
+              if (msg.cmd === 'next') advance();
+              else if (msg.cmd === 'prev') retreat();
+              else if (msg.cmd === 'blackout') blackout.setAttribute('data-on', msg.on ? 'true' : 'false');
+              else if (msg.cmd === 'pauseMotion') togglePauseMotion(Boolean(msg.paused));
+              else if (msg.cmd === 'jump') {
+                const targetIdx = typeof msg.slideId === 'string'
+                  ? slides.findIndex(s => s.dataset.slideId === msg.slideId)
+                  : Number(msg.index);
+                if (targetIdx >= 0 && targetIdx < slides.length) show(targetIdx, Number(msg.step) || 0);
+              }
+            });
             window.addEventListener('keydown', (e) => {
               if (jumpBox.getAttribute('data-open') === 'true') return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'codealta.slides.present.exit' }, '*'); } catch {}
-              } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); show(idx + 1); }
-              else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); show(idx - 1); }
-              else if (e.key === 'Home') { e.preventDefault(); show(0); }
-              else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1); }
+              } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); advance(); }
+              else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); retreat(); }
+              else if (e.key === 'Home') { e.preventDefault(); show(0, 0); }
+              else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1, 0); }
               else if (e.key === 'b' || e.key === 'B') { blackout.setAttribute('data-on', blackout.getAttribute('data-on') === 'true' ? 'false' : 'true'); }
+              else if (e.key === 'p' || e.key === 'P') { togglePauseMotion(); }
               else if (e.key === 'g' || e.key === 'G') { e.preventDefault(); openJump(); }
             });
             fit();
-            show(0);
+            show(0, 0);
           })();
           </script>
+        """);
+
+        if (visibleSlides.Any(static s => s.BodyInnerHtml.Contains("slide-shader-bg", StringComparison.Ordinal)))
+        {
+            sb.Append('\n').Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');
+        }
+
+        sb.Append("""
         </body>
         </html>
         """);
@@ -612,6 +774,11 @@ public static class SlidesCompiler
         foreach (var node in nodes)
         {
             if (node.Motion?.Step is { } st && st > max) max = st;
+            if (node.Kind == SlideNodeKind.Steps)
+            {
+                var itemCount = CountListItemsInMarkdown(node.MarkdownText);
+                if (itemCount > max) max = itemCount;
+            }
             if (node.Children is { Count: > 0 } children)
             {
                 var childMax = ComputeMaxStep(children);
@@ -620,6 +787,71 @@ public static class SlidesCompiler
         }
 
         return max;
+    }
+
+    private static int CountListItemsInMarkdown(string md)
+    {
+        var count = 0;
+        foreach (var raw in md.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var trimmed = raw.TrimStart();
+            if (trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal))
+            {
+                count++;
+            }
+            else if (trimmed.Length >= 3 && char.IsDigit(trimmed[0]))
+            {
+                var dot = trimmed.IndexOf(". ", StringComparison.Ordinal);
+                if (dot is > 0 and <= 3 && trimmed[..dot].All(char.IsDigit)) count++;
+            }
+        }
+        return count;
+    }
+
+    private static void ValidateDuplicateMatchKeys(SlideSegmentAst seg, List<ArtifactProblem> diagnostics)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Walk(IReadOnlyList<SlideNodeAst> list)
+        {
+            foreach (var n in list)
+            {
+                if (!string.IsNullOrWhiteSpace(n.Motion?.Match) && !seen.Add(n.Motion.Match))
+                {
+                    diagnostics.Add(new ArtifactProblem(
+                        "slides.duplicateMatchKey",
+                        $"Slide `{seg.SlideId}` defines duplicate Magic Move match key `{n.Motion.Match}`; duplicate pairs degrade to fade.",
+                        seg.SourceFile));
+                }
+                if (n.Children is { Count: > 0 } children) Walk(children);
+            }
+        }
+        Walk(seg.Nodes);
+    }
+
+    private static void ValidateDeckCssFlashRisk(string deckCss, List<ArtifactProblem> diagnostics)
+    {
+        // WCAG 2.3.1 Three Flashes: flag infinite animations faster than 333ms (> 3 Hz).
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+            deckCss,
+            @"animation(?:-duration)?\s*:[^;]*\binfinite\b[^;]*;",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            var decl = m.Value;
+            var durMatch = System.Text.RegularExpressions.Regex.Match(
+                decl,
+                @"\b(\d+(?:\.\d+)?)(ms|s)\b",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!durMatch.Success) continue;
+            if (!double.TryParse(durMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var val)) continue;
+            var ms = string.Equals(durMatch.Groups[2].Value, "s", StringComparison.OrdinalIgnoreCase) ? val * 1000.0 : val;
+            if (ms > 0 && ms < 333.0)
+            {
+                diagnostics.Add(new ArtifactProblem(
+                    "slides.wcagFlashRisk",
+                    $"Infinite CSS animation in `deck.css` has duration {ms:0.##}ms (< 333ms, exceeding WCAG 3 flashes/sec threshold).",
+                    "deck.css"));
+            }
+        }
     }
 
     private static string? ReadOptionalThemeFile(string artifactFolder, string relPath)

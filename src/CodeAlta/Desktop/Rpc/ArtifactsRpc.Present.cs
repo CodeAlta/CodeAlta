@@ -36,7 +36,12 @@ internal sealed partial class ArtifactsService
 
                 var after = service.Open(view.Folder);
                 if (string.Equals(after.Revision ?? string.Empty, revBefore, StringComparison.Ordinal))
-                    return new("ok", show.ShowId, show.FrozenRevision, show.SlideCount, show.AudienceUrl);
+                {
+                    var slides = show.Slides
+                        .Select(static s => new ArtifactPresentSpeakerSlideDto(s.Id, s.Title, s.StepCount, s.NotesMarkdown, s.Transition))
+                        .ToArray();
+                    return new("ok", show.ShowId, show.FrozenRevision, show.SlideCount, show.AudienceUrl, Slides: slides);
+                }
 
                 // Artifact changed mid-capture: immediately revoke the mixed-revision snapshot and retry once.
                 _present.Stop(show.ShowId);
@@ -63,6 +68,14 @@ internal sealed partial class ArtifactsService
     }
 }
 
+/// <summary>Speaker-console metadata for one visible slide (strictly returned to Desktop host; never on the audience route).</summary>
+internal sealed record ArtifactPresentSpeakerSlideDto(
+    string Id,
+    string Title,
+    int StepCount,
+    string? NotesMarkdown,
+    string Transition);
+
 /// <summary>Result of starting a frozen audience-only presentation show.</summary>
 internal sealed record ArtifactPresentStartResponse(
     string Status,
@@ -70,7 +83,8 @@ internal sealed record ArtifactPresentStartResponse(
     string? FrozenRevision = null,
     int? SlideCount = null,
     string? AudienceUrl = null,
-    string? Error = null);
+    string? Error = null,
+    IReadOnlyList<ArtifactPresentSpeakerSlideDto>? Slides = null);
 
 /// <summary>Request to stop an active presentation show and revoke its audience URL.</summary>
 internal sealed record ArtifactPresentStopRequest(string ExpectedEpoch, string ShowId);

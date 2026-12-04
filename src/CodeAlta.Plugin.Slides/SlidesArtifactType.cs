@@ -81,8 +81,11 @@ public sealed partial class SlidesArtifactType : IArtifactType
         new() { Name = "apply-edits", Description = "Executes a batch of slide edit operations atomically with optional `dryRun` preview.", Staged = true, InputSchema = """{"type":"object","properties":{"actions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"operation":{"type":"string"},"input":{"type":["object","null"]}},"required":["operation"]}},"dryRun":{"type":"boolean"}},"required":["actions"],"additionalProperties":false}""", Handler = ApplyEditsAsync },
         new() { Name = "patch-span", Description = "Applies a guarded byte-exact source span replacement (used for exact Undo/Redo of block inserts, deletions, and frame promotions).", Staged = true, InputSchema = """{"type":"object","properties":{"sourceFile":{"type":"string"},"byteOffset":{"type":"integer","minimum":0},"deleteLength":{"type":"integer","minimum":0},"expectedSpanSha256":{"type":"string"},"replacementBase64":{"type":"string"},"label":{"type":["string","null"]}},"required":["sourceFile","byteOffset","deleteLength","expectedSpanSha256","replacementBase64"],"additionalProperties":false}""", Handler = PatchSpanAsync },
         // Slice 3 theme detach & export preflight operations.
-        new() { Name = "detach-theme-keeping-look", Description = "Snapshots used redistributable styles and assets from `inputs/theme/` into `deck.css` and `assets/theme/` before detaching the `theme` slot.", Staged = true, Handler = DetachThemeKeepingLookAsync },
+        new() { Name = "detach-theme-keeping-look", Description = "Snapshots used redistributable styles and assets from `inputs/theme/` into `deck.css` and `assets/theme/` and atomically detaches the `theme` slot.", Staged = true, Handler = DetachThemeKeepingLookAsync },
         new() { Name = "preview-export", Description = "Returns preflight export loss diagnostics for a format and options without writing any file.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"format":{"type":"string"},"includeReview":{"type":"boolean"},"options":{"type":["object","null"]}},"required":["format"],"additionalProperties":false}""", Handler = PreviewExportOpAsync },
+        // Slice 4 motion, shader & Magic Move operations.
+        new() { Name = "set-motion", Description = "Updates motion attributes (`enter`, `step`, `delay`, `duration`, `match`, `still`) or shader background parameters (`preset`, `image`, `poster`, `speed`, `intensity`, `opacity`) on a container node.", Staged = true, HotApply = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"nodeId":{"type":"string"},"enter":{"type":["string","null"]},"step":{"type":["integer","null"]},"delay":{"type":["string","null"]},"duration":{"type":["string","null"]},"match":{"type":["string","null"]},"stillMs":{"type":["number","null"]},"preset":{"type":["string","null"]},"image":{"type":["string","null"]},"poster":{"type":["string","null"]},"speed":{"type":["number","null"]},"intensity":{"type":["number","null"]},"opacity":{"type":["number","null"]}},"required":["slideId","nodeId"],"additionalProperties":false}""", Handler = SetMotionAsync },
+        new() { Name = "duplicate-for-magic-move", Description = "Duplicates a slide with `transition=\"magic\"` and assigns matching `match` keys on shared frames for Magic Move / PPTX Morph.", Staged = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"}},"required":["slideId"],"additionalProperties":false}""", Handler = DuplicateForMagicMoveAsync },
     ];
 
     /// <inheritdoc />
@@ -378,8 +381,13 @@ public sealed partial class SlidesArtifactType : IArtifactType
         var lastSeg = ast.Segments[indices[^1]];
         var rootBytes = ast.SourceFiles[ast.RootFile];
         var insertOffset = lastSeg.RootDirectiveSpan.ByteOffset + lastSeg.RootDirectiveSpan.ByteLength;
+        var leadingSep = insertOffset >= 2 && rootBytes[insertOffset - 1] == (byte)'\n' && (rootBytes[insertOffset - 2] == (byte)'\n' || (insertOffset >= 3 && rootBytes[insertOffset - 2] == (byte)'\r' && rootBytes[insertOffset - 3] == (byte)'\n'))
+            ? string.Empty
+            : insertOffset >= 1 && rootBytes[insertOffset - 1] == (byte)'\n'
+                ? eol
+                : eol + eol;
         var trailingPadding = insertOffset < rootBytes.Length ? eol : string.Empty;
-        var updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, insertOffset, 0, Utf8.GetBytes(insertedChunks.ToString() + trailingPadding));
+        var updatedRoot = SlidesSourcePatcher.SpliceBytes(rootBytes, insertOffset, 0, Utf8.GetBytes(leadingSep + insertedChunks.ToString().TrimStart('\r', '\n') + trailingPadding));
         File.WriteAllBytes(ArtifactPath.Combine(context.Folder, ast.RootFile), updatedRoot);
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
