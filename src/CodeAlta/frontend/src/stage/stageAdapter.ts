@@ -51,6 +51,8 @@ export type StageHostAdapter = Readonly<{
   loadsBoardManifest: boolean;
   /** Whether the tab header shows the isolated fullscreen Present button. */
   supportsPresent: boolean;
+  /** Whether the focused stage docks a collapsible private speaker notes drawer below the canvas. */
+  supportsSpeakerNotes: boolean;
   /** Whether artboards support inline WYSIWYG Markdown document editing inside the canvas. */
   supportsInlineDocEdit: boolean;
   /** Binds rail & canvas callbacks to the current host operation runner. */

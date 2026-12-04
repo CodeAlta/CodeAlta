@@ -7,6 +7,7 @@ export const designSystemStageAdapter: StageHostAdapter = {
   typeId: "design-system",
   loadsBoardManifest: true,
   supportsPresent: false,
+  supportsSpeakerNotes: false,
   supportsInlineDocEdit: true,
   bindActions(ctx: StageAdapterContext, editable: boolean): StageAdapterActions {
     if (!editable) {

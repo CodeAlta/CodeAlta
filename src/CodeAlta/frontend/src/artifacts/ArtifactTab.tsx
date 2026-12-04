@@ -20,6 +20,7 @@ import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, t
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactPresentShow, type ArtifactsApi, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, resolveStageAdapter, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
+import { NotesDrawer, extractNotesFromInspect } from "./slides/NotesDrawer";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -1619,6 +1620,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
             )}
           </>;
           })()}
+          <div className="artifact-stage-column">
           <div ref={stageWrapRef} className="artifact-stage-wrap">
             {board && view ? (() => {
               const boundCanvas = stageAdapter?.bindActions({
@@ -1750,6 +1752,39 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 onClose={() => setActivePin(null)}
               />
             )}
+          </div>
+          {board && view && stageAdapter?.supportsSpeakerNotes && focusedBoard && (
+            <NotesDrawer
+              slideId={focusedBoard.id}
+              slideTitle={focusedBoard.title}
+              slideNumber={(focusedBoard.slideIndex ?? board.artboards.findIndex(b => b.id === focusedBoard.id)) + 1}
+              hasNotes={Boolean(focusedBoard.hasNotes)}
+              revision={view.revision}
+              readOnly={Boolean(view.fromOutside || !editorCalls)}
+              onLoadNotes={async targetSlideId => {
+                if (!editorCalls) return null;
+                const raw = await editorCalls.rpc.invoke("artifact.operate", {
+                  operation: "inspect",
+                  input: { slideId: targetSlideId },
+                  expectedRevision: revisionOf.current,
+                }).catch(() => null);
+                return extractNotesFromInspect(raw);
+              }}
+              onSaveNotes={async (targetSlideId, markdown) => {
+                if (!editorCalls || view.fromOutside) return false;
+                try {
+                  await editorCalls.rpc.invoke("artifact.operate", {
+                    operation: "set-notes",
+                    input: { slideId: targetSlideId, markdown },
+                    expectedRevision: revisionOf.current,
+                  });
+                  return true;
+                } catch {
+                  return false;
+                }
+              }}
+            />
+          )}
           </div>
           {view?.editor && editorCalls && editing && !commenting && !tweaking && <>
             <div className="artifact-inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector"

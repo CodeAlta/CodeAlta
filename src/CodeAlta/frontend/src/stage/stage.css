@@ -949,3 +949,93 @@
   border: 0;
   background: #000;
 }
+
+/* Column wrapper so speaker notes dock cleanly below stage without altering stageWrapRef coordinates */
+.artifact-stage-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Collapsible private speaker notes drawer */
+.slides-notes-drawer {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+}
+
+.slides-notes-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 10px;
+  min-height: 30px;
+}
+
+.slides-notes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.slides-notes-slide-ref {
+  color: var(--muted);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.slides-notes-tag {
+  font-size: 10px;
+}
+
+.slides-notes-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.slides-notes-stats {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.slides-notes-body {
+  padding: 0 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slides-notes-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--danger, #e11d48);
+}
+
+.slides-notes-input {
+  min-height: 92px;
+  max-height: 180px;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.45;
+}

@@ -5,6 +5,7 @@ export const slidesStageAdapter: StageHostAdapter = {
   typeId: "slides",
   loadsBoardManifest: true,
   supportsPresent: true,
+  supportsSpeakerNotes: true,
   supportsInlineDocEdit: false,
   bindActions(ctx: StageAdapterContext, editable: boolean): StageAdapterActions {
     if (!editable) return {};
