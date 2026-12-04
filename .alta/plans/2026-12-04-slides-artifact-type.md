@@ -1,6 +1,6 @@
 ---
 title: Slides artifact type, Markdown round-trip compiler, studio editor, presenter mode, and editable PPTX export
-status: in-progress
+status: done
 created: 2026-12-04
 summary: Adds `slides` as a first-class built-in artifact plugin (`CodeAlta.Plugin.Slides`) with a Git-friendly single/split/hybrid Markdown stream (`deck.md` + `slides/*.md`), AST byte-span round-trip editing, 3-layer Masters/Layouts, 4-tier living motion, optional `design.deck-theme/v1` binding, Focus+Filmstrip / Sorter / opt-in Board / audience-safe Presenter UX, and a 2-stage sealed-Chromium-measured pure C# OpenXML `.pptx` exporter—alongside 9 narrow shared upgrades to the Artifact Core, Stage, Browser printer, and Desktop RPC layers across Slices 0–5.
 ---
