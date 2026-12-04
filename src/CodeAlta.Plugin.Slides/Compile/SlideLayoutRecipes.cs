@@ -12,17 +12,19 @@ public sealed record SlideLayoutRecipe(
 /// <summary>Registry of the 8 built-in slide layout recipes and slot-assignment rules.</summary>
 public static class SlideLayoutRecipes
 {
-    private static readonly Dictionary<string, SlideLayoutRecipe> Recipes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["title"] = new("title", "Title Slide", ["kicker", "title", "subtitle", "meta"], "subtitle"),
-        ["section"] = new("section", "Section Divider", ["kicker", "title", "subtitle"], "subtitle"),
-        ["content"] = new("content", "Title & Content", ["title", "default"], "default"),
-        ["two-column"] = new("two-column", "Two Columns", ["title", "left", "right"], "left"),
-        ["content-chart"] = new("content-chart", "Content & Visual", ["title", "default", "media"], "default"),
-        ["table"] = new("table", "Table", ["title", "default", "caption"], "default"),
-        ["quote"] = new("quote", "Pull Quote", ["quote", "attribution"], "quote"),
-        ["blank"] = new("blank", "Blank Canvas", [], ""),
-    };
+    private static readonly System.Collections.Frozen.FrozenDictionary<string, SlideLayoutRecipe> Recipes = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(
+        new KeyValuePair<string, SlideLayoutRecipe>[]
+        {
+            new("title", new("title", "Title Slide", ["kicker", "title", "subtitle", "meta"], "subtitle")),
+            new("section", new("section", "Section Divider", ["kicker", "title", "subtitle"], "subtitle")),
+            new("content", new("content", "Title & Content", ["title", "default"], "default")),
+            new("two-column", new("two-column", "Two Columns", ["title", "left", "right"], "left")),
+            new("content-chart", new("content-chart", "Content & Visual", ["title", "default", "media"], "default")),
+            new("table", new("table", "Table", ["title", "default", "caption"], "default")),
+            new("quote", new("quote", "Pull Quote", ["quote", "attribution"], "quote")),
+            new("blank", new("blank", "Blank Canvas", [], "")),
+        },
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets all 8 built-in recipe IDs.</summary>
     public static IReadOnlyList<string> AllIds { get; } = ["title", "section", "content", "two-column", "content-chart", "table", "quote", "blank"];

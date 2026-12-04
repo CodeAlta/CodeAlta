@@ -857,15 +857,15 @@ public sealed partial class ArtifactService
         return await CheckUnlockedAsync(full, projectPath, cancellationToken).ConfigureAwait(false);
     }
 
-    private static readonly HashSet<string> UnsafeTreeErrorCodes = new(StringComparer.Ordinal)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> UnsafeTreeErrorCodes = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "archive.link",
         "archive.fileSize",
         "archive.size",
         "archive.entries",
         "archive.entrySize",
         "archive.path",
-    };
+    ], StringComparer.Ordinal);
 
     private async ValueTask<ArtifactCheckResult> CheckUnlockedAsync(string full, string? projectPath, CancellationToken cancellationToken)
     {
@@ -1582,17 +1582,28 @@ public sealed partial class ArtifactService
     public IReadOnlyList<ArtifactExporterRegistration> GetExporters(string? projectPath, string? typeId = null)
     {
         var exporters = new List<ArtifactExporterRegistration>();
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        // Prefer type-specific exporters over generic (Types = []) exporters for the same format id when typeId is known.
-        var ordered = _options.Exporters()
-            .OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1)
-            .ThenBy(exporter => typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && types.Contains(typeId, StringComparer.Ordinal) ? 0 : 1);
-        foreach (var exporter in ordered)
+        var indexById = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var exporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
         {
             if (exporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, exporter.ProjectPath))) continue;
             if (!Offered(exporter.PluginId, exporter.ProjectPath)) continue;
             if (typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
-            if (ids.Add(exporter.Contribution.Id)) exporters.Add(exporter);
+            if (!indexById.TryGetValue(exporter.Contribution.Id, out var existingIndex))
+            {
+                indexById[exporter.Contribution.Id] = exporters.Count;
+                exporters.Add(exporter);
+                continue;
+            }
+            // Preserve registration order (so built-in generic formats like `zip` stay in place) while letting a
+            // type-specific exporter replace a generic (Types = []) exporter of the same scope and format id.
+            var existing = exporters[existingIndex];
+            var sameScope = (existing.ProjectPath is null) == (exporter.ProjectPath is null);
+            var existingGeneric = existing.Contribution.Types is null or { Count: 0 };
+            var candidateSpecific = typeId is not null && exporter.Contribution.Types is { Count: > 0 } specific && specific.Contains(typeId, StringComparer.Ordinal);
+            if (sameScope && existingGeneric && candidateSpecific)
+            {
+                exporters[existingIndex] = exporter;
+            }
         }
 
         return exporters;

@@ -35,37 +35,39 @@ public static class SlideThemes
     private const string SansBody = "'Segoe UI', -apple-system, 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif";
     private const string Mono = "'Cascadia Code', 'Cascadia Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace";
 
-    private static readonly Dictionary<string, SlideThemeDefinition> Themes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["editorial-dark"] = new(
-            Id: "editorial-dark", DisplayName: "Editorial Dark", DefaultMode: "dark",
-            Dark: new("#0F172A", "#1E293B", "#F8FAFC", "#A3B1C6", "#38BDF8", "#082F49", "#334155"),
-            Light: new("#F8FAFC", "#E9EEF5", "#0F172A", "#475569", "#0369A1", "#FFFFFF", "#CBD5E1"),
-            FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono),
-        ["swiss-paper"] = new(
-            Id: "swiss-paper", DisplayName: "Swiss Paper", DefaultMode: "light",
-            Dark: new("#141311", "#24221E", "#FAF9F6", "#B5AFA5", "#F87171", "#2B0B0B", "#3D3A34"),
-            Light: new("#FAF9F6", "#EFECE6", "#111827", "#4B5563", "#DC2626", "#FFFFFF", "#D6D3CD"),
-            FontDisplay: "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif",
-            FontBody: "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif",
-            FontMono: Mono),
-        ["midnight-tech"] = new(
-            Id: "midnight-tech", DisplayName: "Midnight Tech", DefaultMode: "dark",
-            Dark: new("#09090B", "#18181B", "#FAFAFA", "#A1A1AA", "#A78BFA", "#1E1B4B", "#2E2E33"),
-            Light: new("#FAFAFA", "#EFEFF2", "#09090B", "#52525B", "#6D28D9", "#FFFFFF", "#D4D4D8"),
-            FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono),
-        ["warm-canvas"] = new(
-            Id: "warm-canvas", DisplayName: "Warm Canvas", DefaultMode: "light",
-            Dark: new("#1C1917", "#292524", "#FAF5E6", "#B5ADA5", "#FBBF24", "#1C1917", "#44403C"),
-            Light: new("#FFFBEB", "#FEF3C7", "#1C1917", "#57534E", "#B45309", "#FFFFFF", "#E7DFC9"),
-            FontDisplay: "Georgia, 'Iowan Old Style', 'Times New Roman', serif",
-            FontBody: SansBody, FontMono: Mono),
-        ["high-contrast"] = new(
-            Id: "high-contrast", DisplayName: "High Contrast", DefaultMode: "dark",
-            Dark: new("#000000", "#1A1A1A", "#FFFFFF", "#D4D4D8", "#FACC15", "#000000", "#71717A"),
-            Light: new("#FFFFFF", "#EDEDED", "#000000", "#3F3F46", "#1E3A8A", "#FFFFFF", "#52525B"),
-            FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono),
-    };
+    private static readonly System.Collections.Frozen.FrozenDictionary<string, SlideThemeDefinition> Themes = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(
+        new KeyValuePair<string, SlideThemeDefinition>[]
+        {
+            new("editorial-dark", new(
+                Id: "editorial-dark", DisplayName: "Editorial Dark", DefaultMode: "dark",
+                Dark: new("#0F172A", "#1E293B", "#F8FAFC", "#A3B1C6", "#38BDF8", "#082F49", "#334155"),
+                Light: new("#F8FAFC", "#E9EEF5", "#0F172A", "#475569", "#0369A1", "#FFFFFF", "#CBD5E1"),
+                FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono)),
+            new("swiss-paper", new(
+                Id: "swiss-paper", DisplayName: "Swiss Paper", DefaultMode: "light",
+                Dark: new("#141311", "#24221E", "#FAF9F6", "#B5AFA5", "#F87171", "#2B0B0B", "#3D3A34"),
+                Light: new("#FAF9F6", "#EFECE6", "#111827", "#4B5563", "#DC2626", "#FFFFFF", "#D6D3CD"),
+                FontDisplay: "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif",
+                FontBody: "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif",
+                FontMono: Mono)),
+            new("midnight-tech", new(
+                Id: "midnight-tech", DisplayName: "Midnight Tech", DefaultMode: "dark",
+                Dark: new("#09090B", "#18181B", "#FAFAFA", "#A1A1AA", "#A78BFA", "#1E1B4B", "#2E2E33"),
+                Light: new("#FAFAFA", "#EFEFF2", "#09090B", "#52525B", "#6D28D9", "#FFFFFF", "#D4D4D8"),
+                FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono)),
+            new("warm-canvas", new(
+                Id: "warm-canvas", DisplayName: "Warm Canvas", DefaultMode: "light",
+                Dark: new("#1C1917", "#292524", "#FAF5E6", "#B5ADA5", "#FBBF24", "#1C1917", "#44403C"),
+                Light: new("#FFFBEB", "#FEF3C7", "#1C1917", "#57534E", "#B45309", "#FFFFFF", "#E7DFC9"),
+                FontDisplay: "Georgia, 'Iowan Old Style', 'Times New Roman', serif",
+                FontBody: SansBody, FontMono: Mono)),
+            new("high-contrast", new(
+                Id: "high-contrast", DisplayName: "High Contrast", DefaultMode: "dark",
+                Dark: new("#000000", "#1A1A1A", "#FFFFFF", "#D4D4D8", "#FACC15", "#000000", "#71717A"),
+                Light: new("#FFFFFF", "#EDEDED", "#000000", "#3F3F46", "#1E3A8A", "#FFFFFF", "#52525B"),
+                FontDisplay: SansDisplay, FontBody: SansBody, FontMono: Mono)),
+        },
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets all curated standalone theme IDs.</summary>
     public static IReadOnlyList<string> AllIds { get; } = [.. Themes.Keys];

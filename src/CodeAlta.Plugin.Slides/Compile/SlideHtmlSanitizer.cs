@@ -13,15 +13,15 @@ public static partial class SlideHtmlSanitizer
 {
     private static readonly HtmlParser Parser = new();
 
-    private static readonly HashSet<string> BlockedTags = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> BlockedTags = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "script", "style", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "meta", "link", "form", "input", "button", "textarea", "select", "foreignobject",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> UrlAttributes = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> UrlAttributes = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "href", "xlink:href", "src", "poster", "action", "formaction", "data",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Sanitizes an HTML or inline SVG fragment, returning safe serialized markup.</summary>
     public static string SanitizeFragment(string rawHtml, bool allowExternalLinks = true)

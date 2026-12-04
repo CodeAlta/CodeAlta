@@ -19,8 +19,8 @@ internal static partial class DesignSystemValidator
     private const int MaximumComponentVarWarnings = 24;
     private const int MaximumRecipeBytes = 1024 * 1024;
 
-    private static readonly HashSet<string> BuiltInFallbackVariables = new(StringComparer.Ordinal)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> BuiltInFallbackVariables = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "--ds-fallback-surface",
         "--ds-fallback-surface-elevated",
         "--ds-fallback-surface-subtle",
@@ -33,7 +33,7 @@ internal static partial class DesignSystemValidator
         "--ds-fallback-success",
         "--ds-fallback-warning",
         "--ds-fallback-danger",
-    };
+    ], StringComparer.Ordinal);
 
     public static IReadOnlyList<ArtifactProblem> Validate(string folder)
     {

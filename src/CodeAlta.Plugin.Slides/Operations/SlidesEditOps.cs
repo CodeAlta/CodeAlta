@@ -12,12 +12,12 @@ namespace CodeAlta.Plugin.Slides;
 
 public sealed partial class SlidesArtifactType
 {
-    private static readonly HashSet<string> AllowedNodeStyleProperties = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> AllowedNodeStyleProperties = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "color", "background", "background-color", "font-family", "font-size", "font-weight",
         "line-height", "letter-spacing", "text-align", "border", "border-radius", "opacity",
         "padding", "box-shadow", "object-fit",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     private static ValueTask<ArtifactOperationResult> ReplaceTextAsync(ArtifactOperationContext context, CancellationToken ct)
     {
@@ -1628,10 +1628,10 @@ public sealed partial class SlidesArtifactType
         };
     }
 
-    private static readonly HashSet<string> ApprovedCssFunctions = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly System.Collections.Frozen.FrozenSet<string> ApprovedCssFunctions = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+    [
         "var", "rgb", "rgba", "hsl", "hsla", "oklch", "oklab", "color-mix", "linear-gradient", "calc",
-    };
+    ], StringComparer.OrdinalIgnoreCase);
 
     [GeneratedRegex(@"([a-zA-Z_-][a-zA-Z0-9_-]*)\s*\(", RegexOptions.CultureInvariant)]
     private static partial Regex CssFunctionCallRegex();
