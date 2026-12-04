@@ -1583,7 +1583,11 @@ public sealed partial class ArtifactService
     {
         var exporters = new List<ArtifactExporterRegistration>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var exporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
+        // Prefer type-specific exporters over generic (Types = []) exporters for the same format id when typeId is known.
+        var ordered = _options.Exporters()
+            .OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1)
+            .ThenBy(exporter => typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && types.Contains(typeId, StringComparer.Ordinal) ? 0 : 1);
+        foreach (var exporter in ordered)
         {
             if (exporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, exporter.ProjectPath))) continue;
             if (!Offered(exporter.PluginId, exporter.ProjectPath)) continue;
@@ -1643,7 +1647,7 @@ public sealed partial class ArtifactService
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Read(full, projectPath);
         var manifest = artifact.Manifest is { IsWritable: true, Manifest: { } current } ? current : throw new InvalidOperationException(NotWritable(artifact));
-        var exporter = GetExporters(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == format)?.Contribution
+        var exporter = GetExporters(projectPath, manifest.Type).FirstOrDefault(candidate => candidate.Contribution.Id == format)?.Contribution
             ?? throw new ArgumentException($"No format `{format}` is available here.", nameof(format));
         if (exporter.Types is { Count: > 0 } types && !types.Contains(manifest.Type, StringComparer.Ordinal))
             throw new ArgumentException($"The format `{format}` does not take an artifact of the type `{manifest.Type}`.", nameof(format));

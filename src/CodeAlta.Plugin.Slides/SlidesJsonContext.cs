@@ -51,7 +51,7 @@ internal sealed record PatchFramesUndoInput(
     IReadOnlyList<FramePatchItem> Items);
 
 /// <summary>Inverse input payload for undoing an <c>extract-slide</c> operation.</summary>
-internal sealed record ExtractSlideUndoInput(string SlideId);
+internal sealed record ExtractSlideUndoInput(string Id);
 
 /// <summary>Inverse input payload for undoing an <c>inline-slide</c> operation.</summary>
-internal sealed record InlineSlideUndoInput(string SlideId, string Path);
+internal sealed record InlineSlideUndoInput(string Id, string Path);

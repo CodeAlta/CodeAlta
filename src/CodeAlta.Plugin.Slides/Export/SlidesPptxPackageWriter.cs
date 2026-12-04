@@ -95,7 +95,7 @@ public sealed class SlidesPptxPackageWriter
                     $"Slide `{seg.SlideId}` exported using pure-C# AST structural layout because no browser measurement was supplied.",
                     seg.SourceFile));
 
-                MapStructuralFallbackSlide(seg, nodes, losses, pngFallback);
+                MapStructuralFallbackSlide(seg, ast.Frontmatter, nodes, losses, pngFallback);
             }
 
             var notes = options.IncludeNotes && !string.IsNullOrWhiteSpace(seg.NotesMarkdown)
@@ -396,12 +396,32 @@ public sealed class SlidesPptxPackageWriter
 
     private static void MapStructuralFallbackSlide(
         SlideSegmentAst seg,
+        DeckFrontmatter frontmatter,
         List<SlidesPptxNodeInput> nodes,
         List<ArtifactProblem> losses,
         byte[] fallbackPng)
     {
         var cursorY = 96.0;
         var hasTitle = false;
+
+        // Honor layout-recipe slot mapping so unmapped slots hidden in audience HTML never leak into browserless PPTX.
+        var (recipe, _) = CodeAlta.Plugin.Slides.Compile.SlideLayoutRecipes.Resolve(seg.Header.Layout ?? frontmatter.Defaults.Layout, frontmatter);
+        var assignment = CodeAlta.Plugin.Slides.Compile.SlideLayoutRecipes.Assign(recipe, seg.Nodes);
+        foreach (var (unmappedSlot, _) in assignment.UnmappedSlots)
+        {
+            losses.Add(new ArtifactProblem(
+                "pptx.unmappedSlotOmitted",
+                $"Slide `{seg.SlideId}` unmapped slot `{unmappedSlot}` was omitted from PPTX to match audience view.",
+                seg.SourceFile));
+        }
+
+        var visibleNodes = new List<SlideNodeAst>();
+        foreach (var slotName in recipe.Slots)
+        {
+            if (assignment.Slots.TryGetValue(slotName, out var bucket))
+                visibleNodes.AddRange(bucket);
+        }
+        visibleNodes.AddRange(assignment.Frames);
 
         void Visit(IReadOnlyList<SlideNodeAst> list, FrameGeometry? parentFrame)
         {
@@ -513,7 +533,7 @@ public sealed class SlidesPptxPackageWriter
             }
         }
 
-        Visit(seg.Nodes, null);
+        Visit(visibleNodes, null);
     }
 
     private static List<SlidesPptxParagraph> ConvertParagraphs(IReadOnlyList<MeasuredParagraph> source)

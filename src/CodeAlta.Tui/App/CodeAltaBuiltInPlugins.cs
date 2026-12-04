@@ -2,6 +2,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.DesignSystem;
+using CodeAlta.Plugin.Slides;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
@@ -68,6 +69,16 @@ internal static class CodeAltaBuiltInPlugins
             EnabledByDefault = true,
             PluginType = typeof(DesignSystemPlugin),
             Factory = static () => new DesignSystemPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        });
+        registry.Add(new BuiltInPluginDefinition
+        {
+            Id = SlidesPlugin.Id,
+            DisplayName = SR.T("Slides"),
+            Description = SR.T("Brings the slides artifact type: Markdown-first presentation decks with live stage editing, audience-safe presenting, and editable PPTX/PDF/HTML export."),
+            EnabledByDefault = true,
+            PluginType = typeof(SlidesPlugin),
+            Factory = static () => new SlidesPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         registry.Add(new BuiltInPluginDefinition

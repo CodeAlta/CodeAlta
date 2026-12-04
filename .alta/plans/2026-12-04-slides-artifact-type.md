@@ -808,11 +808,11 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
 ### Slice 1 — Author, Compile, View, Navigate, Audience-Safe Present & Basic Exports
 *Goal: Ship a complete end-to-end usable `slides` artifact type across all CodeAlta hosts (Desktop, TUI, CLI, Node) with Focus + Filmstrip UI, minimal editor module so Desktop operations work cleanly, single/split/hybrid Markdown support, frozen audience-only Present mode, 16:9 PDF, offline HTML/Web ZIP, notes export, and starter AI skill.*
 
-- [ ] **1.1 Complete `SlidesCompiler` & deterministic outputs**
+- [x] **1.1 Complete `SlidesCompiler` & deterministic outputs**
   - Implement `SlidesScene` models, 8 built-in `SlideLayoutRecipes`, 5 standalone `SlideThemes` (`editorial-dark`, `swiss-paper`, `midnight-tech`, `warm-canvas`, `high-contrast`), strict `SlideHtmlSanitizer` (allowlist tags/attrs, strip `<script>`, `on*=`, `<foreignObject>`, external `<use>`, remote URLs), `SlidesHtmlBundler` (resolving author-root `assets/...` separately from stylesheet-relative `inputs/theme/...` URLs without relaxing `frame-src 'none'`), and `@layer` CSS emitter.
   - Emit `generated/slides/<id>.html` (audience-safe, no notes, unmapped slots omitted), `generated/deck.json`, `generated/board.json`, standalone offline `index.html` (~8 KB keyboard/touch player, zero host RPC or notes), and 3-way drift receipt `generated/build.json`.
   - Keep last-good preview + exact file/line diagnostics when an external edit introduces invalid YAML/Markdown.
-- [ ] **1.2 Implement `SlidesArtifactType`, Slice 1 operations, minimal editor contribution & host registration**
+- [x] **1.2 Implement `SlidesArtifactType`, Slice 1 operations, minimal editor contribution & host registration**
   - Implement `CreateAsync` (`blank`, `starter`, `single-file` vs `multi-file`), `ValidateAsync`, `DescribeAsync`, `MigrateAsync`, and all Slice 1 staged operations: `get-deck`, `inspect`, `check-deck`, `insert-slide`, `duplicate-slides` (minting fresh IDs), `move-slides` (preserving IDs), `set-slide`, `delete-slides`, `change-layout` (preserving unmapped slots cleanly), `extract-slide`, `inline-slide`, `split-deck`, `merge-deck`, `set-notes`, `update-master`, `sync`.
   - Register minimal `{ name: "artifact-slides-editor", entry: "src/artifacts/slides/editor.tsx" }` in `src/CodeAlta/frontend/src/lent/appModules.ts` and wire `Editor = PluginScript.AppModule("artifact-slides-editor")` on `SlidesArtifactType.Contribution` in Slice 1 (showing Slide Layout, Tone, Skip, Chrome, and Deck settings) so `ArtifactsRpc.Editor.cs` (`EditedBy`) admits Desktop operations cleanly without weakening outside-copy or `TypeVersion` guards.
   - Register `SlidesPlugin` via static factories in all 4 hosts and update all exact-list test assertions:
@@ -821,7 +821,7 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
     - `src/CodeAlta.Cli/CodeAlta.Cli.csproj` + `src/CodeAlta.Cli/CliHost.cs`
     - `src/CodeAlta.Node/CodeAlta.Node.csproj` + `src/CodeAlta.Node/NodeBuiltInPlugins.cs`
     - `src/CodeAlta.Desktop.Tests/DesktopArchitectureTests.cs`, `DesktopPluginsTests.cs`, `DesktopUiToolsTests.cs`, and `src/CodeAlta.Tests/TerminalPluginHostTests.cs`
-- [ ] **1.3 Core upgrade #1 (`PagePrintOptions` + CDP threading + type-specific exporter precedence) & Slice 1 exporters**
+- [x] **1.3 Core upgrade #1 (`PagePrintOptions` + CDP threading + type-specific exporter precedence) & Slice 1 exporters**
   - Extend `src/CodeAlta.Browser/Tools/PagePrinter.cs` and `src/CodeAlta.Browser/Drivers/Cdp/CdpPage.cs` (`PrintToPdfAsync`) with `PagePrintOptions` (`PaperWidthInches`, `PaperHeightInches`, `Margin*Inches`, `PrintBackground`, `ViewportWidth`, `ViewportHeight`).
   - Update `src/CodeAlta.Artifacts/ArtifactService.cs` (`GetExporters` and `ExportAsync`) so type-specific exporters (`Types.Contains(typeId)`) take precedence over generic (`Types = []`) exporters with the same `Id`.
   - Implement Slice 1 exporters (all `Types = ["slides"]`):
@@ -835,7 +835,7 @@ export function reduceMotionState(state: MotionState, action: MotionAction): Mot
   - Add `SlideFilmstrip` mode to `StageNavigatorRail.tsx` backed by `SlideThumbnailCache.ts` (virtualized still thumbnails keyed by `(slideContent, theme, fontAssets, viewport, motionPhase)` with offscreen/stale cancellation—NOT one live iframe per card), slide numbers, section headers, skip slash badge, hover `+` insert, drag-reorder, multi-select, and `⋯` menu (Duplicate / Skip / Change Layout / Extract-Inline / Open Markdown / Delete).
   - Add collapsible `NotesDrawer` below the focused 16:9 canvas and one-click `</>` Markdown source split drawer (reusing `MarkdownEditor`).
   - Build the **frozen allowlisted audience snapshot boundary** in `ArtifactBrowserServer.cs`, `DesktopArtifactViews.cs`, and `PresentationShowController.cs` (single-window fullscreen Present in Slice 1: `Space`/`→`/`←`/`B` blackout/`G` jump/`Esc`), physically refusing `deck.md`, `slides/*.md`, `::: notes`, skipped slides, `review/`, unreferenced assets, Desktop helper script, and host RPC—including after background edits or stopping the show. Keep skipped-slide previews strictly inside the author view.
-- [ ] **1.5 Built-in `artifact-slides` skill & agent prompt**
+- [x] **1.5 Built-in `artifact-slides` skill & agent prompt**
   - Create `src/CodeAlta.Catalog/BuiltinSkills/artifact-slides/SKILL.md` (presentation craft, 1920×1080 safe area, `deck.md` grammar, static-first motion, guarded ops, honest export reporting) and `src/CodeAlta.Orchestration/content/prompts/agents/artifact-slides.prompt.md`.
   - Update `src/CodeAlta.Catalog.Tests/SkillCatalogTests.cs` built-in skill assertions.
 - [ ] **1.6 Slice 1 verification & stop/go gate**

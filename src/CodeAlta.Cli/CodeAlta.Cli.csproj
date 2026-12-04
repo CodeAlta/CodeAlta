@@ -69,6 +69,7 @@
     <ProjectReference Include="..\CodeAlta.Plugin.Acp\CodeAlta.Plugin.Acp.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Artifacts\CodeAlta.Plugin.Artifacts.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.DesignSystem\CodeAlta.Plugin.DesignSystem.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.Slides\CodeAlta.Plugin.Slides.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.ArtifactDrives\CodeAlta.Plugin.ArtifactDrives.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Browser\CodeAlta.Plugin.Browser.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.CodexCli\CodeAlta.Plugin.CodexCli.csproj" />

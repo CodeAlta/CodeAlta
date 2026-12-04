@@ -111,6 +111,13 @@ internal static class NodeBuiltInPlugins
         },
         new()
         {
+            Id = CodeAlta.Plugin.Slides.SlidesPlugin.Id, DisplayName = "Slides",
+            Description = "Brings the slides artifact type: Markdown-first presentation decks with live stage editing, audience-safe presenting, and editable PPTX/PDF/HTML export.",
+            PluginType = typeof(CodeAlta.Plugin.Slides.SlidesPlugin), Factory = static () => new CodeAlta.Plugin.Slides.SlidesPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
             Id = AcpPlugin.PluginId, DisplayName = "ACP",
             Description = "Runs the agents of the Agent Client Protocol (ACP) as model providers.",
             PluginType = typeof(AcpPlugin), Factory = static () => new AcpPlugin(),

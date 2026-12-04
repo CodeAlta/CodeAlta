@@ -4,6 +4,7 @@ using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.DesignSystem;
+using CodeAlta.Plugin.Slides;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugin.CopilotSdk;
@@ -60,6 +61,13 @@ internal static class DesktopPlugins
             Id = DesignSystemPlugin.Id, DisplayName = "Design System",
             Description = "Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA contrast audit, Shadow-DOM component specimens, deck masters, and typed exporters.",
             PluginType = typeof(DesignSystemPlugin), Factory = static () => new DesignSystemPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
+            Id = SlidesPlugin.Id, DisplayName = "Slides",
+            Description = "Brings the slides artifact type: Markdown-first presentation decks with live stage editing, audience-safe presenting, and editable PPTX/PDF/HTML export.",
+            PluginType = typeof(SlidesPlugin), Factory = static () => new SlidesPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         },
         new()

@@ -1,0 +1,347 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CodeAlta.Artifacts;
+using CodeAlta.Browser.Tools;
+using CodeAlta.Plugin.Slides.Compile;
+using CodeAlta.Plugin.Slides.Markdown;
+using CodeAlta.Plugins.Abstractions;
+
+namespace CodeAlta.Plugin.Slides.Export;
+
+/// <summary>Registry of all built-in exporters contributed by <see cref="SlidesPlugin"/>.</summary>
+public static class SlidesExporters
+{
+    /// <summary>Gets all exporters for <c>type: "slides"</c>.</summary>
+    public static IReadOnlyList<ArtifactExporterContribution> All { get; } =
+    [
+        SlidesPptxExporter.Contribution,
+        SlidesPdfExporter.Contribution,
+        SlidesHtmlExporter.Contribution,
+        SlidesWebZipExporter.Contribution,
+        SlidesNotesExporter.Contribution,
+    ];
+}
+
+/// <summary>Exports a <c>slides</c> artifact to an editable PowerPoint (<c>.pptx</c>) deck.</summary>
+public sealed class SlidesPptxExporter : IArtifactExporter
+{
+    /// <summary>Format id (<c>pptx</c>).</summary>
+    public const string FormatId = "pptx";
+
+    /// <summary>Gets the exporter contribution.</summary>
+    public static ArtifactExporterContribution Contribution { get; } = new()
+    {
+        Id = FormatId,
+        DisplayName = "PowerPoint deck (.pptx)",
+        Description = "Browser-measured native editable slides (titles, text, tables, masters, and optional speaker notes) with pure-C# fallback when Chromium is absent.",
+        FileExtension = ".pptx",
+        MediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Types = [SlidesArtifactType.TypeId],
+        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","default":false},"includeSkipped":{"type":"boolean","default":false}},"additionalProperties":false}""",
+        Handler = new SlidesPptxExporter(),
+    };
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var options = ParseOptions(context.Options);
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+            throw new InvalidDataException($"Cannot export slides with fatal source errors: {compiled.Diagnostics[0].Message}");
+
+        var measured = new MeasuredDocumentLayout?[compiled.Ast.Segments.Count];
+
+        if (PageLayoutExtractor.IsAvailable)
+        {
+            for (var i = 0; i < compiled.Ast.Segments.Count; i++)
+            {
+                var seg = compiled.Ast.Segments[i];
+                if (seg.Header.Skip && !options.IncludeSkipped) continue;
+                var slideHtml = $"generated/slides/{seg.SlideId}.html";
+                var (bundled, _, _) = SlidesHtmlBundler.BundleHtml(context.Folder, slideHtml);
+                measured[i] = await PageLayoutExtractor.ExtractAsync(
+                    bundled,
+                    new PageLayoutExtractOptions
+                    {
+                        ViewportWidth = compiled.Scene.CanvasWidth,
+                        ViewportHeight = compiled.Scene.CanvasHeight,
+                    },
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options);
+        var writer = new SlidesPptxPackageWriter();
+        return await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static SlidesPptxOptions ParseOptions(JsonElement? options)
+    {
+        if (options is not { ValueKind: JsonValueKind.Object } obj) return new SlidesPptxOptions();
+        var profile = obj.TryGetProperty("profile", out var p) && p.ValueKind == JsonValueKind.String
+            ? p.GetString() switch
+            {
+                "visual-copy" => SlidesExportProfile.VisualCopy,
+                "strict" => SlidesExportProfile.StrictEditable,
+                _ => SlidesExportProfile.EditableDeck,
+            }
+            : SlidesExportProfile.EditableDeck;
+        var includeNotes = obj.TryGetProperty("includeNotes", out var n) && n.ValueKind == JsonValueKind.True;
+        var includeSkipped = obj.TryGetProperty("includeSkipped", out var s) && s.ValueKind == JsonValueKind.True;
+        return new SlidesPptxOptions(profile, includeNotes, includeSkipped);
+    }
+}
+
+/// <summary>Exports a <c>slides</c> artifact to an exact-aspect (16:9 / 4:3) zero-margin vector PDF.</summary>
+public sealed class SlidesPdfExporter : IArtifactExporter
+{
+    /// <summary>Format id (<c>pdf</c> — overrides generic page PDF for <c>type: "slides"</c>).</summary>
+    public const string FormatId = "pdf";
+
+    /// <summary>Gets the exporter contribution.</summary>
+    public static ArtifactExporterContribution Contribution { get; } = new()
+    {
+        Id = FormatId,
+        DisplayName = "Slides PDF (16:9 vector)",
+        Description = "Zero-margin vector PDF matching the deck canvas aspect ratio, stripping speaker notes and skipped slides by default.",
+        FileExtension = ".pdf",
+        MediaType = "application/pdf",
+        Types = [SlidesArtifactType.TypeId],
+        OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","default":false}},"additionalProperties":false}""",
+        Handler = new SlidesPdfExporter(),
+    };
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+
+        if (!PagePrinter.IsAvailable)
+            throw new InvalidDataException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer: PDF export prints slides with one.");
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+            throw new InvalidDataException($"Cannot export PDF with fatal source errors: {compiled.Diagnostics[0].Message}");
+
+        var handoutWithNotes = context.Options is { ValueKind: JsonValueKind.Object } optObj
+            && optObj.TryGetProperty("handoutWithNotes", out var hwn)
+            && hwn.ValueKind == JsonValueKind.True;
+
+        var (bundled, problems, _) = SlidesHtmlBundler.BundleHtml(context.Folder, ArtifactContent.IndexDocument);
+        if (handoutWithNotes)
+        {
+            bundled = InjectHandoutNotesHtml(bundled, compiled.Scene);
+        }
+
+        // Map logical pixels to exact inches at 96 CSS px/in (1920x1080 -> 20" x 11.25", zero margins).
+        var printOptions = new PagePrintOptions
+        {
+            Landscape = compiled.Scene.CanvasWidth >= compiled.Scene.CanvasHeight,
+            PreferCssPageSize = true,
+            PaperWidthInches = compiled.Scene.CanvasWidth / 96.0,
+            PaperHeightInches = compiled.Scene.CanvasHeight / 96.0,
+            MarginTopInches = 0,
+            MarginBottomInches = 0,
+            MarginLeftInches = 0,
+            MarginRightInches = 0,
+            PrintBackground = true,
+            ViewportWidth = compiled.Scene.CanvasWidth,
+            ViewportHeight = compiled.Scene.CanvasHeight,
+        };
+
+        byte[] pdfBytes;
+        try
+        {
+            pdfBytes = await PagePrinter.PrintAsync(bundled, PagePrintKind.Pdf, printOptions, PagePrinter.DefaultTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (PagePrintException ex)
+        {
+            throw new InvalidDataException(ex.Message, ex);
+        }
+
+        await output.WriteAsync(pdfBytes, cancellationToken).ConfigureAwait(false);
+        return problems;
+    }
+
+    private static byte[] InjectHandoutNotesHtml(byte[] bundledHtml, SlidesScene scene)
+    {
+        var html = Encoding.UTF8.GetString(bundledHtml);
+        var notesAppendix = new StringBuilder();
+        notesAppendix.Append("<section style=\"page-break-before:always;padding:64px 96px;background:#fff;color:#0f172a;font-family:system-ui,sans-serif;\">")
+                     .Append("<h1 style=\"font-size:36px;margin:0 0 24px 0;\">").Append(System.Net.WebUtility.HtmlEncode(scene.Title)).Append(" — Speaker Notes</h1>");
+        var n = 0;
+        foreach (var s in scene.Slides)
+        {
+            if (s.Skipped) continue;
+            n++;
+            notesAppendix.Append("<article style=\"margin-bottom:24px;border-bottom:1px solid #e2e8f0;padding-bottom:16px;\">")
+                         .Append("<h2 style=\"font-size:22px;margin:0 0 8px 0;\">").Append(n).Append(". ").Append(System.Net.WebUtility.HtmlEncode(s.Title)).Append("</h2>")
+                         .Append("<p style=\"font-size:16px;white-space:pre-wrap;margin:0;\">")
+                         .Append(System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(s.NotesMarkdown) ? "(No speaker notes)" : s.NotesMarkdown.Trim()))
+                         .Append("</p></article>");
+        }
+        notesAppendix.Append("</section></body>");
+        var updated = html.Replace("</body>", notesAppendix.ToString(), StringComparison.OrdinalIgnoreCase);
+        return new UTF8Encoding(false).GetBytes(updated);
+    }
+}
+
+/// <summary>Exports a <c>slides</c> artifact as one offline audience-only HTML file (zero notes, zero skipped slides, zero RPC).</summary>
+public sealed class SlidesHtmlExporter : IArtifactExporter
+{
+    /// <summary>Format id (<c>html</c> — overrides generic HTML for <c>type: "slides"</c>).</summary>
+    public const string FormatId = "html";
+
+    /// <summary>Gets the exporter contribution.</summary>
+    public static ArtifactExporterContribution Contribution { get; } = new()
+    {
+        Id = FormatId,
+        DisplayName = "Offline HTML deck",
+        Description = "Single standalone HTML slide player that works offline without CodeAlta; strips speaker notes, skipped slides, and review threads.",
+        FileExtension = ".html",
+        MediaType = "text/html",
+        Types = [SlidesArtifactType.TypeId],
+        Handler = new SlidesHtmlExporter(),
+    };
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+            throw new InvalidDataException($"Cannot export offline HTML with fatal source errors: {compiled.Diagnostics[0].Message}");
+
+        var (bundled, problems, exceeded) = SlidesHtmlBundler.BundleHtml(context.Folder, ArtifactContent.IndexDocument);
+        if (exceeded)
+            throw new InvalidDataException("Deck media exceeds the 16 MiB single-HTML inline budget. Export as Offline Web Bundle (`slides-web-zip`) instead.");
+
+        await output.WriteAsync(bundled, cancellationToken).ConfigureAwait(false);
+        return problems;
+    }
+}
+
+/// <summary>
+/// Exports a <c>slides</c> artifact as an audience-only offline Web bundle (<c>.zip</c>) containing ONLY
+/// <c>index.html</c> and referenced allowlisted <c>assets/</c> and <c>inputs/theme/</c> files—never <c>deck.md</c>,
+/// <c>slides/*.md</c>, speaker notes, skipped slides, or review threads.
+/// </summary>
+public sealed partial class SlidesWebZipExporter : IArtifactExporter
+{
+    /// <summary>Format id (<c>slides-web-zip</c>).</summary>
+    public const string FormatId = "slides-web-zip";
+
+    /// <summary>Gets the exporter contribution.</summary>
+    public static ArtifactExporterContribution Contribution { get; } = new()
+    {
+        Id = FormatId,
+        DisplayName = "Offline Web bundle (.zip)",
+        Description = "Audience-only offline HTML + referenced media bundle (.zip) for large decks; excludes deck.md, speaker notes, skipped slides, and review threads.",
+        FileExtension = ".zip",
+        MediaType = "application/zip",
+        Types = [SlidesArtifactType.TypeId],
+        Handler = new SlidesWebZipExporter(),
+    };
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
+            throw new InvalidDataException($"Cannot export Offline Web Bundle with fatal source errors: {compiled.Diagnostics[0].Message}");
+
+        var indexPath = ArtifactPath.Combine(context.Folder, ArtifactContent.IndexDocument);
+        var indexText = File.ReadAllText(indexPath, Encoding.UTF8);
+        // Walk ONLY real DOM media attributes and <style> blocks (never code/prose strings).
+        var referencedAssets = SlidesHtmlBundler.CollectReferencedAssets(indexText, string.Empty);
+
+        var problems = new List<ArtifactProblem>();
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var indexEntry = zip.CreateEntry("index.html", CompressionLevel.Optimal);
+            using (var s = indexEntry.Open())
+            {
+                var indexBytes = new UTF8Encoding(false).GetBytes(indexText);
+                s.Write(indexBytes, 0, indexBytes.Length);
+            }
+
+            foreach (var rel in referencedAssets.OrderBy(static r => r, StringComparer.Ordinal))
+            {
+                var full = ArtifactPath.Combine(context.Folder, rel);
+                if (!File.Exists(full))
+                {
+                    problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{rel}` was not found.", rel));
+                    continue;
+                }
+
+                var info = new FileInfo(full);
+                if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{rel}` was skipped.", rel));
+                    continue;
+                }
+
+                var assetEntry = zip.CreateEntry(rel, CompressionLevel.Optimal);
+                using var es = assetEntry.Open();
+                using var fs = File.OpenRead(full);
+                fs.CopyTo(es);
+            }
+        }
+
+        return new(problems);
+    }
+}
+
+/// <summary>Exports a clean Markdown speaker script containing slide titles and <c>::: notes</c>.</summary>
+public sealed class SlidesNotesExporter : IArtifactExporter
+{
+    /// <summary>Format id (<c>notes</c>).</summary>
+    public const string FormatId = "notes";
+
+    /// <summary>Gets the exporter contribution.</summary>
+    public static ArtifactExporterContribution Contribution { get; } = new()
+    {
+        Id = FormatId,
+        DisplayName = "Speaker notes (.md)",
+        Description = "Clean Markdown speaker script containing slide titles and speaker notes.",
+        FileExtension = ".md",
+        MediaType = "text/markdown",
+        Types = [SlidesArtifactType.TypeId],
+        Handler = new SlidesNotesExporter(),
+    };
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        var sb = new StringBuilder();
+        sb.Append("# ").Append(compiled.Scene.Title).Append(" — Speaker Notes\n\n");
+        var num = 0;
+        foreach (var slide in compiled.Scene.Slides)
+        {
+            if (slide.Skipped) continue;
+            num++;
+            sb.Append("## ").Append(num).Append(". ").Append(slide.Title).Append(" (`").Append(slide.Id).Append("`)\n\n");
+            sb.Append(string.IsNullOrWhiteSpace(slide.NotesMarkdown) ? "_(No speaker notes)_\n\n" : slide.NotesMarkdown.Trim() + "\n\n");
+        }
+
+        var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+        await output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        return [];
+    }
+}

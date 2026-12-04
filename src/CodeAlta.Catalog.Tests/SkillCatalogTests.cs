@@ -34,9 +34,10 @@ public sealed class SkillCatalogTests
                 })
             .ConfigureAwait(false);
 
-        Assert.AreEqual(13, descriptors.Count);
+        Assert.AreEqual(14, descriptors.Count);
         Assert.AreEqual(SkillSourceKind.Builtin, descriptors.Single(x => x.Name == "artifact-design-system").SourceKind);
         Assert.AreEqual(SkillSourceKind.Builtin, descriptors.Single(x => x.Name == "artifact-page").SourceKind);
+        Assert.AreEqual(SkillSourceKind.Builtin, descriptors.Single(x => x.Name == "artifact-slides").SourceKind);
         Assert.AreEqual(SkillSourceKind.Builtin, descriptors.Single(x => x.Name == "codealta-plugin-runtime").SourceKind);
         Assert.AreEqual(SkillSourceKind.Builtin, descriptors.Single(x => x.Name == "codealta-model-servers").SourceKind);
         Assert.AreEqual(SkillSourceKind.Builtin, descriptors.Single(x => x.Name == "codealta-fleet").SourceKind);
@@ -243,7 +244,7 @@ public sealed class SkillCatalogTests
             .ConfigureAwait(false);
 
         CollectionAssert.AreEquivalent(
-            new[] { "artifact-design-system", "artifact-page", "codealta-fleet", "codealta-model-servers", "codealta-monorepo", "codealta-plugin-runtime", "document-conversion", "improve-codebase-health", "parent-skill", "ultra-profiler", "visible-skill" },
+            new[] { "artifact-design-system", "artifact-page", "artifact-slides", "codealta-fleet", "codealta-model-servers", "codealta-monorepo", "codealta-plugin-runtime", "document-conversion", "improve-codebase-health", "parent-skill", "ultra-profiler", "visible-skill" },
             descriptors.Select(static descriptor => descriptor.Name).ToArray());
     }
 
@@ -274,7 +275,7 @@ public sealed class SkillCatalogTests
                 })
             .ConfigureAwait(false);
 
-        Assert.AreEqual(13, allDescriptors.Count);
+        Assert.AreEqual(14, allDescriptors.Count);
         var winner = allDescriptors.Single(x => x.SourceKind == SkillSourceKind.ProjectAlta);
         Assert.IsTrue(winner.IsModelVisible);
         Assert.IsFalse(winner.IsShadowed);
@@ -294,7 +295,7 @@ public sealed class SkillCatalogTests
                 })
             .ConfigureAwait(false);
 
-        Assert.AreEqual(10, visible.Count);
+        Assert.AreEqual(11, visible.Count);
         Assert.IsTrue(visible.Any(static descriptor => descriptor.SourceKind == SkillSourceKind.ProjectAlta));
         Assert.IsTrue(visible.Any(static descriptor => descriptor.SourceKind == SkillSourceKind.Builtin));
     }

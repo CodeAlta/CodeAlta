@@ -1,0 +1,194 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using AngleSharp.Dom;
+using AngleSharp.Html.Parser;
+using CodeAlta.Artifacts;
+
+namespace CodeAlta.Plugin.Slides.Compile;
+
+/// <summary>
+/// Packages a compiled slide HTML file or standalone offline <c>index.html</c> into a single self-contained HTML
+/// document by walking the parsed DOM (never raw prose/code blocks) to inline allowlisted local assets
+/// (<c>assets/...</c> and <c>inputs/theme/...</c>) as data URIs and neutralize any external URLs.
+/// </summary>
+public static partial class SlidesHtmlBundler
+{
+    /// <summary>Default maximum total inlined asset bytes for a single self-contained HTML file (16 MiB).</summary>
+    public const long DefaultMaximumInlineBytes = 16L * 1024 * 1024;
+
+    private static readonly HtmlParser HtmlParser = new();
+
+    /// <summary>Bundles an artifact-relative HTML document into a single self-contained UTF-8 HTML payload.</summary>
+    public static (byte[] HtmlBytes, IReadOnlyList<ArtifactProblem> Problems, bool ExceededBudget) BundleHtml(
+        string artifactFolder,
+        string htmlRelativePath,
+        long maxInlineBytes = DefaultMaximumInlineBytes)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(htmlRelativePath);
+
+        var fullFolder = Path.GetFullPath(artifactFolder);
+        var fullHtmlPath = ArtifactPath.Combine(fullFolder, htmlRelativePath);
+        if (!File.Exists(fullHtmlPath))
+            throw new FileNotFoundException($"Compiled slide HTML `{htmlRelativePath}` was not found.", fullHtmlPath);
+
+        var baseDirRel = Path.GetDirectoryName(htmlRelativePath.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+        var html = File.ReadAllText(fullHtmlPath, Encoding.UTF8);
+        var doc = HtmlParser.ParseDocument(html);
+        var problems = new List<ArtifactProblem>();
+        long totalInlined = 0;
+        var exceeded = false;
+
+        string InlineUrl(string rawUrl)
+        {
+            var trimmed = rawUrl.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                return rawUrl;
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                problems.Add(new ArtifactProblem("slides.externalAsset", $"External asset `{trimmed}` was blocked from offline export.", htmlRelativePath));
+                return "about:blank";
+            }
+
+            var resolvedRel = ResolveRelativeToArtifact(baseDirRel, trimmed);
+            if (resolvedRel is null || !IsAllowlistedAssetPath(resolvedRel))
+            {
+                problems.Add(new ArtifactProblem("slides.disallowedAsset", $"Asset path `{trimmed}` is outside allowlisted `assets/` or `inputs/theme/`.", htmlRelativePath));
+                return "about:blank";
+            }
+
+            var diskPath = ArtifactPath.Combine(fullFolder, resolvedRel);
+            if (!File.Exists(diskPath))
+            {
+                problems.Add(new ArtifactProblem("slides.missingAsset", $"Referenced asset `{resolvedRel}` was not found.", resolvedRel));
+                return "about:blank";
+            }
+
+            var info = new FileInfo(diskPath);
+            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                problems.Add(new ArtifactProblem("slides.symlinkAsset", $"Symbolic link asset `{resolvedRel}` was refused.", resolvedRel));
+                return "about:blank";
+            }
+
+            if (totalInlined + info.Length > maxInlineBytes)
+            {
+                exceeded = true;
+                problems.Add(new ArtifactProblem("slides.inlineBudgetExceeded", $"Bundled media exceeds the {maxInlineBytes / (1024 * 1024)} MiB single-HTML budget; export as Offline Web Bundle (`slides-web-zip`) instead.", resolvedRel));
+                return rawUrl;
+            }
+
+            var bytes = File.ReadAllBytes(diskPath);
+            totalInlined += bytes.Length;
+            var mime = MimeTypeForExtension(Path.GetExtension(diskPath));
+            return $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
+        }
+
+        // Walk ONLY real DOM media attributes (ignoring code/pre prose text).
+        foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href], image[xlink\\:href]"))
+        {
+            if (el.GetAttribute("src") is { Length: > 0 } src)
+                el.SetAttribute("src", InlineUrl(src));
+            if (el.GetAttribute("poster") is { Length: > 0 } poster)
+                el.SetAttribute("poster", InlineUrl(poster));
+            if (el.GetAttribute("href") is { Length: > 0 } href && !href.StartsWith('#'))
+                el.SetAttribute("href", InlineUrl(href));
+        }
+
+        // Walk ONLY <style> blocks for CSS url(...) references (never prose text).
+        foreach (var styleEl in doc.QuerySelectorAll("style"))
+        {
+            var css = styleEl.TextContent;
+            if (!string.IsNullOrWhiteSpace(css))
+            {
+                styleEl.TextContent = CssUrlRegex().Replace(css, m => $"url(\"{InlineUrl(m.Groups["url"].Value)}\")");
+            }
+        }
+
+        var serialized = "<!doctype html>\n" + doc.DocumentElement.OuterHtml;
+        return (new UTF8Encoding(false).GetBytes(serialized), problems, exceeded);
+    }
+
+    /// <summary>
+    /// Extracts allowlisted local asset paths referenced strictly by real DOM media attributes and <c>&lt;style&gt;</c>
+    /// blocks inside an HTML document (ignoring prose and <c>&lt;code&gt;</c> samples).
+    /// </summary>
+    public static HashSet<string> CollectReferencedAssets(string html, string baseDirRel)
+    {
+        var doc = HtmlParser.ParseDocument(html);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            var resolved = ResolveRelativeToArtifact(baseDirRel, raw.Trim());
+            if (resolved is not null && IsAllowlistedAssetPath(resolved))
+                refs.Add(resolved);
+        }
+
+        foreach (var el in doc.QuerySelectorAll("img[src], video[src], video[poster], source[src], image[href]"))
+        {
+            TryAdd(el.GetAttribute("src"));
+            TryAdd(el.GetAttribute("poster"));
+            TryAdd(el.GetAttribute("href"));
+        }
+
+        foreach (var styleEl in doc.QuerySelectorAll("style"))
+        {
+            foreach (Match m in CssUrlRegex().Matches(styleEl.TextContent ?? string.Empty))
+                TryAdd(m.Groups["url"].Value);
+        }
+
+        return refs;
+    }
+
+    internal static string? ResolveRelativeToArtifact(string baseDirRel, string relativeUrl)
+    {
+        var clean = relativeUrl.Split('?', '#')[0].Replace('\\', '/');
+        if (clean.StartsWith('/')) return null;
+
+        var combined = string.IsNullOrEmpty(baseDirRel) ? clean : $"{baseDirRel}/{clean}";
+        var parts = new Stack<string>();
+        foreach (var part in combined.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                if (parts.Count == 0) return null;
+                parts.Pop();
+            }
+            else
+            {
+                parts.Push(part);
+            }
+        }
+
+        var normalized = string.Join('/', parts.Reverse());
+        return ArtifactPath.IsSafe(normalized) ? normalized : null;
+    }
+
+    internal static bool IsAllowlistedAssetPath(string artifactRelativePath)
+        => artifactRelativePath.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)
+           || artifactRelativePath.StartsWith("inputs/theme/", StringComparison.OrdinalIgnoreCase);
+
+    internal static string MimeTypeForExtension(string ext) => ext.ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".gif" => "image/gif",
+        ".svg" => "image/svg+xml",
+        ".woff2" => "font/woff2",
+        ".woff" => "font/woff",
+        ".ttf" => "font/ttf",
+        ".otf" => "font/otf",
+        ".mp4" => "video/mp4",
+        ".webm" => "video/webm",
+        _ => "application/octet-stream",
+    };
+
+    [GeneratedRegex(@"url\(\s*['""]?(?<url>[^)'""]+)['""]?\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex CssUrlRegex();
+}

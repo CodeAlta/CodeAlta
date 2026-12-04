@@ -64,7 +64,7 @@ public sealed class DesktopPluginsTests
     public void BuiltIns_AreTheTerminalPluginsWithoutTheirTerminalPresentation()
     {
         // The ids are what [plugins.<id>] in the configuration names, in both frontends.
-        CollectionAssert.AreEqual(new[] { "git", "jira", "mcp", "artifacts", "design-system", "artifact-drives", "statistics", "acp", "codex-cli", "copilot-sdk" }, DesktopPlugins.BuiltIns.Select(static plugin => plugin.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { "git", "jira", "mcp", "artifacts", "design-system", "slides", "artifact-drives", "statistics", "acp", "codex-cli", "copilot-sdk" }, DesktopPlugins.BuiltIns.Select(static plugin => plugin.Id).ToArray());
         foreach (var definition in DesktopPlugins.BuiltIns)
         {
             var plugin = definition.Factory();
@@ -79,7 +79,7 @@ public sealed class DesktopPluginsTests
     [TestMethod]
     public void BuiltIns_ThatNeedNoWindow_SupportTheCommandLineApplication()
     {
-        string[] headless = ["git", "jira", "mcp", "artifacts", "design-system", "artifact-drives", "acp", "codex-cli", "copilot-sdk"];
+        string[] headless = ["git", "jira", "mcp", "artifacts", "design-system", "slides", "artifact-drives", "acp", "codex-cli", "copilot-sdk"];
         BuiltInPluginDefinition[] definitions = [.. DesktopPlugins.BuiltIns, DesktopPlugins.MobileDefinition, DesktopPlugins.PseudonymizerDefinition, DesktopLandingPlugin.Definition()];
         foreach (var definition in definitions)
         {

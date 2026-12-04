@@ -9590,3 +9590,15 @@
   fr: "Apporte le type d’artefact design-system : jetons W3C DTCG 2025.10, thèmes multimodes, audit WCAG 2.2 AA, spécimens de composants et masques de diapositives."
   ja: "design-system アーティファクト型を提供します：W3C DTCG 2025.10 トークン、マルチモードテーマ、WCAG 2.2 AA 監査、コンポーネント標本、スライドマスター。"
   zh: "提供 design-system 工件类型：W3C DTCG 2025.10 令牌、多模式主题、WCAG 2.2 AA 对比度审计、组件样本与演示母版。"
+"Slides":
+  de: "Folien"
+  es: "Diapositivas"
+  fr: "Diapositives"
+  ja: "スライド"
+  zh: "幻灯片"
+"Brings the slides artifact type: Markdown-first presentation decks with live stage editing, audience-safe presenting, and editable PPTX/PDF/HTML export.":
+  de: "Stellt den Artefakttyp slides bereit: Markdown-basierte Präsentationen mit direkter Bühnenbearbeitung, publikumssicherem Präsentieren und bearbeitbarem PPTX-/PDF-/HTML-Export."
+  es: "Aporta el tipo de artefacto slides: presentaciones centradas en Markdown con edición en directo, modo presentación seguro para el público y exportación editable a PPTX/PDF/HTML."
+  fr: "Apporte le type d’artefact slides : présentations centrées sur Markdown avec édition en direct, présentation sécurisée pour le public et export éditable PPTX/PDF/HTML."
+  ja: "slides アーティファクト型を提供します：Markdown ファーストのプレゼンテーション、ライブステージ編集、安全な発表モード、編集可能な PPTX/PDF/HTML エクスポート。"
+  zh: "提供 slides 工件类型：以 Markdown 为核心的演示文稿，支持实时舞台编辑、面向观众的安全放映以及可编辑的 PPTX/PDF/HTML 导出。"
