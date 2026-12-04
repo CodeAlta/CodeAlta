@@ -414,9 +414,18 @@ export function ArtboardCanvas({
     for (const [id, bridge] of bridgeMapRef.current) syncBridgeMarks(id, bridge);
   }, [commenting, threads, viewMode, activePage, focusedBoard?.id, syncBridgeMarks]);
 
-  // Register live preview forwarder so Blueprint Inspector 60fps preview patches broadcast to EVERY mounted artboard iframe!
+  // Register live preview forwarder so Blueprint Inspector 60fps preview patches respect optional `targetBoardId` scoping!
+  const focusedBoardIdRef = useRef<string | null>(null);
+  focusedBoardIdRef.current = focusedBoard?.id ?? null;
   useEffect(() => {
     onRegisterPreviewForwarder?.(patch => {
+      if (patch.targetBoardId) {
+        const targetId = patch.targetBoardId === "__focused__" ? focusedBoardIdRef.current : patch.targetBoardId;
+        if (!targetId) return;
+        const targetBridge = bridgeMapRef.current.get(targetId);
+        targetBridge?.previewPatch(patch);
+        return;
+      }
       for (const bridge of bridgeMapRef.current.values()) bridge.previewPatch(patch);
     });
     return () => onRegisterPreviewForwarder?.(null);

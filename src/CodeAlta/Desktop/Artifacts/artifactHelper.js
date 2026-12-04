@@ -174,6 +174,29 @@
         nodeCount++;
       }
     }
+    if (params.frameRects && typeof params.frameRects === "object") {
+      let rectCount = 0;
+      for (const id of Object.keys(params.frameRects)) {
+        if (rectCount >= 32 || !selectable(id)) continue;
+        const rect = params.frameRects[id];
+        if (!rect || typeof rect !== "object") continue;
+        const el = document.querySelector(`[data-alta-id="${escapeName(id)}"]`);
+        if (!el || !(el instanceof HTMLElement)) continue;
+        let saved = previewedNodes.get(el);
+        if (!saved) { saved = new Map(); previewedNodes.set(el, saved); }
+        const setProp = (prop, val) => {
+          if (!saved.has(prop)) saved.set(prop, el.style[prop] || "");
+          el.style[prop] = val;
+        };
+        if (typeof rect.x === "number" && Number.isFinite(rect.x)) setProp("left", `${rect.x}px`);
+        if (typeof rect.y === "number" && Number.isFinite(rect.y)) setProp("top", `${rect.y}px`);
+        if (typeof rect.width === "number" && Number.isFinite(rect.width) && rect.width > 0) setProp("width", `${rect.width}px`);
+        if (typeof rect.height === "number" && Number.isFinite(rect.height) && rect.height > 0) setProp("height", `${rect.height}px`);
+        if (typeof rect.layer === "number" && Number.isFinite(rect.layer)) setProp("zIndex", String(Math.round(rect.layer)));
+        if (typeof rect.rotation === "number" && Number.isFinite(rect.rotation)) setProp("transform", Math.abs(rect.rotation) > 0.01 ? `rotate(${rect.rotation}deg)` : "");
+        rectCount++;
+      }
+    }
     window.dispatchEvent(new CustomEvent("codealta:preview-patch", { detail: { cssVars: params.cssVars || null, mode: params.mode || null } }));
   };
 

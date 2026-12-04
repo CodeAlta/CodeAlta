@@ -179,8 +179,8 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   assert.deepEqual(await host.comment(view, { page: "index.html", selector: "main > h1", text: "", rect: { x: 1, y: 2, width: 3, height: 4 } }, "Too long."), { threads: [thread] });
   assert.deepEqual(await host.comment(view, null, "A summary."), { threads: [thread] });
   assert.deepEqual(requests.slice(1), [
-    ["comment", { expectedEpoch: "e1", token: "a", page: "index.html", selector: "main > h1", text: null, rect: { x: 1, y: 2, width: 3, height: 4 }, body: "Too long.", picture: null }],
-    ["comment", { expectedEpoch: "e1", token: "a", page: null, selector: null, text: null, rect: null, body: "A summary.", picture: null }],
+    ["comment", { expectedEpoch: "e1", token: "a", page: "index.html", selector: "main > h1", text: null, rect: { x: 1, y: 2, width: 3, height: 4 }, body: "Too long.", picture: null, typeAnchor: null }],
+    ["comment", { expectedEpoch: "e1", token: "a", page: null, selector: null, text: null, rect: null, body: "A summary.", picture: null, typeAnchor: null }],
   ]);
   // What the host refuses says why, and a host that does not answer is a failure, not an exception.
   assert.deepEqual(await host.comment(view, null, ""), { error: "invalid" });
@@ -233,10 +233,10 @@ test("the host is told what a tab shows beside a session, and that it shows besi
   host.shows(view, "gone");
   await Promise.resolve();
   assert.deepEqual(requests, [
-    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(2000), "four"], dirty: true, selection: ["slide-2"] },
-    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null },
-    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null },
-    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "pages/start.html", commenting: true, selector: "main > h1", text: "Start", problemCount: 4, problems: ["two", "x".repeat(2000), "four"], dirty: true, selection: ["slide-2"], presence: null },
+    { expectedEpoch: "e1", token: "a", sessionId: "s1", page: "index.html", commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null, presence: null },
+    { expectedEpoch: "e1", token: "a", sessionId: null, page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null, presence: null },
+    { expectedEpoch: "e1", token: "a", sessionId: "gone", page: null, commenting: false, selector: null, text: null, problemCount: 0, problems: null, dirty: false, selection: null, presence: null },
   ]);
 });
 
@@ -363,7 +363,7 @@ test("a picture of what a comment is about is taken for the view, named by the c
   await host.comment(view, null, "As a whole.");
   assert.deepEqual([requests[0], requests[3], (requests[4] as { picture: unknown }).picture], [
     { expectedEpoch: "e1", token: "a", x: 10, y: 20, width: 300, height: 200 },
-    { expectedEpoch: "e1", token: "a", page: "index.html", selector: "#total", text: "42", rect: null, body: "Too large.", picture: "p1" }, null]);
+    { expectedEpoch: "e1", token: "a", page: "index.html", selector: "#total", text: "42", rect: null, body: "Too large.", picture: "p1", typeAnchor: null }, null]);
   assert.deepEqual([await host.picture(view, "t1"), await host.picture(view, "t2")], ["data:image/png;base64,iVBORw==", null]);
 });
 

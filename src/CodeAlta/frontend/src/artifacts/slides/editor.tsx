@@ -1,8 +1,37 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, Spinner, Switch, Tag, TextArea } from "@blueprintjs/core";
+import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea } from "@blueprintjs/core";
 import { useAlta } from "../../pluginScript/PluginScript";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
 import { InspectorHeader, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
+
+type SlideNodeFrame = Readonly<{
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  layer: number;
+  rotation: number;
+}>;
+
+type SlideTableCellInfo = Readonly<{
+  row: number;
+  column: number;
+  text: string;
+  spanSha256: string;
+  structuralGuardSha256?: string | null;
+}>;
+
+type SlideNodeDetail = Readonly<{
+  id: string;
+  kind: string;
+  slotName?: string | null;
+  markdown: string;
+  spanSha256: string;
+  structuralGuardSha256?: string | null;
+  textEditable: boolean;
+  frame?: SlideNodeFrame | null;
+  cells?: readonly SlideTableCellInfo[] | null;
+}>;
 
 type SlideInspectDetail = Readonly<{
   id: string;
@@ -20,6 +49,7 @@ type SlideInspectDetail = Readonly<{
   hasNotes: boolean;
   notesMarkdown: string;
   unmappedSlots: readonly string[];
+  nodes?: readonly SlideNodeDetail[];
 }>;
 
 type SlidesInspectPayload = Readonly<{
@@ -52,15 +82,25 @@ export function unwrapInspectPayload(raw: unknown): SlidesInspectPayload | null 
 }
 
 /**
- * Slice 1 minimal Blueprint Inspector panel for `type: "slides"` artifacts.
- * Enables Desktop `artifacts.operate` admission (`Contribution.Editor.HasEntry`) while providing immediate controls for
- * slide layout, tone, skip, speaker notes, extract/inline, and deck master settings.
+ * Blueprint v6 Property Inspector for `type: "slides"` artifacts.
+ * Supports Slide layout/tone/transition/notes/unmapped slots, direct Element editing (`replace-text`, `set-cell`,
+ * `set-frames` with 60fps preview patches, `promote-to-frame`/`return-to-flow`, `set-node-style`, `delete-nodes`),
+ * and Deck Master settings (theme, chrome, custom layout hygiene).
  */
 export default function SlidesEditor() {
   const alta = useAlta();
   const [state, setState] = useState<ArtifactEditorState | null>(null);
   const [data, setData] = useState<SlidesInspectPayload | null>(null);
+  const [tab, setTab] = useState<"slide" | "element" | "deck">("slide");
   const [notesDraft, setNotesDraft] = useState("");
+  const [selectedNodeId, setSelectedNodeId] = useState<string>("");
+  const [textDraft, setTextDraft] = useState("");
+  const [styleColor, setStyleColor] = useState("");
+  const [styleBg, setStyleBg] = useState("");
+  const [styleFontSize, setStyleFontSize] = useState("");
+  const [styleAlign, setStyleAlign] = useState("");
+  const [frameDraft, setFrameDraft] = useState<SlideNodeFrame | null>(null);
+  const [customLayoutName, setCustomLayoutName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,6 +108,14 @@ export default function SlidesEditor() {
     const sel = state?.selection ?? [];
     for (const item of sel) {
       if (item.startsWith("board:")) return item.slice(6);
+    }
+    return undefined;
+  })();
+
+  const selectedElementFromStage = (() => {
+    const sel = state?.selection ?? [];
+    for (const item of sel) {
+      if (!item.startsWith("board:")) return item;
     }
     return undefined;
   })();
@@ -110,6 +158,27 @@ export default function SlidesEditor() {
     void refresh(selectedSlideId);
   }, [refresh, selectedSlideId, state?.revision]);
 
+  const slide = data?.slide ?? null;
+  const nodes = slide?.nodes ?? [];
+
+  useEffect(() => {
+    if (selectedElementFromStage && nodes.some(n => n.id === selectedElementFromStage)) {
+      setSelectedNodeId(selectedElementFromStage);
+      setTab("element");
+      return;
+    }
+    if (!nodes.some(n => n.id === selectedNodeId)) {
+      setSelectedNodeId(nodes[0]?.id ?? "");
+    }
+  }, [nodes, selectedElementFromStage, selectedNodeId]);
+
+  const activeNode = nodes.find(n => n.id === selectedNodeId) ?? null;
+
+  useEffect(() => {
+    setTextDraft(activeNode?.markdown ?? "");
+    setFrameDraft(activeNode?.frame ?? null);
+  }, [activeNode?.id, activeNode?.spanSha256]);
+
   const runOp = useCallback(async (op: string, input: Record<string, unknown>) => {
     setBusy(true);
     setError(null);
@@ -123,143 +192,376 @@ export default function SlidesEditor() {
     }
   }, [alta, refresh, selectedSlideId]);
 
-  if (!data) {
-    return error
-      ? <Callout intent="danger" title="Slides inspector unavailable">{error}</Callout>
-      : <NonIdealState icon={<Spinner size={24} />} title="Loading deck..." />;
-  }
+  const previewFrame = useCallback((nodeId: string, next: SlideNodeFrame) => {
+    void alta.rpc.invoke("artifact.preview", {
+      targetBoardId: slide?.id ?? "__focused__",
+      frameRects: { [nodeId]: { x: next.x, y: next.y, width: next.w, height: next.h, layer: next.layer, rotation: next.rotation } },
+    }).catch(() => undefined);
+  }, [alta, slide?.id]);
 
-  const slide = data.slide ?? null;
+  if (!data) {
+    return (
+      <PropertyPanel>
+        {error ? (
+          <Callout intent="danger" title="Slides Inspector Error">{error}</Callout>
+        ) : (
+          <NonIdealState icon={<Spinner size={24} />} title="Loading deck..." />
+        )}
+      </PropertyPanel>
+    );
+  }
 
   return (
     <PropertyPanel>
       <InspectorHeader
-        title={slide ? slide.title : data.title}
-        subtitle={slide ? `Slide ${slide.index + 1} of ${data.slideCount} · ${slide.sourceFile}` : `${data.slideCount} slides · ${data.canvasWidth}×${data.canvasHeight}`}
+        title={data.title}
+        subtitle={`${data.slideCount} slides · ${data.canvasWidth}×${data.canvasHeight}`}
+        actions={<Tag minimal intent="primary">{data.themeId}</Tag>}
       />
-      {error && <Callout intent="danger" compact>{error}</Callout>}
 
-      {slide && (
-        <PropertySection title="Slide" defaultOpen>
-          <PropertyRow label="Layout">
-            <HTMLSelect
-              fill
-              minimal
-              disabled={busy}
-              value={slide.layout}
-              options={data.availableLayouts.map(id => ({ label: id, value: id }))}
-              onChange={e => void runOp("change-layout", { slideId: slide.id, layout: e.currentTarget.value })}
-            />
-          </PropertyRow>
-          <PropertyRow label="Tone">
-            <HTMLSelect
-              fill
-              minimal
-              disabled={busy}
-              value={slide.tone}
-              options={[
-                { label: "Surface", value: "surface" },
-                { label: "Surface Alt", value: "surface-alt" },
-                { label: "Accent", value: "accent" },
-              ]}
-              onChange={e => void runOp("set-slide", { id: slide.id, tone: e.currentTarget.value })}
-            />
-          </PropertyRow>
-          <PropertyRow label="Mode">
-            <HTMLSelect
-              fill
-              minimal
-              disabled={busy}
-              value={slide.mode}
-              options={[
-                { label: "Dark", value: "dark" },
-                { label: "Light", value: "light" },
-              ]}
-              onChange={e => void runOp("set-slide", { id: slide.id, mode: e.currentTarget.value })}
-            />
-          </PropertyRow>
-          <PropertyRow label="Skip in show">
-            <Switch
-              checked={slide.skipped}
-              disabled={busy}
-              onChange={e => void runOp("set-slide", { id: slide.id, skip: e.currentTarget.checked })}
-            />
-          </PropertyRow>
-          <PropertyRow label="Source file">
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <Tag minimal>{slide.isIncluded ? slide.sourceFile : "deck.md"}</Tag>
-              <Button
-                size="small"
-                minimal
-                disabled={busy}
-                text={slide.isIncluded ? "Inline" : "Extract"}
-                onClick={() => void runOp(slide.isIncluded ? "inline-slide" : "extract-slide", { id: slide.id })}
-              />
-            </div>
-          </PropertyRow>
-          {slide.unmappedSlots.length > 0 && (
-            <Callout intent="warning" compact title="Unslotted content preserved">
-              Slots not in <code>{slide.recipe}</code>: {slide.unmappedSlots.join(", ")}
-            </Callout>
+      {error && <Callout intent="danger" style={{ marginBottom: 8 }}>{error}</Callout>}
+
+      <Tabs
+        id="slides-inspector-tabs"
+        selectedTabId={tab}
+        onChange={next => setTab(next as "slide" | "element" | "deck")}
+        renderActiveTabPanelOnly
+      >
+        <Tab
+          id="slide"
+          title="Slide"
+          panel={slide ? (
+            <>
+              <PropertySection title={`Slide ${slide.index + 1}: ${slide.title}`} defaultOpen>
+                <PropertyRow label="Layout">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={slide.layout}
+                    options={data.availableLayouts.map(id => ({ label: id, value: id }))}
+                    onChange={e => void runOp("change-layout", { slideId: slide.id, layout: e.currentTarget.value })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Tone">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={slide.tone}
+                    options={["surface", "surface-alt", "accent", "inverted"].map(v => ({ label: v, value: v }))}
+                    onChange={e => void runOp("set-slide", { id: slide.id, tone: e.currentTarget.value })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Mode">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={slide.mode}
+                    options={["dark", "light"].map(v => ({ label: v, value: v }))}
+                    onChange={e => void runOp("set-slide", { id: slide.id, mode: e.currentTarget.value })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Transition">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={slide.transition}
+                    options={["fade", "push", "magic", "none"].map(v => ({ label: v, value: v }))}
+                    onChange={e => void runOp("set-slide", { id: slide.id, transition: e.currentTarget.value })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Skip in show">
+                  <Switch
+                    checked={slide.skipped}
+                    disabled={busy}
+                    style={{ marginBottom: 0 }}
+                    onChange={e => void runOp("set-slide", { id: slide.id, skip: e.currentTarget.checked })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Source">
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
+                    <Tag minimal>{slide.sourceFile}</Tag>
+                    <Button
+                      size="small"
+                      minimal
+                      disabled={busy}
+                      onClick={() => void runOp(slide.isIncluded ? "inline-slide" : "extract-slide", { id: slide.id })}
+                    >
+                      {slide.isIncluded ? "Inline" : "Extract"}
+                    </Button>
+                  </div>
+                </PropertyRow>
+                {slide.unmappedSlots.length > 0 && (
+                  <Callout intent="warning" style={{ marginTop: 8 }}>
+                    Unslotted content preserved in Markdown: {slide.unmappedSlots.join(", ")}. Switch layout to restore visibility.
+                  </Callout>
+                )}
+              </PropertySection>
+
+              <PropertySection title="Speaker Notes" defaultOpen={slide.hasNotes}>
+                <TextArea
+                  fill
+                  rows={4}
+                  disabled={busy}
+                  placeholder="Private speaker notes (excluded from audience Present & default exports)..."
+                  value={notesDraft}
+                  onChange={e => setNotesDraft(e.currentTarget.value)}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+                  <Button
+                    size="small"
+                    intent="primary"
+                    disabled={busy || notesDraft === slide.notesMarkdown}
+                    onClick={() => void runOp("set-notes", { slideId: slide.id, markdown: notesDraft })}
+                  >
+                    Save Notes
+                  </Button>
+                </div>
+              </PropertySection>
+            </>
+          ) : (
+            <NonIdealState title="No slide selected" />
           )}
-        </PropertySection>
-      )}
+        />
 
-      {slide && (
-        <PropertySection title="Speaker Notes (Private)" defaultOpen={slide.hasNotes}>
-          <TextArea
-            fill
-            autoResize
-            rows={4}
-            placeholder="Private notes — never shown to the audience or exported by default..."
-            value={notesDraft}
-            disabled={busy}
-            onChange={e => setNotesDraft(e.currentTarget.value)}
-          />
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
-            <Button
-              size="small"
-              intent="primary"
-              disabled={busy || notesDraft === slide.notesMarkdown}
-              text="Save notes"
-              onClick={() => void runOp("set-notes", { slideId: slide.id, markdown: notesDraft })}
-            />
-          </div>
-        </PropertySection>
-      )}
+        <Tab
+          id="element"
+          title={`Elements (${nodes.length})`}
+          panel={slide && nodes.length > 0 ? (
+            <>
+              <PropertySection title="Selected Element" defaultOpen>
+                <PropertyRow label="Node">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={activeNode?.id ?? ""}
+                    options={nodes.map(n => ({ label: `${n.id} (${n.kind})`, value: n.id }))}
+                    onChange={e => setSelectedNodeId(e.currentTarget.value)}
+                  />
+                </PropertyRow>
 
-      <PropertySection title="Deck Master" defaultOpen={!slide}>
-        <PropertyRow label="Theme">
-          <HTMLSelect
-            fill
-            minimal
-            disabled={busy}
-            value={data.themeId}
-            options={data.availableThemes.map(id => ({ label: id, value: id }))}
-            onChange={e => void runOp("update-master", { theme: e.currentTarget.value })}
-          />
-        </PropertyRow>
-        <PropertyRow label="Footer">
-          <InputGroup
-            small
-            disabled={busy}
-            defaultValue={data.footer ?? ""}
-            placeholder="Optional slide footer"
-            onBlur={e => {
-              if (e.currentTarget.value !== (data.footer ?? "")) {
-                void runOp("update-master", { footer: e.currentTarget.value || null });
-              }
-            }}
-          />
-        </PropertyRow>
-        <PropertyRow label="Slide numbers">
-          <Switch
-            checked={data.number}
-            disabled={busy}
-            onChange={e => void runOp("update-master", { number: e.currentTarget.checked })}
-          />
-        </PropertyRow>
-      </PropertySection>
+                {activeNode?.textEditable && (
+                  <>
+                    <TextArea
+                      fill
+                      rows={3}
+                      disabled={busy}
+                      value={textDraft}
+                      onChange={e => setTextDraft(e.currentTarget.value)}
+                    />
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
+                      <Button
+                        size="small"
+                        intent="primary"
+                        disabled={busy || textDraft === activeNode.markdown}
+                        onClick={() => void runOp("replace-text", {
+                          slideId: slide.id,
+                          nodeId: activeNode.id,
+                          beforeHash: activeNode.spanSha256,
+                          structuralGuard: activeNode.structuralGuardSha256 ?? null,
+                          markdown: textDraft,
+                        })}
+                      >
+                        Apply Text
+                      </Button>
+                    </div>
+                  </>
+                )}
+
+                {activeNode?.frame && frameDraft && (
+                  <PropertySection title="Frame Geometry" defaultOpen>
+                    <PropertyRow label="X / Y">
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <NumericInput size="small" fill value={frameDraft.x} onValueChange={v => {
+                          if (!Number.isFinite(v)) return;
+                          const next = { ...frameDraft, x: v };
+                          setFrameDraft(next);
+                          previewFrame(activeNode.id, next);
+                        }} />
+                        <NumericInput size="small" fill value={frameDraft.y} onValueChange={v => {
+                          if (!Number.isFinite(v)) return;
+                          const next = { ...frameDraft, y: v };
+                          setFrameDraft(next);
+                          previewFrame(activeNode.id, next);
+                        }} />
+                      </div>
+                    </PropertyRow>
+                    <PropertyRow label="W / H">
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <NumericInput size="small" fill min={40} value={frameDraft.w} onValueChange={v => {
+                          if (!Number.isFinite(v)) return;
+                          const next = { ...frameDraft, w: Math.max(40, v) };
+                          setFrameDraft(next);
+                          previewFrame(activeNode.id, next);
+                        }} />
+                        <NumericInput size="small" fill min={32} value={frameDraft.h} onValueChange={v => {
+                          if (!Number.isFinite(v)) return;
+                          const next = { ...frameDraft, h: Math.max(32, v) };
+                          setFrameDraft(next);
+                          previewFrame(activeNode.id, next);
+                        }} />
+                      </div>
+                    </PropertyRow>
+                    <PropertyRow label="Layer / Rot">
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <NumericInput size="small" fill value={frameDraft.layer} onValueChange={v => {
+                          if (!Number.isFinite(v)) return;
+                          const next = { ...frameDraft, layer: Math.round(v) };
+                          setFrameDraft(next);
+                          previewFrame(activeNode.id, next);
+                        }} />
+                        <NumericInput size="small" fill value={frameDraft.rotation} onValueChange={v => {
+                          if (!Number.isFinite(v)) return;
+                          const next = { ...frameDraft, rotation: v };
+                          setFrameDraft(next);
+                          previewFrame(activeNode.id, next);
+                        }} />
+                      </div>
+                    </PropertyRow>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "space-between", marginTop: 6 }}>
+                      <Button size="small" minimal disabled={busy} onClick={() => void runOp("return-to-flow", { slideId: slide.id, nodeId: activeNode.id })}>
+                        Return to flow
+                      </Button>
+                      <Button size="small" intent="primary" disabled={busy} onClick={() => void runOp("set-frames", {
+                        slideId: slide.id,
+                        frames: [{
+                          nodeId: activeNode.id,
+                          beforeHash: activeNode.spanSha256,
+                          structuralGuard: activeNode.structuralGuardSha256 ?? null,
+                          x: frameDraft.x,
+                          y: frameDraft.y,
+                          w: frameDraft.w,
+                          h: frameDraft.h,
+                          layer: frameDraft.layer,
+                          rotation: frameDraft.rotation,
+                        }],
+                      })}>
+                        Commit Frame
+                      </Button>
+                    </div>
+                  </PropertySection>
+                )}
+
+                {activeNode && !activeNode.frame && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                    <Button size="small" minimal disabled={busy} onClick={() => void runOp("promote-to-frame", { slideId: slide.id, nodeId: activeNode.id })}>
+                      Promote to frame
+                    </Button>
+                    <Button size="small" minimal intent="danger" disabled={busy} onClick={() => void runOp("delete-nodes", { slideId: slide.id, nodeIds: [activeNode.id] })}>
+                      Delete
+                    </Button>
+                  </div>
+                )}
+              </PropertySection>
+
+              {activeNode && (
+                <PropertySection title="Style Override (deck.css)" defaultOpen={false}>
+                  <PropertyRow label="Color">
+                    <InputGroup size="small" placeholder="#38bdf8 or var(--ds-accent)" value={styleColor} onValueChange={setStyleColor} />
+                  </PropertyRow>
+                  <PropertyRow label="Background">
+                    <InputGroup size="small" placeholder="rgba(15,23,42,0.7)" value={styleBg} onValueChange={setStyleBg} />
+                  </PropertyRow>
+                  <PropertyRow label="Font size">
+                    <InputGroup size="small" placeholder="32px" value={styleFontSize} onValueChange={setStyleFontSize} />
+                  </PropertyRow>
+                  <PropertyRow label="Align">
+                    <HTMLSelect fill value={styleAlign} options={[{ label: "(inherit)", value: "" }, { label: "left", value: "left" }, { label: "center", value: "center" }, { label: "right", value: "right" }]} onChange={e => setStyleAlign(e.currentTarget.value)} />
+                  </PropertyRow>
+                  <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
+                    <Button size="small" minimal disabled={busy} onClick={() => void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles: null })}>
+                      Reset
+                    </Button>
+                    <Button size="small" intent="primary" disabled={busy} onClick={() => {
+                      const styles: Record<string, string> = {};
+                      if (styleColor.trim()) styles.color = styleColor.trim();
+                      if (styleBg.trim()) styles.background = styleBg.trim();
+                      if (styleFontSize.trim()) styles["font-size"] = styleFontSize.trim();
+                      if (styleAlign.trim()) styles["text-align"] = styleAlign.trim();
+                      void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles });
+                    }}>
+                      Apply Style
+                    </Button>
+                  </div>
+                </PropertySection>
+              )}
+            </>
+          ) : (
+            <NonIdealState title="No elements on this slide" description="Use the insert bar below the canvas to add text, frames, tables, or diagrams." />
+          )}
+        />
+
+        <Tab
+          id="deck"
+          title="Deck Master"
+          panel={
+            <>
+              <PropertySection title="Theme & Chrome" defaultOpen>
+                <PropertyRow label="Theme">
+                  <HTMLSelect
+                    fill
+                    disabled={busy}
+                    value={data.themeId}
+                    options={data.availableThemes.map(id => ({ label: id, value: id }))}
+                    onChange={e => void runOp("update-master", { theme: e.currentTarget.value })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Header">
+                  <InputGroup
+                    size="small"
+                    disabled={busy}
+                    defaultValue={data.header ?? ""}
+                    placeholder="Deck header"
+                    onBlur={e => void runOp("update-master", { header: e.currentTarget.value || null })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Footer">
+                  <InputGroup
+                    size="small"
+                    disabled={busy}
+                    defaultValue={data.footer ?? ""}
+                    placeholder="Deck footer"
+                    onBlur={e => void runOp("update-master", { footer: e.currentTarget.value || null })}
+                  />
+                </PropertyRow>
+                <PropertyRow label="Slide #">
+                  <Switch
+                    checked={data.number}
+                    disabled={busy}
+                    style={{ marginBottom: 0 }}
+                    onChange={e => void runOp("update-master", { number: e.currentTarget.checked })}
+                  />
+                </PropertyRow>
+              </PropertySection>
+
+              {slide && (
+                <PropertySection title="Save Custom Layout" defaultOpen={false}>
+                  <PropertyRow label="Name">
+                    <InputGroup
+                      size="small"
+                      placeholder="e.g. hero-kpi"
+                      value={customLayoutName}
+                      onValueChange={setCustomLayoutName}
+                    />
+                  </PropertyRow>
+                  <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+                    <Button
+                      size="small"
+                      disabled={busy || !customLayoutName.trim()}
+                      onClick={() => {
+                        const name = customLayoutName.trim();
+                        setCustomLayoutName("");
+                        void runOp("save-layout", { name, recipe: slide.recipe, tone: slide.tone, chrome: "inherit" });
+                      }}
+                    >
+                      Save Layout
+                    </Button>
+                  </div>
+                </PropertySection>
+              )}
+            </>
+          }
+        />
+      </Tabs>
     </PropertyPanel>
   );
 }

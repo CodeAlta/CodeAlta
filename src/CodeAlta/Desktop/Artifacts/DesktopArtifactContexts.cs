@@ -146,6 +146,15 @@ internal sealed class DesktopArtifactContexts
         if (shown.Selector is { Length: > 0 } selector)
             text.Append("- The user points at: ").Append(Quoted(selector, 512)).Append(shown.Text is { Length: > 0 } read ? " (" + Quoted(read, 200) + ")" : string.Empty).Append('\n');
         if (shown.Selection.Count > 0) text.Append("- Selected in the page (`data-alta-id`): ").AppendJoin(", ", shown.Selection.Select(static id => Quoted(id, 64))).Append('\n');
+        if (shown.Presence is { } presence)
+        {
+            var parts = new List<string>(4);
+            if (presence.ViewMode is { Length: > 0 }) parts.Add($"view={Quoted(presence.ViewMode, 24)}");
+            if (presence.ActiveSlideId is { Length: > 0 }) parts.Add($"slide={Quoted(presence.ActiveSlideId, 64)}");
+            if (presence.SelectedSlideCount > 0) parts.Add($"selectedSlides={presence.SelectedSlideCount}");
+            if (presence.SelectedNodeCount > 0) parts.Add($"selectedNodes={presence.SelectedNodeCount}");
+            if (parts.Count > 0) text.Append("- Stage presence: ").AppendJoin(", ", parts).Append('\n');
+        }
         if (shown.Problems.Count > 0)
         {
             text.Append("- Problems its page reported: ").Append(shown.ProblemCount).Append("; the latest: ")
@@ -193,7 +202,13 @@ internal sealed class DesktopArtifactContexts
     {
         /// <summary>Gets the elements selected in the page, by the ids its markup gives them (<c>data-alta-id</c>).</summary>
         public IReadOnlyList<string> Selection { get; init; } = [];
+
+        /// <summary>Gets bounded stage presence metadata (active slide, view mode, selection counts—never speaker notes or draft text).</summary>
+        public StagePresence? Presence { get; init; }
     }
+
+    /// <summary>Bounded untrusted stage presence reported beside an agent session.</summary>
+    internal sealed record StagePresence(string? ActiveSlideId, string? ViewMode, int SelectedSlideCount, int SelectedNodeCount);
 
     /// <summary>The most elements of a page that are selected at once.</summary>
     internal const int MaximumSelection = 32;

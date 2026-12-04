@@ -6,6 +6,8 @@ export const slidesStageAdapter: StageHostAdapter = {
   loadsBoardManifest: true,
   supportsPresent: true,
   supportsSpeakerNotes: true,
+  supportsSlideInsertBar: true,
+  supportsSlideSorter: true,
   supportsInlineDocEdit: false,
   bindActions(ctx: StageAdapterContext, editable: boolean): StageAdapterActions {
     if (!editable) return {};
@@ -28,6 +30,14 @@ export const slidesStageAdapter: StageHostAdapter = {
           ctx.setSelection([`board:${createdId}`]);
         }
       },
+      onDuplicateSlides: async slideIds => {
+        if (slideIds.length === 0) return;
+        const res = await ctx.invokeOperation("duplicate-slides", { ids: [...slideIds] }).catch(() => null) as { output?: { createdIds?: readonly string[] } } | null;
+        const createdIds = res?.output?.createdIds;
+        if (createdIds && createdIds.length > 0) {
+          ctx.setSelection(createdIds.map(id => `board:${id}`));
+        }
+      },
       onToggleSkipSlide: async slide => {
         await ctx.invokeOperation("set-slide", { id: slide.id, skip: !slide.skipped }).catch(() => undefined);
       },
@@ -42,12 +52,22 @@ export const slidesStageAdapter: StageHostAdapter = {
       onDeleteSlide: async slideId => {
         await ctx.invokeOperation("delete-slides", { ids: [slideId] }).catch(() => undefined);
       },
+      onDeleteSlides: async slideIds => {
+        if (slideIds.length === 0) return;
+        await ctx.invokeOperation("delete-slides", { ids: [...slideIds] }).catch(() => undefined);
+      },
       onReorderSlide: async (slideId, beforeSlideId) => {
         await ctx.invokeOperation("move-slides", {
           ids: [slideId],
           before: beforeSlideId,
         }).catch(() => undefined);
         ctx.setSelection([`board:${slideId}`]);
+      },
+      onInsertBlock: async (slideId, kind) => {
+        const res = await ctx.invokeOperation("insert-block", { slideId, kind }).catch(() => null) as { output?: { nodeId?: string } } | null;
+        if (res?.output?.nodeId) {
+          ctx.setSelection([res.output.nodeId]);
+        }
       },
     };
   },

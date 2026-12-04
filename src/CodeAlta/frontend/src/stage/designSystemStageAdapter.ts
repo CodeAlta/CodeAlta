@@ -8,6 +8,8 @@ export const designSystemStageAdapter: StageHostAdapter = {
   loadsBoardManifest: true,
   supportsPresent: false,
   supportsSpeakerNotes: false,
+  supportsSlideInsertBar: false,
+  supportsSlideSorter: false,
   supportsInlineDocEdit: true,
   bindActions(ctx: StageAdapterContext, editable: boolean): StageAdapterActions {
     if (!editable) {

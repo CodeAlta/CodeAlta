@@ -55,12 +55,17 @@ export type ArtifactThread = Readonly<{
   rect?: Readonly<{ x: number; y: number; width: number; height: number }> | null;
   /** Whether the review keeps a picture of what the thread is about. */
   hasPicture?: boolean | null;
+  /** Optional persisted JSON type-specific anchor (e.g. `{ slideId, nodeId, step }`). */
+  typeAnchor?: string | null;
   /** What says that the thread is the one that was shown: a request to send it gives this back. */
   stamp?: string | null;
 }>;
 
 /** What a comment is about: an element of a document of the artifact, as its page described it, or an area of it (no selector, and a rectangle). */
-export type ArtifactCommentAnchor = Readonly<{ page: string; selector: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null }>;
+export type ArtifactCommentAnchor = Readonly<{
+  page: string; selector: string; text: string; rect: Readonly<{ x: number; y: number; width: number; height: number }> | null;
+  typeAnchor?: string | null;
+}>;
 
 /** A format an artifact is exported to. */
 export type ArtifactExportFormat = Readonly<{ id: string; name: string; extension: string }>;
@@ -102,11 +107,22 @@ export type ArtifactExportResult = Readonly<{
   stored?: Readonly<{ revision: string | null; currentRevision: string | null; conflict: boolean }>;
 }>;
 
+/** Bounded stage presence reported beside an agent session (never notes or draft text). */
+export type ArtifactStagePresence = Readonly<{
+  activeSlideId?: string | null;
+  viewMode?: string | null;
+  selectedSlideCount?: number;
+  selectedNodeCount?: number;
+}>;
+
 /**
  * What a tab shows of an artifact: the document, whether the person comments, what they point at, what went wrong in
  * the page, and whether they try values of tweaks that are not saved.
  */
-export type ArtifactShown = Readonly<{ page: string | null; commenting: boolean; selector: string | null; text: string | null; problems: readonly string[]; dirty?: boolean; selection?: readonly string[] }>;
+export type ArtifactShown = Readonly<{
+  page: string | null; commenting: boolean; selector: string | null; text: string | null; problems: readonly string[]; dirty?: boolean; selection?: readonly string[];
+  presence?: ArtifactStagePresence | null;
+}>;
 
 /** The most problems of a page the host is told of, and the most characters of each: the host looks at them whole, then keeps less. */
 const shownProblems = 3, shownProblemLength = 2000;
@@ -130,7 +146,8 @@ export type ArtifactsApi = Readonly<{
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
   context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
-    problemCount: number; problems: string[] | null; dirty: boolean; selection: string[] | null }): Promise<unknown>;
+    problemCount: number; problems: string[] | null; dirty: boolean; selection: string[] | null;
+    presence: { activeSlideId: string | null; viewMode: string | null; selectedSlideCount: number; selectedNodeCount: number } | null }): Promise<unknown>;
   formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null;
     places?: readonly ArtifactExportPlace[] | null; kept?: ArtifactLeaving["kept"] }>>;
   export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean }): Promise<ExportReply>;
@@ -143,7 +160,7 @@ export type ArtifactsApi = Readonly<{
   download(request: { expectedEpoch: string; token: string; name: string; content: string }): Promise<Readonly<{ status: string }>>;
   comments(request: { expectedEpoch: string; token: string }): Promise<ThreadsReply>;
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
-    rect: { x: number; y: number; width: number; height: number } | null; body: string; picture?: string | null }): Promise<ThreadsReply>;
+    rect: { x: number; y: number; width: number; height: number } | null; body: string; picture?: string | null; typeAnchor?: string | null }): Promise<ThreadsReply>;
   capture(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string; id?: string | null }>>;
   captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string }>>;
   picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
@@ -298,11 +315,18 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
   };
   return {
     shows(view, sessionId, shown) {
+      const p = shown?.presence;
       void api.context({
         expectedEpoch: epoch, token: view.token, sessionId, page: shown?.page ?? null, commenting: shown?.commenting ?? false, selector: shown?.selector || null,
         text: shown?.text || null, problemCount: shown?.problems.length ?? 0,
         problems: shown && shown.problems.length > 0 ? shown.problems.slice(-shownProblems).map(problem => problem.slice(0, shownProblemLength)) : null,
         dirty: shown?.dirty === true, selection: shown?.selection && shown.selection.length > 0 ? [...shown.selection] : null,
+        presence: p ? {
+          activeSlideId: p.activeSlideId ?? null,
+          viewMode: p.viewMode ?? null,
+          selectedSlideCount: p.selectedSlideCount ?? 0,
+          selectedNodeCount: p.selectedNodeCount ?? 0,
+        } : null,
       }).catch(() => undefined);
     },
     async leaving(view) {
@@ -389,7 +413,7 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     comments: view => threads(() => api.comments({ expectedEpoch: epoch, token: view.token })),
     comment: (view, anchor, body, picture) => threads(() => api.comment({
       expectedEpoch: epoch, token: view.token, page: anchor?.page ?? null, selector: anchor?.selector || null, text: anchor?.text || null, rect: anchor?.rect ?? null, body,
-      picture: picture ?? null,
+      picture: picture ?? null, typeAnchor: anchor?.typeAnchor ?? null,
     })),
     async capture(view, region) {
       try {

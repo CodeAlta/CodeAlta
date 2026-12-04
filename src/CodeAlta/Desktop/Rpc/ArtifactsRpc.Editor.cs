@@ -138,8 +138,20 @@ internal sealed partial class ArtifactsService
                 var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
                 // What the view was given an editor for is judged again: the copy, its manifest and its type as they are now.
                 if (EditedBy(Of(view).Open(view.Folder, place.Repository?.ProjectPath), place) is null) return new("read_only");
-                var outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
-                    allowCode: false, includeDiagnostics: false, cancellationToken).ConfigureAwait(false);
+                ArtifactOperationOutcome outcome;
+                try
+                {
+                    outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, request.ExpectedRevision, place.Repository?.ProjectPath, place.OfProject,
+                        allowCode: false, includeDiagnostics: false, cancellationToken).ConfigureAwait(false);
+                }
+                catch (ArtifactConflictException conflict) when (HasSpanConcurrencyGuard(input?.RootElement) && !string.IsNullOrEmpty(conflict.CurrentRevision))
+                {
+                    // Disjoint rebase once: when an edit carries an explicit span `beforeHash` guard, retry once at the
+                    // fresh revision so concurrent edits to disjoint slides/nodes commit cleanly while same-span collisions
+                    // still fail closed inside the operation with `conflict.spanChanged`.
+                    outcome = await Of(view).RunOperationAsync(view.Folder, request.Operation, input?.RootElement, conflict.CurrentRevision, place.Repository?.ProjectPath, place.OfProject,
+                        allowCode: false, includeDiagnostics: false, cancellationToken).ConfigureAwait(false);
+                }
                 var output = outcome.Output?.GetRawText();
                 var nextStamp = EditorStampOf(StampOf(ArtifactService.GetStamp(view.Folder), Of(view).GetTrust(view.Folder, place.OfProject)), view);
                 var undo = outcome.Undo is { } u ? new ArtifactUndoPayload(u.Operation, u.Input?.GetRawText(), u.Label) : null;
@@ -169,6 +181,27 @@ internal sealed partial class ArtifactsService
                 return new("failed");
             }
         }
+    }
+
+    private static bool HasSpanConcurrencyGuard(JsonElement? input)
+    {
+        if (input is not { ValueKind: JsonValueKind.Object } obj) return false;
+        if (obj.TryGetProperty("beforeHash", out var bh) && bh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(bh.GetString()))
+            return true;
+        if ((obj.TryGetProperty("frames", out var frames) || obj.TryGetProperty("items", out frames)) && frames.ValueKind == JsonValueKind.Array && frames.GetArrayLength() > 0)
+        {
+            foreach (var item in frames.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) return false;
+                var hasHash = (item.TryGetProperty("beforeHash", out var fh) && fh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(fh.GetString()))
+                              || (item.TryGetProperty("expectedOpeningLineSha256", out var eh) && eh.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(eh.GetString()));
+                if (!hasHash) return false;
+            }
+
+            return true;
+        }
+
+        return false;
     }
 }
 

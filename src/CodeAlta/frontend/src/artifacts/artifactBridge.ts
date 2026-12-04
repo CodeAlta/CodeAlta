@@ -63,9 +63,12 @@ export type ArtifactThreadClick = Readonly<{
 
 /** Bounded live visual preview patch applied inside the artifact frame without touching disk. */
 export type ArtifactPreviewPatch = Readonly<{
+  /** Optional board ID target (`"__focused__"` targets only the focused board in Focus mode; omitted broadcasts to all). */
+  targetBoardId?: string;
   cssVars?: Readonly<Record<string, string | null>>;
   mode?: string;
   nodeStyles?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  frameRects?: Readonly<Record<string, Readonly<{ x?: number; y?: number; width?: number; height?: number; rotation?: number; layer?: number }>>>;
   clear?: boolean;
 }>;
 

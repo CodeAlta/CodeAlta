@@ -21,6 +21,8 @@ import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type A
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, resolveStageAdapter, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
 import { NotesDrawer, extractNotesFromInspect } from "./slides/NotesDrawer";
+import { SlideInsertBar } from "./slides/SlideInsertBar";
+import { SlideSorter } from "./slides/SlideSorter";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 
 // The page of an artifact has an origin of its own (`artifact://`) and nothing of the window: no device, no clipboard,
@@ -1662,7 +1664,38 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           })()}
           <div className="artifact-stage-column">
           <div ref={stageWrapRef} className="artifact-stage-wrap">
-            {board && view ? (() => {
+            {board && view && stageAdapter?.supportsSlideSorter && stageViewMode === "grid" ? (() => {
+              const boundSorter = stageAdapter.bindActions({
+                board,
+                invokeOperation: (operation, input, expectedRevision) => editorCalls
+                  ? editorCalls.rpc.invoke("artifact.operate", { operation, input, expectedRevision: expectedRevision ?? revisionOf.current })
+                  : Promise.resolve(null),
+                getRevision: () => revisionOf.current,
+                setActivePage: setActiveBoardPage,
+                setSelection: ids => setSelection([...ids]),
+                startEditArtboard: artboard => { void startEditArtboard(artboard); },
+                discardEditArtboard,
+                editingBoardId,
+                setPendingEditBoardId: id => { pendingEditBoardIdRef.current = id; },
+                optimisticMoveArtboards: () => undefined,
+              }, Boolean(editorCalls && !view.fromOutside));
+              return (
+                <SlideSorter
+                  slides={board.artboards}
+                  selectedSlideIds={selectedBoardIds.length > 0 ? selectedBoardIds : focusedBoard ? [focusedBoard.id] : []}
+                  onSelectSlides={ids => setSelection(ids.map(id => `board:${id}`))}
+                  onOpenSlide={slideId => {
+                    setSelection([`board:${slideId}`]);
+                    setStageViewMode("focused");
+                  }}
+                  onReorderSlide={boundSorter.onReorderSlide}
+                  onDuplicateSlides={boundSorter.onDuplicateSlides}
+                  onToggleSkipSlide={boundSorter.onToggleSkipSlide}
+                  onDeleteSlides={boundSorter.onDeleteSlides}
+                  onAddSlide={boundSorter.onAddSlide}
+                />
+              );
+            })() : board && view ? (() => {
               const boundCanvas = stageAdapter?.bindActions({
                 board,
                 invokeOperation: (operation, input, expectedRevision) => editorCalls
@@ -1687,6 +1720,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 },
               }, Boolean(editorCalls && !view.fromOutside)) ?? {};
               return (
+              <>
               <ArtboardCanvas
                 board={board}
                 viewPrefix={view.prefix}
@@ -1738,6 +1772,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 onDiscardEditBoard={discardEditArtboard}
                 onExitEditBoard={() => { void exitEditArtboard(); }}
               />
+              {stageAdapter?.supportsSlideInsertBar && stageViewMode === "focused" && focusedBoard && !view.fromOutside && boundCanvas.onInsertBlock && (
+                <SlideInsertBar
+                  slideId={focusedBoard.id}
+                  busy={busy}
+                  onInsert={kind => boundCanvas.onInsertBlock?.(focusedBoard.id, kind)}
+                  onComment={() => { if (!commenting) openComments(); }}
+                  onAskAi={shell ? openChatBeside : undefined}
+                />
+              )}
+              </>
               );
             })() : (
               <div className="artifact-stage" data-viewport={viewport} data-pointing={pointing || undefined}>

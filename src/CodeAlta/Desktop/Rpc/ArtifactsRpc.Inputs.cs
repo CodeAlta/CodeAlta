@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -60,6 +61,9 @@ internal sealed partial class ArtifactsService
             [".jpg"] = ("image", "assets/images"),
             [".jpeg"] = ("image", "assets/images"),
             [".webp"] = ("image", "assets/images"),
+            [".gif"] = ("image", "assets/images"),
+            [".mp4"] = ("video", "assets/video"),
+            [".webm"] = ("video", "assets/video"),
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private ArtifactReferenceService? CreateReferences(string? space)
@@ -310,14 +314,15 @@ internal sealed partial class ArtifactsService
 
         var ext = Path.GetExtension(sourceFull);
         if (!AllowedAssetExtensions.TryGetValue(ext, out var spec))
-            return new("refused", Error: $"Unsupported asset file type `{ext}`. Supported: .woff2, .woff, .ttf, .otf, .svg, .png, .jpg, .webp.");
+            return new("refused", Error: $"Unsupported asset file type `{ext}`. Supported: .woff2, .woff, .ttf, .otf, .svg, .png, .jpg, .webp, .gif, .mp4, .webm.");
 
         var fileInfo = new FileInfo(sourceFull);
-        if (fileInfo.Length is 0 or > 16 * 1024 * 1024)
-            return new("refused", Error: "Asset file must be between 1 byte and 16 MiB.");
+        if (fileInfo.Length is 0 or > 32 * 1024 * 1024)
+            return new("refused", Error: "Asset file must be between 1 byte and 32 MiB.");
 
-        var safeName = SanitizeAssetFileName(Path.GetFileNameWithoutExtension(sourceFull)) + ext.ToLowerInvariant();
-        var relPath = $"{spec.Subfolder}/{safeName}";
+        var baseSlug = SanitizeAssetFileName(Path.GetFileNameWithoutExtension(sourceFull));
+        var extLower = ext.ToLowerInvariant();
+        var relPath = $"{spec.Subfolder}/{baseSlug}{extLower}";
         if (!ArtifactPath.IsSafe(relPath) || ArtifactPath.IsReserved(relPath) || ArtifactPath.ForbiddenReason(relPath) is not null)
             return new("refused", Error: $"Asset target path `{relPath}` is not allowed.");
 
@@ -331,9 +336,14 @@ internal sealed partial class ArtifactsService
             if (!MatchesMagicBytes(ext, bytes))
                 return new("refused", Error: $"File bytes do not match expected `{ext}` format.");
 
+            var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var finalRelPath = relPath;
+            var deduplicated = false;
+            string? existingRevision = null;
+
             var snap = await Of(view).WriteFilesAtomicallyAsync(view.Folder, async (lockedFolder, ct) =>
             {
-                // Validate and update assets/catalog.json BEFORE writing any files so malformed JSON never leaves an orphaned binary.
+                // Validate and read assets/catalog.json BEFORE writing any files so malformed JSON never leaves an orphaned binary.
                 var catalogPath = ArtifactPath.Combine(lockedFolder, "assets/catalog.json");
                 JsonObject catalogRoot;
                 if (File.Exists(catalogPath))
@@ -353,17 +363,47 @@ internal sealed partial class ArtifactsService
 
                 var assetsArr = catalogRoot["assets"] as JsonArray ?? new JsonArray();
                 catalogRoot["assets"] = assetsArr;
-                for (var i = assetsArr.Count - 1; i >= 0; i--)
+
+                // 1. Immutable SHA-256 deduplication: if identical bytes already exist in catalog & on disk, reuse without
+                // overwriting bytes or silently upgrading existing redistribution rights.
+                foreach (var node in assetsArr)
                 {
-                    if (assetsArr[i] is JsonObject existing && string.Equals(existing["path"]?.GetValue<string>(), relPath, StringComparison.OrdinalIgnoreCase))
-                        assetsArr.RemoveAt(i);
+                    if (node is JsonObject existing
+                        && string.Equals(existing["sha256"]?.GetValue<string>(), sha256, StringComparison.OrdinalIgnoreCase)
+                        && existing["path"]?.GetValue<string>() is { Length: > 0 } existingPath
+                        && ArtifactPath.IsSafe(existingPath)
+                        && File.Exists(ArtifactPath.Combine(lockedFolder, existingPath)))
+                    {
+                        finalRelPath = existingPath;
+                        deduplicated = true;
+                        return Array.Empty<(string, byte[])>();
+                    }
+                }
+
+                // 2. Collision-safe naming: if the target filename already exists with different bytes, mint
+                // `<slug>-<shortHash><ext>` so identically named imports NEVER overwrite referenced assets or alter rights.
+                var targetFull = ArtifactPath.Combine(lockedFolder, finalRelPath);
+                if (File.Exists(targetFull))
+                {
+                    var diskBytes = await File.ReadAllBytesAsync(targetFull, ct).ConfigureAwait(false);
+                    var diskHash = Convert.ToHexStringLower(SHA256.HashData(diskBytes));
+                    if (string.Equals(diskHash, sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        deduplicated = true;
+                        return Array.Empty<(string, byte[])>();
+                    }
+
+                    finalRelPath = $"{spec.Subfolder}/{baseSlug}-{sha256[..8]}{extLower}";
+                    if (!ArtifactPath.IsSafe(finalRelPath) || ArtifactPath.IsReserved(finalRelPath) || ArtifactPath.ForbiddenReason(finalRelPath) is not null)
+                        throw new InvalidDataException($"Collision-safe asset path `{finalRelPath}` is not allowed.");
                 }
 
                 var entry = new JsonObject
                 {
-                    ["path"] = relPath,
+                    ["path"] = finalRelPath,
                     ["kind"] = spec.Kind,
                     ["rights"] = rights,
+                    ["sha256"] = sha256,
                 };
                 if (!string.IsNullOrWhiteSpace(request.Family)) entry["family"] = request.Family.Trim();
                 if (!string.IsNullOrWhiteSpace(request.Weight)) entry["weight"] = request.Weight.Trim();
@@ -371,10 +411,12 @@ internal sealed partial class ArtifactsService
                 assetsArr.Add(entry);
 
                 var catalogBytes = Encoding.UTF8.GetBytes(catalogRoot.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
-                return [(relPath, bytes), ("assets/catalog.json", catalogBytes)];
+                return [(finalRelPath, bytes), ("assets/catalog.json", catalogBytes)];
             }, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
 
-            return new("ok", relPath, snap.Revision);
+            existingRevision = snap.Revision;
+            _ = deduplicated;
+            return new("ok", finalRelPath, existingRevision);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         {
@@ -438,6 +480,9 @@ internal sealed partial class ArtifactsService
             ".png" => bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A,
             ".jpg" or ".jpeg" => bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
             ".webp" => bytes.Length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P',
+            ".gif" => bytes.Length >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8' && (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a',
+            ".mp4" => bytes.Length >= 12 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p',
+            ".webm" => bytes.Length >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3,
             ".svg" => IsSafeBoundedSvg(bytes),
             _ => false,
         };

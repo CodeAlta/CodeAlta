@@ -35,10 +35,13 @@ export type StageAdapterActions = Readonly<{
   // Filmstrip-mode (slides) actions
   onAddSlide?: (afterSlideId?: string | null) => Promise<void>;
   onDuplicateSlide?: (slideId: string) => Promise<void>;
+  onDuplicateSlides?: (slideIds: readonly string[]) => Promise<void>;
   onToggleSkipSlide?: (slide: BoardArtboard) => Promise<void>;
   onToggleExtractSlide?: (slide: BoardArtboard) => Promise<void>;
   onDeleteSlide?: (slideId: string) => Promise<void>;
+  onDeleteSlides?: (slideIds: readonly string[]) => Promise<void>;
   onReorderSlide?: (slideId: string, beforeSlideId: string | null) => Promise<void>;
+  onInsertBlock?: (slideId: string, kind: string) => Promise<void>;
 }>;
 
 /**
@@ -53,6 +56,10 @@ export type StageHostAdapter = Readonly<{
   supportsPresent: boolean;
   /** Whether the focused stage docks a collapsible private speaker notes drawer below the canvas. */
   supportsSpeakerNotes: boolean;
+  /** Whether Focus mode shows the floating quick-insert pill bar (`SlideInsertBar`). */
+  supportsSlideInsertBar: boolean;
+  /** Whether Grid mode renders the sectioned `SlideSorter` instead of the default canvas grid. */
+  supportsSlideSorter: boolean;
   /** Whether artboards support inline WYSIWYG Markdown document editing inside the canvas. */
   supportsInlineDocEdit: boolean;
   /** Binds rail & canvas callbacks to the current host operation runner. */

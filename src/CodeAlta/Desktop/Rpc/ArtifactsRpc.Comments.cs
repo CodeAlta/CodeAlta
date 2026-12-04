@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Artifacts;
 using NeoAstra.Rpc;
@@ -60,8 +61,19 @@ internal sealed partial class ArtifactsService
             selection = [.. (request.Selection ?? []).Where(id => DesktopArtifactContexts.IsSelectionId(id) && !LooksSecret(id)).Distinct(StringComparer.Ordinal)];
         }
 
+        DesktopArtifactContexts.StagePresence? presence = null;
+        if (!view.FromOutside && request.Presence is { } rawPresence)
+        {
+            var slideId = rawPresence.ActiveSlideId is { Length: > 0 } s && DesktopArtifactContexts.IsSelectionId(s) && !LooksSecret(s) ? s : null;
+            var viewMode = rawPresence.ViewMode is "board" or "focused" or "grid" or "sorter" or "present" ? rawPresence.ViewMode : null;
+            var slideCount = Math.Clamp(rawPresence.SelectedSlideCount, 0, 512);
+            var nodeCount = Math.Clamp(rawPresence.SelectedNodeCount, 0, 64);
+            if (slideId is not null || viewMode is not null || slideCount > 0 || nodeCount > 0)
+                presence = new(slideId, viewMode, slideCount, nodeCount);
+        }
+
         _contexts.Report(view.Token, request.SessionId,
-            new(page, request.Commenting, selector, text, Math.Clamp(request.ProblemCount, problems.Length, 9999), problems, request.Dirty) { Selection = selection });
+            new(page, request.Commenting, selector, text, Math.Clamp(request.ProblemCount, problems.Length, 9999), problems, request.Dirty) { Selection = selection, Presence = presence });
         return new("ok");
     }
 
@@ -105,13 +117,34 @@ internal sealed partial class ArtifactsService
 
         // What the page says of the element: nothing of it is kept when it looks like a secret, its name included.
         var selector = string.IsNullOrWhiteSpace(request.Selector) || LooksSecret(request.Selector) ? null : request.Selector;
+        JsonElement? typeAnchor = null;
+        if (!string.IsNullOrWhiteSpace(request.TypeAnchor))
+        {
+            if (request.TypeAnchor.Length > 4096 || LooksSecret(request.TypeAnchor))
+                return Task.FromResult<ArtifactCommentsResponse>(new("invalid", []));
+            try
+            {
+                using var parsedAnchor = JsonDocument.Parse(request.TypeAnchor);
+                if (parsedAnchor.RootElement.ValueKind != JsonValueKind.Object)
+                    return Task.FromResult<ArtifactCommentsResponse>(new("invalid", []));
+                typeAnchor = parsedAnchor.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                return Task.FromResult<ArtifactCommentsResponse>(new("invalid", []));
+            }
+        }
+
         var anchor = new ArtifactReviewAnchor
         {
-            Kind = selector is not null ? ArtifactReviewAnchorKinds.Element : request.Rect is not null ? ArtifactReviewAnchorKinds.Area : ArtifactReviewAnchorKinds.Document,
+            Kind = typeAnchor is not null && selector is null && request.Rect is null
+                ? ArtifactReviewAnchorKinds.Type
+                : selector is not null ? ArtifactReviewAnchorKinds.Element : request.Rect is not null ? ArtifactReviewAnchorKinds.Area : ArtifactReviewAnchorKinds.Document,
             Page = request.Page,
             Selector = selector,
             TextSnippet = Quote(request.Text),
             Rect = request.Rect is { } rect ? new ArtifactReviewRect { X = rect.X, Y = rect.Y, Width = rect.Width, Height = rect.Height } : null,
+            TypeAnchor = typeAnchor,
         };
         // The picture the person was shown what they point at with, when one waits: kept beside the comments, and named by the comment.
         var picture = anchor.Kind is ArtifactReviewAnchorKinds.Element or ArtifactReviewAnchorKinds.Area ? WaitingPicture(request.Picture, view.Token) : null;
@@ -369,7 +402,12 @@ internal sealed partial class ArtifactsService
             thread.Anchor?.Kind ?? ArtifactReviewAnchorKinds.Document, thread.Anchor?.Page, thread.Anchor?.Selector, thread.Anchor?.TextSnippet,
             [.. thread.Comments.Where(static comment => comment is not null).Select(static comment => new ArtifactCommentEntry(comment.Id ?? string.Empty, comment.Author ?? string.Empty,
                 comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty))],
-            StampOf(thread, reviewFolder)) { Rect = AreaOf(thread.Anchor), HasPicture = PictureFileOf(reviewFolder, thread) is not null ? true : null })];
+            StampOf(thread, reviewFolder))
+        {
+            Rect = AreaOf(thread.Anchor),
+            HasPicture = PictureFileOf(reviewFolder, thread) is not null ? true : null,
+            TypeAnchor = thread.Anchor?.TypeAnchor is { ValueKind: JsonValueKind.Object } ta ? ta.GetRawText() : null,
+        })];
     }
 
     // The area a thread is about, for the page that marks it: one that a page can have, of a thread about no element.
@@ -398,7 +436,14 @@ internal sealed partial class ArtifactsService
 /// <param name="Dirty">Whether the person changed tweaks they did not save: the page they see is not what the files of the artifact give.</param>
 /// <param name="Selection">The elements selected in the page, by the ids its markup gives them; null for none.</param>
 internal sealed record ArtifactContextRequest(string ExpectedEpoch, string Token, string? SessionId, string? Page, bool Commenting, string? Selector, string? Text, int ProblemCount,
-    IReadOnlyList<string>? Problems, bool Dirty = false, IReadOnlyList<string>? Selection = null);
+    IReadOnlyList<string>? Problems, bool Dirty = false, IReadOnlyList<string>? Selection = null)
+{
+    /// <summary>Gets bounded stage presence metadata (active slide, view mode, selection counts—never notes or drafts).</summary>
+    public ArtifactStagePresence? Presence { get; init; }
+}
+
+/// <summary>Bounded stage presence reported alongside an artifact view context.</summary>
+internal sealed record ArtifactStagePresence(string? ActiveSlideId = null, string? ViewMode = null, int SelectedSlideCount = 0, int SelectedNodeCount = 0);
 
 /// <summary>The threads of the review of an artifact.</summary>
 /// <param name="Status">
@@ -425,6 +470,9 @@ internal sealed record ArtifactCommentThread(string Id, string Status, string Ki
 
     /// <summary>Gets a value that is true when the review keeps a picture of what the thread is about (<c>picture</c> gives it).</summary>
     public bool? HasPicture { get; init; }
+
+    /// <summary>Gets the persisted type-specific anchor JSON object (e.g. slideId/nodeId/step), when present.</summary>
+    public string? TypeAnchor { get; init; }
 }
 
 /// <summary>A comment of a thread.</summary>
@@ -447,6 +495,9 @@ internal sealed record ArtifactCommentRequest(string ExpectedEpoch, string Token
 {
     /// <summary>Gets the id of the picture that waits for this comment (<c>capture</c>); null for none.</summary>
     public string? Picture { get; init; }
+
+    /// <summary>Gets an optional JSON object representing a type-specific anchor (e.g. <c>{"slideId":"...","nodeId":"..."}</c>).</summary>
+    public string? TypeAnchor { get; init; }
 }
 
 /// <summary>A rectangle of a page, in its own pixels.</summary>
