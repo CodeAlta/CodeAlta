@@ -906,15 +906,27 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   };
   const undoRef = useRef(performUndo); undoRef.current = performUndo;
   const redoRef = useRef(performRedo); redoRef.current = performRedo;
+  // What the keys of a deck do, set where the stage is drawn; null for an artifact that is not presented.
+  const deckKeysRef = useRef<Readonly<{ present: () => void; step: (delta: 1 | -1) => boolean }> | null>(null);
   // Scoped Ctrl+Z / Ctrl+Shift+Z per-tab host Undo/Redo: only handles keys inside this artifact tab (never steals from chat prompt or other panes).
   const onArtifactTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!visible || !editorPath) return;
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (!visible) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target && (
+    const typing = !!target && (
       (target instanceof HTMLElement && target.isContentEditable)
       || !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], .prompt-surface, .cm-editor")
-    )) return;
+    );
+    // A deck: F5 presents it wherever the focus is in the tab; Page Up/Down walk its slides outside a field and the rail (which has its own keys).
+    if (deckKeysRef.current && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.key === "F5") { event.preventDefault(); deckKeysRef.current.present(); return; }
+      if ((event.key === "PageDown" || event.key === "PageUp") && !typing && !target?.closest(".stage-rail, .slides-sorter")) {
+        if (deckKeysRef.current.step(event.key === "PageDown" ? 1 : -1)) event.preventDefault();
+        return;
+      }
+    }
+    if (!editorPath) return;
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (typing) return;
     if (event.key.toLowerCase() === "z") {
       if (event.shiftKey && redoStackRef.current.length > 0) { event.preventDefault(); void redoRef.current(); }
       else if (!event.shiftKey && undoStackRef.current.length > 0) { event.preventDefault(); void undoRef.current(); }
@@ -1383,6 +1395,15 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     () => (board ? resolveFocusedArtboard(board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId) : null),
     [board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId],
   );
+  deckKeysRef.current = stageAdapter?.supportsPresent && board && view && !view.fromOutside && host?.presentStart ? {
+    present: () => { if (!presentShowRef.current) void startPresent(); },
+    step: delta => {
+      if (stageViewMode !== "focused" || board.railMode !== "filmstrip" || !focusedBoard) return false;
+      const next = board.artboards[board.artboards.findIndex(b => b.id === focusedBoard.id) + delta];
+      if (next) setSelection([`board:${next.id}`]);
+      return true;
+    },
+  } : null;
   const stagePresence = useMemo(
     () => buildStagePresence(board, stageViewMode, focusedBoard?.id ?? selectedBoardId, selection),
     [board, stageViewMode, focusedBoard?.id, selectedBoardId, selection],
@@ -1481,7 +1502,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           size="small"
           value={stageViewMode}
           onValueChange={v => setStageViewMode(v as StageViewMode)}
-          options={[
+          options={stageAdapter?.supportsSlideSorter ? [
+            { value: "focused", label: "Focus" },
+            { value: "grid", label: "Sorter" },
+            { value: "board", label: "Board" },
+          ] : [
             { value: "board", label: "Board" },
             { value: "focused", label: "Focus" },
             { value: "grid", label: "Grid" },
@@ -1505,7 +1530,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       )}
       {!plain && stageAdapter?.supportsPresent && view && !view.fromOutside && host?.presentStart && (
         <Button variant="minimal" size="small" intent="primary" loading={presentBusy} disabled={busy}
-          icon={<AppIcon name="play" size={14} />} aria-label="Present" title="Present deck in isolated audience view"
+          icon={<AppIcon name="play" size={14} />} aria-label="Present" title="Present the deck from its first slide (F5)"
           onClick={() => { void startPresent(); }}>Present</Button>
       )}
       {!plain && <Button variant="minimal" size="small" active={exporting} disabled={!view} icon={<AppIcon name="download" size={16} />} aria-label={t("Export the artifact")}
@@ -1680,6 +1705,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onDeleteArtboard={boundStage.onDeleteArtboard}
               onReorderPages={boundStage.onReorderPages}
               onOrganizeArtboard={boundStage.onOrganizeArtboard}
+              previewPrefix={board.railMode === "filmstrip" ? view.prefix : undefined}
               onAddSlide={boundStage.onAddSlide}
               onDuplicateSlide={boundStage.onDuplicateSlide}
               onToggleSkipSlide={boundStage.onToggleSkipSlide}
@@ -1714,6 +1740,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               return (
                 <SlideSorter
                   slides={board.artboards}
+                  previewPrefix={view.prefix}
                   selectedSlideIds={selectedBoardIds.length > 0 ? selectedBoardIds : focusedBoard ? [focusedBoard.id] : []}
                   onSelectSlides={ids => setSelection(ids.map(id => `board:${id}`))}
                   onOpenSlide={slideId => {
@@ -1952,6 +1979,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         title={name}
         show={presentShow}
         currentDraftRevision={view?.revision}
+        previewOf={slideId => {
+          const slide = view ? board?.artboards.find(b => b.id === slideId) : null;
+          return view && slide ? { src: `${view.prefix}${slide.file}`, width: slide.width, height: slide.height, mode: slide.mode } : null;
+        }}
         onListDisplays={host?.presentDisplays}
         onOpenAudienceWindow={host?.presentOpenAudienceWindow}
         onAudienceCommand={host?.presentCommand}

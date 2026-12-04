@@ -4,77 +4,98 @@ title: Slides
 
 # Slides
 
-A slides artifact is a Git-friendly presentation deck kept as a folder of your project, by default `artifacts/<name>/`. Its canonical source is plain Markdown (`deck.md` plus optional per-slide files under `slides/*.md`), compiled deterministically by CodeAlta into a 16:9 interactive studio, an audience-safe presenter, and editable PowerPoint (`.pptx`), PDF (`.pdf`), and offline HTML exports.
+A slides artifact is a presentation deck kept as a folder of your project, by default `artifacts/<name>/`. Its source is plain Markdown (`deck.md`, plus optional per-slide files under `slides/`), which CodeAlta compiles into 16:9 slides you edit, present and export to PowerPoint (`.pptx`), PDF and offline HTML.
 
 ## Create a presentation deck
 
 In CodeAlta Desktop:
 
 - Open **Artifacts** in the rail (or run `/artifacts`) and choose the **Slides** card. Give the deck a title, pick a project, and select **Create & open**.
-- Or ask a session directly — for example, ask the agent to build a product review deck or architecture briefing. The built-in `artifact-slides` skill and `artifact-slides` agent author structured slides with typed operations, verify slide geometry and contrast, and open the deck beside your conversation.
+- Or ask a session, for example for a product review deck or an architecture briefing. The built-in `artifact-slides` skill and agent write the slides, check them, and open the deck beside your conversation.
 
 ## Navigate and organize slides
 
-A slides artifact opens in **Focus** view by default beside a collapsible **Slides** filmstrip rail and a resizable right **Inspector**:
+A deck opens in **Focus** view, between the **Slides** filmstrip and the **Inspector**:
 
-- **Focus** — shows the active 16:9 slide at full quality with a floating quick-insert pill bar at the bottom (**Text**, **Image**, **Shape**, **Table**, **+ More** for Headings, Callouts, Data charts, Videos, Inline SVG diagrams, KaTeX Math, and Animated shader backgrounds, plus **Comment** and **Ask AI**).
-- **Sorter** — a scannable multi-column slide grid with drag-and-drop reordering, multi-select (`Ctrl`/`Shift`+click), bulk duplicate, skip/unskip, and delete.
-- **Board** — an infinite pan-and-zoom spatial storyboard. Drag slides anywhere on the canvas to arrange a visual narrative; positions save to `storyboard.yaml` without changing `deck.md` presentation order until you explicitly apply the storyboard order.
-- **Notes drawer** — toggle **Notes** in the top bar (or expand the docked drawer beneath the focused slide) to write private speaker notes (`::: notes`). Speaker notes are strictly isolated from audience HTML and default exports.
+- **Focus** shows the slide at full size. The bar at its bottom adds a block (**Text**, **Image**, **Frame**, **Table**, and **More** for a heading, a callout, a data chart, an SVG diagram, a video or an animated background), and has **Comment** and **Ask AI**.
+- **Sorter** shows every slide as a card. Drag a card to reorder, select several with `Ctrl` or `Shift`, then duplicate, skip or delete them.
+- **Board** is a free canvas: drag slides anywhere to lay out a story. Positions are saved in `storyboard.yaml` and do not change the order of the deck until you choose **Apply board order to deck…**.
+- **Speaker notes**, under the focused slide, holds the private notes of the slide. Notes are never part of what the audience sees, and leave with an export only when you ask.
+
+| Key | Where | Does |
+| --- | --- | --- |
+| `↑` `↓`, `Page Up` `Page Down`, `Home` `End` | Filmstrip | Go to another slide |
+| `Alt`+`↑` `↓` | Filmstrip | Move the slide |
+| `Ctrl`+`D`, `Delete` | Filmstrip, Sorter | Duplicate or delete the selection |
+| Arrows, `Enter` | Sorter | Walk the cards, open a slide |
+| `Page Up` `Page Down` | Focus | Previous or next slide |
+| `Ctrl`+`Z`, `Ctrl`+`Shift`+`Z` | Deck | Undo, redo |
+| `F5` | Deck | Present |
 
 ## Edit directly or with an agent
 
-Every direct edit compiles back to canonical Markdown with gesture-level **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z`):
+Every edit is written back to the Markdown, and can be undone, also deleting or moving slides:
 
-- Click any text block or table cell on the focused slide to edit inline, or drag/resize pinned `::: frame` overlays on the 1920×1080 canvas.
-- Use the four **Inspector** tabs (**Slide**, **Elements**, **Motion**, **Deck Master**) to switch built-in layout recipes (`title`, `section`, `content`, `two-column`, `content-chart`, `table`, `quote`, `blank`), style individual blocks, tune element entrance animations and Magic Move transitions, or edit deck-wide typography and header/footer chrome.
-- Click **Ask AI** on the quick-insert bar to target the active slide or selected block in your session without leaving the deck.
+- Click a block of the focused slide to select it, then change its text, its place and size (for a frame) or its style in the **Elements** tab of the Inspector.
+- The **Slide** tab sets the layout (`title`, `section`, `content`, `two-column`, `content-chart`, `table`, `quote`, `blank`, and the layouts you saved), the tone (surface, alternate surface, accent, inverted), the light or dark mode and the transition of the slide. **Motion** sets entrances, click steps and Magic Move. **Deck** sets the theme, the header, the footer and slide numbers.
+- **Ask AI** opens a session beside the deck that knows which slide and block you look at.
 
-## Charts, diagrams, and animated shader backgrounds
+A picture or a video whose file is not yet in the deck shows as a labelled placeholder, and the deck check lists it: put the file under `assets/` and correct the path in the **Elements** tab.
 
-- **Data charts (`::: chart`)** — author CSV or Markdown pipe tables with `type=bar|column|line|pie`. CodeAlta renders responsive, theme-aware SVG charts in HTML and exports genuine editable PowerPoint charts with embedded Excel workbooks in `.pptx`.
-- **Animated shader backgrounds (`::: shader`)** — animate a local background image (`image="assets/..."`) or procedural theme backdrop using built-in WebGL fragment shader presets (`aurora`, `ripple`, `kenburns`, `mesh`, `waves`) or custom GLSL. Shaders pause automatically under `prefers-reduced-motion: reduce`, fall back to a static poster when WebGL is unavailable, and capture deterministic `still=<ms>` frames for `.pptx` and `.pdf`.
-- **Safe inline SVG and KaTeX math** — embed crisp diagrams and LaTeX equations directly in Markdown; CodeAlta strips unsafe script constructs automatically.
+## Charts, diagrams, and animated backgrounds
 
-## Bind a Design System theme
+- **Data charts** (`::: chart`): write the data as CSV or a Markdown table, with `type=bar|column|line|pie`. The chart is drawn in the colors of the theme, and exported to PowerPoint as a real chart with its data.
+- **Animated backgrounds** (`::: shader`): animate a picture of the deck (`image="assets/…"`) or a backdrop in the colors of the theme with a built-in preset (`aurora`, `ripple`, `kenburns`, `mesh`, `waves`) or your own shader. They pause when the system asks for reduced motion, and exports use a still frame (`still=<ms>`).
+- **SVG diagrams**: inline SVG is drawn as written; scripts and other unsafe parts are removed.
 
-Bind any CodeAlta **Design System** artifact (`design.deck-theme/v1`) from the **Deck Master** inspector or via `alta artifact inputs bind`:
+## Bind a design system theme
 
-- The deck inherits the design system's 16:9 typography, semantic palette, dark/light modes, and chart series colors while recording a pinned revision.
-- Click **Update theme** when the upstream design system changes, or choose **Detach & keep current look** to snapshot the compiled CSS and redistributable assets into the deck so it stands completely on its own.
+A deck can take its colors, type and chart colors from a **Design system** artifact: ask the agent, or run `alta artifact inputs bind`. The deck keeps the revision it was bound to.
 
-## Present with Speaker Console
+- When the design system changes, the deck offers to update.
+- **Detach and keep the look**, in the **Deck** tab, copies the look into the deck so it stands on its own.
 
-Click **Present** (or press `F5`) to launch the isolated audience player:
+## Present
 
-- Navigate slides and click-build steps (`::: steps`, `step=1..N`, and `transition="magic"` Magic Move) with arrow keys, spacebar, or `G` to jump to a slide number.
-- Open the synchronized **Speaker Console** in a second window to view the current slide, next slide preview, private speaker notes, elapsed timer, and keyboard/touch controls without ever exposing notes to the audience window.
+Select **Present** or press `F5`. The slides fill the window; the controls show while the pointer is at the top.
 
-## Export with preflight checks
+| Key | Does |
+| --- | --- |
+| `→` `↓` `Space` `Page Down` | Next step or slide |
+| `←` `↑` `Page Up` `Backspace` | Previous step or slide |
+| `Home`, `End` | First or last slide |
+| `G` | Go to a slide by its number |
+| `B` or `.` | Blank the screen |
+| `P` | Pause animations |
+| `Esc` | End the show |
 
-Click **Export** in the artifact header to preview any format conversions before writing a file:
+**Speaker view** opens the slides in a second window for the audience, on the display you choose, and keeps for you the current and the next slide, your notes and a timer. Share the audience window in a call: your notes are only in the main window. The show presents the deck as it was when it started; when the deck changes meanwhile, the bar offers to restart.
+
+## Export
+
+Select **Export** in the header of the artifact, choose a format and its options. Before writing the file, CodeAlta lists what the format will not keep as written.
 
 | Format | Output |
 | --- | --- |
-| **PowerPoint (`.pptx`)** | Native editable text, tables, shapes, embedded Excel charts, click-build timing, and PowerPoint Morph transitions; optional **Visual copy (exact look)** mode for pixel-exact slides |
-| **PDF (`.pdf`)** | Crisp 16:9 slide PDF with deterministic shader still frames |
-| **Single HTML (`.html`)** | Offline self-contained presentation player with embedded assets |
-| **Web Archive (`.zip`)** | Multi-file static web bundle ready for hosting |
-| **Speaker Notes (`.md`)** | Clean Markdown handout of slide titles and speaker notes |
+| **PowerPoint deck** (`.pptx`) | Editable text, tables, shapes and charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
+| **PDF slides** (`.pdf`) | One 16:9 page per slide |
+| **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta |
+| **Offline web bundle** (`.zip`) | The same player with its media as separate files, for large decks or hosting |
+| **Speaker notes** (`.md`) | The titles of the slides with their notes |
 
-Speaker notes, skipped slides, and review comments are excluded from exports by default unless you opt in explicitly.
+Speaker notes, skipped slides and review comments stay out of an export unless you include them.
 
 ## Folder layout
 
 | Path | Role |
 | --- | --- |
-| `deck.md` | Canonical YAML frontmatter (`slides: 1`) and ordered slide stream |
-| `slides/*.md` | Optional extracted single-slide Markdown files referenced via `<!-- include -->` |
-| `deck.css` | Optional scoped CSS overrides |
-| `storyboard.yaml` | Optional spatial Board coordinates (does not alter presentation order) |
-| `assets/` | Portable local images, videos, fonts, and media |
-| `generated/` and `index.html` | Deterministically compiled slides, `deck.json`, `board.json`, offline player, and `build.json` receipt |
+| `deck.md` | Settings of the deck (front matter) and the slides, in order |
+| `slides/*.md` | Slides kept in their own file, included by `deck.md` |
+| `deck.css` | Styles of the deck, over its theme |
+| `storyboard.yaml` | Positions of the slides on the Board |
+| `assets/` | Pictures, videos and fonts of the deck |
+| `generated/` and `index.html` | Compiled slides and the offline player: never edited by hand |
 
 ## CodeAlta TUI and the command line
 
-CodeAlta TUI and `altacli` share the complete `slides` compiler, all typed operations (`alta artifact op <ref> <op>`), Design System binding (`alta artifact inputs`), validation (`alta artifact check <ref>`), and all five exporters (`pptx`, `pdf`, `html`, `slides-web-zip`, and `notes`) — for example, `alta artifact export <ref> --format pptx --out deck.pptx`.
+CodeAlta TUI and `altacli` have no slide view, but compile, check, change and export a deck with `alta artifact`: every operation (`alta artifact op <ref> <operation>`), the design system binding (`alta artifact inputs`), the check (`alta artifact check <ref>`) and the five exports, for example `alta artifact export <ref> --format pptx --out deck.pptx`.

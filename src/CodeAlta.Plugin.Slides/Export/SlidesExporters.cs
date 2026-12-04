@@ -34,12 +34,12 @@ public sealed class SlidesPptxExporter : IArtifactExporter
     public static ArtifactExporterContribution Contribution { get; } = new()
     {
         Id = FormatId,
-        DisplayName = "PowerPoint deck (.pptx)",
+        DisplayName = "PowerPoint deck",
         Description = "Browser-measured native editable slides (titles, text, tables, masters, and optional speaker notes) with pure-C# fallback when Chromium is absent.",
         FileExtension = ".pptx",
         MediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","default":false},"includeSkipped":{"type":"boolean","default":false},"includeBuildSteps":{"type":"boolean","default":true},"oneSlidePerBuildStep":{"type":"boolean","default":false}},"additionalProperties":false}""",
+        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","title":"Profile","description":"Editable: native text, tables and charts, pictures where PowerPoint has no equivalent. Visual copy: each slide as one exact picture. Strict: refuses the export when anything would become a picture.","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","title":"Speaker notes","description":"Write the private notes of each slide into the notes pane of PowerPoint.","default":false},"includeSkipped":{"type":"boolean","title":"Skipped slides","description":"Keep the slides marked as skipped, as hidden slides.","default":false},"includeBuildSteps":{"type":"boolean","title":"Build steps","description":"Keep click-by-click builds as PowerPoint animations.","default":true},"oneSlidePerBuildStep":{"type":"boolean","title":"One slide per build step","description":"Write each build step as a slide of its own instead of an animation.","default":false}},"additionalProperties":false}""",
         Handler = new SlidesPptxExporter(),
     };
 
@@ -227,12 +227,12 @@ public sealed class SlidesPdfExporter : IArtifactExporter
     public static ArtifactExporterContribution Contribution { get; } = new()
     {
         Id = FormatId,
-        DisplayName = "Slides PDF (16:9 vector)",
+        DisplayName = "PDF slides",
         Description = "Zero-margin vector PDF matching the deck canvas aspect ratio, stripping speaker notes and skipped slides by default.",
         FileExtension = ".pdf",
         MediaType = "application/pdf",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","default":false},"oneSlidePerBuildStep":{"type":"boolean","default":false}},"additionalProperties":false}""",
+        OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","title":"Handout with speaker notes","description":"Print the private notes of each slide under it.","default":false},"oneSlidePerBuildStep":{"type":"boolean","title":"One page per build step","description":"Print each build step as a page of its own.","default":false}},"additionalProperties":false}""",
         Handler = new SlidesPdfExporter(),
     };
 
@@ -411,7 +411,7 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
     public static ArtifactExporterContribution Contribution { get; } = new()
     {
         Id = FormatId,
-        DisplayName = "Offline Web bundle (.zip)",
+        DisplayName = "Offline web bundle",
         Description = "Audience-only offline HTML + referenced media bundle (.zip) for large decks; excludes deck.md, speaker notes, skipped slides, and review threads.",
         FileExtension = ".zip",
         MediaType = "application/zip",
@@ -483,7 +483,7 @@ public sealed class SlidesNotesExporter : IArtifactExporter
     public static ArtifactExporterContribution Contribution { get; } = new()
     {
         Id = FormatId,
-        DisplayName = "Speaker notes (.md)",
+        DisplayName = "Speaker notes",
         Description = "Clean Markdown speaker script containing slide titles and speaker notes.",
         FileExtension = ".md",
         MediaType = "text/markdown",

@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Callout, HTMLSelect, Tag } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
+import { SlideThumb } from "../../stage/SlideThumb";
 import type { ArtifactPresentAudienceState, ArtifactPresentDisplay, ArtifactPresentShow } from "../artifactHost";
+
+/** What the speaker console needs to draw a slide: the compiled document of the draft and its size. */
+export type PresenterSlidePreview = Readonly<{ src: string; width: number; height: number; mode?: string | null }>;
 
 export type PresenterViewProps = Readonly<{
   title: string;
   show: ArtifactPresentShow;
   currentDraftRevision?: string | null;
+  /** The compiled slide of the deck as the tab shows it, for the pictures of the speaker console; null when there is none. */
+  previewOf?: (slideId: string) => PresenterSlidePreview | null;
   onListDisplays?: () => Promise<readonly ArtifactPresentDisplay[]>;
   onOpenAudienceWindow?: (showId: string, audienceUrl: string, title: string, displayId?: string | null) => Promise<Readonly<{ ok: boolean; displayId?: string | null; error?: string }>>;
   onAudienceCommand?: (showId: string, command: Record<string, unknown>) => Promise<ArtifactPresentAudienceState | null>;
@@ -14,10 +20,21 @@ export type PresenterViewProps = Readonly<{
   onExit: () => void;
 }>;
 
-function formatElapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+/** Elapsed time as the speaker reads it: minutes and seconds, with hours once the talk passes one. */
+export function formatElapsed(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mmss = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return h > 0 ? `${h}:${mmss}` : mmss;
+}
+
+/** Where the show is, in a line: the slide among the slides, and the build step when the slide has steps. */
+export function presentPosition(index: number, slideCount: number, step: number, maxStep: number): string {
+  if (slideCount <= 0) return "No slides";
+  const slide = `${Math.min(slideCount, index + 1)} / ${slideCount}`;
+  return maxStep > 0 ? `${slide} · step ${step}/${maxStep}` : slide;
 }
 
 /**
@@ -33,6 +50,7 @@ export function PresenterView({
   title,
   show,
   currentDraftRevision,
+  previewOf,
   onListDisplays,
   onOpenAudienceWindow,
   onAudienceCommand,
@@ -48,6 +66,8 @@ export function PresenterView({
   const [selectedDisplayId, setSelectedDisplayId] = useState<string>("");
   const [elapsedSec, setElapsedSec] = useState(0);
   const [timerRunning, setTimerRunning] = useState(true);
+  // The bar of the single window shows when the show starts, then only while the pointer is at the top of the slide.
+  const [barIntro, setBarIntro] = useState(true);
 
   // Authoritative audience state acknowledged by either the single-window iframe or the separate RPC-free audience window.
   const [ackState, setAckState] = useState<ArtifactPresentAudienceState>({
@@ -74,6 +94,9 @@ export function PresenterView({
     setAudienceWindowError(null);
     setElapsedSec(0);
     setTimerRunning(true);
+    setBarIntro(true);
+    const hide = window.setTimeout(() => setBarIntro(false), 3200);
+    return () => window.clearTimeout(hide);
   }, [show.showId]);
 
   useEffect(() => {
@@ -84,7 +107,7 @@ export function PresenterView({
       setDisplays(list);
       const secondary = list.find(d => !d.isPrimary);
       setSelectedDisplayId(secondary?.id ?? list[0]?.id ?? "");
-    });
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [onListDisplays, show.showId]);
 
@@ -170,10 +193,10 @@ export function PresenterView({
       if (event.key === "Escape") {
         event.preventDefault();
         onExit();
-      } else if (event.key === "ArrowRight" || event.key === " " || event.key === "PageDown") {
+      } else if (event.key === "ArrowRight" || event.key === "ArrowDown" || event.key === " " || event.key === "PageDown") {
         event.preventDefault();
         void sendCommand({ cmd: "next" });
-      } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Backspace") {
         event.preventDefault();
         void sendCommand({ cmd: "prev" });
       } else if (event.key === "Home") {
@@ -182,7 +205,7 @@ export function PresenterView({
       } else if (event.key === "End" && slides.length > 0) {
         event.preventDefault();
         void sendCommand({ cmd: "jump", index: slides.length - 1, step: 0 });
-      } else if (event.key === "b" || event.key === "B") {
+      } else if (event.key === "b" || event.key === "B" || event.key === ".") {
         event.preventDefault();
         void sendCommand({ cmd: "blackout", on: !ackState.blackout });
       } else if (event.key === "p" || event.key === "P") {
@@ -198,97 +221,85 @@ export function PresenterView({
     if (!onOpenAudienceWindow || openingWindow) return;
     setOpeningWindow(true);
     setAudienceWindowError(null);
-    const res = await onOpenAudienceWindow(show.showId, show.audienceUrl, title, selectedDisplayId || null);
-    setOpeningWindow(false);
-    if (res.ok) {
-      setAudienceWindowOpen(true);
-    } else {
-      setAudienceWindowError(res.error || "Could not open separate audience window.");
+    try {
+      const res = await onOpenAudienceWindow(show.showId, show.audienceUrl, title, selectedDisplayId || null);
+      if (res.ok) setAudienceWindowOpen(true);
+      else setAudienceWindowError(res.error || "The audience window could not be opened.");
+    } catch {
+      setAudienceWindowError("The audience window could not be opened.");
+    } finally {
+      setOpeningWindow(false);
     }
   };
 
-  const activeIdx = Math.max(0, slides.findIndex(s => s.id === ackState.slideId));
+  const foundIdx = slides.findIndex(s => s.id === ackState.slideId);
+  const activeIdx = foundIdx >= 0 ? foundIdx : Math.max(0, Math.min(slides.length - 1, ackState.index));
   const activeSlide = slides[activeIdx] ?? null;
   const nextSlide = slides[activeIdx + 1] ?? null;
   const draftChanged = Boolean(currentDraftRevision && show.frozenRevision && currentDraftRevision !== show.frozenRevision);
+  const position = presentPosition(activeIdx, Math.max(slides.length, ackState.slideCount), ackState.step, ackState.maxStep);
+  const activePreview = activeSlide ? previewOf?.(activeSlide.id) ?? null : null;
+  const nextPreview = nextSlide ? previewOf?.(nextSlide.id) ?? null : null;
+  const notes = activeSlide?.notesMarkdown?.trim() ?? "";
+
+  const bar = (
+    <div className="slides-present-bar" role="toolbar" aria-label="Presentation controls">
+      <span className="slides-present-position">{position}</span>
+      <Tag minimal className="slides-present-clock" title="Time since the show started">{formatElapsed(elapsedSec)}</Tag>
+      {audienceWindowOpen && <Tag minimal intent="primary" title="Share the audience window in a call: this window holds your notes">Notes are private to this window</Tag>}
+      {draftChanged && onRestartShow && (
+        <Button size="small" intent="warning" onClick={onRestartShow} title="The deck changed since the show started: the audience still sees the deck as it was">
+          Deck changed — restart
+        </Button>
+      )}
+      <span className="slides-present-bar-space" />
+      <Button size="small" variant="minimal" active={ackState.blackout} title="Blank the audience screen (B)"
+        onClick={() => { void sendCommand({ cmd: "blackout", on: !ackState.blackout }); }}>
+        {ackState.blackout ? "Show slide" : "Blackout"}
+      </Button>
+      <Button size="small" variant="minimal" active={ackState.paused} title="Pause animations and animated backgrounds (P)"
+        onClick={() => { void sendCommand({ cmd: "pauseMotion", paused: !ackState.paused }); }}>
+        {ackState.paused ? "Resume motion" : "Pause motion"}
+      </Button>
+      {!audienceWindowOpen && onOpenAudienceWindow && (
+        <>
+          {displays.length > 1 && (
+            <HTMLSelect
+              minimal
+              value={selectedDisplayId}
+              aria-label="Audience display"
+              title="The display the audience window opens on"
+              onChange={e => setSelectedDisplayId(e.target.value)}
+              options={displays.map(d => ({ value: d.id, label: `${d.name}${d.isPrimary ? " (this display)" : ""}` }))}
+            />
+          )}
+          <Button size="small" intent="primary" loading={openingWindow}
+            title="Open the slides in a second window for the audience, and keep notes, timer and the next slide here"
+            onClick={() => { void openDualWindow(); }}>
+            Speaker view
+          </Button>
+        </>
+      )}
+      <Button size="small" variant="minimal" icon={<AppIcon name="close" size={14} />} title="End the show (Esc)" onClick={onExit}>Exit</Button>
+    </div>
+  );
 
   return (
-    <div className="slides-present-overlay" role="dialog" aria-modal="true" aria-label={`Presenting ${title}`}>
-      <div className="slides-present-bar">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span>
-            {ackState.slideCount} {ackState.slideCount === 1 ? "slide" : "slides"}
-            {activeSlide ? ` · ${activeIdx + 1}/${slides.length}${ackState.maxStep > 0 ? ` (step ${ackState.step}/${ackState.maxStep})` : ""}` : ""}
-            {" · Esc to exit"}
-          </span>
-          {audienceWindowOpen && <Tag minimal intent="primary">Share audience window only</Tag>}
-          <Tag minimal>{formatElapsed(elapsedSec)}</Tag>
-          {draftChanged && onRestartShow && (
-            <Button size="small" intent="warning" onClick={onRestartShow}>
-              New draft saved — restart show
-            </Button>
-          )}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <Button
-            size="small"
-            minimal
-            active={ackState.blackout}
-            onClick={() => { void sendCommand({ cmd: "blackout", on: !ackState.blackout }); }}
-          >
-            {ackState.blackout ? "Unblank (B)" : "Blackout (B)"}
-          </Button>
-          <Button
-            size="small"
-            minimal
-            active={ackState.paused}
-            onClick={() => { void sendCommand({ cmd: "pauseMotion", paused: !ackState.paused }); }}
-          >
-            {ackState.paused ? "Resume motion (P)" : "Pause motion (P)"}
-          </Button>
-          {!audienceWindowOpen && onOpenAudienceWindow && (
-            <>
-              {displays.length > 1 && (
-                <HTMLSelect
-                  minimal
-                  value={selectedDisplayId}
-                  aria-label="Audience display"
-                  onChange={e => setSelectedDisplayId(e.target.value)}
-                  options={displays.map(d => ({
-                    value: d.id,
-                    label: `${d.name}${d.isPrimary ? " (Primary)" : " (External)"}`,
-                  }))}
-                />
-              )}
-              <Button
-                size="small"
-                intent="primary"
-                loading={openingWindow}
-                onClick={() => { void openDualWindow(); }}
-              >
-                Open Speaker View (2nd Window)
-              </Button>
-            </>
-          )}
-          <Button size="small" minimal icon={<AppIcon name="close" size={14} />} onClick={onExit}>Exit</Button>
-        </div>
-      </div>
-
-      {audienceWindowError && (
-        <Callout intent="warning" compact style={{ margin: "6px 12px" }}>
-          {audienceWindowError} — staying in audience-only single-window mode so speaker notes are never exposed.
-        </Callout>
-      )}
-
+    <div className="slides-present-overlay" role="dialog" aria-modal="true" aria-label={`Presenting ${title}`} data-speaker={audienceWindowOpen || undefined}>
       {/* Security boundary: single-window mode shows ONLY the sandboxed audience iframe (zero speaker notes).
           Speaker Notes & Console appear ONLY in this Desktop window once a separate RPC-free Audience Window is open. */}
       {!audienceWindowOpen ? (
-        <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+        <>
+          <div className="slides-present-hotzone" data-intro={barIntro || undefined}>{bar}</div>
+          {audienceWindowError && (
+            <Callout intent="warning" compact className="slides-present-error">
+              {audienceWindowError} The show stays in this window, where notes are never shown.
+            </Callout>
+          )}
           <iframe
             key={show.showId}
             ref={frameRef}
             className="slides-present-frame"
-            style={{ flex: 1 }}
             src={show.audienceUrl}
             title={`Presentation of ${title}`}
             sandbox="allow-scripts"
@@ -296,95 +307,70 @@ export function PresenterView({
             referrerPolicy="no-referrer"
             onLoad={() => { frameRef.current?.focus(); }}
           />
-        </div>
+        </>
       ) : (
-        <div
-          aria-label="Speaker console"
-          style={{
-            flex: 1,
-            minHeight: 0,
-            overflowY: "auto",
-            padding: 24,
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1.3fr) minmax(300px, 0.9fr)",
-            gap: 20,
-            background: "var(--bg-surface, #0f172a)",
-            color: "var(--text-primary, #f8fafc)",
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <div style={{ fontSize: 11, textTransform: "uppercase", opacity: 0.7 }}>
-                  Now Showing on Separate RPC-Free Audience Window
-                </div>
-                <h2 style={{ margin: "4px 0 0", fontSize: 22 }}>
-                  Slide {activeIdx + 1}: {activeSlide?.title ?? "Untitled"}
-                </h2>
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                <Button size="small" minimal onClick={() => setTimerRunning(r => !r)}>
-                  {timerRunning ? "Pause timer" : "Resume timer"}
+        <>
+          {bar}
+          <div className="slides-speaker" aria-label="Speaker console">
+            <section className="slides-speaker-now" aria-label="Current slide">
+              <header className="slides-speaker-label">
+                <span>Now · slide {activeIdx + 1}</span>
+                {ackState.blackout && <Tag minimal intent="warning">Audience screen is blank</Tag>}
+              </header>
+              {activePreview
+                ? <SlideThumb slide={{ title: activeSlide?.title ?? "", ...activePreview }} src={activePreview.src} className="slides-speaker-preview" />
+                : <div className="slides-speaker-preview slides-speaker-preview-empty">{activeSlide?.title ?? "No slide"}</div>}
+              <h2 className="slides-speaker-title">{activeSlide?.title ?? "No slide"}</h2>
+              <div className="slides-speaker-nav">
+                <Button size="large" icon={<AppIcon name="arrowLeft" size={16} />} disabled={activeIdx === 0 && ackState.step === 0} onClick={() => { void sendCommand({ cmd: "prev" }); }}>Previous</Button>
+                <Button size="large" intent="primary" endIcon={<AppIcon name="arrowRight" size={16} />} onClick={() => { void sendCommand({ cmd: "next" }); }}>
+                  {ackState.step < ackState.maxStep ? "Next step" : "Next"}
                 </Button>
-                <Button size="small" minimal onClick={() => setElapsedSec(0)}>Reset timer</Button>
               </div>
-            </div>
+            </section>
 
-            <div style={{ display: "flex", gap: 8 }}>
-              <Button fill onClick={() => { void sendCommand({ cmd: "prev" }); }}>
-                ← Previous
-              </Button>
-              <Button fill intent="primary" onClick={() => { void sendCommand({ cmd: "next" }); }}>
-                Next →
-              </Button>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 11, textTransform: "uppercase", opacity: 0.7, marginBottom: 6 }}>
-                Private Speaker Notes
+            <section className="slides-speaker-side">
+              <div className="slides-speaker-timer">
+                <span className="slides-speaker-elapsed" data-paused={!timerRunning || undefined}>{formatElapsed(elapsedSec)}</span>
+                <Button size="small" variant="minimal" onClick={() => setTimerRunning(r => !r)}>{timerRunning ? "Pause" : "Resume"}</Button>
+                <Button size="small" variant="minimal" onClick={() => setElapsedSec(0)}>Reset</Button>
               </div>
-              <Callout style={{ whiteSpace: "pre-wrap", fontSize: 15, lineHeight: 1.6, minHeight: 220, maxHeight: 420, overflowY: "auto" }}>
-                {activeSlide?.notesMarkdown?.trim() || "No speaker notes for this slide."}
-              </Callout>
-            </div>
+
+              <div className="slides-speaker-next" aria-label="Next slide">
+                <header className="slides-speaker-label">{nextSlide ? `Next · slide ${activeIdx + 2}` : "Next"}</header>
+                {nextSlide ? (
+                  <>
+                    {nextPreview
+                      ? <SlideThumb slide={{ title: nextSlide.title, ...nextPreview }} src={nextPreview.src} className="slides-speaker-preview" />
+                      : <div className="slides-speaker-preview slides-speaker-preview-empty">{nextSlide.title}</div>}
+                    <span className="slides-speaker-next-title">{nextSlide.title}{nextSlide.stepCount > 0 ? ` · ${nextSlide.stepCount} ${nextSlide.stepCount === 1 ? "step" : "steps"}` : ""}</span>
+                  </>
+                ) : <span className="slides-speaker-next-title">End of the deck</span>}
+              </div>
+            </section>
+
+            <section className="slides-speaker-notes" aria-label="Speaker notes">
+              <header className="slides-speaker-label">Notes</header>
+              <div className="slides-speaker-notes-text" data-empty={!notes || undefined}>{notes || "No notes for this slide."}</div>
+            </section>
+
+            <nav className="slides-speaker-jump" aria-label="Jump to slide">
+              {slides.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="slides-speaker-jump-item"
+                  data-active={idx === activeIdx || undefined}
+                  title={s.title}
+                  onClick={() => { void sendCommand({ cmd: "jump", slideId: s.id, step: 0 }); }}
+                >
+                  <span className="slides-speaker-jump-num">{idx + 1}</span>
+                  <span className="slides-speaker-jump-title">{s.title}</span>
+                </button>
+              ))}
+            </nav>
           </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            {nextSlide && (
-              <div>
-                <div style={{ fontSize: 11, textTransform: "uppercase", opacity: 0.7, marginBottom: 6 }}>
-                  Up Next — Slide {activeIdx + 2}
-                </div>
-                <div style={{ padding: "12px 14px", borderRadius: 8, background: "rgba(255,255,255,0.06)", fontSize: 14 }}>
-                  <strong>{nextSlide.title}</strong>
-                  <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
-                    Transition: {nextSlide.transition}{nextSlide.stepCount > 0 ? ` · ${nextSlide.stepCount} build step(s)` : ""}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div>
-              <div style={{ fontSize: 11, textTransform: "uppercase", opacity: 0.7, marginBottom: 6 }}>
-                Jump to Slide
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {slides.map((s, idx) => (
-                  <Button
-                    key={s.id}
-                    size="small"
-                    minimal={s.id !== ackState.slideId}
-                    intent={s.id === ackState.slideId ? "primary" : "none"}
-                    title={s.title}
-                    onClick={() => { void sendCommand({ cmd: "jump", slideId: s.id, step: 0 }); }}
-                  >
-                    {idx + 1}. {s.title.slice(0, 18)}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        </>
       )}
     </div>
   );

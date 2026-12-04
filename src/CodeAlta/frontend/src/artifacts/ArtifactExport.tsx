@@ -14,6 +14,12 @@ interface ExportOptionField {
   defaultValue: string | boolean;
 }
 
+/** How a key or a value of an export option reads when its schema gives no title: its words, the first with a capital. */
+export function exportOptionWords(id: string): string {
+  const words = id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ").trim().toLowerCase();
+  return words ? words[0]!.toUpperCase() + words.slice(1) : id;
+}
+
 function parseExportOptionsSchema(schemaJson?: string | null): readonly ExportOptionField[] {
   if (!schemaJson) return [];
   try {
@@ -23,7 +29,7 @@ function parseExportOptionsSchema(schemaJson?: string | null): readonly ExportOp
     const fields: ExportOptionField[] = [];
     for (const [key, def] of Object.entries(props)) {
       if (!def || typeof def !== "object") continue;
-      const label = def.title || key.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase());
+      const label = def.title || exportOptionWords(key);
       if (Array.isArray(def.enum) && def.enum.every(v => typeof v === "string")) {
         const options = def.enum as string[];
         const defaultValue = typeof def.default === "string" && options.includes(def.default) ? def.default : (options[0] ?? "");
@@ -275,7 +281,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
                   }));
                 }}
               >
-                {(field.options ?? []).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                {(field.options ?? []).map(opt => <option key={opt} value={opt}>{exportOptionWords(opt)}</option>)}
               </HTMLSelect>
             </label>
           ) : (
@@ -299,17 +305,17 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
         </div>
       )}
       {!written && !found && activePreview?.status === "loading" && (
-        <p className="artifact-trust-note" role="status" style={{ marginTop: 6 }}>Checking export preflight…</p>
+        <p className="artifact-trust-note" role="status" style={{ marginTop: 6 }}>Checking what this format keeps…</p>
       )}
       {!written && !found && activePreview?.status === "failed" && (
-        <p className="artifact-comments-problem" role="alert" style={{ marginTop: 6 }}>Export preflight check failed; refresh or adjust options before exporting.</p>
+        <p className="artifact-comments-problem" role="alert" style={{ marginTop: 6 }}>What this format keeps could not be checked: change an option, or reload the artifact, then export.</p>
       )}
       {!written && !found && preview && preview.status === "ok" && preview.totalLossCount > 0 && (
         <div className="artifact-export-preview" style={{ marginTop: 6 }}>
           <p className="artifact-trust-note" role="status">
             {currentOptions?.profile === "strict"
-              ? `Strict profile refuses this export (${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}). Switch profile to editable or visual-copy, or fix the items below:`
-              : `Preflight: ${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}${preview.totalLossCount > preview.losses.length ? ` (showing ${preview.losses.length} of ${preview.totalLossCount})` : ""}:`}
+              ? `The strict profile refuses this export: ${preview.totalLossCount} ${preview.totalLossCount === 1 ? "item" : "items"} would not stay editable. Choose Editable or Visual copy, or change what is listed:`
+              : `${preview.totalLossCount} ${preview.totalLossCount === 1 ? "item" : "items"} will not be kept as written${preview.totalLossCount > Math.min(12, preview.losses.length) ? ` (the first ${Math.min(12, preview.losses.length)} shown)` : ""}:`}
           </p>
           <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>
             {preview.losses.slice(0, 12).map((loss, idx) => <li key={`${idx}:${loss}`}>{loss}</li>)}

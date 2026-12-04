@@ -15,9 +15,18 @@ A `slides` artifact is a Git-friendly presentation deck kept in a project folder
 - `assets/` — local portable images, SVGs, fonts, and media referenced with artifact-root-relative paths (`assets/...`).
 - `generated/` + `index.html` — deterministically compiled audience HTML, `deck.json`, `board.json`, offline player `index.html`, and 3-way SHA-256 `build.json` receipt. Never hand-edit `generated/*` or `index.html`.
 
+## Deck frontmatter
+
+- `theme` — one of `editorial-dark`, `swiss-paper`, `midnight-tech`, `warm-canvas`, `high-contrast`. Each has a dark and a light palette.
+- `defaults: { layout, transition, mode }` — `mode` is `dark` or `light`; a slide can override it.
+- `chrome: { header, footer, logo, number }` — shown on every slide unless the slide sets `chrome="hide"`.
+- `layouts:` — named variants of a recipe: `hero-kpi: { recipe: two-column, tone: accent, chrome: hide }`.
+
 ## Slide authoring grammar
 
 - Optional first non-blank line per slide: `<!-- slide id="intro" layout="two-column" section="Overview" skip="false" transition="fade" tone="surface" chrome="inherit" mode="dark" -->`.
+  - `tone`: `surface`, `surface-alt`, `accent` (the accent color as background) or `inverted` (ink and surface swapped). Every tone keeps text, code and tables readable.
+  - `mode`: `dark` or `light`. `transition`: `none`, `fade`, `push` or `magic`. `chrome`: `inherit`, `hide` or `show`.
 - Built-in layout recipes and their exact slot names:
   - `title`: `kicker`, `title`, `subtitle`, `meta`
   - `section`: `kicker`, `title`, `subtitle`
@@ -27,13 +36,15 @@ A `slides` artifact is a Git-friendly presentation deck kept in a project folder
   - `table`: `title`, `default`, `caption`
   - `quote`: `quote`, `attribution`
   - `blank`: frames only
+- The first heading of a slide is its title; blocks without a slot go to the main slot of the recipe (`subtitle` on `title` and `section`).
 - Typed fenced containers:
   - `::: notes` — top-level speaker notes (private; never emitted into audience HTML or default exports). Never nest `::: notes` inside another container.
   - `::: slot {name=left}` — maps body blocks into a named recipe slot. **Important:** whenever a `slot` wraps another fenced container (`::: chart`, `::: steps`, `::: block`), use **four colons** (`:::: slot {name=media}` … `::::`) on the outer fence so CommonMark/Markdig parses the nesting cleanly.
   - `::: frame {#callout x=1180 y=780 w=540 h=130 layer=2 step=1 enter=rise match=card}` — pinned logical-pixel frame on the 1920×1080 canvas.
   - `::: block {#id step=1 enter=fade|rise|pop|slide-in|grow delay=120ms duration=450ms}` / `::: steps` — flow block arrival animations and click-build lists.
-  - `::: chart {#chart-id type=bar|column|line|pie title="Quarterly Revenue"}` — data-driven chart parsed from CSV or Markdown pipe-table rows; compiles to responsive themed SVG (`--ds-chart-1..6`) in HTML and exports as a genuine editable OOXML PowerPoint chart with embedded Excel data in `.pptx`.
+  - `::: chart {#chart-id type=bar|column|line|pie title="Quarterly Revenue"}` — data-driven chart parsed from CSV or Markdown pipe-table rows (first column: categories; each other column: a series; a pie plots the first series). It fills the width of its slot, its axis uses round ticks, its first series takes the accent of the theme (or `--ds-chart-1..6` of a bound design system), and it exports as a genuine editable PowerPoint chart with embedded Excel data in `.pptx`.
   - `::: shader {#bg preset=aurora|ripple|kenburns|mesh|waves|custom image="assets/hero.jpg" poster="assets/hero.jpg" speed=0.6 intensity=0.5 opacity=0.9 still=1500ms}` — full-bleed WebGL fragment shader background that animates a local background image (`u_image`, `u_hasImage`) or procedural theme backdrop (`u_colorA`, `u_colorB`, `u_accent`, `u_time`, `u_resolution`). Optionally place a custom GLSL fragment shader (`void main()`) inside the `::: shader` block when `preset=custom`. Automatically pauses under `prefers-reduced-motion: reduce`, falls back to the static `poster`/`image`, and renders a deterministic `still=<ms>` frame for PPTX/PDF export.
+- Not rendered: math (`$$…$$` stays text — draw a formula as an inline SVG), scripts, `<iframe>`, remote images.
 
 ## Guarded operations (`alta artifact op`)
 
@@ -45,9 +56,14 @@ Prefer typed operations over raw file rewrites so slide IDs, byte spans, and com
 - Spatial storyboard: `save-storyboard` (persists Board coordinates in `storyboard.yaml` without changing `deck.md` order), `apply-storyboard-order` (previews with `dryRun: true` or reorders `deck.md`)
 - Notes & master: `set-notes`, `update-master`, `sync`
 
+`set-slide`, `change-layout`, `insert-slide` and `update-master` refuse a layout, tone, mode, transition or theme that does not exist (`slides.invalidInput`, `slides.invalidLayout`) and list the valid ones.
+
 ## Craft and verification rules
 
-- Design for a 1920×1080 canvas with 96 px safe margins; keep each slide focused (one clear takeaway, readable ≥ 24 px body typography, high contrast).
+- Design for a 1920×1080 canvas with 96 px safe margins. The built-in themes set body text at 36 px, slide titles at 76 px, tables at 30 px and code at 26 px: a `content` slide holds a title and about ten lines — six bullets, a table of seven rows, or twelve lines of code. Split what is longer; do not shrink type to fit.
+- One takeaway per slide, stated in its title. Put the picture, the chart or the table in a slot of its own (`content-chart`, `two-column`) rather than under a long list.
+- Use `tone="accent"` or `tone="inverted"` for section dividers and closing slides, not for dense content.
 - Keep diagrams static-first; use safe inline `<svg>` without `<script>`, `on*`, or `<foreignObject>`.
-- Run `alta artifact op <ref> check-deck` and `alta artifact check <ref>` before finishing.
+- Reference only files that exist under `assets/`: a missing picture or video shows as a labelled placeholder and `check-deck` reports `slides.missingAsset`.
+- Run `alta artifact op <ref> check-deck` and `alta artifact check <ref>` before finishing, and resolve what they report.
 - Report any export fallbacks or losses honestly when exporting to `.pptx`, `.pdf`, `.html`, `slides-web-zip`, or `.md` notes.

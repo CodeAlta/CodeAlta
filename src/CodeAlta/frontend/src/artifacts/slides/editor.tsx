@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea } from "@blueprintjs/core";
+import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
 import { useAlta } from "../../pluginScript/PluginScript";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
 import { InspectorHeader, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
@@ -89,8 +89,68 @@ type SlidesInspectPayload = Readonly<{
   number: boolean;
   availableLayouts: readonly string[];
   availableThemes: readonly string[];
+  /** Whether a design system gives the deck its theme (the built-in theme then only fills what it leaves). */
+  themeBound?: boolean;
   slide?: SlideInspectDetail | null;
 }>;
+
+const optionNames: Readonly<Record<string, string>> = {
+  "title": "Title",
+  "section": "Section divider",
+  "content": "Title and content",
+  "two-column": "Two columns",
+  "content-chart": "Content and visual",
+  "table": "Table",
+  "quote": "Quote",
+  "blank": "Blank",
+  "surface": "Surface",
+  "surface-alt": "Alternate surface",
+  "accent": "Accent",
+  "inverted": "Inverted",
+  "magic": "Magic Move",
+  "slide-in": "Slide in",
+  "kenburns": "Ken Burns",
+};
+
+/** How an id of the deck format reads in a list: its name when it has one, else its words with a capital. */
+export function optionLabel(id: string): string {
+  return optionNames[id] ?? id.split(/[-_]/u).filter(Boolean).map(word => word[0]!.toUpperCase() + word.slice(1)).join(" ");
+}
+
+const labelled = (ids: readonly string[]) => ids.map(id => ({ label: optionLabel(id), value: id }));
+
+/**
+ * A text field of the inspector that writes when the person leaves it or presses Enter, and only when its text
+ * changed; Escape gives back what the deck says. What the deck says replaces the draft whenever it changes, so a
+ * field never shows (or writes) the value of another slide or element.
+ */
+function CommitField({ value, placeholder, disabled, onCommit }: Readonly<{
+  value: string;
+  placeholder?: string;
+  disabled?: boolean;
+  onCommit: (next: string) => void;
+}>) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => { setDraft(value); }, [value]);
+  const commit = () => {
+    const next = draft.trim();
+    if (next !== value.trim()) onCommit(next);
+  };
+  return (
+    <InputGroup
+      size="small"
+      disabled={disabled}
+      value={draft}
+      placeholder={placeholder}
+      onValueChange={setDraft}
+      onBlur={commit}
+      onKeyDown={e => {
+        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        else if (e.key === "Escape") { e.stopPropagation(); setDraft(value); }
+      }}
+    />
+  );
+}
 
 /** Unwraps the `{ revision, changed, output }` envelope returned by `alta.rpc.invoke(opName, input)`. */
 export function unwrapInspectPayload(raw: unknown): SlidesInspectPayload | null {
@@ -115,7 +175,6 @@ export default function SlidesEditor() {
   const [state, setState] = useState<ArtifactEditorState | null>(null);
   const [data, setData] = useState<SlidesInspectPayload | null>(null);
   const [tab, setTab] = useState<"slide" | "element" | "motion" | "deck">("slide");
-  const [notesDraft, setNotesDraft] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [textDraft, setTextDraft] = useState("");
   const [textDirty, setTextDirty] = useState(false);
@@ -166,7 +225,6 @@ export default function SlidesEditor() {
         return;
       }
       setData(result);
-      setNotesDraft(result.slide?.notesMarkdown ?? "");
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -231,6 +289,10 @@ export default function SlidesEditor() {
     const switchedNode = activeDraftKeyRef.current !== activeDraftKey;
     activeDraftKeyRef.current = activeDraftKey;
     if (switchedNode) {
+      setStyleColor("");
+      setStyleBg("");
+      setStyleFontSize("");
+      setStyleAlign("");
       setTextDraft(activeNode.markdown);
       setTextDirty(false);
       setTextBaseHash(activeNode.spanSha256);
@@ -312,6 +374,7 @@ export default function SlidesEditor() {
 
       <Tabs
         id="slides-inspector-tabs"
+        className="slides-inspector-tabs"
         selectedTabId={tab}
         onChange={next => setTab(next as "slide" | "element" | "motion" | "deck")}
         renderActiveTabPanelOnly
@@ -327,7 +390,7 @@ export default function SlidesEditor() {
                     fill
                     disabled={busy}
                     value={slide.layout}
-                    options={data.availableLayouts.map(id => ({ label: id, value: id }))}
+                    options={labelled(data.availableLayouts.includes(slide.layout) ? data.availableLayouts : [...data.availableLayouts, slide.layout])}
                     onChange={e => void runOp("change-layout", { slideId: slide.id, layout: e.currentTarget.value })}
                   />
                 </PropertyRow>
@@ -336,7 +399,7 @@ export default function SlidesEditor() {
                     fill
                     disabled={busy}
                     value={slide.tone}
-                    options={["surface", "surface-alt", "accent", "inverted"].map(v => ({ label: v, value: v }))}
+                    options={labelled(["surface", "surface-alt", "accent", "inverted"])}
                     onChange={e => void runOp("set-slide", { id: slide.id, tone: e.currentTarget.value })}
                   />
                 </PropertyRow>
@@ -345,16 +408,16 @@ export default function SlidesEditor() {
                     fill
                     disabled={busy}
                     value={slide.mode}
-                    options={["dark", "light"].map(v => ({ label: v, value: v }))}
+                    options={labelled(["dark", "light"])}
                     onChange={e => void runOp("set-slide", { id: slide.id, mode: e.currentTarget.value })}
                   />
                 </PropertyRow>
-                <PropertyRow label="Transition">
+                <PropertyRow label="Transition" hint="How this slide arrives when presenting">
                   <HTMLSelect
                     fill
                     disabled={busy}
                     value={slide.transition}
-                    options={["fade", "push", "magic", "none"].map(v => ({ label: v, value: v }))}
+                    options={labelled(["fade", "push", "magic", "none"])}
                     onChange={e => void runOp("set-slide", { id: slide.id, transition: e.currentTarget.value })}
                   />
                 </PropertyRow>
@@ -369,43 +432,25 @@ export default function SlidesEditor() {
                 <PropertyRow label="Source">
                   <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
                     <Tag minimal>{slide.sourceFile}</Tag>
-                    <Button
-                      size="small"
-                      minimal
-                      disabled={busy}
-                      onClick={() => void runOp(slide.isIncluded ? "inline-slide" : "extract-slide", { id: slide.id })}
-                    >
-                      {slide.isIncluded ? "Inline" : "Extract"}
-                    </Button>
+                    <Tooltip content={slide.isIncluded ? "Move the slide back into deck.md" : `Move the slide to its own file, slides/${slide.id}.md`} placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        onClick={() => void runOp(slide.isIncluded ? "inline-slide" : "extract-slide", { id: slide.id })}
+                      >
+                        {slide.isIncluded ? "Inline" : "Extract"}
+                      </Button>
+                    </Tooltip>
                   </div>
                 </PropertyRow>
                 {slide.unmappedSlots.length > 0 && (
-                  <Callout intent="warning" style={{ marginTop: 8 }}>
-                    Unslotted content preserved in Markdown: {slide.unmappedSlots.join(", ")}. Switch layout to restore visibility.
+                  <Callout intent="warning" compact style={{ marginTop: 8 }}>
+                    This layout has no place for {slide.unmappedSlots.join(", ")}: that content is kept in the Markdown and hidden on the slide. Choose a layout that has it to show it again.
                   </Callout>
                 )}
               </PropertySection>
 
-              <PropertySection title="Speaker Notes" defaultOpen={slide.hasNotes}>
-                <TextArea
-                  fill
-                  rows={4}
-                  disabled={busy}
-                  placeholder="Private speaker notes (excluded from audience Present & default exports)..."
-                  value={notesDraft}
-                  onChange={e => setNotesDraft(e.currentTarget.value)}
-                />
-                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
-                  <Button
-                    size="small"
-                    intent="primary"
-                    disabled={busy || notesDraft === slide.notesMarkdown}
-                    onClick={() => void runOp("set-notes", { slideId: slide.id, markdown: notesDraft })}
-                  >
-                    Save Notes
-                  </Button>
-                </div>
-              </PropertySection>
             </>
           ) : (
             <NonIdealState title="No slide selected" />
@@ -657,7 +702,7 @@ export default function SlidesEditor() {
               )}
             </>
           ) : (
-            <NonIdealState title="No elements on this slide" description="Use the insert bar below the canvas to add text, frames, tables, or diagrams." />
+            <NonIdealState title="Nothing on this slide yet" description="Add text, a picture, a table or a chart with the bar at the bottom of the slide." />
           )}
         />
 
@@ -667,12 +712,12 @@ export default function SlidesEditor() {
           panel={slide ? (
             <>
               <PropertySection title="Slide Transition & Magic Move" defaultOpen>
-                <PropertyRow label="Transition">
+                <PropertyRow label="Transition" hint="How this slide arrives when presenting">
                   <HTMLSelect
                     fill
                     disabled={busy}
                     value={slide.transition}
-                    options={["fade", "push", "magic", "none"].map(v => ({ label: v, value: v }))}
+                    options={labelled(["fade", "push", "magic", "none"])}
                     onChange={e => void runOp("set-slide", { id: slide.id, transition: e.currentTarget.value })}
                   />
                 </PropertyRow>
@@ -695,7 +740,7 @@ export default function SlidesEditor() {
                       fill
                       disabled={busy}
                       value={activeNode.motion?.enter ?? "none"}
-                      options={["none", "fade", "rise", "pop", "slide-in", "grow"].map(v => ({ label: v, value: v }))}
+                      options={labelled(["none", "fade", "rise", "pop", "slide-in", "grow"])}
                       onChange={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, enter: e.currentTarget.value === "none" ? null : e.currentTarget.value })}
                     />
                   </PropertyRow>
@@ -708,18 +753,18 @@ export default function SlidesEditor() {
                       disabled={busy}
                       value={activeNode.motion?.step ?? 0}
                       onValueChange={v => {
-                        if (!Number.isFinite(v)) return;
+                        if (!Number.isFinite(v) || Math.round(v) === (activeNode.motion?.step ?? 0)) return;
                         void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, step: v <= 0 ? null : Math.round(v) });
                       }}
                     />
                   </PropertyRow>
                   <PropertyRow label="Match Key">
-                    <InputGroup
-                      size="small"
+                    <CommitField
+                      key={`${slide.id}:${activeNode.id}`}
                       disabled={busy}
-                      defaultValue={activeNode.motion?.match ?? ""}
+                      value={activeNode.motion?.match ?? ""}
                       placeholder="e.g. hero-card"
-                      onBlur={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, match: e.currentTarget.value.trim() || null })}
+                      onCommit={next => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, match: next || null })}
                     />
                   </PropertyRow>
                 </PropertySection>
@@ -732,17 +777,17 @@ export default function SlidesEditor() {
                       fill
                       disabled={busy}
                       value={activeNode.shader.preset}
-                      options={["aurora", "ripple", "kenburns", "mesh", "waves", "custom"].map(v => ({ label: v, value: v }))}
+                      options={labelled(["aurora", "ripple", "kenburns", "mesh", "waves", "custom"])}
                       onChange={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, preset: e.currentTarget.value })}
                     />
                   </PropertyRow>
                   <PropertyRow label="Image">
-                    <InputGroup
-                      size="small"
+                    <CommitField
+                      key={`${slide.id}:${activeNode.id}`}
                       disabled={busy}
-                      defaultValue={activeNode.shader.image ?? ""}
+                      value={activeNode.shader.image ?? ""}
                       placeholder="assets/images/hero.jpg"
-                      onBlur={e => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, image: e.currentTarget.value.trim() || null })}
+                      onCommit={next => void runOp("set-motion", { slideId: slide.id, nodeId: activeNode.id, image: next || null })}
                     />
                   </PropertyRow>
                   <PropertyRow label="Speed / Int">
@@ -791,7 +836,7 @@ export default function SlidesEditor() {
 
         <Tab
           id="deck"
-          title="Deck Master"
+          title="Deck"
           panel={
             <>
               <PropertySection title="Theme & Chrome" defaultOpen>
@@ -800,29 +845,29 @@ export default function SlidesEditor() {
                     fill
                     disabled={busy}
                     value={data.themeId}
-                    options={data.availableThemes.map(id => ({ label: id, value: id }))}
+                    options={labelled(data.availableThemes)}
                     onChange={e => void runOp("update-master", { theme: e.currentTarget.value })}
                   />
                 </PropertyRow>
-                <PropertyRow label="Header">
-                  <InputGroup
-                    size="small"
-                    disabled={busy}
-                    defaultValue={data.header ?? ""}
-                    placeholder="Deck header"
-                    onBlur={e => void runOp("update-master", { header: e.currentTarget.value || null })}
-                  />
+                {data.themeBound && (
+                  <Callout compact style={{ margin: "4px 0 8px" }}>
+                    <div style={{ fontSize: 12, marginBottom: 6 }}>
+                      A design system gives this deck its colors and type; the theme above only fills what it leaves.
+                    </div>
+                    <Tooltip content="Copy the look into deck.css and assets/, then stop following the design system" placement="top">
+                      <Button size="small" disabled={busy} onClick={() => void runOp("detach-theme-keeping-look", {})}>
+                        Detach and keep the look
+                      </Button>
+                    </Tooltip>
+                  </Callout>
+                )}
+                <PropertyRow label="Header" hint="Shown at the top of every slide">
+                  <CommitField disabled={busy} value={data.header ?? ""} placeholder="None" onCommit={next => void runOp("update-master", { header: next || null })} />
                 </PropertyRow>
-                <PropertyRow label="Footer">
-                  <InputGroup
-                    size="small"
-                    disabled={busy}
-                    defaultValue={data.footer ?? ""}
-                    placeholder="Deck footer"
-                    onBlur={e => void runOp("update-master", { footer: e.currentTarget.value || null })}
-                  />
+                <PropertyRow label="Footer" hint="Shown at the bottom of every slide">
+                  <CommitField disabled={busy} value={data.footer ?? ""} placeholder="None" onCommit={next => void runOp("update-master", { footer: next || null })} />
                 </PropertyRow>
-                <PropertyRow label="Slide #">
+                <PropertyRow label="Slide numbers">
                   <Switch
                     checked={data.number}
                     disabled={busy}

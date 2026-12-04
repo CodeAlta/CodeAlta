@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { BoardArtboard, BoardManifest } from "./boardModel";
-import { buildSlideThumbnailSvgDataUri } from "./SlideThumbnailCache";
+import { SlideThumb } from "./SlideThumb";
 
 export type StageNavigatorRailProps = Readonly<{
   board: BoardManifest;
@@ -26,6 +26,8 @@ export type StageNavigatorRailProps = Readonly<{
   onDeleteArtboard?: (boardId: string) => void | Promise<void>;
   onReorderPages?: (pageIds: readonly string[]) => void | Promise<void>;
   onOrganizeArtboard?: (boardId: string, targetPageId: string, beforeBoardId?: string | null) => void | Promise<void>;
+  /** Address prefix of the compiled documents of the view: the filmstrip shows each slide itself as its thumbnail. */
+  previewPrefix?: string;
   /** Filmstrip-mode (slides) actions. */
   onAddSlide?: (afterSlideId?: string | null) => void | Promise<void>;
   onDuplicateSlide?: (slideId: string) => void | Promise<void>;
@@ -70,6 +72,7 @@ export function StageNavigatorRail({
   onDeleteArtboard,
   onReorderPages,
   onOrganizeArtboard,
+  previewPrefix,
   onAddSlide,
   onDuplicateSlide,
   onToggleSkipSlide,
@@ -92,6 +95,14 @@ export function StageNavigatorRail({
     if (selectedBoardId) ids.add(selectedBoardId);
     return ids;
   }, [selectedBoardId, selectedBoardIds]);
+
+  // The slide that shows stays in view in the filmstrip, also when it was chosen elsewhere (the sorter, a key, an agent).
+  const filmstripRef = useRef<HTMLDivElement>(null);
+  const filmstripShown = !collapsed && board.railMode === "filmstrip";
+  useEffect(() => {
+    if (!filmstripShown || !selectedBoardId) return;
+    filmstripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(selectedBoardId)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [filmstripShown, selectedBoardId]);
 
   if (collapsed) {
     const label = board.railMode === "filmstrip" ? "slides" : "pages";
@@ -138,6 +149,39 @@ export function StageNavigatorRail({
       }
     };
 
+    // Keys of the filmstrip: arrows and Page Up/Down walk the deck, Alt+arrows move the slide, Ctrl+D duplicates, Delete removes.
+    const onFilmstripKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      // A menu of a slide is drawn elsewhere in the document: its keys are its own.
+      if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+      const idx = slides.findIndex(s => s.id === activeSlideId);
+      if (idx < 0) return;
+      const down = e.key === "ArrowDown" || e.key === "PageDown";
+      const up = e.key === "ArrowUp" || e.key === "PageUp";
+      if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        moveSlideByDelta(idx, e.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && onDuplicateSlide) {
+        e.preventDefault();
+        void onDuplicateSlide(slides[idx]!.id);
+        return;
+      }
+      if (e.key === "Delete" && onDeleteSlide && slides.length > 1) {
+        e.preventDefault();
+        void onDeleteSlide(slides[idx]!.id);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const next = down ? Math.min(slides.length - 1, idx + 1) : up ? Math.max(0, idx - 1) : e.key === "Home" ? 0 : e.key === "End" ? slides.length - 1 : -1;
+      if (next < 0) return;
+      e.preventDefault();
+      if (next === idx) return;
+      const target = slides[next]!;
+      onSelectArtboard(target.id, target.page);
+      requestAnimationFrame(() => filmstripRef.current?.querySelector<HTMLElement>(`[data-slide-id="${CSS.escape(target.id)}"]`)?.focus());
+    };
+
     let lastSection: string | null = null;
 
     return (
@@ -164,7 +208,7 @@ export function StageNavigatorRail({
           </div>
         </div>
 
-        <div className="stage-rail-list stage-filmstrip-list" role="listbox" aria-label="Deck slides">
+        <div ref={filmstripRef} className="stage-rail-list stage-filmstrip-list" role="listbox" aria-label="Deck slides" onKeyDown={onFilmstripKeyDown}>
           {slides.map((slide, idx) => {
             const selected = selectedSet.has(slide.id);
             const showSectionHeader = Boolean(slide.section && slide.section !== lastSection);
@@ -227,6 +271,7 @@ export function StageNavigatorRail({
                     role="option"
                     aria-selected={selected}
                     className="stage-rail-board-btn stage-filmstrip-card"
+                    data-slide-id={slide.id}
                     data-selected={selected || undefined}
                     data-skipped={slide.skipped || undefined}
                     onClick={e => onSelectArtboard(slide.id, slide.page, e.shiftKey)}
@@ -238,19 +283,11 @@ export function StageNavigatorRail({
                       canDragSlide ? "drag to reorder" : null,
                     ].filter(Boolean).join(" · ")}
                   >
-                    <span className="stage-filmstrip-num">{String(idx + 1).padStart(2, "0")}</span>
-                    <img
-                      className="stage-filmstrip-thumb"
-                      src={buildSlideThumbnailSvgDataUri(slide)}
-                      alt=""
-                      width={56}
-                      height={32}
-                      loading="lazy"
-                    />
+                    <span className="stage-filmstrip-num">{idx + 1}</span>
+                    <SlideThumb slide={slide} src={previewPrefix ? `${previewPrefix}${slide.file}` : null} className="stage-filmstrip-thumb" />
                     <span className="stage-filmstrip-meta">
                       <span className="stage-rail-board-title">{slide.title}</span>
                       <span className="stage-filmstrip-badges">
-                        {slide.layout && <span className="stage-filmstrip-layout">{slide.layout}</span>}
                         {slide.skipped && <span className="stage-filmstrip-pill" data-kind="skipped">Skip</span>}
                         {slide.hasNotes && (
                           <span className="stage-filmstrip-notes" aria-label="Has speaker notes" title="Has speaker notes">
