@@ -203,6 +203,7 @@ public sealed partial class ArtifactService
         {
             await MaterializeProjectedFilesAsync(copy, prepared.MountPath, prepared.Files, token).ConfigureAwait(false);
             WriteManifest(copy, updatedManifest);
+            await consumerType.Contribution.Handler.OnInputsChangedAsync(new ArtifactTypeContext(copy, updatedManifest), token).ConfigureAwait(false);
             RefuseIfChangedSince(consumer, consumerSnapshot.Revision);
         }, cancellationToken).ConfigureAwait(false);
 
@@ -253,7 +254,7 @@ public sealed partial class ArtifactService
         var updatedManifest = consumerManifest with { Uses = remaining.Length == 0 ? null : remaining };
         var mountPath = target.Lock?.Path ?? $"{ArtifactPath.InputsFolder}/{target.EffectiveKey}";
 
-        await ArtifactFolderChange.ApplyAsync(consumer, (copy, _) =>
+        await ArtifactFolderChange.ApplyAsync(consumer, async (copy, token) =>
         {
             var mountDir = ResolveMountDirectory(copy, mountPath);
             if (Directory.Exists(mountDir)) Directory.Delete(mountDir, recursive: true);
@@ -261,8 +262,8 @@ public sealed partial class ArtifactService
             if (Directory.Exists(inputsRoot) && !Directory.EnumerateFileSystemEntries(inputsRoot).Any())
                 Directory.Delete(inputsRoot);
             WriteManifest(copy, updatedManifest);
+            await consumerType.Contribution.Handler.OnInputsChangedAsync(new ArtifactTypeContext(copy, updatedManifest), token).ConfigureAwait(false);
             RefuseIfChangedSince(consumer, consumerSnapshot.Revision);
-            return ValueTask.CompletedTask;
         }, cancellationToken).ConfigureAwait(false);
 
         return (Read(consumer, consumerProjectPath), target);

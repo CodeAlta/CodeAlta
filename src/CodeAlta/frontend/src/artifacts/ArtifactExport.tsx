@@ -1,9 +1,42 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Checkbox, HTMLSelect } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import type { ArtifactExportFinding, ArtifactExportPlace, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
+import type { ArtifactExportFinding, ArtifactExportFormat, ArtifactExportPlace, ArtifactExportPreviewResult, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
+
+interface ExportOptionField {
+  key: string;
+  label: string;
+  description?: string;
+  type: "enum" | "boolean";
+  options?: readonly string[];
+  defaultValue: string | boolean;
+}
+
+function parseExportOptionsSchema(schemaJson?: string | null): readonly ExportOptionField[] {
+  if (!schemaJson) return [];
+  try {
+    const parsed = JSON.parse(schemaJson) as { properties?: Record<string, { type?: string; enum?: unknown[]; default?: unknown; description?: string; title?: string }> };
+    const props = parsed?.properties;
+    if (!props || typeof props !== "object") return [];
+    const fields: ExportOptionField[] = [];
+    for (const [key, def] of Object.entries(props)) {
+      if (!def || typeof def !== "object") continue;
+      const label = def.title || key.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase());
+      if (Array.isArray(def.enum) && def.enum.every(v => typeof v === "string")) {
+        const options = def.enum as string[];
+        const defaultValue = typeof def.default === "string" && options.includes(def.default) ? def.default : (options[0] ?? "");
+        fields.push({ key, label, description: def.description, type: "enum", options, defaultValue });
+      } else if (def.type === "boolean") {
+        fields.push({ key, label, description: def.description, type: "boolean", defaultValue: def.default === true });
+      }
+    }
+    return fields;
+  } catch {
+    return [];
+  }
+}
 
 /**
  * What an export that wrote no file, or a push that kept nothing in a store (`pushing`), says to the person; null when
@@ -61,12 +94,14 @@ export function findingLine(finding: ArtifactExportFinding): string {
  * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand;
  * for an artifact of a project that is in none, the commits of git that changed its folder.
  */
-export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
+export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
   /** Where the artifact can go; null while it is read. */
   leaving: ArtifactLeaving | null;
   /** Whether the artifact is of a project: its history is then the one git keeps of its folder, while no store keeps it. */
   inProject?: boolean;
-  onExport: (format: string, includeReview: boolean) => Promise<ArtifactExportResult>;
+  onExport: (format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null) => Promise<ArtifactExportResult>;
+  /** Optional revision-bound preflight loss preview for formats with options. */
+  onPreviewExport?: (format: string, options?: string | null) => Promise<ArtifactExportPreviewResult>;
   /** Keeps the artifact in a place of a store. */
   onPush: (place: ArtifactExportPlace, includeReview: boolean) => Promise<ArtifactExportResult>;
   /** The decision of the person for what waits to leave. */
@@ -82,6 +117,8 @@ export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide,
   // What is chosen: `format:<id>`, or a place by what names it (`placeKey`), which a list read again in another order does not change.
   const [choice, setChoice] = useState("");
   const [review, setReview] = useState(false);
+  const [optionValuesByFormat, setOptionValuesByFormat] = useState<Record<string, Record<string, string | boolean>>>({});
+  const [preview, setPreview] = useState<ArtifactExportPreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
   // The export that waits for a decision, and what was found in it.
   const [waiting, setWaiting] = useState<Readonly<{ exportId: string; findings: readonly ArtifactExportFinding[] }> | null>(null);
@@ -97,6 +134,32 @@ export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide,
   const choices = [...(formats ?? []).map(candidate => `format:${candidate.id}`), ...places.map(placeKey)];
   const chosen = choices.includes(choice) ? choice : choices[0] ?? "";
   const place = chosen.startsWith("place:") ? places.find(candidate => placeKey(candidate) === chosen) ?? null : null;
+  const selectedFormat: ArtifactExportFormat | null = chosen.startsWith("format:")
+    ? (formats ?? []).find(candidate => `format:${candidate.id}` === chosen) ?? null
+    : null;
+  const optionFields = useMemo(() => parseExportOptionsSchema(selectedFormat?.optionsSchema), [selectedFormat?.optionsSchema]);
+  const currentOptions = useMemo(() => {
+    if (!selectedFormat || optionFields.length === 0) return null;
+    const saved = optionValuesByFormat[selectedFormat.id] ?? {};
+    const out: Record<string, string | boolean> = {};
+    for (const f of optionFields) {
+      out[f.key] = saved[f.key] ?? f.defaultValue;
+    }
+    return out;
+  }, [selectedFormat, optionFields, optionValuesByFormat]);
+  const currentOptionsJson = useMemo(() => currentOptions ? JSON.stringify(currentOptions) : null, [currentOptions]);
+
+  useEffect(() => {
+    if (!onPreviewExport || !selectedFormat || optionFields.length === 0) {
+      setPreview(null);
+      return;
+    }
+    let cancelled = false;
+    void onPreviewExport(selectedFormat.id, currentOptionsJson).then(res => {
+      if (!cancelled) setPreview(res);
+    });
+    return () => { cancelled = true; };
+  }, [onPreviewExport, selectedFormat?.id, currentOptionsJson, optionFields.length]);
   // Whether what last ran was a push: its failures are those of a store.
   const pushed = useRef(false);
   // An export that waits is answered when the strip goes: nothing leaves without the person. One that says it waits
@@ -126,7 +189,10 @@ export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide,
     if (!chosen || busy) return;
     setBusy(true); setProblem(null); setWritten(null); setStored(null); setRefused(null);
     pushed.current = !!place;
-    void (place ? onPush(place, review) : onExport(chosen.slice(7), review)).then(took);
+    const expectedRev = preview?.status === "ok" && preview.revision ? preview.revision : undefined;
+    void (place
+      ? onPush(place, review)
+      : onExport(chosen.slice(7), review, currentOptionsJson ?? undefined, expectedRev)).then(took);
   };
   const listRevisions = () => {
     if (revisions === "loading") return;
@@ -168,6 +234,49 @@ export function ArtifactExport({ leaving, inProject, onExport, onPush, onDecide,
           {leaving?.kept ? <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("Revisions in {store}", { store: leaving.kept.storeName })}</Button>
             : leaving && inProject && <Button variant="minimal" size="small" active={!!revisions} onClick={listRevisions}>{t("History in git")}</Button>}
         </div>}
+      {!written && !found && selectedFormat && optionFields.length > 0 && currentOptions && (
+        <div className="artifact-export-options" style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center", marginTop: 6 }}>
+          {optionFields.map(field => field.type === "enum" ? (
+            <label key={field.key} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }} title={field.description}>
+              <span>{field.label}</span>
+              <HTMLSelect
+                disabled={busy}
+                value={String(currentOptions[field.key] ?? field.defaultValue)}
+                onChange={e => setOptionValuesByFormat(prev => ({
+                  ...prev,
+                  [selectedFormat.id]: { ...(prev[selectedFormat.id] ?? {}), [field.key]: e.currentTarget.value },
+                }))}
+              >
+                {(field.options ?? []).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+              </HTMLSelect>
+            </label>
+          ) : (
+            <Checkbox
+              key={field.key}
+              inline
+              disabled={busy}
+              checked={currentOptions[field.key] === true}
+              title={field.description}
+              onChange={e => setOptionValuesByFormat(prev => ({
+                ...prev,
+                [selectedFormat.id]: { ...(prev[selectedFormat.id] ?? {}), [field.key]: e.currentTarget.checked },
+              }))}
+            >{field.label}</Checkbox>
+          ))}
+        </div>
+      )}
+      {!written && !found && preview && preview.status === "ok" && preview.totalLossCount > 0 && (
+        <div className="artifact-export-preview" style={{ marginTop: 6 }}>
+          <p className="artifact-trust-note" role="status">
+            {currentOptions?.profile === "strict"
+              ? `Strict profile will refuse this export (${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}). Switch profile to editable or visual-copy, or fix the items below:`
+              : `Preflight: ${preview.totalLossCount} predicted fidelity loss${preview.totalLossCount === 1 ? "" : "es"}:`}
+          </p>
+          <ul className="artifact-export-findings" aria-label={t("What this format did not keep")}>
+            {preview.losses.slice(0, 8).map((loss, idx) => <li key={`${idx}:${loss}`}>{loss}</li>)}
+          </ul>
+        </div>
+      )}
       {revisions === "loading" ? <p role="status">{t("Loading…")}</p>
         : revisions && (revisions.status === "not_kept" ? <p role="status">{t("Git has no commit that changed this folder.")}</p>
           : revisions.status !== "ok" ? <p className="artifact-comments-problem" role="alert">{t("The revisions could not be listed.")}</p>

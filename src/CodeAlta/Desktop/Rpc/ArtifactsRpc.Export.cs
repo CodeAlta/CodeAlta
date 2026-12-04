@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Plugins.Abstractions;
@@ -97,8 +98,28 @@ internal sealed partial class ArtifactsService
             if (!output.EndsWith(format.Extension, StringComparison.OrdinalIgnoreCase)
                 || (format.Extension == ArtifactArchive.FileSuffix && !ArtifactName.TryFromZipFileName(Path.GetFileName(output), out _))) return new("invalid_name", null, [], [], null);
             var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(request.ExpectedRevision))
+            {
+                var currentRev = Of(view).Open(view.Folder, place.Repository?.ProjectPath).Revision;
+                if (!string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
+                    return new("changed", null, [], [], null) { CurrentRevision = currentRev };
+            }
+            JsonElement? parsedOptions = null;
+            if (!string.IsNullOrWhiteSpace(request.Options))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(request.Options);
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object) return new("invalid", null, [], [], null);
+                    parsedOptions = doc.RootElement.Clone();
+                }
+                catch (JsonException)
+                {
+                    return new("invalid", null, [], [], null);
+                }
+            }
             // The dialog of the system asked before it gave the name of a file that exists: it is replaced when the new one may leave.
-            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view, format.Id, output, request.IncludeReview, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
+            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view, format.Id, output, request.IncludeReview, parsedOptions, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
@@ -353,6 +374,91 @@ internal sealed partial class ArtifactsService
     }
 
     /// <summary>
+    /// Previews export fidelity losses for a format and options at the current revision without writing a file.
+    /// </summary>
+    [NeoRpcMethod("previewExport")]
+    public async Task<ArtifactExportPreviewResponse> PreviewExportAsync(ArtifactExportRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], 0);
+        if (request.Format is not { Length: > 0 and <= 64 }) return new("invalid", null, [], 0);
+        try
+        {
+            var format = (await FormatsOfAsync(view, cancellationToken).ConfigureAwait(false)).FirstOrDefault(candidate => candidate.Id == request.Format);
+            if (format is null) return new("invalid", null, [], 0);
+            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            var currentRev = Of(view).Open(view.Folder, place.Repository?.ProjectPath).Revision;
+            if (!string.IsNullOrWhiteSpace(request.ExpectedRevision) && !string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
+                return new("changed", currentRev, [], 0);
+
+            if (format.Id == PackFormat) return new("ok", currentRev, [], 0);
+
+            var payload = new System.Text.Json.Nodes.JsonObject { ["format"] = format.Id };
+            if (!string.IsNullOrWhiteSpace(request.Options))
+            {
+                try
+                {
+                    var node = System.Text.Json.Nodes.JsonNode.Parse(request.Options);
+                    if (node is not System.Text.Json.Nodes.JsonObject obj) return new("invalid", currentRev, [], 0);
+                    payload["options"] = obj;
+                }
+                catch (JsonException)
+                {
+                    return new("invalid", currentRev, [], 0);
+                }
+            }
+
+            using var inputDoc = JsonDocument.Parse(payload.ToJsonString());
+            try
+            {
+                var outcome = await Of(view).RunOperationAsync(
+                    view.Folder,
+                    "preview-export",
+                    inputDoc.RootElement.Clone(),
+                    currentRev,
+                    place.Repository?.ProjectPath,
+                    cancellationToken).ConfigureAwait(false);
+                var messages = new List<string>();
+                var total = 0;
+                if (outcome.Output is { ValueKind: JsonValueKind.Object } outObj
+                    && outObj.TryGetProperty("losses", out var lossesEl)
+                    && lossesEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in lossesEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } msg)
+                        {
+                            total++;
+                            if (messages.Count < 50) messages.Add(msg);
+                        }
+                    }
+                    if (outObj.TryGetProperty("lossCount", out var lcEl) && lcEl.ValueKind == JsonValueKind.Number && lcEl.TryGetInt32(out var lc) && lc > total)
+                        total = lc;
+                }
+                else if (outcome.Diagnostics is { Count: > 0 } diags)
+                {
+                    total = diags.Count;
+                    messages.AddRange(diags.Select(static d => d.Message).Take(50));
+                }
+                return new("ok", currentRev, messages, total);
+            }
+            catch (KeyNotFoundException)
+            {
+                return new("ok", currentRev, [], 0);
+            }
+            catch (ArtifactOperationException ex) when (ex.Code is "artifact.unknownOperation" or "artifact.unsupportedType")
+            {
+                return new("ok", currentRev, [], 0);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "Export preview could not be computed.");
+            return new("failed", null, [], 0);
+        }
+    }
+
+    /// <summary>
     /// Gives the decision of the person for an export that waits (<see cref="ExportAsync"/>): let what was found leave,
     /// which the system then asks them to confirm, or not.
     /// </summary>
@@ -424,14 +530,19 @@ internal sealed partial class ArtifactsService
                 ? new("ok", written.File, Found(written.Findings), written.Losses, null)
                 {
                     Store = written.Store ? true : null, Revision = written.Revision, CurrentRevision = written.CurrentRevision, Conflict = written.Conflict ? true : null,
+                    TotalLossCount = written.TotalLossCount > 0 ? written.TotalLossCount : null,
                 }
-            : new(written.Findings.Count > 0 ? declined : "failed", null, Found(written.Findings), written.Losses, null) { Store = written.Store ? true : null };
+            : new(written.Findings.Count > 0 ? declined : "failed", null, Found(written.Findings), written.Losses, null)
+            {
+                Store = written.Store ? true : null,
+                TotalLossCount = written.TotalLossCount > 0 ? written.TotalLossCount : null,
+            };
 
     private static ArtifactExportFinding[] Found(IReadOnlyList<ArtifactSecretFinding> findings)
         => [.. findings.Take(MaximumShownFindings).Select(static finding => new ArtifactExportFinding(finding.Path, finding.Line, finding.Rule, finding.Preview))];
 
     // Packs or exports, and says what became of it: a failure is an answer, since nobody waits for this task to throw.
-    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
+    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
     {
         var folder = view.Folder;
         try
@@ -442,8 +553,11 @@ internal sealed partial class ArtifactsService
                 return new(packed.Path, packed.Findings, [], null);
             }
 
-            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: null, consent, projectPath, replace: true, cancellationToken).ConfigureAwait(false);
-            return new(exported.Path, exported.Findings, [.. exported.Losses.Select(static loss => loss.Message).Take(20)], null);
+            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: exportOptions, consent, projectPath, replace: true, cancellationToken).ConfigureAwait(false);
+            return new(exported.Path, exported.Findings, [.. exported.Losses.Select(static loss => loss.Message).Take(50)], null)
+            {
+                TotalLossCount = exported.Losses.Count,
+            };
         }
         catch (ArgumentException exception)
         {
@@ -463,7 +577,12 @@ internal sealed partial class ArtifactsService
         var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
         var type = ArtifactService.ReadManifest(view.Folder).Manifest?.Type;
         var formats = Of(view).GetExporters(place.Repository?.ProjectPath, type)
-            .Select(static exporter => new ArtifactExportFormat(exporter.Contribution.Id, exporter.Contribution.DisplayName, exporter.Contribution.FileExtension)).ToList();
+            .Select(static exporter => new ArtifactExportFormat(
+                exporter.Contribution.Id,
+                exporter.Contribution.DisplayName,
+                exporter.Contribution.FileExtension,
+                exporter.Contribution.Description,
+                exporter.Contribution.OptionsSchema)).ToList();
         if (!formats.Any(static format => format.Extension == ArtifactArchive.FileSuffix)) formats.Insert(0, new(PackFormat, "CodeAlta artifact", ArtifactArchive.FileSuffix));
         return [.. formats];
     }
@@ -480,6 +599,8 @@ internal sealed partial class ArtifactsService
         public string? CurrentRevision { get; init; }
 
         public bool Conflict { get; init; }
+
+        public int TotalLossCount { get; init; }
     }
 
     // An export that runs: where it goes, what was found in it, and the decision it waits for.
@@ -560,14 +681,24 @@ internal sealed record ArtifactRevisionView(string Id, DateTimeOffset? ModifiedA
 /// <param name="Id">Its id.</param>
 /// <param name="Name">Its name, for a person.</param>
 /// <param name="Extension">The extension of its files, with its dot.</param>
-internal sealed record ArtifactExportFormat(string Id, string Name, string Extension);
+internal sealed record ArtifactExportFormat(string Id, string Name, string Extension, string? Description = null, string? OptionsSchema = null);
 
 /// <summary>A request to export the artifact of a view.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
 /// <param name="Token">The token of the view.</param>
 /// <param name="Format">The id of the format.</param>
 /// <param name="IncludeReview">Whether the review of the artifact, its comments, leaves with it.</param>
-internal sealed record ArtifactExportRequest(string ExpectedEpoch, string Token, string Format, bool IncludeReview);
+internal sealed record ArtifactExportRequest(string ExpectedEpoch, string Token, string Format, bool IncludeReview)
+{
+    /// <summary>Gets optional JSON-encoded exporter options matching the exporter's <c>OptionsSchema</c>.</summary>
+    public string? Options { get; init; }
+
+    /// <summary>Gets an optional expected artifact revision (binds export to the revision that was previewed).</summary>
+    public string? ExpectedRevision { get; init; }
+}
+
+/// <summary>Predicted export fidelity losses for a format and options at a specific revision.</summary>
+internal sealed record ArtifactExportPreviewResponse(string Status, string? Revision, IReadOnlyList<string> Losses, int TotalLossCount);
 
 /// <summary>The decision of the person for an export in which secrets were found.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
@@ -617,4 +748,8 @@ internal sealed record ArtifactExportResponse(string Status, string? File, IRead
     /// <summary>Gets whether the store wrote the artifact and found that somebody else saved at the same time: it keeps both revisions. Absent otherwise.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? Conflict { get; init; }
+
+    /// <summary>Gets the total number of export losses when greater than zero (the <c>Losses</c> list may be capped at 50).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalLossCount { get; init; }
 }

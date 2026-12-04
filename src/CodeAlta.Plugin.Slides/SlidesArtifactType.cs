@@ -79,6 +79,9 @@ public sealed partial class SlidesArtifactType : IArtifactType
         new() { Name = "set-node-style", Description = "Sets or resets scoped CSS style overrides for a node inside `deck.css`.", Staged = true, HotApply = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"nodeId":{"type":"string"},"styles":{"type":["object","null"]}},"required":["slideId","nodeId"],"additionalProperties":false}""", Handler = SetNodeStyleAsync },
         new() { Name = "save-layout", Description = "Saves a reusable custom layout variant (recipe, tone, chrome only — never sample content or notes) into `deck.md` frontmatter.", Staged = true, InputSchema = """{"type":"object","properties":{"name":{"type":"string"},"recipe":{"type":"string"},"tone":{"type":["string","null"]},"chrome":{"type":["string","null"]}},"required":["name","recipe"],"additionalProperties":false}""", Handler = SaveLayoutAsync },
         new() { Name = "apply-edits", Description = "Executes a batch of slide edit operations atomically with optional `dryRun` preview.", Staged = true, InputSchema = """{"type":"object","properties":{"actions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"operation":{"type":"string"},"input":{"type":["object","null"]}},"required":["operation"]}},"dryRun":{"type":"boolean"}},"required":["actions"],"additionalProperties":false}""", Handler = ApplyEditsAsync },
+        // Slice 3 theme detach & export preflight operations.
+        new() { Name = "detach-theme-keeping-look", Description = "Snapshots used redistributable styles and assets from `inputs/theme/` into `deck.css` and `assets/theme/` before detaching the `theme` slot.", Staged = true, Handler = DetachThemeKeepingLookAsync },
+        new() { Name = "preview-export", Description = "Returns preflight export loss diagnostics for a format and options without writing any file.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"format":{"type":"string"},"includeReview":{"type":"boolean"},"options":{"type":["object","null"]}},"required":["format"],"additionalProperties":false}""", Handler = PreviewExportOpAsync },
     ];
 
     /// <inheritdoc />
@@ -122,6 +125,15 @@ public sealed partial class SlidesArtifactType : IArtifactType
             },
         };
         return new(updatedManifest);
+    }
+
+    /// <inheritdoc />
+    public ValueTask OnInputsChangedAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        return ValueTask.CompletedTask;
     }
 
     /// <inheritdoc />

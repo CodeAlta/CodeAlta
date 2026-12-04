@@ -970,6 +970,46 @@ public sealed class DesignSystemTests
         }
     }
 
+    [TestMethod]
+    public void EmitSlidesCss_ValidatesChartSeriesColorsAcrossModes_AndEmitsSlideRoleDefaults()
+    {
+        var folder = Path.Combine(_root, "rrkw-ds");
+        Directory.CreateDirectory(folder);
+        DesignSystemPresets.Scaffold(folder, "Chart Check", DesignSystemPresets.Find("swiss-editorial"));
+
+        // Configure patterns/deck.json chartSeries with: one valid color token, one unresolved dotted path, one wrong-type (dimension) token, and one hex literal.
+        var deckJsonPath = Path.Combine(folder, "patterns", "deck.json");
+        var deckNode = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(deckJsonPath))!.AsObject();
+        var chartSeries = new System.Text.Json.Nodes.JsonArray
+        {
+            "color.accent",
+            "color.does.not.exist",
+            "space.4",
+            "#10B981",
+        };
+        deckNode["chartSeries"] = chartSeries;
+        File.WriteAllText(deckJsonPath, deckNode.ToJsonString());
+
+        var compiled = DesignSystemCompiler.Compile(folder, "Chart Check", force: true);
+        var slidesCss = File.ReadAllText(Path.Combine(folder, "generated", "slides.css"));
+
+        // Valid color token and raw hex color are emitted; invalid dotted path and dimension token are omitted (never IACVT).
+        StringAssert.Contains(slidesCss, "--ds-chart-1:");
+        StringAssert.Contains(slidesCss, "--ds-chart-4: #10B981;");
+        Assert.IsFalse(slidesCss.Contains("color.does.not.exist", StringComparison.Ordinal), "Unresolved dotted token path must not be emitted into slides.css.");
+        Assert.IsFalse(slidesCss.Contains("--ds-chart-2:", StringComparison.Ordinal), "Unresolved chart color entry must be omitted.");
+        Assert.IsFalse(slidesCss.Contains("--ds-chart-3:", StringComparison.Ordinal), "Non-color token entry must be omitted.");
+
+        // Additive --ds-slide-* role defaults are emitted.
+        StringAssert.Contains(slidesCss, "--ds-slide-surface:");
+        StringAssert.Contains(slidesCss, "--ds-slide-ink:");
+        StringAssert.Contains(slidesCss, "--ds-slide-accent:");
+
+        // Explicit diagnostic warnings are recorded for the invalid chartSeries entries.
+        var chartDiags = (compiled.SlidesDiagnostics ?? []).Where(static d => d.Code == "designSystem.invalidChartColor").ToList();
+        Assert.IsGreaterThanOrEqualTo(2, chartDiags.Count, "Expected invalidChartColor diagnostics for unresolved path and non-color token.");
+    }
+
     private sealed class DiagnosticTestArtifactType(Func<IReadOnlyList<ArtifactProblem>> onValidate) : CodeAlta.Plugins.Abstractions.IArtifactType
     {
         public IReadOnlyList<CodeAlta.Plugins.Abstractions.ArtifactOperation> Operations =>

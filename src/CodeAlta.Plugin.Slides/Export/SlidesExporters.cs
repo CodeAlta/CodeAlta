@@ -54,6 +54,18 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export slides with fatal source errors: {compiled.Diagnostics[0].Message}");
 
+        if (options.Profile == SlidesExportProfile.VisualCopy && !PageLayoutExtractor.IsAvailable)
+            throw new InvalidDataException("Visual Copy PPTX profile requires a local Chromium browser.");
+
+        if (options.Profile == SlidesExportProfile.StrictEditable)
+        {
+            var preflight = PreviewLosses(context.Folder, FormatId, context.Options);
+            if (!PageLayoutExtractor.IsAvailable)
+                throw new InvalidDataException("Strict Editable PPTX profile requires a local Chromium browser for verified layout measurement.");
+            if (preflight.Count > 0)
+                throw new InvalidDataException($"Strict Editable PPTX export refused due to {preflight.Count} fidelity issue(s): {preflight[0].Message}");
+        }
+
         var measured = new MeasuredDocumentLayout?[compiled.Ast.Segments.Count];
 
         if (PageLayoutExtractor.IsAvailable)
@@ -78,6 +90,65 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options);
         var writer = new SlidesPptxPackageWriter();
         return await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Computes preflight export loss diagnostics for a deck and format without writing output bytes.</summary>
+    public static IReadOnlyList<ArtifactProblem> PreviewLosses(string folder, string format, JsonElement? rawOptions)
+    {
+        var compiled = SlidesCompiler.Compile(folder, writeOutputs: false);
+        var losses = new List<ArtifactProblem>(compiled.Diagnostics);
+        if (string.Equals(format, FormatId, StringComparison.OrdinalIgnoreCase))
+        {
+            var opts = ParseOptions(rawOptions);
+            if (!PageLayoutExtractor.IsAvailable)
+            {
+                losses.Add(new ArtifactProblem(
+                    "slides.pptx.chromiumAbsent",
+                    "Local Chromium browser was not found; Editable PPTX will use structural pure-C# layout fallback.",
+                    "deck.md"));
+            }
+
+            foreach (var seg in compiled.Ast.Segments)
+            {
+                if (seg.Header.Skip && !opts.IncludeSkipped) continue;
+                CollectNodeLosses(seg, seg.Nodes, losses);
+            }
+        }
+
+        return losses;
+    }
+
+    private static void CollectNodeLosses(SlideSegmentAst seg, IReadOnlyList<SlideNodeAst> nodes, List<ArtifactProblem> losses)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Kind == SlideNodeKind.SvgIsland)
+            {
+                losses.Add(new ArtifactProblem(
+                    "slides.pptx.svgIslandFallback",
+                    $"Slide `{seg.SlideId}` SVG `{node.NodeId}` exports as vector SVG + PNG fallback image in PPTX.",
+                    seg.SourceFile));
+            }
+            else if (node.MarkdownText.Contains("$$", StringComparison.Ordinal))
+            {
+                losses.Add(new ArtifactProblem(
+                    "slides.pptx.mathFallback",
+                    $"Slide `{seg.SlideId}` math expression in `{node.NodeId}` exports as text/fallback rather than native OMML in PPTX.",
+                    seg.SourceFile));
+            }
+            else if (node.MarkdownText.Contains("<video", StringComparison.OrdinalIgnoreCase))
+            {
+                losses.Add(new ArtifactProblem(
+                    "slides.pptx.videoFallback",
+                    $"Slide `{seg.SlideId}` video `{node.NodeId}` exports as a static poster/placeholder in PPTX.",
+                    seg.SourceFile));
+            }
+
+            if (node.Children is { Count: > 0 } children)
+            {
+                CollectNodeLosses(seg, children, losses);
+            }
+        }
     }
 
     private static SlidesPptxOptions ParseOptions(JsonElement? options)

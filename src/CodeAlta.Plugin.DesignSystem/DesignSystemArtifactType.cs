@@ -385,7 +385,9 @@ public sealed class DesignSystemArtifactType : IArtifactType
         // 4. Deck theme extras when requested
         if (string.Equals(context.Protocol, DeckThemeProtocol, StringComparison.Ordinal))
         {
-            files.Add(new("slides.css", Utf8.GetBytes(DesignSystemCompiler.EmitSlidesCss(model, deck, slotKey: context.Slot))));
+            var slidesDiags = new List<ArtifactProblem>();
+            files.Add(new("slides.css", Utf8.GetBytes(DesignSystemCompiler.EmitSlidesCss(model, deck, slotKey: context.Slot, slidesDiags))));
+            foreach (var d in slidesDiags) warnings.Add(d.Message);
             var deckJson = JsonSerializer.Serialize(deck, DesignSystemJsonContext.Default.DesignSystemDeckPatterns) + "\n";
             files.Add(new("deck.json", Utf8.GetBytes(deckJson)));
         }

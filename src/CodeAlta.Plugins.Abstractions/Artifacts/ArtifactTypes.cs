@@ -241,6 +241,15 @@ public interface IArtifactType
     /// <returns>The projected files, release label, and optional warnings.</returns>
     ValueTask<ArtifactProjectionResult> ProjectAsync(ArtifactProjectContext context, CancellationToken cancellationToken)
         => throw new NotSupportedException($"This artifact type does not project protocol '{context.Protocol}'.");
+
+    /// <summary>
+    /// Called once inside the atomic staging copy whenever an input slot is bound, updated, or detached on an artifact
+    /// of this type so the type can recompile derived outputs cleanly before commit. Must not re-enter
+    /// <c>ArtifactService</c> under the active folder lock.
+    /// </summary>
+    /// <param name="context">The staged copy of the artifact and its updated manifest.</param>
+    /// <param name="cancellationToken">A token to cancel the hook.</param>
+    ValueTask OnInputsChangedAsync(ArtifactTypeContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 }
 
 /// <summary>An artifact, as a member of its type receives it.</summary>

@@ -28,13 +28,15 @@ public static partial class DesignSystemCompiler
     /// <param name="Receipt">The deterministic build receipt written to <c>generated/build.json</c>.</param>
     /// <param name="WrittenFiles">All files written relative to the artifact folder.</param>
     /// <param name="DriftBeforeCompile">The 3-way drift state observed prior to writing.</param>
+    /// <param name="SlidesDiagnostics">Optional non-fatal diagnostics produced while emitting <c>generated/slides.css</c>.</param>
     public sealed record CompileResult(
         DesignSystemResolvedModel Model,
         DesignSystemAuditReport Audit,
         DesignSystemBoardManifest Board,
         DesignSystemBuildReceipt Receipt,
         IReadOnlyList<string> WrittenFiles,
-        DesignSystemDriftReport DriftBeforeCompile);
+        DesignSystemDriftReport DriftBeforeCompile,
+        IReadOnlyList<ArtifactProblem>? SlidesDiagnostics = null);
 
     private static bool IsKnownCompilerOutput(string path)
     {
@@ -200,11 +202,13 @@ public static partial class DesignSystemCompiler
         var existingBoard = preservedBoardLayout ?? TryLoadExistingBoard(artifactFolder);
         var board = BuildBoardManifest(existingBoard, model, components, deck, assets, customDocs, pagesConfig, isEmpty);
 
+        var slidesDiagnostics = new List<ArtifactProblem>();
+        var slidesCss = EmitSlidesCss(model, deck, slotKey: null, slidesDiagnostics);
         // Build all generated outputs in memory first so hashes & writes are 100% deterministic.
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
             ["generated/tokens.css"] = Utf8.GetBytes(EmitTokensCss(model, assets, slotKey: null, assetUrlPrefix: "../")),
-            ["generated/slides.css"] = Utf8.GetBytes(EmitSlidesCss(model, deck, slotKey: null)),
+            ["generated/slides.css"] = Utf8.GetBytes(slidesCss),
             ["generated/board.json"] = Utf8.GetBytes(JsonSerializer.Serialize(board, DesignSystemJsonContext.Default.DesignSystemBoardManifest) + "\n"),
             ["index.html"] = Utf8.GetBytes(EmitStandaloneSpecimenHtml(title, model, audit, deck, components, assets, decisions, docs, isEmpty)),
         };
@@ -272,7 +276,7 @@ public static partial class DesignSystemCompiler
         File.WriteAllBytes(receiptFull, receiptBytes);
         written.Add("generated/build.json");
 
-        return new CompileResult(model, audit, board, receipt, written, drift);
+        return new CompileResult(model, audit, board, receipt, written, drift, slidesDiagnostics);
     }
 
     /// <summary>
@@ -338,7 +342,7 @@ public static partial class DesignSystemCompiler
     }
 
     /// <summary>Emits <c>slides.css</c> for 16:9 presentation decks consuming <c>design.deck-theme/v1</c>.</summary>
-    public static string EmitSlidesCss(DesignSystemResolvedModel model, DesignSystemDeckPatterns deck, string? slotKey = null)
+    public static string EmitSlidesCss(DesignSystemResolvedModel model, DesignSystemDeckPatterns deck, string? slotKey = null, IList<ArtifactProblem>? diagnostics = null)
     {
         var prefix = string.IsNullOrEmpty(slotKey) || string.Equals(slotKey, "theme", StringComparison.Ordinal)
             ? "--ds-"
@@ -351,18 +355,125 @@ public static partial class DesignSystemCompiler
         sb.Append("  ").Append(prefix).Append("slide-margin-x: ").Append(deck.MarginX).Append("px;\n");
         sb.Append("  ").Append(prefix).Append("slide-margin-y: ").Append(deck.MarginY).Append("px;\n");
 
-        var defaultTokens = model.ByMode.TryGetValue(model.DefaultMode, out var def) ? def : null;
+        // Additive --ds-slide-* role defaults mapped from validated color & font tokens (never emitting invalid values).
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-surface", ["color.surface", "color.bg", "color.background"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-surface-alt", ["color.surface-alt", "color.surfaceAlt", "color.panel"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-ink", ["color.ink", "color.text", "color.foreground"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-ink-muted", ["color.ink-muted", "color.muted", "color.text-muted"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-accent", ["color.accent", "color.primary", "color.brand"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-on-accent", ["color.on-accent", "color.onAccent", "color.on-primary"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-border", ["color.border", "color.line", "color.divider"], slotKey, expectColor: true);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-font-display", ["font.display", "typography.display", "font.heading"], slotKey, expectColor: false);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-font-body", ["font.body", "font.sans", "typography.body"], slotKey, expectColor: false);
+        EmitValidatedRoleDefault(sb, model, prefix, "slide-font-mono", ["font.mono", "typography.mono"], slotKey, expectColor: false);
+
         for (var i = 0; i < deck.ChartSeries.Count; i++)
         {
-            var entry = deck.ChartSeries[i];
-            var cssVal = defaultTokens is not null && defaultTokens.ContainsKey(entry)
-                ? $"var({DesignSystemTokens.ToCssVariable(entry, slotKey)})"
-                : entry;
-            sb.Append("  ").Append(prefix).Append("chart-").Append(i + 1).Append(": ").Append(cssVal).Append(";\n");
+            var entry = deck.ChartSeries[i]?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(entry)) continue;
+
+            if (IsResolvedColorTokenAcrossModes(model, entry))
+            {
+                sb.Append("  ").Append(prefix).Append("chart-").Append(i + 1).Append(": var(")
+                  .Append(DesignSystemTokens.ToCssVariable(entry, slotKey)).Append(");\n");
+            }
+            else if (IsValidCssColorLiteral(entry))
+            {
+                sb.Append("  ").Append(prefix).Append("chart-").Append(i + 1).Append(": ").Append(entry).Append(";\n");
+            }
+            else
+            {
+                // Omit unresolved dotted token paths or wrong-type tokens instead of emitting invalid CSS colors
+                // that cause IACVT and defeat `var(--ds-chart-N, fallback)`.
+                diagnostics?.Add(new ArtifactProblem(
+                    "designSystem.invalidChartColor",
+                    $"Chart series entry #{i + 1} (`{entry}`) does not resolve to a valid color token in all modes and is not a valid CSS color literal; omitted from slides.css.",
+                    "patterns/deck.json"));
+            }
         }
 
         sb.Append("}\n");
         return sb.ToString();
+    }
+
+    private static void EmitValidatedRoleDefault(
+        StringBuilder sb,
+        DesignSystemResolvedModel model,
+        string prefix,
+        string roleName,
+        string[] candidatePaths,
+        string? slotKey,
+        bool expectColor)
+    {
+        foreach (var path in candidatePaths)
+        {
+            var valid = expectColor
+                ? IsResolvedColorTokenAcrossModes(model, path)
+                : IsResolvedNonEmptyTokenAcrossModes(model, path);
+            if (!valid) continue;
+            sb.Append("  ").Append(prefix).Append(roleName).Append(": var(")
+              .Append(DesignSystemTokens.ToCssVariable(path, slotKey)).Append(");\n");
+            return;
+        }
+    }
+
+    private static bool IsResolvedColorTokenAcrossModes(DesignSystemResolvedModel model, string tokenPath)
+    {
+        if (model.ByMode.Count == 0) return false;
+        foreach (var (_, modeTokens) in model.ByMode)
+        {
+            if (!modeTokens.TryGetValue(tokenPath, out var tok))
+                return false;
+            if (!string.Equals(tok.Type, "color", StringComparison.OrdinalIgnoreCase) && !IsValidCssColorLiteral(tok.CssValue))
+                return false;
+            if (!IsValidCssColorLiteral(tok.CssValue))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsResolvedNonEmptyTokenAcrossModes(DesignSystemResolvedModel model, string tokenPath)
+    {
+        if (model.ByMode.Count == 0) return false;
+        foreach (var (_, modeTokens) in model.ByMode)
+        {
+            if (!modeTokens.TryGetValue(tokenPath, out var tok) || string.IsNullOrWhiteSpace(tok.CssValue))
+                return false;
+        }
+
+        return true;
+    }
+
+    internal static bool IsValidCssColorLiteral(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var s = raw.Trim();
+        if (s.StartsWith('#'))
+        {
+            var hex = s[1..];
+            return (hex.Length is 3 or 4 or 6 or 8) && hex.All(Uri.IsHexDigit);
+        }
+
+        var lower = s.ToLowerInvariant();
+        if (lower is "transparent" or "currentcolor" or "black" or "white") return true;
+        if ((lower.StartsWith("rgb(", StringComparison.Ordinal)
+             || lower.StartsWith("rgba(", StringComparison.Ordinal)
+             || lower.StartsWith("hsl(", StringComparison.Ordinal)
+             || lower.StartsWith("hsla(", StringComparison.Ordinal)
+             || lower.StartsWith("oklch(", StringComparison.Ordinal)
+             || lower.StartsWith("oklab(", StringComparison.Ordinal)
+             || lower.StartsWith("lch(", StringComparison.Ordinal)
+             || lower.StartsWith("lab(", StringComparison.Ordinal)
+             || lower.StartsWith("color(", StringComparison.Ordinal)
+             || lower.StartsWith("color-mix(", StringComparison.Ordinal))
+            && s.EndsWith(')')
+            && !s.Contains(';') && !s.Contains('{') && !s.Contains('}'))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>Builds a flat JSON dictionary of resolved tokens per mode for runtime consumption.</summary>

@@ -810,6 +810,54 @@ public sealed partial class SlidesArtifactType
 
     private static string FmtNum(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
 
+    private static ValueTask<ArtifactOperationResult> DetachThemeKeepingLookAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var (changed, copiedAssets, warnings) = SlidesThemeBinding.SnapshotBoundThemeToDeck(context.Folder);
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        var allChanged = new List<string>(changed);
+        allChanged.AddRange(compiled.WrittenFiles);
+        var allDiagnostics = new List<ArtifactProblem>(warnings);
+        allDiagnostics.AddRange(compiled.Diagnostics);
+
+        using var outDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["copiedAssetCount"] = copiedAssets.Count,
+            ["warningCount"] = warnings.Count,
+        }.ToJsonString());
+
+        return new(new ArtifactOperationResult
+        {
+            Changed = allChanged,
+            Output = outDoc.RootElement.Clone(),
+            Diagnostics = allDiagnostics,
+        });
+    }
+
+    private static ValueTask<ArtifactOperationResult> PreviewExportOpAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        var format = GetRequiredString(context.Input, "format");
+        JsonElement? opts = context.Input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("options", out var o) && o.ValueKind == JsonValueKind.Object
+            ? o
+            : null;
+        var losses = Export.SlidesPptxExporter.PreviewLosses(context.Folder, format, opts);
+        var lossesArr = new JsonArray();
+        foreach (var l in losses)
+        {
+            lossesArr.Add((JsonNode)JsonValue.Create(l.Message)!);
+        }
+        using var outDoc = JsonDocument.Parse(new JsonObject
+        {
+            ["format"] = format,
+            ["lossCount"] = losses.Count,
+            ["losses"] = lossesArr,
+        }.ToJsonString());
+        return new(new ArtifactOperationResult
+        {
+            Output = outDoc.RootElement.Clone(),
+            Diagnostics = losses,
+        });
+    }
+
     private static string ComputeSafeColonFence(string body)
     {
         var maxRun = 2;
