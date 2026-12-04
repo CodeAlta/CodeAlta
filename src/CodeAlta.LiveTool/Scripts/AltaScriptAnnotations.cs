@@ -343,6 +343,139 @@ internal static class AltaScriptAnnotations
             Stdin = AltaStdinKind.None,
             Result = "McpToolCall",
         },
+
+        ["artifact list"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["origin"] = AltaValue.Enum("project", "outside"),
+            },
+            Stdin = AltaStdinKind.None,
+            Result = "(ArtifactItem | ArtifactSummary)[]",
+        },
+
+        ["artifact show"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact create"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["label"] = AltaValue.StringList,
+                ["use"] = AltaValue.StringList,
+            },
+            Required = ["name"],
+            Stdin = AltaStdinKind.Json,
+            StdinDescription = "Initial input for the artifact type as a JSON object or JSON string (`createInputSchema`).",
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact op"] = new()
+        {
+            Required = ["ref", "operation"],
+            Stdin = AltaStdinKind.Json,
+            StdinDescription = "Operation input as a JSON object or JSON string (`inputSchema` of the operation).",
+            Result = "ArtifactOperation",
+        },
+
+        ["artifact update"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["label"] = AltaValue.StringList,
+                ["library"] = AltaValue.StringList,
+            },
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact check"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactCheck",
+        },
+
+        ["artifact export"] = new()
+        {
+            Required = ["ref", "format", "out"],
+            Stdin = AltaStdinKind.Json,
+            StdinDescription = "Exporter options as a JSON object or JSON string (`optionsSchema` of the format).",
+            Result = "ArtifactExported",
+        },
+
+        ["artifact remix"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact keep"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact pack"] = new()
+        {
+            Required = ["ref", "out"],
+            Stdin = AltaStdinKind.None,
+        },
+
+        ["artifact unpack"] = new()
+        {
+            Required = ["zip"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact vendor"] = new() { Required = ["ref"], Stdin = AltaStdinKind.None },
+        ["artifact upgrade"] = new() { Required = ["ref"], Stdin = AltaStdinKind.None, Result = "ArtifactDetail" },
+        ["artifact delete"] = new() { Required = ["ref"], Stdin = AltaStdinKind.None },
+        ["artifact link"] = new() { Required = ["ref"], Stdin = AltaStdinKind.None },
+        ["artifact revisions"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["limit"] = AltaValue.Integer,
+            },
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+        },
+        ["artifact comment list"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["status"] = AltaValue.Enum("open", "addressed", "resolved"),
+            },
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+        },
+        ["artifact comment add"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.Text,
+            StdinDescription = "The text of the comment, in place of `body`.",
+        },
+        ["artifact comment reply"] = new()
+        {
+            Required = ["ref", "thread"],
+            Stdin = AltaStdinKind.Text,
+            StdinDescription = "The text of the reply, in place of `body`.",
+        },
+        ["artifact comment address"] = new() { Required = ["ref", "thread"], Stdin = AltaStdinKind.None },
+        ["artifact inputs list"] = new() { Required = ["ref"], Stdin = AltaStdinKind.None },
+        ["artifact inputs preview"] = new() { Required = ["ref", "slot"], Stdin = AltaStdinKind.None },
+        ["artifact inputs bind"] = new() { Required = ["ref", "slot", "provider"], Stdin = AltaStdinKind.None },
+        ["artifact inputs update"] = new() { Required = ["ref", "slot"], Stdin = AltaStdinKind.None },
+        ["artifact inputs detach"] = new() { Required = ["ref", "slot"], Stdin = AltaStdinKind.None },
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The TypeScript declarations of the records.</summary>
@@ -885,6 +1018,92 @@ internal static class AltaScriptAnnotations
           content: McpContentBlock[];
           structuredContent?: unknown;
           truncated: boolean;
+        }
+
+        interface ArtifactProblem {
+          code: string;
+          message: string;
+          severity?: "error" | "warning" | "info";
+          path?: string;
+          hint?: string;
+        }
+
+        interface ArtifactItem extends AltaRecord {
+          type: "alta.artifact.item";
+          id?: string;
+          key?: string;
+          title?: string;
+          description?: string;
+          typeId?: string;
+          state: string;
+          path: string;
+          projectId?: string;
+          repositoryId?: string;
+          scope: string;
+          icon?: string;
+          color?: string;
+          banner?: string;
+          entry?: string;
+          updatedAt?: string;
+          labels?: string[];
+        }
+
+        interface ArtifactSummary extends AltaRecord {
+          type: "alta.artifact.summary";
+          count: number;
+        }
+
+        interface ArtifactDetail extends AltaRecord {
+          type: "alta.artifact.detail" | "alta.artifact.created" | "alta.artifact.updated" | "alta.artifact.remixed" | "alta.artifact.kept" | "alta.artifact.unpacked" | "alta.artifact.upgrade";
+          id?: string;
+          key?: string;
+          title?: string;
+          description?: string;
+          typeId?: string;
+          state: string;
+          path: string;
+          revision?: string;
+          scope: string;
+          typeAvailable: boolean;
+          skill?: string;
+          operations?: string[];
+          labels?: string[];
+          problems?: ArtifactProblem[];
+        }
+
+        interface ArtifactOperation extends AltaRecord {
+          type: "alta.artifact.operation";
+          id?: string;
+          operation: string;
+          revision?: string;
+          changed: string[];
+          output?: unknown;
+          errors?: ArtifactProblem[];
+          warnings?: ArtifactProblem[];
+          errorCount?: number;
+          warningCount?: number;
+        }
+
+        interface ArtifactCheck extends AltaRecord {
+          type: "alta.artifact.check";
+          id?: string;
+          path: string;
+          valid: boolean;
+          errors: ArtifactProblem[];
+          warnings: ArtifactProblem[];
+          files: number;
+          bytes: number;
+        }
+
+        interface ArtifactExported extends AltaRecord {
+          type: "alta.artifact.exported";
+          id?: string;
+          path: string;
+          format: string;
+          out: string;
+          bytes: number;
+          includeReview: boolean;
+          losses: ArtifactProblem[];
         }
         """;
 }

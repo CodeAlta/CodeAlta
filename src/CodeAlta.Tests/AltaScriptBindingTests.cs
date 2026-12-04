@@ -368,4 +368,54 @@ public sealed class AltaScriptBindingTests
 
         StringAssert.Contains(error!.Message, "missing `promptId`");
     }
+
+    [TestMethod]
+    public void ArtifactCommands_AcceptJsonObjectStdinAndRepeatableOptionsInCodeMode()
+    {
+        using var root = TestTempDirectory.Create();
+        var registry = new AltaCommandRegistry();
+        var services = new AltaServiceCollection()
+            .Add(new CatalogOptions { GlobalRoot = root.Path })
+            .Add(new CodeAlta.Artifacts.ArtifactService(new() { Types = static () => [] }))
+            .Add(registry);
+        var dispatcher = new AltaCommandDispatcher(registry, services);
+        var described = dispatcher.Describe(AltaCallerIdentity.Cli, root.Path);
+        var commands = described.ToDictionary(static c => c.Path, StringComparer.Ordinal);
+        foreach (var (path, annotation) in AltaScriptBinding.Annotations.Where(static p => p.Key.StartsWith("artifact ", StringComparison.Ordinal)))
+        {
+            Assert.IsTrue(commands.TryGetValue(path, out var command), $"Annotated artifact command `{path}` not found in command tree.");
+            var names = command!.Options.Select(static o => o.Name).Concat(command.Arguments.Select(static a => a.Name)).ToHashSet(StringComparer.Ordinal);
+            foreach (var name in annotation.Values.Keys.Concat(annotation.Required).Concat(annotation.Defaults.Keys))
+                Assert.IsTrue(names.Contains(name), $"`{path}` has no option or argument `{name}`.");
+            if (annotation.Stdin != AltaStdinKind.None)
+                Assert.IsTrue(names.Contains("stdin"), $"`{path}` reads no stdin.");
+        }
+        var binding = new AltaScriptBinding(described, runsCommandLines: true);
+
+        Assert.IsTrue(binding.TryCreateCommandLine("alta.artifact.op", """
+            {"ref":"my-deck","operation":"insert-slide","expectedRevision":"rev-1","stdin":{"layout":"two-column","title":"Overview"}}
+            """, out var opLine, out var opErr), opErr?.Message);
+        CollectionAssert.AreEqual(new[] { "artifact", "op", "--expected-revision=rev-1", "--stdin", "--", "my-deck", "insert-slide" }, opLine!.Arguments.ToArray());
+        Assert.AreEqual("""{"layout":"two-column","title":"Overview"}""", opLine.Stdin);
+
+        Assert.IsTrue(binding.TryCreateCommandLine("alta.artifact.create", """
+            {"name":"q4-deck","type":"slides","label":["q4","exec"],"use":["theme=acme-ds"],"stdin":{"theme":"editorial-dark"}}
+            """, out var createLine, out var createErr), createErr?.Message);
+        CollectionAssert.AreEqual(
+            new[] { "artifact", "create", "--type=slides", "--label=q4", "--label=exec", "--use=theme=acme-ds", "--stdin", "--", "q4-deck" },
+            createLine!.Arguments.ToArray());
+        Assert.AreEqual("""{"theme":"editorial-dark"}""", createLine.Stdin);
+
+        Assert.IsTrue(binding.TryCreateCommandLine("alta.artifact.export", """
+            {"ref":"q4-deck","format":"pptx","out":"out/deck.pptx","stdin":{"profile":"editable","includeNotes":false}}
+            """, out var exportLine, out var exportErr), exportErr?.Message);
+        CollectionAssert.AreEqual(
+            new[] { "artifact", "export", "--format=pptx", "--out=out/deck.pptx", "--stdin", "--", "q4-deck" },
+            exportLine!.Arguments.ToArray());
+        Assert.AreEqual("""{"profile":"editable","includeNotes":false}""", exportLine.Stdin);
+
+        var opFn = binding.Functions.Single(static f => f.Path == "alta.artifact.op");
+        Assert.AreEqual("ArtifactOperation", opFn.ResultType);
+        Assert.IsFalse((opFn.InputSchemaJson ?? "").Contains("\"stdin\":{\"type\":\"string\"", StringComparison.Ordinal), "JSON stdin must accept plain JS objects, not only strings.");
+    }
 }

@@ -58,6 +58,28 @@ Prefer typed operations over raw file rewrites so slide IDs, byte spans, and com
 
 `set-slide`, `change-layout`, `insert-slide` and `update-master` refuse a layout, tone, mode, transition or theme that does not exist (`slides.invalidInput`, `slides.invalidLayout`) and list the valid ones.
 
+## Batching with Code Mode (`exec`)
+
+Every `alta artifact` command is available in `exec` under `alta.artifact.*` (`create`, `open`, `show`, `op`, `update`, `check`, `export`, `inputs.*`, `comment.*`), and `stdin` accepts a plain JS object directly (no `JSON.stringify` needed).
+
+- **Chain mutating operations sequentially** inside one `exec` script, threading `rev = res.revision` into `expectedRevision` (or grouping edits in one `apply-edits` call) so you author or revise multiple slides in a single turn without `artifact.conflict`.
+- **Run read-only checks and independent exports in parallel** with `Promise.all` once edits finish.
+
+```js
+const created = await alta.artifact.create({ name: "q4-deck", type: "slides", title: "Q4 Review", stdin: { theme: "editorial-dark" } });
+await alta.artifact.open({ ref: created.id });
+let rev = created.revision;
+for (const s of [{ layout: "two-column", title: "Architecture" }, { layout: "content-chart", title: "Latency" }]) {
+  const r = await alta.artifact.op({ ref: created.id, operation: "insert-slide", expectedRevision: rev, stdin: s });
+  rev = r.revision;
+}
+const [deckCheck, artCheck] = await Promise.all([
+  alta.artifact.op({ ref: created.id, operation: "check-deck" }),
+  alta.artifact.check({ ref: created.id }),
+]);
+return { rev, deckCheck, artCheck };
+```
+
 ## Craft and verification rules
 
 - Design for a 1920×1080 canvas with 96 px safe margins. The built-in themes set body text at 36 px, slide titles at 76 px, tables at 30 px and code at 26 px: a `content` slide holds a title and about ten lines — six bullets, a table of seven rows, or twelve lines of code. Split what is longer; do not shrink type to fit. When a local Chromium browser is available, `check-deck` measures each rendered slide and reports `slides.contentOverflow` with the slide id and overflow pixels whenever content spills past a slot or canvas edge.

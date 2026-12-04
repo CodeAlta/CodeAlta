@@ -79,6 +79,10 @@ Every mutating `alta artifact op` automatically runs static checks and, when iss
 
 Run `alta artifact show <ref> --detailed` whenever you need the full list of available operations and input schemas.
 
+### Batch authoring with Code Mode (`exec`)
+
+Every `alta artifact` command is available in `exec` under `alta.artifact.*` (`create`, `open`, `op`, `check`, `update`, `export`, `inputs.*`, `comment.*`), and `stdin` accepts a plain JS object directly. When building or refining a full system, chain `batch-set-tokens`, `set-typography-style`, `upsert-component`, `upsert-deck-pattern`, and `upsert-doc` sequentially inside one `exec` script — threading `rev = res.revision` into `expectedRevision` — then run `alta.artifact.check` and `alta.artifact.op({ ref, operation: "audit" })` together with `Promise.all`.
+
 ## 4. Craft & Quality Bar (Verify Before Handing Back)
 
 Run `alta artifact check <ref>` (and `alta artifact op <ref> audit` for full contrast metrics) before finishing. `alta artifact check` is the unified static gate: it reports blocking `errors` (`valid: false`) and non-blocking `warnings` (each with `code`, `severity: "warning" | "info"`, `message`, optional `path`, and optional `hint` — covering overlapping artboards `board.overlap`, WCAG 2.2 AA contrast `ds.contrast.wcagFail`, advisory APCA `ds.contrast.apcaLow`, undefined `--ds-*` variables `ds.component.undefinedVar`, disallowed recipe tags/attributes, empty token groups `ds.artboard.emptyTokenGroup`, missing docs/assets, external CDN URLs `web.externalResource`, and compiler drift `ds.drift.*`). **Resolve every `error` and every `warning`-severity item before handing back, and calibrate advisory `info` items (`ds.contrast.apcaLow`) so body/text pairs reach `|Lc| >= 60`:**
@@ -106,7 +110,7 @@ Run `alta artifact check <ref>` (and `alta artifact op <ref> audit` for full con
 
 ## 5. Using the Design System in Other Artifacts
 
-Design systems are **optional** inputs on consumers (`page`, and future `slides` / `design`):
+Design systems are **optional** inputs on consumers (`page`, `slides`, and future `design`):
 ```text
 alta artifact create q4-report --type page --title "Q4 Report" --use theme=<ds-ref>
 alta artifact inputs bind <consumer-ref> theme <ds-ref>

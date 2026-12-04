@@ -28,6 +28,7 @@ The files of an artifact of the project are files of the project: write them in 
 - Change the card with `alta artifact update <ref> --title ... --description ... --icon ... --color "#2d72d2" --label ...`, not by editing `artifact.json`.
 - `alta artifact op <ref> set-entry --stdin` (`{"path":"overview.html"}`) makes another `.html` or `.md` file the page that opens.
 - After reading an artifact with `alta artifact show <ref>`, give its `revision` to `alta artifact op --expected-revision`: the change is refused with `artifact.conflict` when someone changed the artifact in between. Read it again, and make the change again.
+- **Batch with Code Mode (`exec`):** Every `alta artifact` command is available as `alta.artifact.*` (`create`, `open`, `op`, `update`, `check`, `export`, `inputs.*`, `comment.*`), and `stdin` accepts a plain JS object directly. Group multi-file writes (`tools.write_file` or `alta.artifact.op`), card/library updates, tweaks, checks, and review replies into one `exec` script — chaining mutating `alta.artifact.*` calls sequentially with `expectedRevision: rev`, and running read-only reads/checks in parallel.
 
 ## What a page is made of
 
