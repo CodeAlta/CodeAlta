@@ -46,13 +46,29 @@ export function findTextFor(query: string, snippet: string): string {
 /** Who wrote a message found, as the timeline names it. */
 const roleLabel = (role: string | null): string => role === "user" ? "You" : role === "agent" ? "Agent message" : "Agent";
 
+/** A tab of the results: the sessions whose title holds the words, the messages found, the archived sessions found. */
+export type SearchTab = "sessions" | "messages" | "archived";
+const tabNames: Readonly<Record<SearchTab, string>> = { sessions: "Sessions", messages: "Conversations", archived: "Archived" };
+const tabEmpty: Readonly<Record<SearchTab, string>> = {
+  sessions: "No session title holds these words.", messages: "No message holds these words.", archived: "No archived session title holds these words.",
+};
+
+/**
+ * The tab the results show: the one the reader chose while it is there, else Sessions, or the first that found something
+ * when Sessions found nothing. Archived is there only when it found something.
+ */
+export function shownTab(counts: Readonly<Record<SearchTab, number>>, chosen: SearchTab | null): SearchTab {
+  if (chosen && (chosen !== "archived" || counts.archived > 0)) return chosen;
+  return counts.sessions > 0 ? "sessions" : counts.messages > 0 ? "messages" : counts.archived > 0 ? "archived" : "sessions";
+}
+
 /**
  * The search of the sessions of this computer, from the magnifier of the list: a box at the top of the screen, with the
  * keyboard, as the find bar of a session. While it holds two characters or more, its results take the place of the list,
- * which stays as it was under them (its scroll, its folds): the sessions whose title holds the words, as cards of the list,
- * the messages of the conversations that the index of the computer finds, and the archived sessions, which a tap restores
- * and opens. A message opens its session with its find bar on the words. Back closes the search, as ✕ does; a session
- * opened from it goes back to the results.
+ * which stays as it was under them (its scroll, its folds), in tabs that each say how many they hold: the sessions whose
+ * title holds the words, as cards of the list, the messages of the conversations that the index of the computer finds, and
+ * the archived sessions, which a tap restores and opens. A message opens its session with its find bar on the words. Back
+ * closes the search, as ✕ does; a session opened from it goes back to the results, on the tab it was opened from.
  */
 export function createListSearch(options: Readonly<{
   window: Window & typeof globalThis;
@@ -106,13 +122,39 @@ export function createListSearch(options: Readonly<{
   const note = make("p", "search-note muted");
   note.setAttribute("role", "status");
   note.setAttribute("aria-live", "polite");
-  const groups = make("div", "search-groups");
-  results.append(note, groups);
+  const tabList = make("div", "search-tabs");
+  tabList.setAttribute("role", "tablist");
+  tabList.setAttribute("aria-label", "Results");
+  tabList.hidden = true;
+  const panel = make("div", "search-panel");
+  panel.id = "search-panel";
+  panel.setAttribute("role", "tabpanel");
+  const tabs = new Map<SearchTab, HTMLButtonElement>();
+  for (const tab of Object.keys(tabNames) as SearchTab[]) {
+    const button = make("button", "search-tab");
+    button.type = "button";
+    button.id = `search-tab-${tab}`;
+    button.dataset.tab = tab;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", panel.id);
+    button.append(make("span", null, tabNames[tab]), make("span", "search-tab-count"));
+    button.addEventListener("click", () => {
+      if (tab === shown) return;
+      chosen = tab;
+      draw();
+      window.scrollTo(0, 0);
+    });
+    tabs.set(tab, button);
+    tabList.append(button);
+  }
+  results.append(note, tabList, panel);
   home.prepend(results);
 
   // `away`: a session or the new-session form was opened from the search, which waits for the way back to the list.
   // `pushed`: the entry of the search in the history is the one it pushed, which Back leaves for the list.
+  // `chosen`: the tab the reader tapped, kept while the words change; `shown`: the tab drawn.
   let open = false, away = false, pushed = false, page: SearchPage | null = null;
+  let chosen: SearchTab | null = null, shown: SearchTab = "sessions";
   let timer = 0, running: AbortController | null = null, listScroll = 0, resultsScroll = 0;
 
   const ownEntry = () => !!(window.history.state as Record<string, unknown> | null)?.[historyKey];
@@ -139,7 +181,7 @@ export function createListSearch(options: Readonly<{
   function typed() {
     cancel();
     const text = input.value.trim();
-    if (text.length < searchFrom) { page = null; groups.replaceChildren(); note.textContent = ""; showResults(false); return; }
+    if (text.length < searchFrom) { clear(); showResults(false); return; }
     showResults(true);
     timer = window.setTimeout(() => void run(text), searchDelay);
   }
@@ -171,28 +213,43 @@ export function createListSearch(options: Readonly<{
     if (options.elsewhere()) said.push(`Searching on ${page.machine}.`);
     if (page.error) said.push(page.error);
     if (page.searchOff) said.push("Search is off on this computer: only the titles of the sessions were searched.");
-    if (!page.sessions.length && !page.messages.length && !page.archived.length) said.push("Nothing found.");
+    const counts: Record<SearchTab, number> = { sessions: page.sessions.length, messages: page.messages.length, archived: page.archived.length };
+    const found = counts.sessions + counts.messages + counts.archived > 0;
+    if (!found) said.push("Nothing found.");
     note.textContent = said.join(" ");
-    const shown: HTMLElement[] = [];
-    if (page.sessions.length) shown.push(group("Sessions", page.sessions.map(session => {
-      const item = make("li", "search-row");
-      item.dataset.id = session.id;
-      item.append(options.card(session));
-      return item;
-    })));
-    if (page.messages.length) shown.push(group("In conversations", page.messages.map(message => messageRow(message, words, now))));
-    if (page.archived.length) shown.push(group("Archived", page.archived.map(session => archivedRow(session, now))));
-    groups.replaceChildren(...shown);
+    tabList.hidden = !found;
+    if (!found) { panel.replaceChildren(); return; }
+    shown = shownTab(counts, chosen);
+    for (const [tab, button] of tabs) {
+      button.hidden = tab === "archived" && counts.archived === 0;
+      button.setAttribute("aria-selected", String(tab === shown));
+      button.tabIndex = tab === shown ? 0 : -1;
+      button.lastElementChild!.textContent = String(counts[tab]);
+    }
+    panel.setAttribute("aria-labelledby", tabs.get(shown)!.id);
+    const rows = shown === "sessions" ? page.sessions.map(sessionRow)
+      : shown === "messages" ? page.messages.map(message => messageRow(message, words, now))
+      : page.archived.map(session => archivedRow(session, now));
+    if (!rows.length) { panel.replaceChildren(make("p", "search-empty muted", tabEmpty[shown])); return; }
+    const list = make("ul", "list");
+    list.setAttribute("aria-label", tabNames[shown]);
+    list.append(...rows);
+    panel.replaceChildren(list);
   }
 
-  function group(title: string, rows: readonly HTMLElement[]): HTMLElement {
-    const section = make("section", "search-group");
-    const heading = make("h2", "search-group-title", title);
-    const list = make("ul", "list");
-    list.setAttribute("aria-label", title);
-    list.append(...rows);
-    section.append(heading, list);
-    return section;
+  // No results: nothing found yet, or the words are too short; the tab chosen stays for the next words.
+  function clear() {
+    page = null;
+    panel.replaceChildren();
+    tabList.hidden = true;
+    note.textContent = "";
+  }
+
+  function sessionRow(session: Session): HTMLLIElement {
+    const item = make("li", "search-row");
+    item.dataset.id = session.id;
+    item.append(options.card(session));
+    return item;
   }
 
   // The head of a row: the title of its session and the time.
@@ -253,10 +310,24 @@ export function createListSearch(options: Readonly<{
     return item;
   }
 
-  // The bar stays on the top of what is seen, where a browser that does not shrink the page for its keyboard has moved it.
+  // The bar stays on the top of what is seen, where a browser that does not shrink the page for its keyboard has moved it,
+  // and the tabs stay under it while the results scroll.
   function place() {
-    if (open && !away) bar.style.top = `${Math.max(0, window.visualViewport?.offsetTop ?? 0)}px`;
+    if (!open || away) return;
+    bar.style.top = `${Math.max(0, window.visualViewport?.offsetTop ?? 0)}px`;
+    tabList.style.top = `${bar.getBoundingClientRect().bottom}px`;
   }
+
+  // The arrows go from tab to tab, as in any list of tabs: only the tab shown is in the order of Tab.
+  tabList.addEventListener("keydown", event => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const visible = [...tabs.values()].filter(button => !button.hidden);
+    const next = visible[(visible.indexOf(tabs.get(shown)!) + step + visible.length) % visible.length];
+    next.click();
+    next.focus();
+  });
   window.visualViewport?.addEventListener("resize", place);
   window.visualViewport?.addEventListener("scroll", place);
 
@@ -335,9 +406,8 @@ export function createListSearch(options: Readonly<{
     cancel();
     if (document.activeElement === input) input.blur();
     bar.hidden = true;
-    page = null;
-    groups.replaceChildren();
-    note.textContent = "";
+    clear();
+    chosen = null;
     showResults(false);
   }
 

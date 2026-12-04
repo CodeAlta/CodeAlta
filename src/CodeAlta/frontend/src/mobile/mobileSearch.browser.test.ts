@@ -32,7 +32,10 @@ test("the phone searches the sessions of the computer from the list, and a messa
   const bar = ".list-search";
   const type = (text: string) => evaluate(`(() => { const box = document.querySelector("${bar} .find-bar-query"); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
   const searches = () => server.requests.filter(request => request.path === "/api/search");
-  const shownIds = (group: string) => evaluate<string[]>(`[...document.querySelectorAll('.search-group ul[aria-label="${group}"] > li')].map(item => item.dataset.id ?? item.querySelector(".title").textContent)`);
+  const shownIds = (tab: string) => evaluate<string[]>(`[...document.querySelectorAll('.search-panel ul[aria-label="${tab}"] > li')].map(item => item.dataset.id ?? item.querySelector(".title").textContent)`);
+  const selectedTab = () => evaluate<string>(`document.querySelector('.search-tab[aria-selected="true"]').dataset.tab`);
+  const tabsShown = () => evaluate<string[]>(`[...document.querySelectorAll(".search-tab")].filter(tab => !tab.hidden).map(tab => tab.textContent)`);
+  const results = 'document.querySelector(".search-panel ul")';
   const hidden = (selector: string) => evaluate<boolean>(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).display === "none"`);
   try {
     await phone.signIn();
@@ -55,16 +58,35 @@ test("the phone searches the sessions of the computer from the list, and a messa
 
     // ---- Typing waits for a pause: one search, whose results take the place of the list ----
     await evaluate(`(() => { const box = document.querySelector("${bar} .find-bar-query"); for (const text of ["pa", "pars", "parser"]) { box.value = text; box.dispatchEvent(new InputEvent("input", { bubbles: true })); } })()`);
-    await waitFor('document.querySelector(".search-group")', "the results");
+    await waitFor(results, "the results");
     assert.deepEqual(searches().map(request => request.query), ["?q=parser"]);
     assert.equal(await hidden("#sessions"), true, "the results replace the list");
+    assert.deepEqual(await tabsShown(), ["Sessions2", "Conversations1", "Archived1"], "a tab of each kind, with how many it holds");
+    assert.equal(await selectedTab(), "sessions");
     assert.deepEqual(await shownIds("Sessions"), ["s1", "s2"]);
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('.search-group-title')].map(e => e.textContent)"), ["Sessions", "In conversations", "Archived"]);
     assert.equal(await evaluate('document.querySelector(".search-row .card .title").textContent'), "Fix the parser", "a session found is a card of the list");
-    assert.deepEqual(await evaluate('[...document.querySelectorAll(".search-snippet mark")].map(e => e.textContent)'), ["parser"]);
     assert.ok(await evaluate<boolean>(`document.querySelector(".search-results").getBoundingClientRect().top >= document.querySelector("${bar}").getBoundingClientRect().bottom - 1`), "under the box");
+    assert.equal(await evaluate(`(() => { const tabs = getComputedStyle(document.querySelector(".search-tabs")); return tabs.position === "sticky" && Math.round(parseFloat(tabs.top) - document.querySelector("${bar}").getBoundingClientRect().bottom); })()`), 0, "the tabs stay right under the box while the results scroll");
     assert.ok(await evaluate<boolean>("document.documentElement.scrollWidth <= innerWidth"), "the results fit the phone");
     await shot("search-results.png");
+    assert.equal(await evaluate(`(() => {
+      // As wide as on a phone 360 pixels wide, with counts of two digits: no name is cut.
+      const tabs = document.querySelector(".search-tabs"), counts = [...tabs.querySelectorAll(".search-tab-count")], before = counts.map(count => count.textContent);
+      tabs.style.width = "336px";
+      for (const count of counts) count.textContent = "30";
+      const cut = [...tabs.querySelectorAll(".search-tab > :first-child")].filter(name => name.scrollWidth > name.clientWidth).length;
+      tabs.style.width = "";
+      counts.forEach((count, index) => { count.textContent = before[index]; });
+      return cut;
+    })()`), 0, "the names of the tabs fit a narrow phone");
+
+    // ---- The tab of the messages shows them alone, the words marked ----
+    await click("#search-tab-messages");
+    await waitFor(`document.querySelector('.search-panel ul[aria-label="Conversations"]')`, "the messages");
+    assert.equal(await selectedTab(), "messages");
+    assert.equal(await evaluate('document.querySelectorAll(".search-panel .search-row").length'), 1, "the sessions are not shown with them");
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".search-snippet mark")].map(e => e.textContent)'), ["parser"]);
+    await shot("search-messages.png");
 
     // ---- A message opens its session, its find bar on the words, older pages read until the timeline holds them ----
     await click(".search-message");
@@ -75,10 +97,11 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.equal(await evaluate(`document.querySelector("${bar}").hidden`), true, "the search waits");
     await shot("search-opened.png");
 
-    // ---- Back to the list: the results as they were; ✕ brings the list back where it was ----
+    // ---- Back to the list: the results as they were, on their tab; ✕ brings the list back where it was ----
     await click("#back");
-    await waitFor(`location.hash === "#/" && !document.querySelector("${bar}").hidden && document.querySelector(".search-group")`, "the results again");
+    await waitFor(`location.hash === "#/" && !document.querySelector("${bar}").hidden && ${results}`, "the results again");
     assert.equal(await evaluate(`document.querySelector("${bar} .find-bar-query").value`), "parser");
+    assert.equal(await selectedTab(), "messages", "the tab the message was opened from");
     assert.equal(await evaluate("history.state?.listSearch"), true, "Back closes the search here too");
     await click(`${bar} .find-bar-close`);
     await waitFor(`document.querySelector("${bar}").hidden`, "the search closed");
@@ -88,16 +111,22 @@ test("the phone searches the sessions of the computer from the list, and a messa
     // ---- Opened again on the words looked for last; Back closes it, the list where it was ----
     await evaluate(`window.scrollTo(0, ${listScroll})`);
     await click("#search");
-    await waitFor('document.querySelector(".search-group")', "the results of the words looked for last");
+    await waitFor(results, "the results of the words looked for last");
+    assert.equal(await selectedTab(), "sessions", "a search opened again starts on its first tab");
     await evaluate("history.back()");
     await waitFor(`document.querySelector("${bar}").hidden && getComputedStyle(document.querySelector("#sessions")).display !== "none"`, "the list back");
     assert.equal(await evaluate("window.scrollY"), listScroll, "the list scrolled as it was");
 
-    // ---- An archived session found is restored and opened ----
+    // ---- No session title holds both words: the results open on the first tab that found something; an archived session
+    // found is restored and opened ----
     await click("#search");
     await type("old parser");
-    await waitFor(`document.querySelector('.search-group ul[aria-label="Archived"] .search-archived')`, "the archived session");
-    assert.deepEqual(await shownIds("Sessions"), [], "nothing else holds both words");
+    await waitFor(`document.querySelector('.search-panel ul[aria-label="Conversations"]')`, "the messages, no session holding both words");
+    assert.deepEqual(await tabsShown(), ["Sessions0", "Conversations1", "Archived1"]);
+    await click("#search-tab-sessions");
+    await waitFor('document.querySelector(".search-panel .search-empty")', "what the empty tab says");
+    await click("#search-tab-archived");
+    await waitFor(`document.querySelector('.search-panel ul[aria-label="Archived"] .search-archived')`, "the archived session");
     await click(".search-archived");
     await waitFor(`location.hash === "#/session/old"`, "the restored session");
     assert.ok(server.requests.some(request => request.path === "/api/sessions/old/restore"));
@@ -114,6 +143,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.deepEqual(await shownIds("Sessions"), ["s3"]);
     await type("nothing like it");
     await waitFor('document.querySelector(".search-note").textContent.includes("Nothing found.")', "nothing found");
+    assert.equal(await evaluate('document.querySelector(".search-tabs").hidden'), true, "no tabs when nothing is found");
     assert.deepEqual(phone.failures, []);
   } finally { await phone.close(); }
 });
