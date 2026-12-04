@@ -172,7 +172,8 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       const latest = (a: Session, b: Session) => Date.parse(b.lastActivity!) - Date.parse(a.lastActivity!);
       const messages = state.searchOff ? [] : state.searchMessages.filter(m => inProjects(sessionOf(m.sessionId)) && words.some(word => m.snippet.toLowerCase().includes(word)));
       return send(response, 200, {
-        query: url.searchParams.get("q") ?? "", sessions: state.sessions.filter(kept).sort(latest), archived: [...archived.values()].filter(kept).sort(latest), messages,
+        query: url.searchParams.get("q") ?? "", sessions: state.sessions.filter(kept).sort(latest),
+        archived: [...archived.values()].filter(kept).sort(latest).map(s => ({ ...s, archived: true })), messages,
         searchOff: state.searchOff, machine: "FIXTURE-PC", error: null,
       });
     }
@@ -294,12 +295,13 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
         state.sessions.push(back);
         return send(response, 200, { ok: true });
       }
-      const target = sessionOf(id);
+      // As the plugin: an archived session is read as the others, and says it.
+      const target = sessionOf(id) ?? archived.get(id);
       if (action === "archive-children" && target) {
         return send(response, 200, { hasChildren: state.sessions.some(s => s.parentId && keyOf(s.parentMachineId ?? s.machineId, s.parentId) === id) });
       }
       if (!target) return send(response, 404, { error: "No such session." });
-      if (!action) return send(response, 200, target);
+      if (!action) return send(response, 200, archived.has(id) ? { ...target, archived: true } : target);
       if (action === "events") {
         const since = Number(url.searchParams.get("since") ?? 0);
         const events = (state.events.get(id) ?? []).filter(e => e.seq > since);

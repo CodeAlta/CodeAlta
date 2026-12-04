@@ -5,9 +5,10 @@ using CodeAlta.Plugins.Abstractions;
 namespace CodeAlta.Plugin.Mobile;
 
 /// <summary>
-/// The sessions the phone sees: those of the spaces the plugin is assigned to (Settings &gt; Plugins), archived ones left
-/// out, read with <c>alta session list</c>, <c>alta session status</c> and <c>alta session events</c>. A session of another
-/// space is not found, so the phone can neither read it nor act on it.
+/// The sessions the phone sees: those of the spaces the plugin is assigned to (Settings &gt; Plugins), read with
+/// <c>alta session list</c>, <c>alta session status</c> and <c>alta session events</c>. The archived ones are left out of the
+/// list, and read when a search found them. A session of another space is not found, so the phone can neither read it nor
+/// act on it.
 /// </summary>
 internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceService spaces, MobileLive live, bool strictSpaces = false)
 {
@@ -154,11 +155,11 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     internal async Task<string> ProviderNameAsync(string providerKey, CancellationToken cancellationToken)
         => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Providers.GetValueOrDefault(providerKey) ?? providerKey;
 
-    /// <summary>One session as the list shows it, or null when the phone does not see it.</summary>
+    /// <summary>One session as the list shows it, archived or not, or null when the phone does not see it.</summary>
     internal async Task<JsonObject?> GetAsync(string sessionId, CancellationToken cancellationToken)
     {
         var status = await FindAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return status is null || IsArchived(status) ? null : Describe(status, await NamesAsync(cancellationToken).ConfigureAwait(false));
+        return status is null ? null : Describe(status, await NamesAsync(cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -384,7 +385,7 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         var provider = MobileAlta.Text(selection, "providerKey") ?? MobileAlta.Text(item, "providerKey");
         var model = MobileAlta.Text(selection, "modelId");
         var agent = MobileAlta.Text(selection, "agentPromptId") ?? MobileAlta.Text(item, "agentPromptId");
-        return new JsonObject
+        var session = new JsonObject
         {
             ["id"] = id,
             ["title"] = MobileAlta.Text(item, "title"),
@@ -410,6 +411,9 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
             // What the plugin saw of the session since it started; else what alta says of it now.
             ["live"] = live.Describe(id) ?? live.Quiet(id, projectId, MobileAlta.Flag(item, "isRunning")),
         };
+        // Only an archived session says it: the phone reads it, and offers to restore it in place of the prompt.
+        if (IsArchived(item)) session["archived"] = true;
+        return session;
     }
 
     // The names the list shows, as alta gave them at one time.

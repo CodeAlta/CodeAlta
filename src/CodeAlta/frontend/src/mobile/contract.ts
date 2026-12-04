@@ -165,6 +165,8 @@ export type Session = Readonly<{
   summary: string | null;
   lastActivity: string | null;
   live: Live | null;
+  /** The session is archived: out of the list, found by a search, read with Restore in place of the prompt. */
+  archived?: boolean | null;
 }>;
 
 /** A page of `GET /api/sessions`. */

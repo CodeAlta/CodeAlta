@@ -200,11 +200,7 @@ export function startMobile(window: Window & typeof globalThis) {
     elsewhere: () => sessions.scope !== null && !isLocalMachine(sessions.scope),
     onList: () => { const hash = window.location.hash; return parseSessionHash(hash) === null && hash !== "#/new"; },
     openMessage: (message, text) => { findOnOpen = { id: message.sessionId, text }; window.location.hash = sessionHash(message.sessionId); },
-    restore: async session => {
-      await api.restore(session.id);
-      scheduleListRead(0);
-      window.location.hash = sessionHash(session.id);
-    },
+    openArchived: session => { sessions.applySession(session); window.location.hash = sessionHash(session.id); },
     failure: error => error instanceof SignedOutError ? null : failureText(error, host),
   });
   $<HTMLButtonElement>("search").addEventListener("click", () => listSearch.open());
@@ -788,8 +784,11 @@ export function startMobile(window: Window & typeof globalThis) {
     const meta = view ? metaLine(view, { space: true, live: false, dot: false, when: null, now: Date.now(), selection: !!ability.readOnly }) : null;
     const chip = ability.local ? [] : [machineChip(ability.name ?? machineOf(detail.id), ability.state)];
     $("detail-meta").replaceChildren(...chip, ...(meta ? Array.from(meta.querySelector(".meta-facts")!.childNodes) : []));
+    if (barPage === "session") $("menu-archive").hidden = !archivable(detail.id);
     showComposer();
   }
+  // Whether the menu of a session offers to archive it: its machine archives from the phone, and it is not archived.
+  const archivable = (id: string) => abilityFor(id).offers("archive") && !sessions.view(id)?.archived;
   // The machine of a session of another machine, as the header and the cards say it.
   function machineChip(name: string, state: Machine["state"]): HTMLElement {
     const chip = make("span", `meta-item meta-machine machine-${state}`);
@@ -916,11 +915,34 @@ export function startMobile(window: Window & typeof globalThis) {
   const composer = $<HTMLFormElement>("composer"), promptBox = $<HTMLTextAreaElement>("prompt");
   const sendButton = $<HTMLButtonElement>("send"), queueButton = $<HTMLButtonElement>("queue"), abortButton = $<HTMLButtonElement>("abort");
   const hint = $("composer-hint");
-  // A session that can only be read (its machine is out of reach, or the person may not drive it there) says why in place of the prompt.
+  // A session that can only be read (its machine is out of reach, the person may not drive it there, or it is archived)
+  // says why in place of the prompt; an archived one offers to restore it there.
   const readOnlyNote = make("p", "readonly-note");
   readOnlyNote.setAttribute("role", "status");
   readOnlyNote.hidden = true;
+  const readOnlyText = make("span", "readonly-text");
+  const restoreButton = make("button", "primary readonly-restore", "Restore");
+  restoreButton.type = "button";
+  readOnlyNote.append(readOnlyText, restoreButton);
   $("background-status").after(readOnlyNote);
+  restoreButton.addEventListener("click", async () => {
+    const id = detail.id;
+    if (!id || !sessions.view(id)?.archived || restoreButton.disabled) return;
+    restoreButton.disabled = true;
+    restoreButton.textContent = "Restoring…";
+    try {
+      await api.restore(id);
+      sessions.applySession(await api.session(id));
+      sessions.bringBack(id);
+      scheduleListRead(0);
+    } catch (error) {
+      if (!(error instanceof SignedOutError)) showToast(`Not restored: ${failureText(error, host)}`);
+    } finally {
+      restoreButton.disabled = false;
+      restoreButton.textContent = "Restore";
+      if (detail.id === id) showDetailHead();
+    }
+  });
   // What the model suggests as the next prompt, as a chip over the box; for each session, the suggestion a prompt was sent after.
   const suggestionChip = $<HTMLButtonElement>("suggestion"), suggestionText = $("suggestion-text");
   const answeredSuggestions = new Map<string, string>();
@@ -993,11 +1015,13 @@ export function startMobile(window: Window & typeof globalThis) {
     const busy = isBusy(view?.live?.live);
     if (id && !busy && stopping.has(id)) endStopping(id);
     const ability = abilityFor(id);
-    const reason = ability.outdated ?? ability.readOnly;
+    const archived = !!view?.archived;
+    const reason = ability.outdated ?? (archived ? "This session is archived." : ability.readOnly);
     const readOnlyWas = !readOnlyNote.hidden;
     composer.dataset.readonly = reason ? "1" : "";
     readOnlyNote.hidden = !reason;
-    readOnlyNote.textContent = reason ?? "";
+    readOnlyText.textContent = reason ?? "";
+    restoreButton.hidden = !archived || !!ability.outdated || !ability.canDrive || !ability.offers("archive");
     $("attach").hidden = !ability.offers("attachments");
     if (readOnlyWas !== !!reason) padComposer();
     const typed = promptBox.value.trim().length > 0;
@@ -1939,8 +1963,8 @@ export function startMobile(window: Window & typeof globalThis) {
     $("search").hidden = page !== "home";
     showFilterButton();
     for (const item of Array.from(document.querySelectorAll<HTMLElement>("#bar-menu [data-in-session]"))) item.hidden = !session;
-    // A machine that does not archive from the phone leaves the command out.
-    if (session && id && !abilityFor(id).offers("archive")) $("menu-archive").hidden = true;
+    // A machine that does not archive from the phone leaves the command out, as an archived session does.
+    if (session && id && !archivable(id)) $("menu-archive").hidden = true;
     if (!session) showWholeTitle(false);
   }
   const plus = $("new");

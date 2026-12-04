@@ -1,5 +1,5 @@
 import type { SearchMessage, SearchPage, Session } from "./contract";
-import { el, icon } from "./dom";
+import { el } from "./dom";
 import { sessionHash } from "./machines";
 import { ago } from "./sessionStore";
 import { timelineIcon } from "./timelineIcons";
@@ -67,7 +67,7 @@ export function shownTab(counts: Readonly<Record<SearchTab, number>>, chosen: Se
  * keyboard, as the find bar of a session. While it holds two characters or more, its results take the place of the list,
  * which stays as it was under them (its scroll, its folds), in tabs that each say how many they hold: the sessions whose
  * title holds the words, as cards of the list, the messages of the conversations that the index of the computer finds, and
- * the archived sessions, which a tap restores and opens. A message opens its session with its find bar on the words. Back
+ * the archived sessions, which a tap opens to read. A message opens its session with its find bar on the words. Back
  * closes the search, as ✕ does; a session opened from it goes back to the results, on the tab it was opened from.
  */
 export function createListSearch(options: Readonly<{
@@ -84,8 +84,8 @@ export function createListSearch(options: Readonly<{
   onList: () => boolean;
   /** Opens the session of a message, its find bar on `text`. */
   openMessage: (message: SearchMessage, text: string) => void;
-  /** Restores an archived session and opens it. */
-  restore: (session: Session) => Promise<void>;
+  /** Opens an archived session, to read: it is restored from its page. */
+  openArchived: (session: Session) => void;
   /** What to tell of a failure; null when the page already told it (the phone was signed out). */
   failure: (error: unknown) => string | null;
 }>) {
@@ -287,25 +287,14 @@ export function createListSearch(options: Readonly<{
     const item = make("li", "search-row");
     item.dataset.id = session.id;
     const card = make("div", "card search-card");
-    const button = make("button", "card-link search-archived");
-    button.type = "button";
-    button.setAttribute("aria-label", `Restore “${session.title || "untitled session"}” and open it`);
-    const restore = make("span", "search-restore");
-    restore.append(icon(document, "archive"), make("span", null, "Restore"));
-    button.append(head(session.title, session.lastActivity, now), make("div", "meta", session.project ?? ""), restore);
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      restore.lastElementChild!.textContent = "Restoring…";
-      try { await options.restore(session); }
-      catch (error) {
-        const said = options.failure(error);
-        if (said) note.textContent = `Not restored: ${said}`;
-      } finally {
-        button.disabled = false;
-        restore.lastElementChild!.textContent = "Restore";
-      }
+    const link = make("a", "card-link search-archived");
+    link.href = sessionHash(session.id);
+    link.append(head(session.title, session.lastActivity, now), make("div", "meta", session.project ?? ""));
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      options.openArchived(session);
     });
-    card.append(button);
+    card.append(link);
     item.append(card);
     return item;
   }

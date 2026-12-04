@@ -875,9 +875,6 @@ body.session-finding :is(#composer, #ask) { display: none !important; }
 .search-snippet { display: -webkit-box; margin: .25rem 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
   font-size: .8125rem; line-height: 1.35; overflow-wrap: anywhere; }
 .search-snippet mark { border-radius: 2px; background: color-mix(in srgb, var(--yellow) 35%, transparent); color: inherit; }
-.search-restore { display: inline-flex; align-items: center; gap: .375rem; min-height: 32px; margin-top: .375rem; padding: 0 .625rem; border: 1px solid var(--line);
-  border-radius: 999px; color: var(--accent); font-size: .8125rem; font-weight: 600; }
-.search-restore .ico svg { width: 16px; height: 16px; }
 .output-viewer[data-finding] .output-viewer-bar { display: none; }
 /* The places found, as the desktop marks them; the place shown brighter. */
 ::highlight(find-in-page) { background-color: #5c4a14; }
@@ -899,6 +896,9 @@ body.session-finding :is(#composer, #ask) { display: none !important; }
 #machine-list button:disabled { opacity: .55; cursor: default; }
 .machine-row-name { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; overflow-wrap: anywhere; }
 .machine-row-status { display: block; }
-.readonly-note { display: none; margin: 0; padding: .625rem .75rem; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
-#composer[data-readonly="1"] .readonly-note { display: block; }
+.readonly-note { display: none; align-items: center; gap: .75rem; margin: 0; padding: .625rem .75rem; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+#composer[data-readonly="1"] .readonly-note { display: flex; }
+.readonly-text { flex: 1 1 auto; min-width: 0; }
+.readonly-restore { flex: none; }
+.readonly-restore[hidden] { display: none; }
 #composer[data-readonly="1"] :is(#prompt, .composer-actions, #suggestion, #attach-strip, #attach-note) { display: none; }

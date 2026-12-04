@@ -118,7 +118,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.equal(await evaluate("window.scrollY"), listScroll, "the list scrolled as it was");
 
     // ---- No session title holds both words: the results open on the first tab that found something; an archived session
-    // found is restored and opened ----
+    // found opens to be read, with Restore in place of the prompt ----
     await click("#search");
     await type("old parser");
     await waitFor(`document.querySelector('.search-panel ul[aria-label="Conversations"]')`, "the messages, no session holding both words");
@@ -128,9 +128,18 @@ test("the phone searches the sessions of the computer from the list, and a messa
     await click("#search-tab-archived");
     await waitFor(`document.querySelector('.search-panel ul[aria-label="Archived"] .search-archived')`, "the archived session");
     await click(".search-archived");
-    await waitFor(`location.hash === "#/session/old"`, "the restored session");
+    await waitFor(`location.hash === "#/session/old"`, "the archived session");
+    const readOnly = `document.getElementById("composer").dataset.readonly === "1"`;
+    await waitFor(`${readOnly} && document.querySelector(".readonly-text").textContent === "This session is archived." && !document.querySelector(".readonly-restore").hidden`, "Restore in place of the prompt");
+    assert.equal(await hidden("#prompt"), true, "no prompt to an archived session");
+    assert.equal(await evaluate(`document.getElementById("menu-archive").hidden`), true, "the menu does not offer to archive it again");
+    assert.ok(!server.requests.some(request => request.path === "/api/sessions/old/restore"), "opened, not restored");
+    await shot("search-archived-session.png");
+    await click(".readonly-restore");
+    await waitFor(`!(${readOnly}) && getComputedStyle(document.getElementById("prompt")).display !== "none"`, "the prompt, once restored");
     assert.ok(server.requests.some(request => request.path === "/api/sessions/old/restore"));
     assert.ok(server.state.sessions.some(s => s.id === "old"));
+    assert.equal(await evaluate(`document.getElementById("menu-archive").hidden`), false, "a restored session can be archived again");
     await click("#back");
     await waitFor(`!document.querySelector("${bar}").hidden`, "the search again");
     await click(`${bar} .find-bar-close`);

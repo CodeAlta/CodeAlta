@@ -178,8 +178,9 @@ public sealed class MobileSessionsTests
 
         Assert.IsNotNull(await sessions.GetAsync("mine", default));
         Assert.IsNull(await sessions.GetAsync("theirs", default));
-        Assert.IsNull(await sessions.GetAsync("old", default), "An archived session is not opened.");
-        Assert.IsNotNull(await sessions.FindAsync("old", default), "It can still be restored.");
+        Assert.IsNull((await sessions.GetAsync("mine", default))!["archived"], "Only an archived session says it.");
+        Assert.IsTrue((bool)(await sessions.GetAsync("old", default))!["archived"]!, "An archived session is read, and says it.");
+        Assert.IsNotNull(await sessions.FindAsync("old", default), "It can be restored.");
         Assert.IsNull(await sessions.EventsAsync("theirs", 0, default));
         Assert.IsNull(await api.PromptAsync("theirs", new JsonObject { ["text"] = "Hello" }, default));
         Assert.IsNull(await api.AbortAsync("theirs", default));
