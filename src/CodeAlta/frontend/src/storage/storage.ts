@@ -1,5 +1,6 @@
 import type { storage, StorageMeasurement } from "#neoastra";
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 export type { StoragePreferences, StorageMeasurement } from "#neoastra";
 
 /** Injectable generated RPC contract. Paths are returned by the host, never supplied for cleanup. */
@@ -47,12 +48,12 @@ export function oldScratchpadText(measurement: Pick<StorageMeasurement, "oldScra
   const files = measurement ? storageBytes(measurement.oldScratchpadFiles) : 0;
   if (!measurement || files === 0) return null;
   return t(files === 1 ? "The next start removes {size} of old scratchpad files ({files} file)." : "The next start removes {size} of old scratchpad files ({files} files).",
-    { size: storageSize(storageBytes(measurement.oldScratchpadBytes), locale), files: new Intl.NumberFormat(locale).format(files) });
+    { size: storageSize(storageBytes(measurement.oldScratchpadBytes), locale), files: new Intl.NumberFormat(formatLocale(locale)).format(files) });
 }
 
 /** A share of the whole as the user reads it: a part that holds bytes never reads as 0%, but as "<0.1%". */
 export function shareText(bytes: number, total: number, locale: string): string {
-  const share = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
+  const share = new Intl.NumberFormat(formatLocale(locale), { style: "percent", maximumFractionDigits: 1 });
   const part = measuredPercentage(bytes, total);
   return bytes > 0 && part < .001 ? `<${share.format(.001)}` : share.format(part);
 }
@@ -68,5 +69,5 @@ export function storageBytes(value: string): number {
 export function storageSize(bytes: number, locale: string): string {
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   const index = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: index === 0 ? 0 : 1 }).format(bytes / 1024 ** index)} ${units[index]}`;
+  return `${new Intl.NumberFormat(formatLocale(locale), { maximumFractionDigits: index === 0 ? 0 : 1 }).format(bytes / 1024 ** index)} ${units[index]}`;
 }

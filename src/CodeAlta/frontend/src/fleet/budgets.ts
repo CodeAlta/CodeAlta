@@ -1,5 +1,6 @@
 import type { FleetBudgetHoldView, FleetBudgetsOverview, FleetBudgetView, FleetNotificationView } from "#neoastra";
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 
 /** A scope a budget can limit, as the form offers it: its kind, its id, and how it is named. */
 export type BudgetScopeOption = Readonly<{ value: string; kind: "person" | "machine" | "space" | "project"; id: string | null; label: MessageKey; name: string | null }>;
@@ -31,10 +32,10 @@ export function budgetScopeLabel(budget: FleetBudgetView): { key: MessageKey; na
 export function formatAmount(measure: string, value: number, locale: string): string {
   if (measure === "cost") {
     const digits = value < 10 ? 2 : 0;
-    return new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+    return new Intl.NumberFormat(formatLocale(locale), { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
   }
 
-  return new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  return new Intl.NumberFormat(formatLocale(locale), { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
 /** The share of its limit a budget used, from 0 to 1, for its bar. */

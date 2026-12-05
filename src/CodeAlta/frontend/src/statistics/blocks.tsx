@@ -4,6 +4,7 @@ import { AppIcon } from "../AppIcon";
 import { Sparkline } from "../charts";
 import { useText } from "./text";
 import type { QueryState } from "./useQuery";
+import { formatLocale } from "../localization";
 
 // The pieces every page is made of: a block with a title that shows a skeleton, an error or a note while it has nothing to
 // draw, a table that sorts, a ranked list, and a segmented control. They hold no question: a page gives its block the state
@@ -116,7 +117,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, initialSort, limit 
         <td key={column.id} data-align={column.align} data-wide={column.wide || undefined}>{column.render(row)}</td>)}</tr>)}</tbody>
     </table>
     {sorted.length > limit && <Button variant="minimal" size="small" className="stats-table-more" onClick={() => setAll(value => !value)}>
-      {all ? t("Show fewer") : t("Show all {count}", { count: sorted.length.toLocaleString(locale) })}</Button>}
+      {all ? t("Show fewer") : t("Show all {count}", { count: sorted.length.toLocaleString(formatLocale(locale)) })}</Button>}
   </div>;
 }
 

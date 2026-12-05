@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hasFreeSeat, loadParts, parseSessionLimit, queuedLabel, queuedSince } from "./seats";
-import { translate } from "../localization";
+import { formatLocale, translate } from "../localization";
 
 test("the limit of a machine is a number from 1 to 256, or empty for none", () => {
   assert.equal(parseSessionLimit(""), null);
@@ -31,7 +31,7 @@ test("a queued session names its machine and how many wait before it, in every l
 
 test("a run that waits on the page of its machine says what it is and since when, in every language", () => {
   const at = "2026-11-10T07:21:00Z";
-  const time = new Date(at).toLocaleString("en", { timeStyle: "short" });
+  const time = new Date(at).toLocaleString(formatLocale("en"), { timeStyle: "short" });
   const say = (item: Parameters<typeof queuedSince>[0]) => { const since = queuedSince(item, "en"); return translate("en", since.key, since.vars); };
   assert.equal(say({ title: "SharpYaml", kind: "send", queuedAt: at }), `Prompt, queued at ${time}`);
   assert.equal(say({ title: "Nightly report", kind: "automation", queuedAt: at }), `Automation run, queued at ${time}`);

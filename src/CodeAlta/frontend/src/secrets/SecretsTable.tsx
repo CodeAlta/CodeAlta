@@ -10,6 +10,7 @@ import { CredentialIcon } from "./CredentialIcon";
 import { askDurations, stateLabel } from "./credentials";
 import { isSecretName, referenceOf, secretNameProblem } from "./secrets";
 import { listedProjects, secretProjectIds, secretProjectNames, secretSearchText, secretSourceText, type SecretProject } from "./secretsTabs";
+import { formatLocale } from "../localization";
 
 /** What a change answers: how it went, and why it was refused. */
 export type SecretsResult = Promise<{ status: string; message?: string | null }>;
@@ -75,7 +76,7 @@ export function SecretsTable({ listing, busy, run, actions, vaults = null, restr
   const [sort, setSort] = useState<TableSort | null>({ column: "name", direction: "asc" });
   const [selected, setSelected] = useState<string | null>(initialSelected);
   const projects = listedProjects(listing);
-  const day = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
+  const day = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium" }), [locale]);
   const shown = useMemo(() => filterRows(listing.secrets, [], {}, query, secret => secretSearchText(secret, projects, t)), [listing.secrets, projects, query, t]);
   const limited = listing.secrets.some(secret => secretProjectIds(secret).length > 0);
   const columns: DataColumn<SecretView>[] = [
@@ -93,7 +94,7 @@ export function SecretsTable({ listing, busy, run, actions, vaults = null, restr
       ? <Button size="small" variant="minimal" intent="primary" icon={<AppIcon name="shield" size={14} />} aria-label={t("Ask before using {name}", { name: secret.name })}
         title={t("Asks before use")} onClick={() => setSelected(secret.name)} /> : null } satisfies DataColumn<SecretView>] : []),
     { id: "updated", label: "Updated", width: "7.5rem", secondary: true, sort: secret => Date.parse(secret.setAt),
-      cell: secret => <span title={t("Set {date} by {who}", { date: new Date(secret.setAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }), who: secret.setBy })}>
+      cell: secret => <span title={t("Set {date} by {who}", { date: new Date(secret.setAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), who: secret.setBy })}>
         {day.format(new Date(secret.setAt))}</span> },
     { id: "actions", label: "Actions", hiddenLabel: true, align: "end", width: "6.75rem", cell: secret => <SecretRowActions secret={secret} busy={busy} run={run} actions={actions} vaults={vaults} /> },
   ];
@@ -175,7 +176,7 @@ function SecretDetails({ secret, projects, busy, run, vaults, restriction }: {
     <dl className="secret-details-facts">
       <div><dt>{t("Reference")}</dt><dd><CopyReference text={referenceOf("secret", secret.name)} /></dd></div>
       <div><dt>{t("Kept in")}</dt><dd>{secretSourceText(secret, t)}</dd></div>
-      <div><dt>{t("Updated")}</dt><dd>{t("Set {date} by {who}", { date: new Date(secret.setAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }), who: secret.setBy })}</dd></div>
+      <div><dt>{t("Updated")}</dt><dd>{t("Set {date} by {who}", { date: new Date(secret.setAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), who: secret.setBy })}</dd></div>
       {secret.state !== "ready" && secret.stateMessage && <div><dt>{t("State")}</dt><dd>{secret.stateMessage}</dd></div>}
     </dl>
     {vaults && <div className="secret-details-part" role="group" aria-label={t("Ask before use")}>
@@ -263,7 +264,7 @@ export function VariablesTable({ listing, busy, run, actions, adding, onAdding }
   const [sort, setSort] = useState<TableSort | null>({ column: "name", direction: "asc" });
   // What is typed in a row and not saved yet, by the name of its variable.
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
-  const day = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
+  const day = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium" }), [locale]);
   const draft = (variable: VariableView) => drafts[variable.name] ?? variable.value;
   const changed = (variable: VariableView) => draft(variable) !== variable.value;
   const forget = (name: string) => setDrafts(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== name)));
@@ -279,7 +280,7 @@ export function VariablesTable({ listing, busy, run, actions, adding, onAdding }
       aria-label={t("Value of {name}", { name: variable.name })} onChange={event => { const value = event.target.value; setDrafts(current => ({ ...current, [variable.name]: value })); }}
       onKeyDown={event => { if (event.key === "Enter") void save(variable); else if (event.key === "Escape" && changed(variable)) { event.stopPropagation(); forget(variable.name); } }} /> },
     { id: "updated", label: "Updated", width: "8.5rem", secondary: true, sort: variable => Date.parse(variable.setAt),
-      cell: variable => <span title={t("Set {date} by {who}", { date: new Date(variable.setAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }), who: variable.setBy })}>
+      cell: variable => <span title={t("Set {date} by {who}", { date: new Date(variable.setAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), who: variable.setBy })}>
         {day.format(new Date(variable.setAt))}</span> },
     { id: "actions", label: "Actions", hiddenLabel: true, align: "end", width: "7.5rem", cell: variable => <span className="secret-actions">
       {changed(variable) && <Button size="small" intent="primary" text={t("Save")} disabled={busy || !draft(variable)} onClick={() => void save(variable)} />}

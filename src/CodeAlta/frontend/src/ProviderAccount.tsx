@@ -6,6 +6,7 @@ import { AppIcon } from "./AppIcon";
 import { loginFailure, loginModeLabel, loginPrompt, type LoginPrompt } from "./providerSignIn";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
+import { formatLocale } from "./localization";
 
 type Api = Pick<typeof ProviderLoginClient, "status" | "login" | "logout">;
 
@@ -89,7 +90,7 @@ export function ProviderAccount({ epoch, providerKey, api, blocked, onChanged }:
   }
 
   const expires = status?.expiresAt && Number.isFinite(Date.parse(status.expiresAt))
-    ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(status.expiresAt)) : null;
+    ? new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(status.expiresAt)) : null;
   return <div className="provider-account provider-settings-wide">
     <div className="provider-account-status">
       <AppIcon name="user" size={16} />

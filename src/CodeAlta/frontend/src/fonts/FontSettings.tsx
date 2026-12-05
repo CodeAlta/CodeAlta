@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Card, HTMLSelect, InputGroup } from "@blueprintjs/core";
 import { SettingsField as Field } from "../SettingsField";
 import { useShellLanguage } from "../shellLanguage";
-import { preferenceNotice } from "../localization";
+import { formatLocale, preferenceNotice } from "../localization";
 import { builtinCodeFont, codeFontSizes, defaultFontPreferences, fontFamilies, installedFontFamilies, interfaceTextSizes, promptFonts, withFirstFamily,
   type LocalFont, type PromptFont } from "./codeFonts";
 import { useFontPreferences } from "./fontPreferences";
@@ -97,7 +97,7 @@ export function FontSettings() {
       notice={<p className="settings-field-help">{t("The size of the rest of the text of the window, conversations, lists, menus and dialogs, in percent. The zoom of the window enlarges the text and everything around it.")}</p>}>
       <HTMLSelect id="settings-interface-text-size" value={preferences.interfaceSize} onChange={event => update({ interfaceSize: Number(event.target.value) })}>
         {sizeChoices(interfaceTextSizes, preferences.interfaceSize).map(size => {
-          const text = t("{percent}%", { percent: size.toLocaleString(locale) });
+          const text = t("{percent}%", { percent: size.toLocaleString(formatLocale(locale)) });
           return <option key={size} value={size}>{size === defaultFontPreferences.interfaceSize ? t("{name} (default)", { name: text }) : text}</option>;
         })}
       </HTMLSelect>

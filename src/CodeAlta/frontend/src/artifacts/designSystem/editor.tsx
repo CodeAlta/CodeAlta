@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Callout, HTMLSelect, InputGroup, NonIdealState, PopoverNext, Spinner, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
+import { formatLocale } from "../../localization";
 import { useAlta } from "../../pluginScript/PluginScript";
 import { AltaError } from "../../pluginScript/alta";
+import { useShellLanguage } from "../../shellLanguage";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
 import { findTokenDependents, formatApcaLc, formatWcagRatio, isContrastAttention, safePreviewColor } from "./auditModel";
 import {
@@ -192,6 +194,8 @@ function TokenNoteButton({
 
 export default function DesignSystemEditor() {
   const alta = useAlta();
+  const { locale } = useShellLanguage();
+  const regional = useMemo(() => formatLocale(locale), [locale]);
   const [editorState, setEditorState] = useState<ArtifactEditorState | null>(null);
   const [model, setModel] = useState<DsModel | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1360,8 +1364,8 @@ export default function DesignSystemEditor() {
               const attentionPairs = allPairs.filter(isContrastAttention).sort((a, b) => (a.wcagRatio ?? -1) - (b.wcagRatio ?? -1));
               const passingPairs = allPairs.filter(c => !isContrastAttention(c));
               const renderPair = (entry: DsContrastEntry, idx: number, showFix: boolean) => {
-                const ratioText = formatWcagRatio(entry.wcagRatio);
-                const apcaText = formatApcaLc(entry.apcaLc);
+                const ratioText = formatWcagRatio(entry.wcagRatio, regional);
+                const apcaText = formatApcaLc(entry.apcaLc, regional);
                 const fgPreview = safePreviewColor(entry.foregroundColor, "var(--text, #e2e8f0)");
                 const bgPreview = safePreviewColor(entry.backgroundColor, "var(--panel-2, #1e242c)");
                 const canJumpToToken = (model.tokensByMode[entry.mode] ?? []).some(t => t.path === entry.foregroundToken);

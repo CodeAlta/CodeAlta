@@ -1,0 +1,20 @@
+/**
+ * Gives a test the regional format of a United States system, whatever the system it runs on.
+ *
+ * `formatLocale` follows the regional format of the system when it speaks the language of the application, so a
+ * test that expects `$1,234.50` or `Oct 8, 2026` needs a fixed region. Only the constructor call without a locale,
+ * the one `formatLocale` reads, is redirected; a format given a locale is untouched.
+ */
+export const regionalFormatScript = (regional = "en-US"): string => `(() => {
+  const original = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = new Proxy(original, { construct: (target, args, newTarget) =>
+    Reflect.construct(target, args[0] === undefined ? [${JSON.stringify(regional)}, args[1]] : args, newTarget) });
+})();`;
+
+/**
+ * Pins the regional format for a test file, at its top: `node --test` runs each file in a process of its own, so
+ * nothing else is changed. A page is given {@link regionalFormatScript} instead.
+ */
+export function pinRegionalFormat(regional = "en-US"): void {
+  (0, eval)(regionalFormatScript(regional));
+}

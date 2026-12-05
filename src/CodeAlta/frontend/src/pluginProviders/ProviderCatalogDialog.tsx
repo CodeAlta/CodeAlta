@@ -9,6 +9,7 @@ import { Logo } from "../ProviderIcon";
 import { providerBrand } from "../brands";
 import { useShellLanguage } from "../shellLanguage";
 import { downloadSize } from "./pluginProviderForm";
+import { formatLocale } from "../localization";
 
 export type ProviderCatalogApi = Pick<typeof globalConfig, "pluginCatalog" | "installPluginProvider">;
 
@@ -77,7 +78,7 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
     } finally { if (alive.current) setInstall(null); }
   }
 
-  const fetched = catalog?.fetchedAt ? new Date(catalog.fetchedAt).toLocaleDateString(locale) : null;
+  const fetched = catalog?.fetchedAt ? new Date(catalog.fetchedAt).toLocaleDateString(formatLocale(locale)) : null;
   // A click outside closes the dialog, unless an entry is being added.
   return <Dialog isOpen className="provider-catalog-dialog" title={catalog?.title ?? title} icon={<AppIcon name="plugin" size={16} />}
     canOutsideClickClose={!install} canEscapeKeyClose={!install} onClose={onClose}>

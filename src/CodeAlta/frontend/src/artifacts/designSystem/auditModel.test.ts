@@ -19,12 +19,13 @@ test("audit formatting handles omitted/undefined wcagRatio and apcaLc (WhenWriti
 
   assert.equal(formatWcagRatio(missingEntry.wcagRatio), "n/a");
   assert.equal(formatWcagRatio(null), "n/a");
-  assert.equal(formatWcagRatio(5.341), "5.34:1");
+  assert.equal(formatWcagRatio(5.341, "en-US"), "5.34:1");
+  assert.equal(formatWcagRatio(5.341, "de-DE"), "5,34:1");
 
   assert.equal(formatApcaLc(missingEntry.apcaLc), null);
   assert.equal(formatApcaLc(null), null);
-  assert.equal(formatApcaLc(72.4), "Lc +72");
-  assert.equal(formatApcaLc(-83.2), "Lc -83");
+  assert.equal(formatApcaLc(72.4, "en-US"), "Lc +72");
+  assert.equal(formatApcaLc(-83.2, "en-US"), "Lc -83");
 
   assert.equal(isContrastAttention(missingEntry), true);
   assert.equal(isContrastAttention({ ...missingEntry, wcagStatus: "pass-aa", wcagRatio: 3.2, requiredRatio: 3.0 }), true);

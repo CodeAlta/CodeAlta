@@ -1,4 +1,5 @@
 import { useShellLanguage } from "../shellLanguage";
+import { formatLocale } from "../localization";
 
 /** A point of a sparkline: a number, or null for a gap. */
 export type SparkValue = number | null;
@@ -79,7 +80,7 @@ export function changeView(current: number, compared: number | null | undefined,
   const direction = Math.abs(ratio) < 0.0005 ? "flat" : ratio > 0 ? "up" : "down";
   const tone = direction === "flat" || goodWhen === "neutral" ? "neutral" : direction === goodWhen ? "good" : "bad";
   const digits = Math.abs(ratio) >= 0.1 ? 0 : 1;
-  const number = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: digits, signDisplay: "exceptZero" }).format(ratio);
+  const number = new Intl.NumberFormat(formatLocale(locale), { style: "percent", maximumFractionDigits: digits, signDisplay: "exceptZero" }).format(ratio);
   return { direction, tone, text: number };
 }
 

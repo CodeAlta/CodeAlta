@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sessionTime, timelineTime } from "./sessionTime";
+import { formatLocale } from "./localization";
 import { locales } from "./localization";
 
 const now = Date.parse("2026-09-22T12:00:00Z");
@@ -47,11 +48,28 @@ test("absolute timeline labels use selected language and retain exact timestamp 
   const raw = "2026-09-22T14:00:00.1234567+02:00";
   for (const locale of locales) {
     assert.deepEqual(timelineTime(raw, locale), {
-      label: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" }).format(new Date(raw)),
+      label: new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "medium" }).format(new Date(raw)),
       title: raw, dateTime: "2026-09-22T12:00:00.123Z",
     });
     for (const value of ["", "unknown"]) assert.deepEqual(timelineTime(value, locale), { label: value, title: value, dateTime: undefined });
   }
+});
+
+test("dates follow the regional format of the system when it speaks the language of the application", t => {
+  const regional = (locale: string) => t.mock.method(Intl, "DateTimeFormat", function () { return { resolvedOptions: () => ({ locale }) }; });
+  regional("en-150");
+  assert.equal(formatLocale("en"), "en-150", "English (Europe) is not the United States");
+  assert.equal(formatLocale("fr"), "fr", "a language chosen other than the system one is kept");
+  assert.equal(formatLocale(undefined), undefined);
+  t.mock.restoreAll();
+  regional("zh-TW");
+  assert.equal(formatLocale("zh-CN"), "zh-CN", "Traditional Chinese must not replace the Simplified Chinese UI");
+  t.mock.restoreAll();
+  regional("zh-Hans-SG");
+  assert.equal(formatLocale("zh-CN"), "zh-Hans-SG", "another Simplified Chinese region is supported");
+  t.mock.restoreAll();
+  t.mock.method(Intl, "DateTimeFormat", function () { throw new Error("unavailable"); });
+  assert.equal(formatLocale("en"), "en");
 });
 
 test("unavailable Intl or locale data safely presents source without browser-default substitution", t => {
