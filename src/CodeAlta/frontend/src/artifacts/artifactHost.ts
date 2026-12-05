@@ -46,7 +46,7 @@ export type ArtifactTrustAnswer = "trusted" | "declined" | "unavailable" | "chan
 type ViewReply = Readonly<{ status: string; view?: ArtifactViewOpened | null }>;
 
 /** A comment of a thread of the review of an artifact. */
-export type ArtifactComment = Readonly<{ id: string; author: string; authorKind: string; createdAt: string; body: string }>;
+export type ArtifactComment = Readonly<{ id: string; author: string; authorKind: string; createdAt: string; updatedAt?: string | null; body: string }>;
 
 /** A thread of the review of an artifact: what it is about, and its comments. */
 export type ArtifactThread = Readonly<{
@@ -196,6 +196,7 @@ export type ArtifactsApi = Readonly<{
   captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string }>>;
   picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
+  editComment(request: { expectedEpoch: string; token: string; thread: string; comment: string; body: string }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
   sendReview(request: { expectedEpoch: string; token: string; sessionId: string; threads: { id: string; stamp: string }[] }): Promise<Readonly<{ status: string; threads?: number | null }>>;
   inputsStatus?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; slots?: readonly ArtifactInputSlotStatus[] | null }>>;
@@ -365,6 +366,8 @@ export type ArtifactsHost = Readonly<{
   /** The picture of what a thread is about, as the address of an image; null when the thread has none that can be read. */
   picture(view: ArtifactViewOpened, thread: string): Promise<string | null>;
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
+  /** Changes the text of a comment of the person in a thread. */
+  editComment(view: ArtifactViewOpened, thread: string, comment: string, body: string): Promise<ArtifactThreadsResult>;
   /** Resolves a thread, which only the person does. */
   resolve(view: ArtifactViewOpened, thread: string): Promise<ArtifactThreadsResult>;
   /**
@@ -638,6 +641,7 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
       } catch { return null; }
     },
     reply: (view, thread, body) => threads(() => api.reply({ expectedEpoch: epoch, token: view.token, thread, body })),
+    editComment: (view, thread, comment, body) => threads(() => api.editComment({ expectedEpoch: epoch, token: view.token, thread, comment, body })),
     resolve: (view, thread) => threads(() => api.resolve({ expectedEpoch: epoch, token: view.token, thread })),
     async inputsStatus(view) {
       if (!api.inputsStatus) return [];

@@ -242,6 +242,19 @@ public sealed class ArtifactsRpcTests
         var replied = await service.ReplyAsync(new(Epoch, view.Token, thread.Id, "Shorter still."), CancellationToken.None);
         Assert.AreEqual(("open", 3), (replied.Threads[0].Status, replied.Threads[0].Comments.Count));
         Assert.AreNotEqual(thread.Stamp, replied.Threads[0].Stamp, "A thread that changed is not the one that was shown.");
+        // The person can edit their own comment; editing updates the body, records UpdatedAt, changes the thread stamp,
+        // and refuses empty text, missing ids, or comments written by an agent.
+        var edited = await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, replied.Threads[0].Comments[2].Id, "  Shorter still, max 5 words.  "), CancellationToken.None);
+        Assert.AreEqual("ok", edited.Status);
+        Assert.AreEqual("Shorter still, max 5 words.", edited.Threads[0].Comments[2].Body);
+        Assert.IsNotNull(edited.Threads[0].Comments[2].UpdatedAt);
+        Assert.IsNull(edited.Threads[0].Comments[0].UpdatedAt);
+        Assert.AreNotEqual(replied.Threads[0].Stamp, edited.Threads[0].Stamp, "Editing a comment changes the thread stamp.");
+        Assert.AreEqual("invalid", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, replied.Threads[0].Comments[2].Id, "   "), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, "", "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, "none", "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.EditCommentAsync(new(Epoch, view.Token, "none", replied.Threads[0].Comments[2].Id, "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("failed", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, replied.Threads[0].Comments[1].Id, "Rewrite agent."), CancellationToken.None)).Status);
         Assert.AreEqual("not_found", (await service.ReplyAsync(new(Epoch, view.Token, "none", "x"), CancellationToken.None)).Status);
         Assert.AreEqual("resolved", (await service.ResolveAsync(new(Epoch, view.Token, secret.Id), CancellationToken.None)).Threads[2].Status);
         await service.ResolveAsync(new(Epoch, view.Token, named.Id), CancellationToken.None);
@@ -254,7 +267,7 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("01a21c24-9a9c-7fa8-acec-0156382564e2", session);
         StringAssert.StartsWith(prompt, "# Comments on the artifact `` Q4 `report` ``\n\nI read the 2 open threads of the review of this artifact in CodeAlta, and I ask you to address them. Its folder is `" + report + "`.");
         StringAssert.Contains(prompt, $"## Thread `{thread.Id}`\n- Page: `pages/start.html`\n- Element: `main > h1`\n- Its text: `Start of the report`\n\n" +
-            "Comment of a person (`user`):\n> The title is too long.\n\nComment of an agent (`codex`):\n> Shortened.\n\nComment of a person (`user`):\n> Shorter still.\n");
+            "Comment of a person (`user`):\n> The title is too long.\n\nComment of an agent (`codex`):\n> Shortened.\n\nComment of a person (`user`):\n> Shorter still, max 5 words.\n");
         // A comment is quoted line by line: nothing it holds is a heading or a line of the prompt.
         StringAssert.Contains(prompt, "- About the artifact as a whole\n\nComment of a person (`user`):\n> Add a summary.\n> # Not a heading of the prompt\n");
         StringAssert.Contains(prompt, "`alta artifact comment address <folder> <thread>`");

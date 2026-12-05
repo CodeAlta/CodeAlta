@@ -157,6 +157,9 @@ public sealed record ArtifactReviewComment
     /// <summary>Gets when it was written.</summary>
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>Gets when it was last edited; null when it has not been edited.</summary>
+    public DateTimeOffset? UpdatedAt { get; set; }
+
     /// <summary>Gets its text, as Markdown.</summary>
     public string? Body { get; set; }
 
@@ -286,6 +289,41 @@ public static class ArtifactReview
         {
             Comments = [.. thread.Comments, comment],
             Status = authorKind == ArtifactReviewAuthorKinds.User ? ArtifactReviewStatuses.Open : thread.Status,
+        });
+    }
+
+    /// <summary>
+    /// Changes the text of a comment of a person in a thread. Only the text changes: who wrote it, when it was written,
+    /// what is attached to it and the state of the thread stay as they were.
+    /// </summary>
+    /// <param name="comments">The comments of the review.</param>
+    /// <param name="threadId">The id of the thread.</param>
+    /// <param name="commentId">The id of the comment.</param>
+    /// <param name="authorKind">Who asks: one of <see cref="ArtifactReviewAuthorKinds"/>.</param>
+    /// <param name="body">The new text of the comment.</param>
+    /// <param name="now">When the change was made.</param>
+    /// <returns>The comments with the comment updated.</returns>
+    /// <exception cref="ArgumentException">The author kind is not one of the two, or the text is empty.</exception>
+    /// <exception cref="UnauthorizedAccessException">An agent asks, or the comment was not written by a person.</exception>
+    /// <exception cref="KeyNotFoundException">No thread or comment has that id.</exception>
+    public static ArtifactReviewComments Edit(ArtifactReviewComments comments, string threadId, string commentId, string authorKind, string body, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(comments);
+        ArgumentException.ThrowIfNullOrEmpty(threadId);
+        ArgumentException.ThrowIfNullOrEmpty(commentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(body);
+        if (!ArtifactReviewAuthorKinds.IsKnown(authorKind)) throw new ArgumentException("The author kind must be `user` or `agent`.", nameof(authorKind));
+        if (authorKind != ArtifactReviewAuthorKinds.User) throw new UnauthorizedAccessException("Only a person edits a comment of a review.");
+        return Change(comments, threadId, thread =>
+        {
+            var list = thread.Comments.ToArray();
+            var index = Array.FindIndex(list, comment => comment?.Id == commentId);
+            if (index < 0) throw new KeyNotFoundException($"The thread '{threadId}' has no comment '{commentId}'.");
+            var target = list[index];
+            if (target.AuthorKind != ArtifactReviewAuthorKinds.User) throw new UnauthorizedAccessException("Only a comment of a person can be edited.");
+            if (string.Equals(target.Body, body, StringComparison.Ordinal)) return thread;
+            list[index] = target with { Body = body, UpdatedAt = now };
+            return thread with { Comments = list };
         });
     }
 

@@ -131,7 +131,34 @@
 .artifact-inline-reply-input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
 .artifact-thread > header { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .artifact-thread-about, .artifact-comment-about { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.artifact-thread-comment-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .artifact-thread-comment strong { display: block; font-size: 12px; }
+.artifact-thread-comment-edited { color: var(--muted); font-size: 11px; }
+.artifact-comment-edit-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+.artifact-thread-comment:hover .artifact-comment-edit-btn,
+.artifact-thread-comment:focus-within .artifact-comment-edit-btn,
+.artifact-comment-edit-btn:hover,
+.artifact-comment-edit-btn:focus-visible { opacity: 1; }
+.artifact-comment-edit-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
+.artifact-comment-edit-btn:disabled { opacity: 0.25; cursor: default; }
+.artifact-comment-edit-form { margin-top: 4px; }
+.artifact-inline-edit-form { display: grid; gap: 6px; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg); }
+.artifact-inline-edit-input { font-size: 13px; line-height: 1.45; min-height: 44px; resize: vertical; }
 .artifact-thread-comment p { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .artifact-comment-form { display: grid; gap: 6px; }
 .artifact-comments > .artifact-comment-form { flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }

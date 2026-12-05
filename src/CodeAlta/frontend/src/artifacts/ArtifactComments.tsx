@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button, HTMLSelect, Tag, TextArea } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { MessageKey } from "../localization";
@@ -119,7 +119,7 @@ function ThreadPicture({ read }: { read: () => Promise<string | null> }) {
  * The review of an artifact, beside its page: the person points at an element or comments the artifact as a whole,
  * answers and resolves the threads, and sends what is open to a session. An agent answers with `alta artifact comment`.
  */
-export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, pageTitle, activeThreadId, activeArtboardTitle, onPoint, onWhole, onThisArtboard, onCancelDraft, onAdd, onReply, onResolve, onSend, onPicture, onSelectThread }: {
+export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, pageTitle, activeThreadId, activeArtboardTitle, onPoint, onWhole, onThisArtboard, onCancelDraft, onAdd, onReply, onEdit, onResolve, onSend, onPicture, onSelectThread }: {
   /** The threads; null while they are read. */
   threads: readonly ArtifactThread[] | null;
   /** Why the last request failed. */
@@ -147,6 +147,8 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   onAdd: (body: string) => void;
   /** Adds a comment to a thread; resolves to whether it was kept. */
   onReply: (thread: string, body: string) => Promise<boolean>;
+  /** Changes the text of a comment of a person in a thread; resolves to whether it was kept. */
+  onEdit?: (thread: string, comment: string, body: string) => Promise<boolean>;
   onResolve: (thread: string) => void;
   onSend: (sessionId: string) => void;
   /** Reads the picture of what a thread is about, as the address of an image; null when it has none that can be read. */
@@ -158,10 +160,25 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   const [body, setBody] = useState("");
   const [replying, setReplying] = useState<string | null>(null);
   const [reply, setReply] = useState("");
+  const [editing, setEditing] = useState<Readonly<{ threadId: string; commentId: string; original: string }> | null>(null);
+  const [editBody, setEditBody] = useState("");
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [to, setTo] = useState("");
   // A new draft starts empty; the session that is chosen stays one that is offered.
   const anchor = draft?.anchor ?? null;
   useEffect(() => { setBody(""); }, [draft === null, anchor?.selector, anchor?.page]);
+  useEffect(() => {
+    const el = editInputRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [editing?.threadId, editing?.commentId]);
+  useEffect(() => {
+    if (!editing || !threads) return;
+    const exists = threads.some(thread => thread.id === editing.threadId && thread.comments.some(comment => comment.id === editing.commentId));
+    if (!exists) { setEditing(null); setEditBody(""); }
+  }, [threads, editing]);
   const target = sessions.some(session => session.id === to) ? to : sessions[0]?.id ?? "";
   const open = threads ? openThreads(threads) : 0;
   const add = () => { if (body.trim() && !busy) onAdd(body.trim()); };
@@ -169,6 +186,27 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   const answer = (thread: string) => {
     if (!reply.trim() || busy) return;
     void onReply(thread, reply.trim()).then(kept => { if (kept) { setReplying(current => current === thread ? null : current); setReply(""); } });
+  };
+  const startEdit = (threadId: string, comment: ArtifactThread["comments"][number]) => {
+    if (!onEdit || busy || comment.authorKind !== "user") return;
+    setReplying(null);
+    setReply("");
+    setEditing({ threadId, commentId: comment.id, original: comment.body });
+    setEditBody(comment.body);
+  };
+  const cancelEdit = () => { setEditing(null); setEditBody(""); };
+  const saveEdit = () => {
+    if (!editing || !onEdit || busy) return;
+    const next = editBody.trim();
+    if (!next) return;
+    if (next === editing.original.trim()) { cancelEdit(); return; }
+    const { threadId, commentId } = editing;
+    void onEdit(threadId, commentId, next).then(kept => {
+      if (kept) {
+        setEditing(current => current?.threadId === threadId && current.commentId === commentId ? null : current);
+        setEditBody(current => current.trim() === next ? "" : current);
+      }
+    });
   };
 
   const showSidebarDraft = Boolean(draft && (!draft.anchor || !draft.box));
@@ -219,9 +257,36 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
             {thread.hasPicture && onPicture && <ThreadPicture key={thread.id} read={() => onPicture(thread.id)} />}
             {thread.comments.map(comment => {
               const author = commentAuthor(comment);
-              return <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind}>
-                <strong>{author.label ? t(author.label) : author.text}</strong>
-                <p>{comment.body}</p>
+              const canEdit = Boolean(onEdit && comment.authorKind === "user");
+              const isEditing = editing?.threadId === thread.id && editing.commentId === comment.id;
+              return <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind} data-editing={isEditing || undefined}>
+                <div className="artifact-thread-comment-head">
+                  <strong>{author.label ? t(author.label) : author.text}</strong>
+                  {comment.updatedAt && <span className="artifact-thread-comment-edited" title={comment.updatedAt}>{t("edited")}</span>}
+                  {canEdit && !isEditing && (
+                    <button
+                      type="button"
+                      className="artifact-comment-edit-btn"
+                      disabled={busy}
+                      aria-label={t("Edit comment")}
+                      title={t("Edit comment")}
+                      onClick={event => { event.stopPropagation(); startEdit(thread.id, comment); }}
+                    >
+                      <AppIcon name="edit" size={12} />
+                    </button>
+                  )}
+                </div>
+                {isEditing
+                  ? <div className="artifact-comment-form artifact-comment-edit-form" onClick={event => event.stopPropagation()}>
+                    <TextArea fill autoResize inputRef={editInputRef} value={editBody} maxLength={maximumArtifactComment} aria-label={t("Edit comment")}
+                      onChange={event => setEditBody(event.currentTarget.value)}
+                      onKeyDown={event => editorKey(event, saveEdit, cancelEdit)} />
+                    <div className="artifact-comment-actions">
+                      <Button size="small" variant="minimal" disabled={busy} onClick={cancelEdit}>{t("Cancel")}</Button>
+                      <Button size="small" intent="primary" disabled={!editBody.trim() || busy} title="Ctrl+Enter" onClick={saveEdit}>{t("Save")}</Button>
+                    </div>
+                  </div>
+                  : <p onDoubleClick={canEdit ? event => { event.stopPropagation(); startEdit(thread.id, comment); } : undefined}>{comment.body}</p>}
               </div>;
             })}
             {replying === thread.id
@@ -234,7 +299,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
                 </div>
               </div>
               : <div className="artifact-comment-actions" onClick={e => e.stopPropagation()}>
-                <Button size="small" variant="minimal" disabled={busy} onClick={() => { setReplying(thread.id); setReply(""); }}>{t("Reply")}</Button>
+                <Button size="small" variant="minimal" disabled={busy} onClick={() => { cancelEdit(); setReplying(thread.id); setReply(""); }}>{t("Reply")}</Button>
                 {thread.status !== "resolved" && <Button size="small" variant="minimal" icon={<AppIcon name="check" size={14} />} disabled={busy} onClick={() => onResolve(thread.id)}>{t("Resolve")}</Button>}
               </div>}
           </article>;

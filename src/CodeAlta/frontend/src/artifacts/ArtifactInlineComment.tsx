@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button, Tag } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { useShellLanguage } from "../shellLanguage";
@@ -204,6 +204,7 @@ export type ArtifactInlineThreadPopoverProps = Readonly<{
   busy: boolean;
   pageTitle?: (page: string) => string | null;
   onReply: (threadId: string, body: string) => Promise<boolean>;
+  onEdit?: (threadId: string, commentId: string, body: string) => Promise<boolean>;
   onResolve: (threadId: string) => void;
   onAddAnother?: () => void;
   onClose: () => void;
@@ -217,12 +218,28 @@ export function ArtifactInlineThreadPopover({
   busy,
   pageTitle,
   onReply,
+  onEdit,
   onResolve,
   onAddAnother,
   onClose,
 }: ArtifactInlineThreadPopoverProps) {
   const { t } = useShellLanguage();
   const [reply, setReply] = useState("");
+  const [editing, setEditing] = useState<Readonly<{ threadId: string; commentId: string; original: string }> | null>(null);
+  const [editBody, setEditBody] = useState("");
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    const el = editInputRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [editing?.threadId, editing?.commentId]);
+  useEffect(() => {
+    if (!editing) return;
+    const exists = threads.some(thread => thread.id === editing.threadId && thread.comments.some(comment => comment.id === editing.commentId));
+    if (!exists) { setEditing(null); setEditBody(""); }
+  }, [threads, editing]);
   const primary = threads[0];
   if (!primary) return null;
 
@@ -238,6 +255,25 @@ export function ArtifactInlineThreadPopover({
     if (!canReply) return;
     const text = reply.trim();
     void onReply(replyTarget.id, text).then(kept => { if (kept) setReply(""); });
+  };
+  const startEdit = (threadId: string, comment: ArtifactThread["comments"][number]) => {
+    if (!onEdit || busy || comment.authorKind !== "user") return;
+    setEditing({ threadId, commentId: comment.id, original: comment.body });
+    setEditBody(comment.body);
+  };
+  const cancelEdit = () => { setEditing(null); setEditBody(""); };
+  const saveEdit = () => {
+    if (!editing || !onEdit || busy) return;
+    const next = editBody.trim();
+    if (!next) return;
+    if (next === editing.original.trim()) { cancelEdit(); return; }
+    const { threadId, commentId } = editing;
+    void onEdit(threadId, commentId, next).then(kept => {
+      if (kept) {
+        setEditing(current => current?.threadId === threadId && current.commentId === commentId ? null : current);
+        setEditBody(current => current.trim() === next ? "" : current);
+      }
+    });
   };
 
   return (
@@ -295,10 +331,46 @@ export function ArtifactInlineThreadPopover({
                 </div>
                 {thread.comments.map(comment => {
                   const author = commentAuthor(comment);
+                  const canEdit = Boolean(onEdit && comment.authorKind === "user");
+                  const isEditing = editing?.threadId === thread.id && editing.commentId === comment.id;
                   return (
-                    <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind}>
-                      <strong>{author.label ? t(author.label) : author.text}</strong>
-                      <p>{comment.body}</p>
+                    <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind} data-editing={isEditing || undefined}>
+                      <div className="artifact-thread-comment-head">
+                        <strong>{author.label ? t(author.label) : author.text}</strong>
+                        {comment.updatedAt && <span className="artifact-thread-comment-edited" title={comment.updatedAt}>{t("edited")}</span>}
+                        {canEdit && !isEditing && (
+                          <button
+                            type="button"
+                            className="artifact-comment-edit-btn"
+                            disabled={busy}
+                            aria-label={t("Edit comment")}
+                            title={t("Edit comment")}
+                            onClick={() => startEdit(thread.id, comment)}
+                          >
+                            <AppIcon name="edit" size={12} />
+                          </button>
+                        )}
+                      </div>
+                      {isEditing ? (
+                        <form className="artifact-inline-edit-form" onSubmit={e => { e.preventDefault(); saveEdit(); }}>
+                          <textarea
+                            ref={editInputRef}
+                            className="artifact-inline-input artifact-inline-edit-input"
+                            rows={2}
+                            maxLength={maximumArtifactComment}
+                            value={editBody}
+                            aria-label={t("Edit comment")}
+                            onChange={e => setEditBody(e.currentTarget.value)}
+                            onKeyDown={e => inlineEditorKey(e, saveEdit, cancelEdit)}
+                          />
+                          <div className="artifact-comment-actions">
+                            <Button size="small" variant="minimal" disabled={busy} onClick={cancelEdit}>{t("Cancel")}</Button>
+                            <Button size="small" intent="primary" type="submit" disabled={!editBody.trim() || busy}>{t("Save")}</Button>
+                          </div>
+                        </form>
+                      ) : (
+                        <p onDoubleClick={canEdit ? () => startEdit(thread.id, comment) : undefined}>{comment.body}</p>
+                      )}
                     </div>
                   );
                 })}

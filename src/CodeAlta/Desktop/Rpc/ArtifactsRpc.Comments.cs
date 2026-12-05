@@ -178,6 +178,17 @@ internal sealed partial class ArtifactsService
             : ChangeAsync(view, (comments, now) => ArtifactReview.Reply(comments, request.Thread, "user", ArtifactReviewAuthorKinds.User, body, now), cancellationToken);
     }
 
+    /// <summary>Changes the text of a comment of the person in a thread.</summary>
+    [NeoRpcMethod("editComment")]
+    public Task<ArtifactCommentsResponse> EditCommentAsync(ArtifactCommentEditRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return Task.FromResult<ArtifactCommentsResponse>(new(status, []));
+        return Body(request.Body) is not { } body || string.IsNullOrEmpty(request.Thread) || string.IsNullOrEmpty(request.Comment)
+            ? Task.FromResult<ArtifactCommentsResponse>(new("invalid", []))
+            : ChangeAsync(view, (comments, now) => ArtifactReview.Edit(comments, request.Thread, request.Comment, ArtifactReviewAuthorKinds.User, body, now), cancellationToken);
+    }
+
     /// <summary>Resolves a thread: what only the person does, here.</summary>
     [NeoRpcMethod("resolve")]
     public Task<ArtifactCommentsResponse> ResolveAsync(ArtifactCommentThreadRequest request, CancellationToken cancellationToken)
@@ -401,7 +412,10 @@ internal sealed partial class ArtifactsService
         return [.. comments.Threads.Where(static thread => thread is { Id: not null }).Select(thread => new ArtifactCommentThread(thread.Id!, thread.Status ?? ArtifactReviewStatuses.Open,
             thread.Anchor?.Kind ?? ArtifactReviewAnchorKinds.Document, thread.Anchor?.Page, thread.Anchor?.Selector, thread.Anchor?.TextSnippet,
             [.. thread.Comments.Where(static comment => comment is not null).Select(static comment => new ArtifactCommentEntry(comment.Id ?? string.Empty, comment.Author ?? string.Empty,
-                comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty))],
+                comment.AuthorKind ?? ArtifactReviewAuthorKinds.Agent, comment.CreatedAt, comment.Body ?? string.Empty)
+            {
+                UpdatedAt = comment.UpdatedAt,
+            })],
             StampOf(thread, reviewFolder))
         {
             Rect = AreaOf(thread.Anchor),
@@ -481,7 +495,11 @@ internal sealed record ArtifactCommentThread(string Id, string Status, string Ki
 /// <param name="AuthorKind"><c>user</c> or <c>agent</c>.</param>
 /// <param name="CreatedAt">When.</param>
 /// <param name="Body">Its text, in Markdown.</param>
-internal sealed record ArtifactCommentEntry(string Id, string Author, string AuthorKind, DateTimeOffset CreatedAt, string Body);
+internal sealed record ArtifactCommentEntry(string Id, string Author, string AuthorKind, DateTimeOffset CreatedAt, string Body)
+{
+    /// <summary>Gets when the comment was last edited; null when it has not been edited.</summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
+}
 
 /// <summary>A request to open a thread on the artifact of a view.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
@@ -513,6 +531,14 @@ internal sealed record ArtifactCommentRect(double X, double Y, double Width, dou
 /// <param name="Thread">The id of the thread.</param>
 /// <param name="Body">The comment.</param>
 internal sealed record ArtifactCommentReplyRequest(string ExpectedEpoch, string Token, string Thread, string Body);
+
+/// <summary>A request to change the text of a comment in a thread.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Token">The token of the view.</param>
+/// <param name="Thread">The id of the thread.</param>
+/// <param name="Comment">The id of the comment.</param>
+/// <param name="Body">The new text of the comment.</param>
+internal sealed record ArtifactCommentEditRequest(string ExpectedEpoch, string Token, string Thread, string Comment, string Body);
 
 /// <summary>A request about a thread.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>

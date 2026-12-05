@@ -1319,7 +1319,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   useEffect(() => {
     if (!pointing && !activePin && !draft) return;
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.key !== "Escape") return;
       if (draft) {
         event.preventDefault();
         const wasInline = Boolean(draft.anchor && draft.box);
@@ -2048,6 +2048,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 busy={reviewBusy}
                 pageTitle={pageTitleOf}
                 onReply={(threadId, body) => reviewed(current => host!.reply(current, threadId, body))}
+                onEdit={(threadId, commentId, body) => reviewed(current => host!.editComment(current, threadId, commentId, body))}
                 onResolve={threadId => {
                   const remainingOpen = activePinThreads.filter(th => th.status === "open" && th.id !== threadId).length;
                   void reviewed(current => host!.resolve(current, threadId), () => {
@@ -2137,7 +2138,9 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onCancelDraft={cancelDraftComment}
               onAdd={submitDraftComment}
               onPicture={thread => host!.picture(view, thread)}
-              onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
+              onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))}
+              onEdit={(thread, comment, body) => reviewed(current => host!.editComment(current, thread, comment, body))}
+              onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
               onSend={sendReview} onSelectThread={selectThreadInPanel} note={reviewNote} />
           </>}
         </div>}
