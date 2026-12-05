@@ -84,6 +84,28 @@ internal static class AgentLineEndings
         return found;
     }
 
+    /// <summary>
+    /// Finds a text in another one as it is written, for an edit of line endings: never from the middle of a
+    /// <c>\r\n</c> nor up to it, so that a <c>\n</c> to replace is one that ends a line alone.
+    /// </summary>
+    /// <param name="text">The text searched.</param>
+    /// <param name="value">The text to find, not empty.</param>
+    /// <returns>Where it is found in <paramref name="text"/>, from the start, without overlap: each start and length.</returns>
+    public static List<(int Start, int Length)> FindAsWritten(string text, string value)
+    {
+        var found = new List<(int Start, int Length)>();
+        if (value.Length == 0) return found;
+        for (var index = text.IndexOf(value, StringComparison.Ordinal); index >= 0;)
+        {
+            var end = index + value.Length;
+            var cutsLineEnding = value[0] == '\n' && index > 0 && text[index - 1] == '\r' || value[^1] == '\r' && end < text.Length && text[end] == '\n';
+            if (!cutsLineEnding) found.Add((index, value.Length));
+            index = text.IndexOf(value, cutsLineEnding ? index + 1 : end, StringComparison.Ordinal);
+        }
+
+        return found;
+    }
+
     // How many lines end with `\r\n`, how many with `\n` alone, and which comes first.
     private static (int CrLf, int Lf, string? First) Count(string text)
     {

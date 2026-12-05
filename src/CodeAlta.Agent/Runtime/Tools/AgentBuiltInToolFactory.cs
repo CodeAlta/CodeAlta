@@ -31,7 +31,7 @@ public static partial class AgentBuiltInToolFactory
     private static readonly TimeSpan KilledProcessExitTimeout = TimeSpan.FromSeconds(5);
     private const string SupportedWebContentTypesDescription = "text/*, application/json, application/xml, and application/xhtml+xml";
     private const string WriteFileToolDescription =
-        "Write an entire text file in one deterministic operation. Creates parent directories as needed and replaces any existing file. An existing file keeps its line endings (CRLF or LF) when the content ends every line the other way; delete the file first to change them.";
+        "Write an entire text file in one deterministic operation. Creates parent directories as needed and replaces any existing file. An existing file keeps its line endings (CRLF or LF) when the content ends every line the other way; to change them, use replace_in_file with old_string \"\\r\\n\", new_string \"\\n\" (or the reverse) and replace_all=true.";
     private const string ReplaceInFileToolDescription =
         "Replace exact text in a file. Deterministic only: no regex, no fuzzy matching. When replace_all is false, the tool errors unless exactly one match exists and leaves the file unchanged. Use replace_all=true to replace every match. For several changes in one file, give an edits list instead of old_string and new_string: the edits apply in their order, each to the text the edits before it left, and if one fails the file is left unchanged. The file keeps its line endings (CRLF or LF): old_string is found whatever its line endings, and new_string is written with those of the file; an edit that changes only line endings is applied as written.";
     private const string DeleteFileOrDirToolDescription =
@@ -1244,24 +1244,24 @@ public static partial class AgentBuiltInToolFactory
         }
 
         var original = await File.ReadAllTextAsync(resolution.FullPath, cancellationToken).ConfigureAwait(false);
-        // The file keeps its line endings: a model and a script write `\n`, whatever the file they change writes.
-        var ending = AgentLineEndings.Of(original);
         // The edits apply in their order, each to the text the edits before it left; one that fails changes nothing.
         var updated = original;
         var replacedCount = 0;
         for (var index = 0; index < edits.Count; index++)
         {
             var edit = edits[index];
-            // An edit that changes nothing but line endings is one of line endings: it is applied as written, as is an
-            // edit of a file without a line ending, which tells nothing of what a new line ends with.
-            var asWritten = ending is null || !string.Equals(edit.OldString, edit.NewString, StringComparison.Ordinal) && AgentLineEndings.SameLines(edit.OldString, edit.NewString);
-            var replacementValue = asWritten ? edit.NewString : AgentLineEndings.With(edit.NewString, ending!);
-            // The text is found as written first, then whatever its line endings and those of the file.
-            var matches = FindOccurrences(updated, edit.OldString);
-            if (matches.Count == 0 && !asWritten)
-            {
-                matches = AgentLineEndings.Find(updated, edit.OldString);
-            }
+            // The file keeps its line endings, as the edits before this one left them: a model and a script write `\n`,
+            // whatever the file they change writes. A text without a line ending tells nothing of what a new line ends with.
+            var ending = AgentLineEndings.Of(updated);
+            // An edit that changes nothing but line endings is one of line endings: found and written as it is written.
+            // Any other text is found whatever its line endings and those of the file, so that what is found, and how
+            // many times, never depends on how the caller wrote a line ending.
+            var ofLineEndings = !string.Equals(edit.OldString, edit.NewString, StringComparison.Ordinal) && AgentLineEndings.SameLines(edit.OldString, edit.NewString);
+            var replacementValue = ofLineEndings || ending is null ? edit.NewString : AgentLineEndings.With(edit.NewString, ending);
+            // A text of one line is found as written too: no line ending of its own can differ from those of the file.
+            var matches = ofLineEndings || !edit.OldString.Contains('\n')
+                ? AgentLineEndings.FindAsWritten(updated, edit.OldString)
+                : AgentLineEndings.Find(updated, edit.OldString);
 
             var which = edits.Count == 1 ? string.Empty : FormattableString.Invariant($" (edit {index + 1} of {edits.Count}, after the edits before it; no edit was made)");
             if (matches.Count == 0)
@@ -1669,23 +1669,6 @@ public static partial class AgentBuiltInToolFactory
             ? $"{toolName} was denied by the host."
             : $"{toolName} was not run. {decision.DescribeDenial()}";
 
-    // Where a text is found in another one as it is written, from the start, without overlap: each start and length.
-    private static List<(int Start, int Length)> FindOccurrences(string text, string value)
-    {
-        var found = new List<(int Start, int Length)>();
-        if (value.Length == 0)
-        {
-            return found;
-        }
-
-        for (var index = text.IndexOf(value, StringComparison.Ordinal); index >= 0; index = text.IndexOf(value, index + value.Length, StringComparison.Ordinal))
-        {
-            found.Add((index, value.Length));
-        }
-
-        return found;
-    }
-
     // The text with another one in each of the places found, which follow each other.
     private static string ReplaceOccurrences(string text, List<(int Start, int Length)> occurrences, string value)
     {
@@ -1699,6 +1682,9 @@ public static partial class AgentBuiltInToolFactory
 
         return updated.Append(text, from, text.Length - from).ToString();
     }
+
+    // How much of an existing file is read to tell what it ends its lines with: a file is written again whatever its size.
+    private const int LineEndingSampleCharacters = 64 * 1024;
 
     // What the existing file at a path writes its lines with, when the content given writes them all the other way: a
     // model writes `\n`, and a file it writes again whole keeps the line endings it had. Null to write the content as given.
@@ -1716,7 +1702,15 @@ public static partial class AgentBuiltInToolFactory
                 return null;
             }
 
-            var kept = AgentLineEndings.OnlyOneOf(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+            // Its start tells: a line ending cut by the end of what is read is not counted.
+            var sample = new char[LineEndingSampleCharacters];
+            int read;
+            using (var reader = new StreamReader(path))
+            {
+                read = await reader.ReadBlockAsync(sample.AsMemory(), cancellationToken).ConfigureAwait(false);
+            }
+
+            var kept = AgentLineEndings.OnlyOneOf(new string(sample, 0, read));
             return kept is null || string.Equals(kept, given, StringComparison.Ordinal) ? null : kept;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

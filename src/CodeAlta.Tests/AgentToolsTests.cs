@@ -2500,10 +2500,56 @@ public sealed class AgentToolsTests
                 edits = new[] { new { old_string = "one", new_string = "one\ntwo" }, new { old_string = "two\nthree", new_string = "two\n2b\nthree" } },
             }));
 
-        // An edit that changes nothing but line endings is applied as written.
+        // A text that starts or ends with `\n` is never found from the middle of a `\r\n`, whose `\r` would stay behind.
+        Assert.AreEqual("a\r\nB", await ReplaceAsync("start.txt", "a\r\nb", new { path = "start.txt", old_string = "\nb", new_string = "\nB" }));
+        Assert.AreEqual("A\r\nb", await ReplaceAsync("end.txt", "a\r\nb", new { path = "end.txt", old_string = "a\n", new_string = "A\n" }));
+
+        // An edit that changes nothing but line endings is applied as written, on whole line endings: the lines that
+        // end with `\n` alone get `\r\n`, and those that have it keep it.
         Assert.AreEqual("a\nb\n", await ReplaceAsync("convert.txt", "a\r\nb\r\n", new { path = "convert.txt", old_string = "\r\n", new_string = "\n", replace_all = true }));
+        Assert.AreEqual("a\r\nb\r\nc\r\n", await ReplaceAsync("repair.txt", "a\r\nb\nc\n", new { path = "repair.txt", old_string = "\n", new_string = "\r\n", replace_all = true }));
         // A file without a line ending tells nothing of what a new line ends with: the text is taken as written.
         Assert.AreEqual("one\r\ntwo", await ReplaceAsync("single.txt", "one", new { path = "single.txt", old_string = "one", new_string = "one\r\ntwo" }));
+
+        // Each edit of a list is written as the edits before it left the file: after its line endings changed, and
+        // after a file of one line got its first ones.
+        Assert.AreEqual("a\nz\nb\n", await ReplaceAsync("after.txt", "a\r\nb\r\n", new
+        {
+            path = "after.txt",
+            edits = new object[] { new { old_string = "\r\n", new_string = "\n", replace_all = true }, new { old_string = "a", new_string = "a\r\nz" } },
+        }));
+        Assert.AreEqual("one\r\n2\r\n3", await ReplaceAsync("grown.txt", "one", new
+        {
+            path = "grown.txt",
+            edits = new[] { new { old_string = "one", new_string = "one\r\ntwo\r\nthree" }, new { old_string = "two\nthree", new_string = "2\n3" } },
+        }));
+    }
+
+    [TestMethod]
+    public async Task ReplaceInFileTool_CountsWhatItFinds_WhateverTheLineEndingsOfTheCaller()
+    {
+        using var temp = TestTempDirectory.Create();
+        var path = Path.Combine(temp.Path, "mixed.txt");
+        var tool = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path)).Single(static tool => tool.Spec.Name == "replace_in_file");
+
+        async Task<AgentToolResult> ReplaceAsync(object arguments)
+        {
+            await File.WriteAllTextAsync(path, "x\ny x\r\ny").ConfigureAwait(false);
+            using var args = JsonDocument.Parse(JsonSerializer.Serialize(arguments));
+            return await tool.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool.Spec.Name, args.RootElement.Clone()),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+
+        // The same two lines twice, ended two ways: two places, however the caller writes the line ending.
+        foreach (var written in new[] { "x\ny", "x\r\ny" })
+        {
+            var ambiguous = await ReplaceAsync(new { path = "mixed.txt", old_string = written, new_string = "z" });
+            Assert.IsFalse(ambiguous.Success, written);
+            StringAssert.Contains(ambiguous.Error, "found 2 matches");
+            Assert.AreEqual("x\ny x\r\ny", await File.ReadAllTextAsync(path).ConfigureAwait(false));
+            Assert.IsTrue((await ReplaceAsync(new { path = "mixed.txt", old_string = written, new_string = "z", replace_all = true })).Success, written);
+            Assert.AreEqual("z z", await File.ReadAllTextAsync(path).ConfigureAwait(false));
+        }
     }
 
     [TestMethod]
@@ -2530,6 +2576,9 @@ public sealed class AgentToolsTests
         var lf = await WriteAsync("lf.sh", "one\ntwo\n", "one\r\ntwo\r\nthree\r\n");
         Assert.AreEqual("one\ntwo\nthree\n", lf.Text);
         StringAssert.Contains(lf.Said, "keeping its LF line endings");
+        // The start of a file tells what it ends its lines with: a long file is not read whole to be written again.
+        var longFile = await WriteAsync("long.log", string.Concat(Enumerable.Repeat("0123456789abcdef\r\n", 8000)), "kept\nshort\n");
+        Assert.AreEqual("kept\r\nshort\r\n", longFile.Text);
 
         // The same line endings, a new file, a content or a file that uses both, a file without a line: the content is written as given.
         foreach (var (file, existing, content) in new (string, string?, string)[]
