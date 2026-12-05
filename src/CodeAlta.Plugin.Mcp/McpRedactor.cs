@@ -128,7 +128,8 @@ internal static class McpRedactor
     /// <summary>
     /// Puts the reference back in the place of each value a server was given, in what a failure says: an address, an argument or
     /// a header that a secret or a variable is part of is then quoted as its file writes it (<c>${secret:NAME}</c>), never with
-    /// the value, wherever the value is in it: the path or the query of an address, as it is or percent-encoded.
+    /// the value, wherever the value is in it: the path or the query of an address, as it is or percent-encoded, whole or in
+    /// part (an address writes the space of a path as <c>%20</c> and leaves its <c>/</c>).
     /// </summary>
     /// <param name="text">What the failure says.</param>
     /// <param name="given">The references that were read, by their key (<c>NAME</c>, <c>secret:NAME</c>, <c>var:NAME</c>), with the value each gave.</param>
@@ -141,13 +142,62 @@ internal static class McpRedactor
         foreach (var (key, value) in given.Where(static pair => pair.Value is { Length: >= CodeAlta.Agent.Runtime.AgentSecretMasker.MinimumLength })
                      .OrderByDescending(static pair => pair.Value!.Length))
         {
-            var reference = "${" + key + "}";
-            text = text.Replace(value!, reference, StringComparison.Ordinal);
-            var encoded = Uri.EscapeDataString(value!);
-            if (!string.Equals(encoded, value, StringComparison.Ordinal)) text = text.Replace(encoded, reference, StringComparison.OrdinalIgnoreCase);
+            text = ReplaceEncoded(text, value!, "${" + key + "}");
         }
 
         return text;
+    }
+
+    // Replaces a value wherever it is written with each of its characters as it is or percent-encoded (a space also as '+').
+    private static string ReplaceEncoded(string text, string value, string reference)
+    {
+        var encoded = new string[value.Length];
+        for (var index = 0; index < value.Length; index++)
+        {
+            // A surrogate pair is encoded as one character: its second half has nothing of its own.
+            encoded[index] = char.IsHighSurrogate(value[index]) && index + 1 < value.Length ? Uri.EscapeDataString(value.Substring(index, 2))
+                : char.IsSurrogate(value[index]) ? string.Empty
+                : Uri.EscapeDataString(value[index].ToString());
+        }
+
+        System.Text.StringBuilder? result = null;
+        var copied = 0;
+        for (var start = 0; start < text.Length;)
+        {
+            var end = MatchEnd(text, start);
+            if (end < 0)
+            {
+                start++;
+                continue;
+            }
+
+            (result ??= new System.Text.StringBuilder(text.Length)).Append(text, copied, start - copied).Append(reference);
+            start = copied = end;
+        }
+
+        return result is null ? text : result.Append(text, copied, text.Length - copied).ToString();
+
+        int MatchEnd(string candidate, int position)
+        {
+            for (var index = 0; index < value.Length; index++)
+            {
+                if (char.IsHighSurrogate(value[index]) && index + 1 < value.Length)
+                {
+                    if (position + 1 < candidate.Length && candidate[position] == value[index] && candidate[position + 1] == value[index + 1]) position += 2;
+                    else if (StartsWith(candidate, position, encoded[index])) position += encoded[index].Length;
+                    else return -1;
+                    index++;
+                }
+                else if (position < candidate.Length && (candidate[position] == value[index] || value[index] == ' ' && candidate[position] == '+')) position++;
+                else if (encoded[index].Length > 1 && StartsWith(candidate, position, encoded[index])) position += encoded[index].Length;
+                else return -1;
+            }
+
+            return position;
+        }
+
+        static bool StartsWith(string candidate, int position, string part)
+            => part.Length > 0 && candidate.AsSpan(position).StartsWith(part, StringComparison.OrdinalIgnoreCase);
     }
 
     public static string RedactValue(string? key, string? value)

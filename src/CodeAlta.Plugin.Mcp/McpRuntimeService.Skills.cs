@@ -14,7 +14,7 @@ internal sealed partial class McpRuntimeService
     /// leaves the server connected: its skills are then the ones of its last listing.
     /// </summary>
     private async Task<McpCachedSkillList?> ListServerSkillsAsync(
-        RuntimeContext context, McpServerDefinition definition, McpClient client, string? variant, CancellationToken timeoutToken, CancellationToken cancellationToken)
+        RuntimeContext context, McpServerDefinition definition, McpClient client, string? variant, Func<string, string> redact, CancellationToken timeoutToken, CancellationToken cancellationToken)
     {
         if (McpSkillsClient.ReadCapability(client) is not { } directoryRead)
         {
@@ -60,7 +60,7 @@ internal sealed partial class McpRuntimeService
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested && (IsRuntimeException(exception) || exception is InvalidDataException))
         {
-            diagnostics.Add("The listing of the skills failed: " + McpRedactor.RedactValue(null, exception.GetBaseException().Message));
+            diagnostics.Add("The listing of the skills failed: " + McpRedactor.RedactValue(null, redact(exception.GetBaseException().Message)));
         }
 
         var list = new McpCachedSkillList(definition.Key, McpToolListCache.Fingerprint(definition), DateTimeOffset.UtcNow, directoryRead, skills, diagnostics) { Variant = variant };

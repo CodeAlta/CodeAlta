@@ -54,6 +54,10 @@ public sealed partial class McpRuntimeServiceTests
                 "GET https://example.test/acme-tenant/mcp?key=acme-tenant-token%2Fwith%20space&again=acme-tenant-token%2fwith%20space&region=west failed on port 80 with Bearer acme-tenant-token/with space",
                 given),
             "A value that holds another one is replaced whole, the percent-encoded one in either case of its digits, and a value too short to hide is left.");
+        // An address encodes the space of a path and leaves its separator, and a form writes the space as a plus.
+        Assert.AreEqual(
+            "GET /${secret:TOKEN}/mcp?q=${secret:TOKEN} and ${secret:TOKEN}",
+            McpRedactor.RestoreReferences("GET /acme-tenant-token/with%20space/mcp?q=acme-tenant-token/with+space and acme-tenant-token%2fwith space", given));
         Assert.AreEqual("nothing of it here", McpRedactor.RestoreReferences("nothing of it here", given));
         Assert.AreEqual(string.Empty, McpRedactor.RestoreReferences(string.Empty, given));
     }

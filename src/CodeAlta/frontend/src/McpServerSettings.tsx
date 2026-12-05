@@ -118,9 +118,15 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
   async function save() {
     if (!form || problem || busy) return;
     const wire = mcpServerEdit(form);
-    if (await mutate(() => api.save({ expectedEpoch: epoch, projectId, scope: form.scope, originalKey: original?.key ?? null,
-      originalScope: original?.scope ?? null, originalOrigin: original?.origin ?? null, server: wire }, { timeoutMilliseconds: 30000 }), "Saved.", mcpServerEnabledFailure))
-      setSelected(mcpServerId({ scope: form.scope, key: wire.key!, origin: "CodeAlta" }));
+    // A save whose policy failed or is overridden (`policy_`) saved the definition: the page selects it too, not the form of a new server.
+    let saved = false;
+    await mutate(async () => {
+      const result = await api.save({ expectedEpoch: epoch, projectId, scope: form.scope, originalKey: original?.key ?? null,
+        originalScope: original?.scope ?? null, originalOrigin: original?.origin ?? null, server: wire }, { timeoutMilliseconds: 30000 });
+      saved = result.status === "ok" || result.status.startsWith("policy_");
+      return result;
+    }, "Saved.", mcpServerEnabledFailure);
+    if (saved) setSelected(mcpServerId({ scope: form.scope, key: wire.key!, origin: "CodeAlta" }));
   }
   async function remove() {
     if (!original || readOnly || busy) return;

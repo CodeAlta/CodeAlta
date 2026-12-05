@@ -1296,10 +1296,15 @@ public sealed class McpManagementService
 
     // What a list of the policy of a server holds in the user's file, for a write in the file of a project: the list of the
     // project replaces the one of the user as a whole, so a project file without a list of its own starts from that one.
+    // A user's file that cannot be read is not an empty list: the write is refused, or the list of the project would hide for
+    // good what that file turns off.
     private IReadOnlyList<string> InheritedList(McpManagementScope scope, McpManagementRequest request, string serverKey, Func<McpServerPolicyOptions, IReadOnlyList<string>> list)
-        => scope == McpManagementScope.Project
-            && LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), null).Policy.Servers.TryGetValue(serverKey, out var userPolicy)
-            ? list(userPolicy) : [];
+    {
+        if (scope != McpManagementScope.Project) return [];
+        var (policy, diagnostic) = LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), null);
+        if (diagnostic is not null) throw new InvalidDataException($"The MCP policy of the user cannot be read: {diagnostic}");
+        return policy.Servers.TryGetValue(serverKey, out var userPolicy) ? list(userPolicy) : [];
+    }
 
     private McpManagementRequest WithDefaultHome(McpManagementRequest request)
         => request.Home.IsDefault && !_home.IsDefault

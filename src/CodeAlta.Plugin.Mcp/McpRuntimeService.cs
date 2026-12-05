@@ -932,7 +932,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
             if (changed)
             {
-                _servers[cacheKey] = ServerRuntimeState.Connected(client, tools, kept.Variant, kept.Skills, kept.Instructions);
+                _servers[cacheKey] = ServerRuntimeState.Connected(client, tools, kept.Variant, kept.Skills, kept.Instructions, kept.Redact);
                 WriteToolList(context, effective.Definition, tools, kept.Variant, kept.Instructions);
             }
 
@@ -1049,7 +1049,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             var instructions = McpServerInstructions.Normalize(client.ServerInstructions);
             WriteToolList(context, effective.Definition, tools, variant, instructions);
             // The skills are listed with the tools, never a file of them: a file is read only when a skill is loaded.
-            var skills = LoadsSkills ? await ListServerSkillsAsync(context, effective.Definition, client, variant, timeout.Token, cancellationToken).ConfigureAwait(false) : null;
+            var skills = LoadsSkills ? await ListServerSkillsAsync(context, effective.Definition, client, variant, secrets.Redact, timeout.Token, cancellationToken).ConfigureAwait(false) : null;
             var connectedClient = client;
             client = null;
             return Cache(cacheKey, ServerRuntimeState.Connected(connectedClient, tools, variant, skills, instructions, secrets.Redact));
