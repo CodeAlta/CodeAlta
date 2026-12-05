@@ -7,7 +7,7 @@ import { formatLocale } from "../localization";
 /** The words a formatter needs from the translation. */
 export type FormatterWords = Readonly<{ credits: (amount: string) => string; none: string }>;
 
-/** Writes the regional of the canvas. */
+/** Writes the numbers of the canvas. */
 export type Formatter = Readonly<{
   locale: string;
   /** `1,204`: grouped, no decimals unless the number is small. */
