@@ -425,6 +425,42 @@ public sealed class WorkItemTests
     }
 
     [TestMethod]
+    public async Task APlanOfAWorktree_WhoseFolderDiffersFromTheProjectByItsCaseOnly_IsReadWhereTheVolumeTellsThemApart()
+    {
+        using var root = new TempRoot();
+        Directory.CreateDirectory(root.Options.GlobalRoot);
+        var work = Directory.CreateDirectory(Path.Combine(root.Path, "work")).FullName;
+        var project = await new ProjectCatalog(root.Options).UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(work, "repo")).FullName);
+        var items = root.Service();
+        // The worktree of the project, beside it: `Repo` beside `repo`.
+        var worktree = Path.Combine(work, "Repo");
+        Directory.CreateDirectory(worktree);
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(project.ProjectPath, ".alta", "plans")).FullName, "shared.md"), "---\ntitle: Main copy\nstatus: approved\n---\n# Main\n");
+
+        // Linux tells the two names apart, Windows does not, and a volume of macOS may do either: the disk says which.
+        if (Directory.GetDirectories(work).Length == 2)
+        {
+            var local = Directory.CreateDirectory(Path.Combine(worktree, ".alta", "plans")).FullName;
+            File.WriteAllText(Path.Combine(local, "shared.md"), "---\ntitle: Worktree copy\nstatus: in-progress\n---\n# Worktree\n");
+            File.WriteAllText(Path.Combine(local, "local.md"), "---\ntitle: Only in the worktree\nstatus: approved\n---\n# Local\n");
+
+            Assert.AreEqual("Worktree copy", items.GetPlan(project, "shared", worktree)!.Title, "the copy of the worktree, which is another folder");
+            Assert.AreEqual("Only in the worktree", items.GetPlan(project, "local", worktree)!.Title);
+            Assert.IsNotNull(items.GetHandover(project, WorkItemKinds.Plan, "local", worktree), "handed over to a session that works there");
+            Assert.AreEqual("Main copy", items.GetPlan(project, "shared")!.Title);
+            Assert.IsNull(items.GetPlan(project, "local"));
+        }
+        else
+        {
+            // One folder under two spellings: the plan is the one of the project, read in the folder of the project.
+            var plan = items.GetPlan(project, "shared", worktree)!;
+            Assert.AreEqual(Path.Combine(project.ProjectPath, ".alta", "plans", "shared.md"), plan.Path);
+            Assert.IsTrue(items.SetPlanStatus(project, "shared", WorkPlanStatus.InProgress, worktree));
+            Assert.AreEqual(WorkPlanStatus.InProgress, items.GetPlan(project, "shared")!.Status);
+        }
+    }
+
+    [TestMethod]
     public async Task Plan_OfASessionInAWorktree_IsTheCopyOfThatWorktree()
     {
         using var root = new TempRoot();

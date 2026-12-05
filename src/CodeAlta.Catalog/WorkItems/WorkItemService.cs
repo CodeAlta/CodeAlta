@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeAlta.Catalog.Storage;
 
 namespace CodeAlta.Catalog.WorkItems;
 
@@ -672,6 +673,17 @@ public sealed partial class WorkItemService
         }
     }
 
+    // Whether the folder a session works in is the folder of the project itself, not another checkout of it. Two names that
+    // differ by more than their case are two folders everywhere; when only the case differs, the volume says whether it
+    // tells them apart, as for the other checkouts of the catalog (CheckoutPaths): `/work/Repo` is a worktree of `/work/repo`
+    // on Linux, and the same folder on Windows.
+    private static bool IsProjectFolder(string workingDirectory, string projectPath)
+    {
+        var (folder, home) = (Path.TrimEndingDirectorySeparator(workingDirectory), Path.TrimEndingDirectorySeparator(projectPath));
+        return string.Equals(folder, home, StringComparison.Ordinal)
+            || string.Equals(folder, home, StringComparison.OrdinalIgnoreCase) && ReferenceEquals(CheckoutPaths.ComparerOf(home), StringComparer.OrdinalIgnoreCase);
+    }
+
     private static string? PlanPath(ProjectDescriptor project, string id, string? workingDirectory)
     {
         if (!WorkItemFiles.IsValidId(id))
@@ -679,7 +691,7 @@ public sealed partial class WorkItemService
             return null;
         }
 
-        if (!string.IsNullOrWhiteSpace(workingDirectory) && !string.Equals(Path.TrimEndingDirectorySeparator(workingDirectory), Path.TrimEndingDirectorySeparator(project.ProjectPath), StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(workingDirectory) && !IsProjectFolder(workingDirectory, project.ProjectPath))
         {
             var local = Path.Combine(WorkItemFiles.PlansDirectory(workingDirectory), id + ".md");
             if (File.Exists(local))
