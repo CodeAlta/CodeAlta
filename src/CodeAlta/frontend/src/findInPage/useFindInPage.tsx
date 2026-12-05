@@ -3,7 +3,7 @@ import { Button, InputGroup } from "@blueprintjs/core";
 import { AppIcon, type IconName } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import { clearFound, defaultFindOptions, findPattern, findPatternInvalid, findRanges, isFindKey, markFound, nearestPlace, noFoundMarks, placeKept, rangeShown, revealRange, samePlace, scrollbarTicks, type FindOptions, type FindTick } from "./findInPage";
+import { clearFound, defaultFindOptions, findPattern, findPatternInvalid, findRanges, isFindKey, markFound, nearestPlace, noFoundMarks, pageFindScope, placeKept, rangeShown, revealRange, samePlace, scrollbarTicks, type FindOptions, type FindScope, type FindTick } from "./findInPage";
 
 const mac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 /** The key that finds in a page, as the window names it. */
@@ -102,9 +102,11 @@ function useScrollbarTicks(host: HTMLElement | null, places: RefObject<Range[]>,
  * Shift+Enter go to the next and the previous one, Escape closes. The places are found again, without moving the
  * page, when the page is drawn again (another file, new colors, what a session writes), and the place shown stays.
  */
-export function useFindInPage({ page, available = true, className, returnTo, label = "Find in this page", endFirst = false, refreshDelay = 0, partial = false, extra = null, onMoved }: {
+export function useFindInPage({ page, scope = pageFindScope, available = true, className, returnTo, label = "Find in this page", endFirst = false, refreshDelay = 0, partial = false, extra = null, onMoved }: {
   /** The element whose text is searched; it stays in the document while the search is open. */
   page: () => HTMLElement | null;
+  /** What a place can be in and what is not looked at; a constant, as the page is searched again when it changes. */
+  scope?: FindScope;
   /** Whether the page can be searched now: it is read and shown. The search closes when it no longer can. */
   available?: boolean;
   /** The class of the box, for its host to place it. */
@@ -147,7 +149,7 @@ export function useFindInPage({ page, available = true, className, returnTo, lab
     let frame = 0, timer: ReturnType<typeof setTimeout> | undefined;
     const run = (typed: boolean) => {
       const before = ranges.current[shown.current];
-      const next = host.isConnected ? findRanges(host, text, options) : [];
+      const next = host.isConnected ? findRanges(host, text, options, scope) : [];
       const view = scrollerOf(host);
       // Text typed, or a page that had nothing and now has a place (a fold that opened for it), goes to the nearest place.
       const going = next.length > 0 && (typed || !before);
@@ -164,7 +166,7 @@ export function useFindInPage({ page, available = true, className, returnTo, lab
     const observer = new MutationObserver(() => { if (refreshDelay <= 0) again(); else timer ??= setTimeout(again, refreshDelay); });
     observer.observe(host, { childList: true, subtree: true, characterData: true });
     return () => { observer.disconnect(); cancelAnimationFrame(frame); clearTimeout(timer); };
-  }, [searched, text, options]);
+  }, [searched, text, options, scope]);
   useEffect(() => () => { clearFound(marks.current); cancelAnimationFrame(revealing.current); }, []);
   useEffect(() => { if (!available) setFinding(false); }, [available]);
 
