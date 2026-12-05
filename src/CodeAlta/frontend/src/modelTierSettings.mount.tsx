@@ -1,11 +1,15 @@
 // Disposable page: the editor of the model tiers, for the global tiers of Settings > Models and for the own tiers and
-// fallback of a space, over a store and a save that answer at once, or a save the test holds. A third editor shows the
-// tiers of the space the test chooses. Driven by modelTierSettings.browser.test.ts through `tiersFixture`.
+// fallback of a space, over a store and a host that answers at once, whose answers a test can hold or have refused. A
+// third editor shows the tiers of the space the test chooses, and the last one is the choice of a space between the
+// global tiers and its own. Driven by modelTierSettings.browser.test.ts through `tiersFixture`.
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { GlobalConfigModelTiersResponse, GlobalConfigSaveModelTiersRequest, ModelCatalogModel, ModelCatalogProvider, ModelTierList } from "#neoastra";
 import { createTierStore, readTierState } from "./modelTiers";
 import { ModelTierSettings } from "./ModelTierSettings";
+import { SpaceModelTiers } from "./spaces/SpaceModelTiers";
+import { readAssignments, type Space } from "./spaces/spaces";
+import type { SpacesHub } from "./spaces/spacesHub";
 import { ShellLanguageContext } from "./shellLanguage";
 
 document.documentElement.classList.add("bp6-dark");
@@ -36,23 +40,51 @@ const held = new Map<string, ModelTierList[]>([
 const fallbacks = new Map([["", { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 }], ["business", { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 }]]);
 held.set("personal", [list("complex", []), list("standard", []), list("quick", [["claude-code", "sonnet", ["Low"]]])]);
 fallbacks.set("personal", { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 });
-const state = { saved: [] as GlobalConfigSaveModelTiersRequest[], holdSaves: false, pendingSaves: [] as (() => void)[] };
-const reply = (spaceId: string | null): GlobalConfigModelTiersResponse =>
-  ({ status: "ok", message: null, source: spaceId ? "space" : "global", spaceId, fallback: fallbacks.get(spaceId ?? "")!, tiers: held.get(spaceId ?? "")!, adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false });
+held.set("client", [list("complex", []), list("standard", []), list("quick", [["claude-code", "opus", ["High"]]])]);
+fallbacks.set("client", { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 });
+// The spaces that gave up their own tiers for the global ones.
+const following = new Set<string>();
+const state = { saved: [] as GlobalConfigSaveModelTiersRequest[], holdSaves: false, failSaves: false, pendingSaves: [] as (() => void)[] };
+const reply = (spaceId: string | null): GlobalConfigModelTiersResponse => {
+  const own = spaceId && !following.has(spaceId) ? spaceId : "";
+  return { status: "ok", message: null, source: own ? "space" : "global", spaceId, fallback: fallbacks.get(own)!, tiers: held.get(own)!, adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false };
+};
 const store = createTierStore(async request => reply(request.spaceId));
 const api = {
+  // The host writes a save when it is asked, and its answer says what it holds then. A test holds the answers, to let
+  // them through in the order it wants, or has the host refuse the save.
   saveModelTiers: async (request: GlobalConfigSaveModelTiersRequest) => {
     state.saved.push(request);
+    let answer: GlobalConfigModelTiersResponse | null = null;
+    if (!state.failSaves) {
+      if (request.spaceId && request.useGlobal) following.add(request.spaceId);
+      else {
+        if (request.spaceId) following.delete(request.spaceId);
+        held.set(request.spaceId ?? "", [...request.tiers]);
+        fallbacks.set(request.spaceId ?? "", request.fallback);
+      }
+      answer = reply(request.spaceId);
+    }
     if (state.holdSaves) await new Promise<void>(resolve => state.pendingSaves.push(resolve));
-    held.set(request.spaceId ?? "", [...request.tiers]);
-    fallbacks.set(request.spaceId ?? "", request.fallback);
-    return reply(request.spaceId);
+    if (!answer) throw new Error("no answer");
+    return answer;
   },
+};
+// Another writer (another window, the agent) gives a space other tiers, and the window reads them.
+const writeQuick = (space: string, model: string) => {
+  held.set(space, [list("complex", []), list("standard", []), list("quick", [["claude-code", model, ["Low"]]])]);
+  return store.refresh("epoch", { spaceId: space });
 };
 store.set("epoch", readTierState(reply(null))!);
 store.set("epoch", readTierState(reply("business"))!, { spaceId: "business" });
 store.set("epoch", readTierState(reply("personal"))!, { spaceId: "personal" });
-Object.assign(window, { tiersFixture: state });
+store.set("epoch", readTierState(reply("client"))!, { spaceId: "client" });
+Object.assign(window, { tiersFixture: Object.assign(state, { writeQuick }) });
+
+// The page of a space, for its choice between the global tiers and its own.
+const client: Space = { id: "client", name: "Client", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: true, identityEmail: null, identityParts: [] };
+const snapshot = { spaces: [client], assignments: readAssignments({ status: "ok", providers: [], mcpServers: [], plugins: [], skills: [], prompts: [] }) };
+const hub = { hostEpoch: () => "epoch", subscribe: () => () => {}, getSnapshot: () => snapshot } as unknown as SpacesHub;
 
 // One editor for the tiers of the space shown, as the page of a space keeps it when another space is opened.
 function SpaceTiers() {
@@ -67,6 +99,7 @@ createRoot(document.getElementById("root")!).render(<StrictMode>
       <div id="global"><ModelTierSettings epoch="epoch" spaces={spaces} providers={providers} models={models} api={api} store={store} /></div>
       <div id="space"><ModelTierSettings epoch="epoch" spaceId="business" spaces={spaces} providers={providers} models={models} api={api} store={store} /></div>
       <SpaceTiers />
+      <div id="choice"><SpaceModelTiers space={client} spaces={[client]} hub={hub} canEdit busy={false} run={() => { throw new Error("the choice of the tiers saves by itself"); }} api={api} store={store} /></div>
     </div>
   </ShellLanguageContext.Provider>
 </StrictMode>);

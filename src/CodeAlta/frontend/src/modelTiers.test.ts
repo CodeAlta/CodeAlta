@@ -201,6 +201,53 @@ test("a reading that started before a save does not undo it, and a scope a save 
   assert.equal(store.of("e1", { spaceId: "work" })!.fallback.maxResumes, 9);
 });
 
+test("the answers of the saves of a scope are kept in the order they were asked, and the scopes a save may change wait to be read again", async () => {
+  const answers: ((reply: GlobalConfigModelTiersResponse) => void)[] = [];
+  const store = createTierStore(() => new Promise(resolve => answers.push(resolve)));
+  const resumes = (maxResumes: number) => readTierState(reply({ fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes } }))!;
+  const work = { spaceId: "work" };
+
+  // Two saves of a space; the second answers first, and the answer of the first, older, is left out.
+  const first = store.begin("e1", work), second = store.begin("e1", work);
+  assert.equal(store.set("e1", resumes(8), work, second), true);
+  assert.equal(store.set("e1", resumes(7), work, first), false);
+  assert.equal(store.of("e1", work)!.fallback.maxResumes, 8);
+  // The saves of another scope have their own order.
+  assert.equal(store.set("e1", resumes(6), { spaceId: "home" }, store.begin("e1", { spaceId: "home" })), true);
+
+  // A global save may change a space that follows the global tiers: nothing is changed over what the window has of it
+  // until it is read again.
+  let reading = store.refresh("e1", work);
+  answers.shift()!(reply());
+  await reading;
+  assert.equal(store.awaits("e1", work), false);
+  store.set("e1", resumes(9), null, store.begin("e1"));
+  assert.equal(store.awaits("e1", work), true);
+  assert.equal(store.awaits("e1"), false, "the scope that was saved has the host's answer");
+  assert.equal(store.of("e1", work)!.fallback.maxResumes, 5, "what only shows the tiers keeps the last reading");
+  answers.shift()!(reply({ fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 9 } }));
+  await new Promise<void>(resolve => setTimeout(resolve));
+  assert.equal(store.awaits("e1", work), false);
+  assert.equal(store.of("e1", work)!.fallback.maxResumes, 9);
+});
+
+test("a reading planned while a provider is prepared confirms nothing once a reading failed", async () => {
+  const planned: (() => void)[] = [];
+  let fails = false;
+  const store = createTierStore(async () => { if (fails) throw new Error("timeout"); return reply({ pending: true }); },
+    { delay: 10, reads: 5, schedule: run => { planned.push(run); } });
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), false);
+  assert.equal(planned.length, 1);
+  // The reading that was planned fails, and another one is planned: until it answers, the tiers are not confirmed.
+  fails = true;
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), true);
+  fails = false;
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), false);
+});
+
 test("a failure that was said stays said while a reading is only planned", async () => {
   const planned: (() => void)[] = [];
   let answer: "pending" | "read_failed" | "throw" | "ok" = "pending";

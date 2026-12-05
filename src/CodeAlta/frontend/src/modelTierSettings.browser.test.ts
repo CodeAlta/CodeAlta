@@ -73,8 +73,8 @@ test("a save that answers once another space is shown is kept for its space, and
     await page.evaluate(`tiersFixture.holdSaves = false; tiersFixture.pendingSaves.shift()()`);
     // The answer is kept for Business, whose own editor shows it...
     await page.until(`document.querySelector('#space .model-tier-fallback input').checked`, "the fallback of Business, saved");
-    // ...and Personal still shows its own tiers and its own fallback.
-    assert.deepEqual(await page.evaluate(rows("shown", "Quick")), ["claude-code:sonnet Low"]);
+    // ...and Personal still shows its own tiers and its own fallback, once it is read again after that save.
+    await page.until(`${rows("shown", "Quick")}.join() === 'claude-code:sonnet Low'`, "the tiers of Personal, still its own");
     assert.equal(await page.evaluate(`document.querySelector('#shown .model-tier-fallback input').checked`), false);
     // A change of Personal saves the tiers of Personal, not those of Business.
     await page.click('#shown .model-tier-fallback label.bp6-switch');
@@ -84,6 +84,79 @@ test("a save that answers once another space is shown is kept for its space, and
     await page.until(`${rows("shown", "Quick")}.length === 2 && document.querySelector('#shown .model-tier-fallback input').checked`, "Business again, as it was saved");
     assert.deepEqual(page.problems, []);
   }, { entry: "../modelTierSettings.mount.tsx", fixture: "tiersFixture", rpcFixture: "../demo-api.ts", width: 1400, height: 1100 });
+});
+
+const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`;
+const tierOptions = { entry: "../modelTierSettings.mount.tsx", fixture: "tiersFixture", rpcFixture: "../demo-api.ts", width: 1400, height: 1300 };
+
+test("the answer of an older save never replaces a newer one, also once another space is shown", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelector('#shown .model-tier-target')`, "the tiers of the space shown");
+    const fallback = (scope: string) => `[...document.querySelectorAll('#${scope} .model-tier-fallback input')].slice(0, 2).map(input => input.checked)`;
+    // Two changes of Business, whose answers wait: the fallback on, then without the quota.
+    await page.evaluate(`tiersFixture.holdSaves = true`);
+    await page.click('#shown .model-tier-fallback label.bp6-switch');
+    await page.until(`tiersFixture.pendingSaves.length === 1 && document.querySelector('#shown .model-tier-triggers')`, "the first change, shown while it waits");
+    await page.click('#shown .model-tier-triggers label.bp6-checkbox');
+    await page.until(`tiersFixture.pendingSaves.length === 2`, "the second change");
+    assert.deepEqual(await page.evaluate(fallback("shown")), [true, false]);
+    // The second answers first: it is what the host holds.
+    await page.evaluate(`tiersFixture.pendingSaves[1]()`);
+    await page.until(`${fallback("space")}.join() === 'true,false'`, "the newer save, kept");
+    // The first answers once Personal is shown: it is older than what is kept, for Business as for anything.
+    await page.evaluate(`tiersFixture.showSpace('personal')`);
+    await page.until(`${rows("shown", "Quick")}.join() === 'claude-code:sonnet Low'`, "the tiers of Personal");
+    await page.evaluate(`tiersFixture.holdSaves = false; tiersFixture.pendingSaves[0]()`);
+    await page.evaluate(frames);
+    assert.deepEqual(await page.evaluate(fallback("space")), [true, false], "the older answer does not come back");
+    await page.evaluate(`tiersFixture.showSpace('business')`);
+    await page.until(`${fallback("shown")}.join() === 'true,false'`, "Business, as its last change left it");
+    assert.equal(await page.evaluate(`tiersFixture.saved.length`), 2);
+    assert.deepEqual(page.problems, []);
+  }, tierOptions);
+});
+
+test("a change that is not saved shows the tiers as the host has them now, not as they were before it", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelector('#shown .model-tier-target')`, "the tiers of the space shown");
+    await page.evaluate(`tiersFixture.holdSaves = true; tiersFixture.failSaves = true`);
+    await page.click('#shown .model-tier-fallback label.bp6-switch');
+    await page.until(`tiersFixture.pendingSaves.length === 1`, "the change, which waits");
+    // Another writer changes the tiers of the space meanwhile, and the window reads them.
+    await page.evaluate(`tiersFixture.writeQuick('business', 'sonnet')`);
+    await page.until(`${rows("space", "Quick")}.join() === 'claude-code:sonnet Low'`, "the tiers another writer saved");
+    assert.equal(await page.evaluate(`document.querySelector('#shown .model-tier-fallback input').checked`), true, "the change still shows while it waits");
+    // The host refuses the change: the tiers shown are the ones it holds now.
+    await page.evaluate(`tiersFixture.holdSaves = false; tiersFixture.failSaves = false; tiersFixture.pendingSaves.shift()()`);
+    await page.until(`document.querySelector('#shown [role="alert"]')?.textContent.includes('were not saved')`, "the change that was not saved");
+    assert.deepEqual(await page.evaluate(rows("shown", "Quick")), ["claude-code:sonnet Low"]);
+    assert.equal(await page.evaluate(`document.querySelector('#shown .model-tier-fallback input').checked`), false);
+    // The next change saves those tiers, not the ones the first change started from.
+    await page.click('#shown .model-tier-fallback label.bp6-switch');
+    await page.until(`tiersFixture.saved.length === 2`, "the next change");
+    assert.deepEqual(await page.evaluate(`[tiersFixture.saved[1].fallback.enabled, tiersFixture.saved[1].tiers.flatMap(list => list.targets.map(target => target.modelId)).join()]`), [true, "sonnet"]);
+    assert.deepEqual(page.problems, []);
+  }, tierOptions);
+});
+
+test("while a space goes back to the global tiers, the tiers it leaves are not offered to be changed", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelector('#choice .model-tier-settings .model-tier-target') && document.querySelector('#choice select').value === 'space'`, "a space with tiers of its own");
+    await page.evaluate(`tiersFixture.holdSaves = true`);
+    // The list of a native select is drawn and driven by the system: the option is chosen as the list does it.
+    await page.evaluate(`(() => { const select = document.querySelector('#choice select');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'global');
+      select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.until(`tiersFixture.pendingSaves.length === 1 && !document.querySelector('#choice .model-tier-settings')`, "the choice, which waits, without the tiers it leaves");
+    // A change of those tiers would be saved after the choice, and give the space its own tiers again.
+    assert.equal(await page.evaluate(`document.querySelector('#choice select').disabled`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#choice input, #choice button')`), null);
+    await page.evaluate(`tiersFixture.holdSaves = false; tiersFixture.pendingSaves.shift()()`);
+    await page.until(`document.querySelector('#choice select').value === 'global' && !document.querySelector('#choice select').disabled`, "the space on the global tiers");
+    assert.equal(await page.evaluate(`document.querySelector('#choice .model-tier-settings')`), null);
+    assert.deepEqual(await page.evaluate(`tiersFixture.saved.map(request => [request.spaceId, request.useGlobal])`), [["client", true]]);
+    assert.deepEqual(page.problems, []);
+  }, tierOptions);
 });
 
 test("the tiers of a space offer its providers and have their own fallback; the global ones name the spaces of a provider", { skip: !edge, timeout: testLimit(90_000) }, async () => {

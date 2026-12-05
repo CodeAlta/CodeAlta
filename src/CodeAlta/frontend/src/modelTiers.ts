@@ -325,13 +325,20 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
   let readings: ReadonlyMap<string, TierState> = new Map();
   // The scopes whose last reading gave no tiers, with none planned after it: until a reading or a save answers.
   let failures: ReadonlySet<string> = new Set();
+  // The scopes a save of another scope may have changed, until they are read again: what the window has of them is
+  // what the host held before that save.
+  let awaited: ReadonlySet<string> = new Set();
   const scopes = new Map<string, Readonly<{ epoch: string; scope: TierScope | null }>>();
   const loading = new Set<string>();
   // The pending readings made in a row for each scope, and the scopes whose next reading is planned.
   const pending = new Map<string, number>();
   const planned = new Set<string>();
-  // How many saves each scope took: a reading that started before a save answers what the host held before it.
+  // How many saves each scope took, its own or those that may change it: a reading that started before one answers what
+  // the host held before it.
   const saves = new Map<string, number>();
+  // The saves of each scope: the last one that started, and the last one whose answer was kept. Their answers are kept in
+  // the order they were asked, whoever asks (the tiers, Adaptive, the choice of a space).
+  const tickets = new Map<string, { asked: number; kept: number }>();
   // The scopes a save asked to read again while a reading of them was running: they are read once it ends.
   const again = new Set<string>();
   const listeners = new Set<() => void>();
@@ -351,6 +358,13 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     failures = next;
     tell();
   };
+  const wait = (key: string, waiting: boolean) => {
+    if (awaited.has(key) === waiting) return;
+    const next = new Set(awaited);
+    if (waiting) next.add(key); else next.delete(key);
+    awaited = next;
+    tell();
+  };
   async function refresh(epoch: string, scope: TierScope | null = null) {
     const key = scopeKey(epoch, scope);
     scopes.set(key, { epoch, scope });
@@ -368,13 +382,15 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
         if (reply.status !== "ok" || reply.pending !== true) pending.delete(key);
         else planAgain(key, epoch, scope);
         fail(key, !state);
+        wait(key, false);
       }
     } catch {
-      // The reading the window has stays; one made while the providers are prepared is tried again. A failure that was
-      // said stays said until a reading answers: a reading that is only planned confirms nothing.
+      // The reading the window has stays for what shows it; one made while the providers are prepared is tried again.
+      // The failure is said until a reading answers: a reading that is only planned confirms nothing.
       if (current()) {
         if (pending.has(key)) planAgain(key, epoch, scope);
-        if (!planned.has(key)) fail(key, true);
+        fail(key, true);
+        wait(key, false);
       }
     }
     finally { loading.delete(key); }
@@ -405,17 +421,45 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     async refreshAll(epoch: string) {
       await Promise.all([...scopes.values()].filter(known => known.epoch === epoch).map(known => refresh(known.epoch, known.scope)));
     },
-    /** What a save answered, for its scope; the other scopes of the host are read again, as the save may change them. */
-    set(epoch: string, state: TierState, scope: TierScope | null = null) {
+    /** The scopes that wait to be read again after a save of another one, by their key; a new set each time one changes. */
+    awaited: () => awaited,
+    /** Whether a scope waits to be read again after a save that may have changed it. */
+    awaits: (epoch: string, scope?: TierScope | null) => awaited.has(scopeKey(epoch, scope)),
+    /**
+     * A save of a scope starts: its ticket goes with its answer to `set`, which keeps the answers of a scope in the
+     * order their saves were asked.
+     */
+    begin(epoch: string, scope: TierScope | null = null): number {
       const key = scopeKey(epoch, scope);
+      const mine = tickets.get(key) ?? { asked: 0, kept: 0 };
+      tickets.set(key, mine);
+      return ++mine.asked;
+    },
+    /**
+     * What a save answered, for its scope; the other scopes of the host wait to be read again, as the save may change
+     * them. With the ticket of the save, an answer older than one already kept is left out (the host answered it before
+     * the newer save): false then.
+     */
+    set(epoch: string, state: TierState, scope: TierScope | null = null, ticket?: number): boolean {
+      const key = scopeKey(epoch, scope);
+      if (ticket !== undefined) {
+        const mine = tickets.get(key);
+        if (mine && ticket <= mine.kept) return false;
+        tickets.set(key, { asked: Math.max(mine?.asked ?? 0, ticket), kept: ticket });
+      }
       saves.set(key, (saves.get(key) ?? 0) + 1);
       put(key, state);
       fail(key, false);
+      wait(key, false);
       for (const [other, known] of scopes) {
         if (other === key || known.epoch !== epoch) continue;
-        // A reading of the scope that runs may have been answered before the save: it is made again once it ends.
+        // What the window has of the scope, and what a reading of it that runs will answer, may be from before the
+        // save: nothing is changed over it until it is read again.
+        saves.set(other, (saves.get(other) ?? 0) + 1);
+        wait(other, true);
         if (loading.has(other)) again.add(other); else void refresh(known.epoch, known.scope);
       }
+      return true;
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   });
@@ -441,8 +485,9 @@ export function useTiers(epoch: string | null | undefined, scope: TierScope | nu
  * The tiers of a scope for what changes them: the tiers as the host holds them now, whether their last reading failed,
  * and what reads them again. A save replaces the whole of what the host holds, so nothing is changed over tiers that
  * are not read (the window would save the empty ones it shows), nor over a reading the host no longer confirms (what
- * another window changed meanwhile would be saved over): `tiers` is null in both cases. What only shows the tiers
- * (a composer) keeps the last reading, with `useTiers`.
+ * another window changed meanwhile would be saved over), nor over one a save of another scope may have changed and
+ * that is not read again yet: `tiers` is null in these cases. What only shows the tiers (a composer) keeps the last
+ * reading, with `useTiers`.
  */
 export type TierReading = Readonly<{ tiers: TierState | null; failed: boolean; retrying: boolean; retry: () => void }>;
 
@@ -451,12 +496,14 @@ export function useTierReading(epoch: string | null | undefined, scope: TierScop
   const failures = useSyncExternalStore(store.subscribe, store.failures, store.failures);
   const [retrying, setRetrying] = useState(false);
   const spaceId = scope?.spaceId ?? null, sessionId = scope?.sessionId ?? null;
-  const failed = !!epoch && failures.has(scopeKey(epoch, spaceId || sessionId ? { spaceId, sessionId } : null));
+  const awaited = useSyncExternalStore(store.subscribe, store.awaited, store.awaited);
+  const key = epoch ? scopeKey(epoch, spaceId || sessionId ? { spaceId, sessionId } : null) : null;
+  const failed = key !== null && failures.has(key);
   const retry = useCallback(() => {
     if (!epoch) return;
     setRetrying(true);
     void store.refresh(epoch, spaceId || sessionId ? { spaceId, sessionId } : null).finally(() => setRetrying(false));
   }, [epoch, spaceId, sessionId, store]);
-  const tiers = failed ? null : read;
+  const tiers = failed || (key !== null && awaited.has(key)) ? null : read;
   return useMemo(() => ({ tiers, failed, retrying, retry }), [tiers, failed, retrying, retry]);
 }

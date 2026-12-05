@@ -43,12 +43,13 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
     if (!epoch || !tiers || invalid || (value === "space") === own) return;
     const here = () => shownSpace.current === space.id;
     setSaving(true); setNotice(null);
+    const ticket = store.begin(epoch, scope);
     try {
       // Customizing copies what the global tiers hold; going back removes the tiers of the space.
       const reply = await api.saveModelTiers({ expectedEpoch: epoch, tiers: value === "space" ? tierLists(tiers) : [], fallback: tiers.fallback,
         spaceId: space.id, useGlobal: value !== "space" }, { timeoutMilliseconds: 30_000 });
       const saved = reply.status === "ok" ? readTierState(reply) : null;
-      if (saved) store.set(epoch, saved, scope);
+      if (saved) store.set(epoch, saved, scope, ticket);
       else if (here()) setNotice(reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status }));
     } catch {
       if (here()) setNotice(t("The model tiers were not saved ({status}).", { status: "no_answer" }));
@@ -69,6 +70,7 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
     {/* Until the tiers of the space are read, the choice above says nothing of them: this says that they load, or why not. */}
     {epoch && !tiers && <TiersNotRead reading={reading} />}
     {tiers && invalid && <TiersProblem tiers={tiers} here={false} />}
-    {own && epoch && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
+    {/* While the choice is being saved, the tiers it leaves are not offered: a change of them would be saved after it, and bring them back. */}
+    {own && epoch && !saving && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
   </div>;
 }

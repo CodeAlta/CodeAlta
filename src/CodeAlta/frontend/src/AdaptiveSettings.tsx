@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { Button, Callout, HTMLSelect, Radio, Switch } from "@blueprintjs/core";
 import { globalConfig, type AdaptiveLevelSetting, type ModelCatalogModel, type ModelCatalogProvider } from "#neoastra";
 import { AppIcon } from "./AppIcon";
@@ -45,19 +45,29 @@ export function AdaptiveSettings({ epoch, state, api, store, providers, models }
   const adaptive = shown === undefined ? state.adaptive : shown;
   const proposal = state.adaptiveProposal;
 
+  // The last change asked: what it shows stays until it is answered.
+  const asked = useRef(0);
+
   async function save(next: AdaptiveChoice | null) {
+    // The store keeps the answers of the global settings in the order their saves were asked, those of the tiers included.
+    const ticket = store.begin(epoch);
+    asked.current = ticket;
     setShown(next); setNotice(null);
+    let saved: TierState | null = null, problem: string | null = null;
     try {
       const reply = await api.saveAdaptive({ expectedEpoch: epoch, adaptive: next ? { level: next.level, levels: next.levels.map(toSetting) } : null },
         { timeoutMilliseconds: 30_000 });
-      const saved = reply.status === "ok" ? readTierState(reply) : null;
-      if (saved) { store.set(epoch, saved); setShown(undefined); return; }
-      setShown(undefined);
-      setNotice(reply.message ?? t("Adaptive was not saved ({status}).", { status: reply.status }));
+      saved = reply.status === "ok" ? readTierState(reply) : null;
+      if (!saved) problem = reply.message ?? t("Adaptive was not saved ({status}).", { status: reply.status });
     } catch {
-      setShown(undefined);
-      setNotice(t("Adaptive was not saved ({status}).", { status: "no_answer" }));
+      problem = t("Adaptive was not saved ({status}).", { status: "no_answer" });
     }
+    if (saved) store.set(epoch, saved, null, ticket);
+    // A later change is still asked. Showing this answer would offer Adaptive without that change, and the next one
+    // would save it so: what the later change shows stays until it is answered.
+    if (asked.current !== ticket) return;
+    setShown(undefined);
+    if (problem) setNotice(problem);
   }
 
   const providerOf = (key: string) => providers.find(provider => provider.id.toLowerCase() === key.toLowerCase());

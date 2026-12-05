@@ -1,11 +1,12 @@
 // Disposable page: Settings > Models with its three tabs, over two enabled providers and a disabled one, tiers and
 // Adaptive that use some of their models, and a refresh the test holds, fails or lets through. A test can also give it
-// providers that list nothing, a long list, a selected session, and tiers that are not read yet. Driven by
+// providers that list nothing, a long list, a selected session, tiers that are not read yet, and saves of Adaptive
+// whose answers wait. Driven by
 // modelCatalog.browser.test.ts through `catalogFixture`.
 import { StrictMode, useState } from "react";
 import { HotkeysProvider } from "@blueprintjs/core";
 import { createRoot } from "react-dom/client";
-import type { GlobalConfigModelTiersResponse, ModelCatalogModel, ModelCatalogModelsRequest, ModelCatalogProbeRequest, SessionChoicesRequest } from "#neoastra";
+import type { GlobalConfigModelTiersResponse, GlobalConfigSaveAdaptiveRequest, ModelCatalogModel, ModelCatalogModelsRequest, ModelCatalogProbeRequest, SessionChoicesRequest } from "#neoastra";
 import { ModelCatalogPanel, type ModelsTabFocus } from "./ModelCatalogPanel";
 import type { ModelsTab } from "./modelCatalog/modelsTabs";
 import { createTierStore, readTierState } from "./modelTiers";
@@ -15,7 +16,9 @@ const state = { reads: [] as string[], probes: [] as string[], listed: "retired"
   status: "ok", replyEpoch: "epoch", replyProvider: null as string | null, reject: false, saved: [] as string[],
   // The provider whose models cannot be listed; how many more providers there are, none of which lists its models; how
   // many more models the second provider lists; what was chosen for the next Send; the reads of the tiers that wait.
-  unlisted: null as string | null, broken: 0, extra: 0, applied: [] as CatalogNextSendTarget[], tierReads: [] as ((answered?: boolean) => void)[] };
+  unlisted: null as string | null, broken: 0, extra: 0, applied: [] as CatalogNextSendTarget[], tierReads: [] as ((answered?: boolean) => void)[],
+  // Whether the answers of the saves of Adaptive wait, those that do, and what each save asked.
+  holdAdaptive: false, pendingAdaptive: [] as (() => void)[], adaptiveAsked: [] as GlobalConfigSaveAdaptiveRequest["adaptive"][] };
 const selections = createNextSendSelectionStore(() => null, () => {});
 const readProviders = async () => ({ status: "ok", epoch: "epoch", truncated: false,
   providers: ["first", "second", "disabled", ...Array.from({ length: state.broken }, (_, index) => `broken-${index + 1}`)].map(id => ({ id, name: id, type: "openai-chat", enabled: id !== "disabled", availability: "Ready", isDefault: false, defaultModel: null, observedAt: null })) });
@@ -61,7 +64,12 @@ const answerTiers = (problem: string | null) => {
 };
 const tierApi = {
   saveModelTiers: async () => { state.saved.push("tiers"); return tiers; },
-  saveAdaptive: async () => { state.saved.push("adaptive"); return tiers; },
+  // The answer of a save says Adaptive as the save asked it; a test holds the answers to let them through when it wants.
+  saveAdaptive: async (request: GlobalConfigSaveAdaptiveRequest) => {
+    state.saved.push("adaptive"); state.adaptiveAsked.push(request.adaptive);
+    if (state.holdAdaptive) await new Promise<void>(resolve => state.pendingAdaptive.push(resolve));
+    return { ...tiers, adaptive: request.adaptive, adaptiveReady: (request.adaptive?.levels.length ?? 0) > 0 };
+  },
 };
 // The selected session runs on the first provider, which offers its two current models for the next Send: each with
 // the effort it starts with.

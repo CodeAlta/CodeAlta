@@ -399,6 +399,30 @@ test("tiers the settings file writes wrong are repaired on the Tiers tab, and Ad
   }, options);
 });
 
+test("the answer of a change of Adaptive does not take back a later change that still waits", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await listed(page);
+    await page.evaluate(`catalogFixture.open('adaptive')`);
+    const medium = (set: boolean) => `document.querySelector('.models-panel .adaptive-settings [data-level="medium"][data-set="${set}"]')`;
+    await page.until(`${medium(true)}?.querySelector('.adaptive-critic')`, "Adaptive Medium with its critic");
+    await page.evaluate(`catalogFixture.holdAdaptive = true`);
+    // Two changes whose answers wait: the critic of Medium is removed, then Medium is cleared.
+    await page.click('.models-panel .adaptive-critic-remove');
+    await page.until(`catalogFixture.pendingAdaptive.length === 1 && !document.querySelector('.models-panel .adaptive-critic')`, "the first change, shown while it waits");
+    await page.click('.models-panel [data-level="medium"] button[aria-label="Clear the level Medium"]');
+    await page.until(`catalogFixture.pendingAdaptive.length === 2 && ${medium(false)}`, "the second change");
+    // The first answers: it says Medium without its critic, which a change made now would save over the second one.
+    await page.evaluate(`catalogFixture.pendingAdaptive.shift()()`);
+    await page.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    assert.equal(await page.evaluate(`!!${medium(false)}`), true, "Medium stays cleared while its change waits");
+    await page.evaluate(`catalogFixture.holdAdaptive = false; catalogFixture.pendingAdaptive.shift()()`);
+    await page.until(`document.querySelector('.models-panel .adaptive-missing')`, "Adaptive without a level, as the host holds it");
+    assert.equal(await page.evaluate(`!!${medium(false)}`), true);
+    assert.deepEqual(await page.evaluate(`catalogFixture.adaptiveAsked.map(asked => asked.levels.map(level => level.level + ':' + level.critics.length).join())`), ["medium:0", ""]);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("the tiers and Adaptive are shown once their settings are read, never as if they were empty; a read that fails is tried again", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await listed(page);

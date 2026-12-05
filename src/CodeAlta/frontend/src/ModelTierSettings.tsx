@@ -79,12 +79,15 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   const [shown, setShown] = useState<Readonly<{ place: string; state: TierState }> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const saving = useRef(0);
+  // The last change asked of each tiers shown here, and whether it is answered: until then, what it shows stays.
+  const asked = useRef(new Map<string, Readonly<{ ticket: number; answered: boolean }>>());
   const drag = useRef<Drag | null>(null);
   const section = useRef<HTMLElement>(null);
   // The row whose model was changed: it is drawn anew under its new model, and its button gets the focus back.
   const refocus = useRef<string | null>(null);
-  useEffect(() => { setShown(null); }, [read]);
+  // A reading shows as it comes, except while a change waits for its answer: showing the reading then would offer the
+  // tiers without that change, and the next one would save them so.
+  useEffect(() => { if (asked.current.get(place)?.answered !== false) setShown(null); }, [read]);
   useEffect(() => { setNotice(null); }, [place]);
   const state = (shown?.place === place ? shown.state : null) ?? read ?? emptyTiers;
   useEffect(() => {
@@ -95,26 +98,28 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
 
   async function save(next: TierState | null) {
     if (!next) return;
-    const turn = ++saving.current;
-    const before = state;
+    // The store keeps the answers of these tiers in the order their saves were asked, whoever asked them.
+    const ticket = store.begin(epoch, scope);
+    asked.current.set(place, { ticket, answered: false });
     setShown({ place, state: next }); setNotice(null);
-    // The answer may come once other tiers are shown: it is then kept for the tiers it is of, and shown nowhere.
-    const here = () => shownPlace.current === place;
+    let saved: TierState | null = null, problem: string | null = null;
     try {
       const reply = await api.saveModelTiers({ expectedEpoch: epoch, tiers: tierLists(next), fallback: next.fallback, spaceId, useGlobal: false },
         { timeoutMilliseconds: 30_000 });
-      // A later change of the same tiers answers for both.
-      if (here() && turn !== saving.current) return;
-      const saved = reply.status === "ok" ? readTierState(reply) : null;
-      if (saved) store.set(epoch, saved, scope);
-      if (!here()) return;
-      setShown({ place, state: saved ?? before });
-      if (!saved) setNotice(reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status }));
+      saved = reply.status === "ok" ? readTierState(reply) : null;
+      if (!saved) problem = reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status });
     } catch {
-      if (!here() || turn !== saving.current) return;
-      setShown({ place, state: before });
-      setNotice(t("The model tiers were not saved ({status}).", { status: "no_answer" }));
+      problem = t("The model tiers were not saved ({status}).", { status: "no_answer" });
     }
+    if (saved) store.set(epoch, saved, scope, ticket);
+    // A later change of these tiers is still asked: what it shows stays until it is answered.
+    if (asked.current.get(place)?.ticket !== ticket) return;
+    asked.current.set(place, { ticket, answered: true });
+    // The answer may come once other tiers are shown: it is kept for the tiers it is of, and shown nowhere.
+    if (shownPlace.current !== place) return;
+    // A change that was not saved shows the tiers as the host last gave them, which a reading may have renewed meanwhile.
+    setShown(saved ? { place, state: saved } : null);
+    if (problem) setNotice(problem);
   }
 
   const providerOf = (key: string) => providers.find(provider => provider.id.toLowerCase() === key.toLowerCase());
