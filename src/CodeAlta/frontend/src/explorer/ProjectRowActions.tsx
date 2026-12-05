@@ -80,15 +80,12 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
   const latest = useRef(authority); latest.current = authority;
   const review = useRef<Review | null>(null);
   const [shown, setShown] = useState<Review | null>(null);
-  // The project whose sandbox is being chosen, beside the row, once the menu is closed.
-  const [sandboxing, setSandboxing] = useState<WorkspaceProject | null>(null);
-  // The project whose labels are being chosen, beside the row.
-  const [labeling, setLabeling] = useState<WorkspaceProject | null>(null);
-  // The project whose security is being chosen, beside the row.
-  const [securing, setSecuring] = useState<WorkspaceProject | null>(null);
-  // The form goes with what offers it (the plugin was turned off): it does not come back by itself when that is offered again.
-  const secures = !!authority?.security;
-  useEffect(() => { if (!secures) setSecuring(null); }, [secures]);
+  // The form shown beside the row once the menu is closed, and its project: its labels, its pseudonymization or its sandbox.
+  const [beside, setBeside] = useState<Readonly<{ form: "labels" | "security" | "sandbox"; project: WorkspaceProject }> | null>(null);
+  // The form goes with what offers it (a plugin turned off, a host that left): it does not come back by itself when
+  // that is offered again.
+  const offered = !!beside && !!authority?.[beside.form];
+  useEffect(() => { if (beside && !offered) setBeside(null); }, [beside, offered]);
   function current(value: Review) {
     const context = latest.current?.current();
     return review.current === value && !!context && value.row === row.current && value.row.isConnected
@@ -187,31 +184,23 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
     const owner = latest.current;
     if (!value || value !== original || value.details || !owner?.sandbox || !current(value) || modalDialogOpen() || !projectRowAccess(value.project, owner.current()).open) return;
     dismiss();
-    setSandboxing(value.project);
+    setBeside({ form: "sandbox", project: value.project });
   }
   function securityAction(original: Review) {
     const value = review.current;
     const owner = latest.current;
     if (!value || value !== original || value.details || !owner?.security || !current(value) || modalDialogOpen() || !projectRowAccess(value.project, owner.current()).open) return;
     dismiss();
-    setSecuring(value.project);
-  }
-  function closeSecurity() {
-    setSecuring(null);
-    if (!modalDialogOpen()) row.current?.querySelector<HTMLElement>(":scope > button")?.focus();
+    setBeside({ form: "security", project: value.project });
   }
   function labelsAction(original: Review) {
     const value = review.current;
     if (!value || value !== original || value.details || !latest.current?.labels || !current(value) || modalDialogOpen()) return;
     dismiss();
-    setLabeling(value.project);
+    setBeside({ form: "labels", project: value.project });
   }
-  function closeLabels() {
-    setLabeling(null);
-    if (!modalDialogOpen()) row.current?.querySelector<HTMLElement>(":scope > button")?.focus();
-  }
-  function closeSandbox() {
-    setSandboxing(null);
+  function closeBeside() {
+    setBeside(null);
     // The focus goes back to the row, as after its rename.
     if (!modalDialogOpen()) row.current?.querySelector<HTMLElement>(":scope > button")?.focus();
   }
@@ -307,10 +296,10 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
           ...(canvases.more ? [{ key: "canvases-more", label: t("More…"), icon: "canvases" as const, onSelect: () => canvasAction(null, visible) }] : [])] : []),
         ...pluginEntries,
       ]} />}
-    {labeling && authority?.labels?.(labeling, closeLabels)}
-    {securing && authority?.security?.(securing, closeSecurity)}
-    {sandboxing && authority?.sandbox && <ProjectSandboxPopover epoch={authority.sandbox.epoch} api={authority.sandbox.api} projectId={sandboxing.id}
-      projectName={sandboxing.name} onClose={closeSandbox} />}
+    {beside?.form === "labels" && authority?.labels?.(beside.project, closeBeside)}
+    {beside?.form === "security" && authority?.security?.(beside.project, closeBeside)}
+    {beside?.form === "sandbox" && authority?.sandbox && <ProjectSandboxPopover epoch={authority.sandbox.epoch} api={authority.sandbox.api} projectId={beside.project.id}
+      projectName={beside.project.name} onClose={closeBeside} />}
     {visible?.details && visible.context.snapshot && <ProjectDetailsDialog project={visible.project} snapshot={visible.context.snapshot}
       isCurrent={() => current(visible)} onClose={() => dismiss(true)} />}
   </li>;
