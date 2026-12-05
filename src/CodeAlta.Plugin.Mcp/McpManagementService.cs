@@ -672,6 +672,23 @@ public sealed class McpManagementService
         _loadsSkills = loadsSkills;
     }
 
+    /// <summary>
+    /// Gets or initializes what is told each value of a secret given to a server that a test or a sign-in starts, before the
+    /// server gets it: the masking of the host, as the runtime of the sessions tells it. <see langword="null" /> tells nothing.
+    /// </summary>
+    public Action<string>? SecretIssued { get; init; }
+
+    /// <summary>
+    /// Gets or initializes what gives the secrets kept in vaults the host holds, and its confirmations of the secrets that ask
+    /// before use, to a server that a test or a sign-in starts, as the runtime of the sessions has them. <see langword="null" />
+    /// is a host without them: a server that needs such a secret then does not start.
+    /// </summary>
+    public Func<CodeAlta.Agent.Runtime.IBoundSecretSource?>? BoundSecrets { get; init; }
+
+    // The runtime of a test or a sign-in: it starts the server as a session does, with the secrets a session gives it.
+    private McpRuntimeService CreateRuntime()
+        => new(_home, configCache: null, _advertiseApps, _loadsSkills) { SecretIssued = SecretIssued, BoundSecrets = BoundSecrets };
+
     /// <summary>Gets the last refreshed snapshot, or <see langword="null" /> when none has been loaded.</summary>
     public McpManagementSnapshot? CachedSnapshot
     {
@@ -1058,7 +1075,7 @@ public sealed class McpManagementService
         McpManagementServerTestResult result;
         try
         {
-            await using var runtime = new McpRuntimeService(_home, configCache: null, _advertiseApps, _loadsSkills);
+            await using var runtime = CreateRuntime();
             var runtimeResult = await runtime.TestServerAsync(
                 new McpRuntimeRequest
                 {
@@ -1168,7 +1185,7 @@ public sealed class McpManagementService
             };
         }
 
-        await using var runtime = new McpRuntimeService(_home, configCache: null, _advertiseApps, _loadsSkills);
+        await using var runtime = CreateRuntime();
         var runtimeResult = await runtime.TestServerAsync(
             new McpRuntimeRequest
             {
@@ -1234,7 +1251,7 @@ public sealed class McpManagementService
             };
         }
 
-        await using var runtime = new McpRuntimeService(_home, configCache: null, _advertiseApps, _loadsSkills);
+        await using var runtime = CreateRuntime();
         var runtimeResult = await runtime.TestServerAsync(
             new McpRuntimeRequest
             {

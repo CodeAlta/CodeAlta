@@ -59,7 +59,8 @@ public sealed partial class McpPlugin : PluginBase
         // What the servers are given of the secrets of the store is masked by the host from then on.
         _connections = new McpSessionConnections(_configCache, options.ShowsApps, options.LoadsSkills) { SecretIssued = MaskSecret, BoundSecrets = BoundSecretsOfHost };
         // What the presentation saves through it is read again at once by the runtime and the prompt.
-        _managementService = new McpManagementService(home, _configCache, options.ShowsApps, options.LoadsSkills);
+        // A test or a sign-in of the dialog starts a server with the secrets the sessions give it.
+        _managementService = new McpManagementService(home, _configCache, options.ShowsApps, options.LoadsSkills) { SecretIssued = MaskSecret, BoundSecrets = BoundSecretsOfHost };
         _skills = options.LoadsSkills ? new McpSkillServices(new McpSkillApprovalStore(McpSkillApprovalStore.PathOf(home)), new McpSkillContentCache()) : null;
         if (createPresentation is not null)
         {

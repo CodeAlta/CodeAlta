@@ -1415,7 +1415,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         DownloadAllowed = roots.Home is null,
                     };
                     builder.AddClaudeCliService(claudeCli);
-                    mcpServers = new McpServersService(host.ProjectCatalog, epoch, options.McpHome);
+                    // A test or an authorization of a server starts it with the secrets a session gives it, and what fails is masked as the sessions are.
+                    mcpServers = new McpServersService(host.ProjectCatalog, epoch, options.McpHome,
+                        new McpHostSecrets(host.ModelProviderRegistry.SecretIssued, host.ModelProviderRegistry.BoundSecrets, host.AgentHub.SecretMasker is { } hostMasker ? hostMasker.MaskText : null));
                     builder.AddMcpServersService(mcpServers);
                     var agentPrompts = new AgentPromptsService(host.ProjectCatalog, epoch, userProfileRoot: options.OtherToolsHome);
                     builder.AddAgentPromptsService(agentPrompts);

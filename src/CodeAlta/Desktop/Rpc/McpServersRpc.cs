@@ -51,12 +51,10 @@ internal sealed class McpServersService
     // A test tells a server what the sessions of the window tell it: a server that publishes skills lists them then.
     private readonly McpManagementService _management = new(HostOptions);
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly McpServerTest _test = static (key, paths, cancellationToken)
-        // Its own service: a test waits for a server to start, beside the listing and the edits of the other one.
-        => new McpManagementService(HostOptions).TestServerAsync(key, paths, cancellationToken);
-    private readonly McpServerLogin _login = static (key, paths, report, prompt, cancellationToken)
-        // Its own service: an authorization runs for minutes, beside the listing and the edits of the other one.
-        => new McpManagementService().LoginOAuthAsync(key, report, prompt, paths, cancellationToken);
+    // The secrets of the host: a test and an authorization start a server with what a session gives it. Null for a host without them.
+    private readonly McpHostSecrets? _secrets;
+    private readonly McpServerTest _test;
+    private readonly McpServerLogin _login;
     private readonly Lock _loginGate = new();
     private readonly CancellationTokenSource _closing = new();
     private Task? _activeLogin; // The running authorization, if any; guarded by the login gate.
@@ -66,6 +64,12 @@ internal sealed class McpServersService
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
     internal McpServersService()
     {
+        // Each its own service: a test waits for a server to start and an authorization runs for minutes, beside the listing
+        // and the edits of the other one.
+        _test = (key, paths, cancellationToken) => new McpManagementService(HostOptions) { SecretIssued = _secrets?.Issued, BoundSecrets = BoundSecrets }
+            .TestServerAsync(key, paths, cancellationToken);
+        _login = (key, paths, report, prompt, cancellationToken) => new McpManagementService { SecretIssued = _secrets?.Issued, BoundSecrets = BoundSecrets }
+            .LoginOAuthAsync(key, report, prompt, paths, cancellationToken);
     }
 
     /// <summary>Creates the service for an owned host.</summary>
@@ -75,13 +79,29 @@ internal sealed class McpServersService
     /// <exception cref="ArgumentNullException"><paramref name="projects"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
     internal McpServersService(ProjectCatalog projects, string epoch, McpHome home)
+        : this(projects, epoch, home, secrets: null)
+    {
+    }
+
+    /// <summary>Creates the service for an owned host that keeps secrets in vaults and masks the ones it gives.</summary>
+    /// <param name="projects">The host's project catalog, used to resolve a project id to its root.</param>
+    /// <param name="epoch">The host epoch that requests must name.</param>
+    /// <param name="home">The home that holds the global <c>.alta</c> folder, or the CodeAlta folder of a separate profile; default for the user's.</param>
+    /// <param name="secrets">The secrets of the host, or null for a host without them.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="projects"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
+    internal McpServersService(ProjectCatalog projects, string epoch, McpHome home, McpHostSecrets? secrets)
+        : this()
     {
         ArgumentNullException.ThrowIfNull(projects);
         ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
         _projects = projects;
         _epoch = epoch;
         _home = home;
+        _secrets = secrets;
     }
+
+    private Func<CodeAlta.Agent.Runtime.IBoundSecretSource?>? BoundSecrets => _secrets?.Bound is { } bound ? () => bound : null;
 
     /// <summary>Creates the service for an owned host over a literal authorization.</summary>
     /// <param name="projects">The host's project catalog, used to resolve a project id to its root.</param>
@@ -102,10 +122,11 @@ internal sealed class McpServersService
     /// <param name="epoch">The host epoch that requests must name.</param>
     /// <param name="home">The home that holds the global <c>.alta</c> folder, or the CodeAlta folder of a separate profile; default for the user's.</param>
     /// <param name="test">The test of one server.</param>
+    /// <param name="secrets">The secrets of the host, or null for a host without them.</param>
     /// <exception cref="ArgumentNullException"><paramref name="projects"/> or <paramref name="test"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
-    internal McpServersService(ProjectCatalog projects, string epoch, McpHome home, McpServerTest test)
-        : this(projects, epoch, home)
+    internal McpServersService(ProjectCatalog projects, string epoch, McpHome home, McpServerTest test, McpHostSecrets? secrets = null)
+        : this(projects, epoch, home, secrets)
     {
         ArgumentNullException.ThrowIfNull(test);
         _test = test;
@@ -379,7 +400,7 @@ internal sealed class McpServersService
     }
 
     // Never throws: every outcome is the answer. Runs off the caller's thread.
-    private static async Task<McpServerTestResponse> RunTestAsync(McpServerTest test, string key, McpManagementRequest paths, CancellationToken cancellationToken)
+    private async Task<McpServerTestResponse> RunTestAsync(McpServerTest test, string key, McpManagementRequest paths, CancellationToken cancellationToken)
     {
         try
         {
@@ -454,7 +475,7 @@ internal sealed class McpServersService
     }
 
     // Never throws: every outcome is the terminal event. Runs off the caller's thread.
-    private static async Task<McpServerLoginEvent> RunLoginAsync(McpServerLogin login, string key, McpManagementRequest paths,
+    private async Task<McpServerLoginEvent> RunLoginAsync(McpServerLogin login, string key, McpManagementRequest paths,
         ChannelWriter<McpServerLoginEvent> prompts, CancellationToken cancellationToken)
     {
         try
@@ -554,8 +575,11 @@ internal sealed class McpServersService
             ? address.AbsoluteUri : null;
     }
 
-    private static string? Detail(string? value)
+    // What a failure says, for the page: the host masks in it the secrets it gave out, the ones a server was just given included,
+    // before the text is cut.
+    private string? Detail(string? value)
     {
+        value = _secrets?.Mask is { } mask ? mask(value) : value;
         if (string.IsNullOrWhiteSpace(value)) return null;
         var text = new string(value.Select(static character => char.IsControl(character) ? ' ' : character).ToArray()).Trim();
         return text.Length <= MaximumDetailLength ? text : text[..MaximumDetailLength];
@@ -958,6 +982,14 @@ internal sealed record McpServerTestResponse(string Status, int Tools, string? D
 /// </summary>
 internal sealed record McpServerLoginEvent(string Kind, string? Url, int Tools, string? Detail, string? Code, DateTimeOffset? ExpiresAt = null);
 internal sealed record McpServerLogoutResponse(string Status, bool Removed);
+
+/// <summary>
+/// The secrets of the host for the servers a test or an authorization starts, as the sessions have them.
+/// </summary>
+/// <param name="Issued">Told each value of a secret given to a server, before the server gets it: the masking of the host.</param>
+/// <param name="Bound">The secrets kept in vaults the host holds, and its confirmations of the secrets that ask before use.</param>
+/// <param name="Mask">Masks, in a text shown to the user, the secrets the host gave out.</param>
+internal sealed record McpHostSecrets(Action<string>? Issued, CodeAlta.Agent.Runtime.IBoundSecretSource? Bound, Func<string?, string?>? Mask);
 
 /// <summary>The browser authorization of one server: tests supply a literal one.</summary>
 /// <param name="key">The server key.</param>

@@ -27,7 +27,11 @@ internal sealed partial class NodeSignIns(CodeAltaHost host, NodeProviders provi
     // How long the start of a sign-in waits for its first prompt.
     private static readonly TimeSpan PromptWait = TimeSpan.FromSeconds(60);
 
-    private readonly McpManagementService _mcp = mcp ?? new McpManagementService(NodeBuiltInPlugins.McpOptions(host.CatalogOptions.GlobalRoot));
+    // A sign-in starts a server with the secrets the sessions of the node give it.
+    private readonly McpManagementService _mcp = mcp ?? new McpManagementService(NodeBuiltInPlugins.McpOptions(host.CatalogOptions.GlobalRoot))
+    {
+        SecretIssued = host.ModelProviderRegistry.SecretIssued, BoundSecrets = () => host.ModelProviderRegistry.BoundSecrets,
+    };
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Attempt> _attempts = new(StringComparer.Ordinal);
 

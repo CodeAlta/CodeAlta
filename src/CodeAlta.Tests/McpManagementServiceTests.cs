@@ -634,6 +634,44 @@ public sealed class McpManagementServiceTests
     }
 
     [TestMethod]
+    public async Task TestServerAsync_GivesTheServerTheSecretsOfTheHost_AVaultIncluded_AndTellsTheHostEachValue()
+    {
+        using var project = TempDirectory.Create();
+        WriteTinyServerConfig(project.Path, "tiny", new Dictionary<string, string> { ["MCP_TEST_EXTRA_TOOL"] = "${secret:VAULT_TOOL}" });
+        new CodeAlta.Catalog.Secrets.LocalSecretStore(Path.Combine(_home.Path, ".alta")).Bind("VAULT_TOOL", "personal", "op://Private/Item/credential", "Private › Item › credential", "tests");
+        var request = new McpManagementRequest { ProjectDirectory = project.Path };
+
+        // A host without vaults: the server is not started without its secret.
+        var without = await new McpManagementService(_home.Path).TestServerAsync("tiny", request, CancellationToken.None);
+        Assert.AreEqual(McpManagementTestStatus.Failed, without.Status);
+        StringAssert.Contains(without.Diagnostics.Single(), "VAULT_TOOL");
+
+        // The secrets of the host, as the runtime of the sessions has them: the value is told to its masking, then given to the server.
+        var issued = new List<string>();
+        var uses = new List<string?>();
+        var service = new McpManagementService(_home.Path) { SecretIssued = issued.Add, BoundSecrets = () => new OneVault("VAULT_TOOL", "from_the_vault", uses) };
+        var result = await service.TestServerAsync("tiny", request, CancellationToken.None);
+
+        Assert.AreEqual(McpManagementTestStatus.Succeeded, result.Status, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.IsTrue(result.Tools.Any(static tool => tool.Name == "from_the_vault"));
+        CollectionAssert.Contains(issued, "from_the_vault");
+        StringAssert.StartsWith(uses.Last(), "MCP server tiny of ", "A secret that asks before use is asked for this server.");
+    }
+
+    // A vault of one secret that is unlocked, as the broker of the host answers for it.
+    private sealed class OneVault(string name, string value, List<string?> uses) : CodeAlta.Agent.Runtime.IBoundSecretSource
+    {
+        public CodeAlta.Agent.Runtime.BoundSecretRead ReadBound(string secret, string? use)
+        {
+            uses.Add(use);
+            return string.Equals(secret, name, StringComparison.OrdinalIgnoreCase)
+                ? CodeAlta.Agent.Runtime.BoundSecretRead.Of(value) : CodeAlta.Agent.Runtime.BoundSecretRead.Unavailable($"{secret} is not kept here.");
+        }
+
+        public string? AuthorizeUse(string secret, string? use) => null;
+    }
+
+    [TestMethod]
     public async Task TestServerAsync_ReportsInvalidHttpWithoutNetworkAccess()
     {
         using var project = TempDirectory.Create();

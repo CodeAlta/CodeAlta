@@ -345,6 +345,47 @@ public sealed class McpServersRpcTests
     }
 
     [TestMethod]
+    public async Task Test_StartsTheServerWithTheSecretsOfTheHost_AVaultIncluded_AndMasksWhatAFailureSays()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["tiny"] = new
+                {
+                    command = "dotnet", args = new[] { Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer.dll") },
+                    env = new Dictionary<string, string> { ["MCP_TEST_EXTRA_TOOL"] = "${secret:VAULT_TOOL}" },
+                },
+            },
+        }));
+        new CodeAlta.Catalog.Secrets.LocalSecretStore(Path.Combine(fixture.Home, ".alta")).Bind("VAULT_TOOL", "personal", "op://Private/Item/credential", "Private › Item › credential", "tests");
+
+        // A host without vaults cannot give the server its secret: the test says which one, and lists nothing.
+        var without = await fixture.Service.TestAsync(new(Epoch, null, "Global", "tiny"), default).WithinAsync(TestTime.Seconds(60));
+        Assert.AreEqual("test_failed", without.Status);
+        StringAssert.Contains(without.Detail, "VAULT_TOOL");
+
+        // With the secrets of the host, as a session has them: the server starts, and the host masks the value from then on.
+        var masker = new CodeAlta.Agent.Runtime.AgentSecretMasker(static () => []);
+        var vault = new OneVault("VAULT_TOOL", "from_the_vault");
+        var secrets = new McpHostSecrets(masker.Retain, vault, masker.MaskText);
+        var service = new McpServersService(fixture.Projects, Epoch, fixture.Home, secrets);
+        var tested = await service.TestAsync(new(Epoch, null, "Global", "tiny"), default).WithinAsync(TestTime.Seconds(60));
+        Assert.AreEqual("ok", tested.Status, tested.Detail);
+        Assert.IsTrue((await service.ListAsync(new(Epoch, null), default)).Servers.Single().Tools.Any(static tool => tool.Name == "from_the_vault"));
+        Assert.IsTrue(masker.Contains("the value from_the_vault"), "The value the server was given is told to the masking of the host.");
+        StringAssert.StartsWith(vault.Uses.Last(), "MCP server tiny of ", "The vault is asked for the use of this server.");
+
+        // What a failure says is masked before the page gets it.
+        var failing = fixture.WithTest((key, _, _) => Task.FromResult(new McpManagementServerTestResult
+        {
+            Server = key, Status = McpManagementTestStatus.Failed, Diagnostics = ["The server answered 401 to from_the_vault."],
+        }), secrets);
+        Assert.AreEqual(new McpServerTestResponse("test_failed", 0, "The server answered 401 to ***."), await failing.TestAsync(new(Epoch, null, "Global", "tiny"), default));
+    }
+
+    [TestMethod]
     public async Task Test_RunsOneAtATimeOnTheDefinitionInEffect_AndReportsFailuresByCode()
     {
         Assert.AreEqual(new McpServerTestResponse("unavailable", 0, null), await new McpServersService().TestAsync(new(Epoch, null, "Global", "local"), default));
@@ -779,6 +820,21 @@ public sealed class McpServersRpcTests
 
     private static JsonObject Server(string path, string key) => Servers(path)[key]!.AsObject();
 
+    // A vault of one secret that is unlocked, as the broker of the host answers for it.
+    private sealed class OneVault(string name, string value) : CodeAlta.Agent.Runtime.IBoundSecretSource
+    {
+        public List<string?> Uses { get; } = [];
+
+        public CodeAlta.Agent.Runtime.BoundSecretRead ReadBound(string secret, string? use)
+        {
+            Uses.Add(use);
+            return string.Equals(secret, name, StringComparison.OrdinalIgnoreCase)
+                ? CodeAlta.Agent.Runtime.BoundSecretRead.Of(value) : CodeAlta.Agent.Runtime.BoundSecretRead.Unavailable($"{secret} is not kept here.");
+        }
+
+        public string? AuthorizeUse(string secret, string? use) => null;
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root;
@@ -804,7 +860,7 @@ public sealed class McpServersRpcTests
         public ProjectDescriptor Project { get; }
         public McpServersService Service { get; }
         public McpServersService WithLogin(McpServerLogin login) => new(Projects, Epoch, Home, login);
-        public McpServersService WithTest(McpServerTest test) => new(Projects, Epoch, Home, test);
+        public McpServersService WithTest(McpServerTest test, McpHostSecrets? secrets = null) => new(Projects, Epoch, Home, test, secrets);
 
         // Keeps the tools of a server as CodeAlta does when it lists them, for the definition in effect in the project.
         public void ListTools(string server, params string[] tools)
