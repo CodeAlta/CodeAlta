@@ -617,9 +617,16 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
     }
 
     /// <summary>
-    /// Gives the page every request from now on, after the open requests it missed. A page that watches replaces the one
-    /// that watched before.
+    /// Gives the page every request from now on, after the open requests it missed and what each open instance shows now. A
+    /// page that watches replaces the one that watched before.
     /// </summary>
+    /// <remarks>
+    /// What an instance shows is said whole to a page that starts watching (its fragment, its title and status, its script and
+    /// its layout, or the state of an instance whose plugin is gone): what the plugin changed while no page watched was said to
+    /// no one, and a tab that stayed on the page would keep what it had. So a watch that is ended and made again, as a page in
+    /// development does, ends with what the instances show, whichever of the two the host hears last. A watch that was
+    /// cancelled before it started takes the place of none.
+    /// </remarks>
     /// <returns>The events, until the page goes away.</returns>
     internal async IAsyncEnumerable<CanvasEvent> WatchAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -628,12 +635,20 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
         int generation;
         lock (_gate)
         {
-            if (_disposed) yield break;
+            // A watch its page already ended must not take the place of the one the page made after it.
+            if (_disposed || cancellationToken.IsCancellationRequested) yield break;
             replaced = _outbox;
             _outbox = outbox;
             generation = ++_watchGeneration;
             foreach (var missed in _pageBacklog) outbox.Add(missed);
             _pageBacklog.Clear();
+            // Under the lock that every push takes: nothing is pushed between what is said here and what the page hears next.
+            foreach (var instance in _instances.Values.Where(static instance => instance is { Closed: false, Initialized: true }).OrderBy(static instance => instance.Order))
+            {
+                if (instance.State == "ready") PostUpdateLocked(instance, full: true, instance.Html);
+                else outbox.Add(new CanvasEvent("state") { InstanceId = instance.Id, State = instance.State });
+            }
+
             // A page that starts watching may have asked for its tabs before the plugins were there (a window that restores its tabs while the host starts):
             // the tabs that wait ask again.
             if (_runtime is not null) outbox.Add(new CanvasEvent("plugins"));

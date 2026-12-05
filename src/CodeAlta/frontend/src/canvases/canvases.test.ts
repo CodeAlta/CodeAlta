@@ -104,6 +104,23 @@ test("the layout of a tab follows the view of its plugin: a document, or the who
   assert.equal(canvasView(filled, { kind: "refused", phase: "missing" }).fill, false);
 });
 
+test("a tab that is told again what its instance shows, when the page watches again, takes it whole", () => {
+  const blank = { phase: "loading" as const, instanceId: null, revision: 0, htmlRevision: 0, html: "", title: null, statusText: null, actions: false, script: null, scriptProblem: null, input: null, fill: false };
+  const opened = canvasView(canvasView(blank, { kind: "opening" }),
+    { kind: "opened", instanceId: "i", revision: 4, html: "<p>old</p>", title: "Scene", statusText: "1 of 2", actions: false, script: "/plugin/k/one/ui/scene.js", scriptProblem: null, input: null, fill: false });
+  // What the host says when a watch starts: the instance whole, at the revision it has. It may be the one the tab already has, or a newer one
+  // the page never heard of (the plugin was reloaded, or pushed, while no page watched).
+  const whole = (revision: number, fields: Partial<Extract<CanvasInstanceEvent, { kind: "update" }>> = {}): CanvasInstanceEvent =>
+    ({ kind: "update", revision, html: "<p>old</p>", title: "Scene", statusText: "1 of 2", actions: false, state: "ready", script: "/plugin/k/one/ui/scene.js", scriptProblem: "", layout: "", ...fields });
+  assert.deepEqual(canvasView(opened, { kind: "event", event: whole(4) }), opened, "what the tab already shows changes nothing of it");
+  const missed = canvasView(opened, { kind: "event", event: whole(6, { html: "<p>new</p>", statusText: "", script: "/plugin/k/two/ui/scene.js", layout: "fill" }) });
+  assert.deepEqual([missed.html, missed.statusText, missed.script, missed.fill, missed.revision, missed.htmlRevision], ["<p>new</p>", null, "/plugin/k/two/ui/scene.js", true, 6, 6]);
+  // A tab that showed its placeholder (its plugin had stopped) has its content again.
+  const stopped = canvasView(opened, { kind: "event", event: { kind: "state", state: "plugin_stopped" } });
+  assert.equal(stopped.phase, "stopped");
+  assert.deepEqual([canvasView(stopped, { kind: "event", event: whole(6) }).phase, canvasView(stopped, { kind: "event", event: whole(6) }).html], ["ready", "<p>old</p>"]);
+});
+
 test("the script of a tab follows its plugin: set when it opens, replaced when the plugin is reloaded, and held back by the tab until it is shown", () => {
   const opened = canvasView(canvasView({ phase: "loading", instanceId: null, revision: 0, htmlRevision: 0, html: "", title: null, statusText: null, actions: false, script: null, scriptProblem: null, input: null, fill: false }, { kind: "opening" }),
     { kind: "opened", instanceId: "i", revision: 1, html: "<p>a</p>", title: "Board", statusText: null, actions: false, script: "/plugin/k/one/ui/board.js", scriptProblem: null, input: "{\"a\":1}", fill: false });

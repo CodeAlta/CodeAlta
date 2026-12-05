@@ -369,6 +369,45 @@ public sealed class CanvasesRpcTests
     }
 
     [TestMethod]
+    public async Task APageThatStartsWatching_IsToldWhatEachOpenInstanceShowsNow_WhateverWasPushedWhileNoneWatched()
+    {
+        await using var fixture = await Fixture.CreateAsync(watch: false);
+        var notes = await fixture.OpenAsync("notes", project: "p1");
+        var scripted = await fixture.OpenAsync("scripted");
+        // No page watches: what the plugin pushes is said to no one.
+        fixture.Plugin.Counter = 7;
+        await fixture.Plugin.Contexts[notes.InstanceId!].InvalidateAsync();
+        await fixture.Plugin.Contexts[notes.InstanceId!].SetTitleAsync("Notes of p1");
+
+        // The page of a window in development: it watches, ends its watch, and watches again. Each watch starts with what the
+        // instances show, whole, so the one that stays has it.
+        using (var first = fixture.Watch()) Assert.IsNotNull((await first.NextAsync("update")).Html);
+        using var page = fixture.Watch();
+        var told = new[] { await page.NextAsync("update"), await page.NextAsync("update") };
+        var notesNow = told.Single(value => value.InstanceId == notes.InstanceId);
+        Assert.AreEqual(("<p>notes p1: 7</p>", "Notes of p1", "ready", string.Empty, string.Empty), (notesNow.Html, notesNow.Title, notesNow.State, notesNow.Script, notesNow.Layout));
+        Assert.AreEqual(false, notesNow.Actions);
+        Assert.IsTrue(notesNow.Revision > notes.Revision, "The revision is the one of what the instance shows now.");
+        var scriptedNow = told.Single(value => value.InstanceId == scripted.InstanceId);
+        Assert.AreEqual(("<p>scripted</p>", "ready", scripted.Script, "fill"), (scriptedNow.Html, scriptedNow.State, scriptedNow.Script, scriptedNow.Layout));
+
+        // What is pushed next comes after it, to the page that watches.
+        fixture.Plugin.Counter = 8;
+        await fixture.Plugin.Contexts[notes.InstanceId!].InvalidateAsync();
+        Assert.AreEqual("<p>notes p1: 8</p>", (await page.NextAsync("update")).Html);
+
+        // A watch its page ended before the host heard of it takes the place of none: the page that watches goes on hearing.
+        using var ended = new CancellationTokenSource();
+        ended.Cancel();
+        var generation = fixture.Broker.WatchGeneration;
+        await foreach (var value in fixture.Service.WatchAsync(new(Epoch), ended.Token)) Assert.Fail($"A watch that was ended heard {value.Kind}.");
+        Assert.AreEqual(generation, fixture.Broker.WatchGeneration);
+        fixture.Plugin.Counter = 9;
+        await fixture.Plugin.Contexts[notes.InstanceId!].InvalidateAsync();
+        Assert.AreEqual("<p>notes p1: 9</p>", (await page.NextAsync("update")).Html);
+    }
+
+    [TestMethod]
     public void TheOutbox_KeepsTheScriptOfAReloadedPlugin_WhateverThePushAroundIt()
     {
         // A fragment waits, then the plugin is reloaded: the page must hear of the new script.
@@ -1102,7 +1141,10 @@ public sealed class BoardsPlugin : PluginBase
         var second = fixture.Watch();
         await context.UpdateAsync("<p>for the new page</p>");
 
-        Assert.AreEqual("<p>for the new page</p>", (await second.NextAsync("update")).Html);
+        // The new page hears what the canvas showed when it started watching, then the push, or the two as one event.
+        var heard = await second.NextAsync("update");
+        if (heard.Html == "<p>board k</p>") heard = await second.NextAsync("update");
+        Assert.AreEqual("<p>for the new page</p>", heard.Html);
         // A page that starts watching hears first that the plugins are there; the channel of a page ends once it was read.
         await first.NextAsync("plugins");
         await first.EndedAsync();
