@@ -21,7 +21,8 @@ public sealed record AgentSessionHistoryEntry(long Offset, AgentEvent Event)
 /// <param name="Next">Next unconsumed position (forward) or exclusive older-page boundary (reverse); null at the respective observed end.</param>
 /// <param name="TailOmitted">
 /// The last record of the journal was left out: its JSON is malformed, or it has no line end and cannot be read (a writer
-/// that stopped left it cut, or zeros in its place).
+/// that stopped left it cut, or zeros in its place) or is too large for a forward or a reverse page, which then leaves
+/// it out unread.
 /// </param>
 public sealed record AgentSessionHistoryPage(IReadOnlyList<AgentSessionHistoryEntry> Entries, AgentSessionHistoryCursor? Next, bool TailOmitted)
 {

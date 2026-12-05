@@ -14,7 +14,8 @@ internal static partial class AgentJournalHistoryReader
         ValidateCursor(sessionId, cursor);
         var stamp = getStamp();
         AgentSessionHistoryPage page;
-        try { page = await ReadTailAsync(stream, sessionId, cursor, getStamp, token).ConfigureAwait(false); }
+        // The record that is too large for a page is read here, up to its own limit: also a last one without its line end.
+        try { page = await ReadTailAsync(stream, sessionId, cursor, getStamp, leaveOutLargeTail: false, token).ConfigureAwait(false); }
         catch (AgentSessionHistoryException error) when (error.Code == "record_too_large")
         {
             // The legacy reader has validated encoding, revision and exclusive cursor boundary.
@@ -25,33 +26,14 @@ internal static partial class AgentJournalHistoryReader
             stream.Position = 0;
             await FillAsync(stream, prefix.AsMemory(0, (int)Math.Min(4, stamp.Length)), token).ConfigureAwait(false);
             var bom = prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf ? 3 : 0;
-            stream.Position = end - 1;
-            await FillAsync(stream, prefix.AsMemory(0, 1), token).ConfigureAwait(false);
-            var scan = prefix[0] == (byte)'\n' ? end - 1 : end;
-            var start = (long)bom;
-            var block = new byte[64 * 1024];
-            while (scan > bom)
-            {
-                token.ThrowIfCancellationRequested();
-                var from = Math.Max(bom, scan - block.Length);
-                // Include the preceding newline probe, but never scan an unbounded record.
-                from = Math.Max(from, end - TimelineRecordBytes - 1);
-                if (from >= scan) throw Failure("record_too_large");
-                stream.Position = from;
-                var count = (int)(scan - from);
-                if (await FillAsync(stream, block.AsMemory(0, count), token).ConfigureAwait(false) != count)
-                    throw Failure("history_changed");
-                var newline = block.AsSpan(0, count).LastIndexOf((byte)'\n');
-                if (newline >= 0) { start = from + newline + 1; break; }
-                scan = from;
-            }
-            if (end - start > TimelineRecordBytes) throw Failure("record_too_large");
+            var start = await LastRecordStartAsync(stream, end, bom, token).ConfigureAwait(false);
             var bytes = new byte[(int)(end - start)];
             stream.Position = start;
+            const int blockBytes = 64 * 1024;
             // Keep individual stream requests bounded even for the exceptional single-record page.
-            for (var offset = 0; offset < bytes.Length; offset += block.Length)
+            for (var offset = 0; offset < bytes.Length; offset += blockBytes)
             {
-                var count = Math.Min(block.Length, bytes.Length - offset);
+                var count = Math.Min(blockBytes, bytes.Length - offset);
                 if (await FillAsync(stream, bytes.AsMemory(offset, count), token).ConfigureAwait(false) != count)
                     throw Failure("history_changed");
             }
@@ -79,6 +61,34 @@ internal static partial class AgentJournalHistoryReader
         token.ThrowIfCancellationRequested();
         CheckStamp(stream, stamp, getStamp);
         return page with { Revision = new(sessionId, stamp.Length, stamp.LastWriteUtcTicks) };
+    }
+
+    // The start of the record that ends at `end`, after the line feed before it, when the record has at most the size
+    // of the largest record of a timeline: a larger one is not looked for further.
+    private static async Task<long> LastRecordStartAsync(Stream stream, long end, int bom, CancellationToken token)
+    {
+        var block = new byte[64 * 1024];
+        stream.Position = end - 1;
+        await FillAsync(stream, block.AsMemory(0, 1), token).ConfigureAwait(false);
+        var scan = block[0] == (byte)'\n' ? end - 1 : end;
+        var start = (long)bom;
+        while (scan > bom)
+        {
+            token.ThrowIfCancellationRequested();
+            var from = Math.Max(bom, scan - block.Length);
+            // Include the preceding newline probe, but never scan an unbounded record.
+            from = Math.Max(from, end - TimelineRecordBytes - 1);
+            if (from >= scan) throw Failure("record_too_large");
+            stream.Position = from;
+            var count = (int)(scan - from);
+            if (await FillAsync(stream, block.AsMemory(0, count), token).ConfigureAwait(false) != count)
+                throw Failure("history_changed");
+            var newline = block.AsSpan(0, count).LastIndexOf((byte)'\n');
+            if (newline >= 0) { start = from + newline + 1; break; }
+            scan = from;
+        }
+
+        return end - start > TimelineRecordBytes ? throw Failure("record_too_large") : start;
     }
 
     internal static async Task<AgentHistorySourceChunk> ReadSourceAsync(Stream stream, AgentHistoryRevision revision,

@@ -18,9 +18,10 @@ public sealed class AgentSessionHistoryTests
         Assert.AreEqual(200L, page.Next!.Offset);
         Assert.IsTrue(stream.BytesRead <= AgentJournalHistoryReader.PageBytes + 5);
         Assert.IsTrue(stream.MaximumRequest <= AgentJournalHistoryReader.PageBytes);
-        using var huge = new ProbeStream(Encoding.UTF8.GetBytes(new string('x', 400_000)));
+        // One more byte than the page and its probes: the last of the journal, which says that the record has its line end.
+        using var huge = new ProbeStream(Encoding.UTF8.GetBytes(new string('x', 400_000) + "\n"));
         await Error("record_too_large", () => Read(huge));
-        Assert.IsTrue(huge.BytesRead <= AgentJournalHistoryReader.PageBytes + 5);
+        Assert.IsTrue(huge.BytesRead <= AgentJournalHistoryReader.PageBytes + 6);
 
         // The byte window ends inside record four, not at the 100-record quota.
         var lines = Enumerable.Range(0, 5).Select(i => Line(new AgentContentCompletedEvent(new("p"),
@@ -292,6 +293,51 @@ public sealed class AgentSessionHistoryTests
         var older = await AgentJournalHistoryReader.ReadTimelineAsync(large, "selected", newest.Next, () => new(large.Length, 7), CancellationToken.None);
         Assert.AreEqual(1, older.Entries.Count);
         Assert.IsNull(older.Next);
+    }
+
+    // The last record of a journal can be a large tool result that a power loss cut: too large for a forward or a
+    // reverse page, it is left out of them unread, as a smaller one is, and the records before it are still paged.
+    [TestMethod]
+    public async Task ForwardAndReversePages_LeaveOutALastRecordWithoutItsLineEnd_ThatIsTooLargeForAPage()
+    {
+        var line = Encoding.UTF8.GetBytes(Line());
+        // Within the window of a page, then larger than it; zeros, then a tool result cut in its text.
+        foreach (var size in new[] { AgentJournalHistoryReader.RecordBytes + 1024, AgentJournalHistoryReader.PageBytes + 1024, 2 * 1024 * 1024 })
+        {
+            foreach (var cut in new byte[][] { new byte[size], Encoding.UTF8.GetBytes("{\"$type\":\"contentCompleted\",\"kind\":\"ToolOutput\",\"content\":\"" + new string('x', size)) })
+            {
+                byte[] journal = [.. line, .. line, .. cut];
+                using var forward = new ProbeStream(journal);
+                var page = await Read(forward);
+                Assert.AreEqual(2, page.Entries.Count, $"{size}");
+                Assert.IsTrue(page.TailOmitted);
+                Assert.IsNull(page.Next);
+
+                using var reverse = new ProbeStream(journal);
+                var entries = new List<AgentSessionHistoryEntry>();
+                var omitted = false;
+                AgentSessionHistoryCursor? cursor = null;
+                do
+                {
+                    var tail = await ReadTail(reverse, cursor);
+                    omitted |= tail.TailOmitted;
+                    entries.InsertRange(0, tail.Entries);
+                    cursor = tail.Next;
+                }
+                while (cursor is not null);
+                Assert.IsTrue(omitted, $"{size}");
+                CollectionAssert.AreEqual(new long[] { 0, line.Length }, entries.Select(static entry => entry.Offset).ToArray(), $"{size}");
+
+                // The same bytes with their line end are a record too large for these pages, and so is one that fills more than a timeline reads.
+                using var terminated = new ProbeStream([.. journal, (byte)'\n']);
+                await Error("record_too_large", () => Read(terminated));
+                await Error("record_too_large", () => ReadTail(terminated));
+            }
+        }
+
+        using var endless = new ProbeStream([.. line, .. new byte[AgentJournalHistoryReader.TimelineRecordBytes + 1024]]);
+        await Error("record_too_large", () => Read(endless));
+        await Error("record_too_large", () => ReadTail(endless));
     }
 
     private static Task<AgentSessionHistoryPage> ReadTimeline(Stream stream) =>

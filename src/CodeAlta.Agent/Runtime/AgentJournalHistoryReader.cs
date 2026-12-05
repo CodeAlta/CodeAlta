@@ -69,13 +69,23 @@ internal static partial class AgentJournalHistoryReader
         var position = 0;
         var physicalRecords = 0;
         var tailOmitted = false;
+        var reachedEnd = false;
         while (position < count && physicalRecords < 100)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var newline = buffer.AsSpan(position, count - position).IndexOf((byte)'\n');
             var terminated = newline >= 0;
             var length = terminated ? newline : count - position;
-            if (length > RecordBytes) throw Failure("record_too_large");
+            if (length > RecordBytes)
+            {
+                // A record too large for a page that has no line feed up to the end of the journal is its last record,
+                // left unfinished by a writer that stopped: it is left out unread, as a smaller one that cannot be read.
+                if (terminated || await HasLineFeedAsync(stream, start + count, start + position, stamp.Length, cancellationToken).ConfigureAwait(false))
+                    throw Failure("record_too_large");
+                tailOmitted = true;
+                reachedEnd = true;
+                break;
+            }
             // A partial record at the page limit remains entirely unconsumed for the next page.
             if (!terminated && start + count < stamp.Length) break;
             var end = position + length + (terminated ? 1 : 0);
@@ -109,16 +119,46 @@ internal static partial class AgentJournalHistoryReader
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (getStamp() != stamp || stream.Length != stamp.Length) throw Failure("history_changed");
-        var nextOffset = start + position;
+        var nextOffset = reachedEnd ? stamp.Length : start + position;
         var next = nextOffset < stamp.Length ? new AgentSessionHistoryCursor(sessionId, stamp.Length, stamp.LastWriteUtcTicks, nextOffset) : null;
         return new(entries.ToArray(), next, tailOmitted);
+    }
+
+    // Whether the journal holds a line feed in [from, length). A journal that ends with one, as nearly all do, is
+    // answered by its last byte. Otherwise it is looked for, no further than the largest record of a timeline after
+    // the start of the record that is asked about: beyond it the record is too large either way.
+    private static async Task<bool> HasLineFeedAsync(Stream stream, long from, long recordStart, long length, CancellationToken cancellationToken)
+    {
+        if (length - recordStart > TimelineRecordBytes) return true;
+        if (from >= length) return false;
+        var block = new byte[64 * 1024];
+        stream.Position = length - 1;
+        if (await FillAsync(stream, block.AsMemory(0, 1), cancellationToken).ConfigureAwait(false) != 1) throw Failure("history_changed");
+        if (block[0] == (byte)'\n') return true;
+        stream.Position = from;
+        for (var position = from; position < length;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var count = await FillAsync(stream, block.AsMemory(0, (int)Math.Min(block.Length, length - position)), cancellationToken).ConfigureAwait(false);
+            if (count == 0) throw Failure("history_changed");
+            if (block.AsSpan(0, count).Contains((byte)'\n')) return true;
+            position += count;
+        }
+
+        return false;
     }
 
     // A reverse page cursor's offset is the exclusive end (the first record of the newer page).
     // The returned entries remain in journal order. This probes at most one bounded window,
     // not the intervening journal; older corruption is reported when its page is requested.
-    internal static async Task<AgentSessionHistoryPage> ReadTailAsync(Stream stream, string sessionId,
+    internal static Task<AgentSessionHistoryPage> ReadTailAsync(Stream stream, string sessionId,
         AgentSessionHistoryCursor? cursor, Func<Stamp> getStamp, CancellationToken cancellationToken)
+        => ReadTailAsync(stream, sessionId, cursor, getStamp, leaveOutLargeTail: true, cancellationToken);
+
+    // `leaveOutLargeTail`: a last record without its line end that is too large for a page is left out unread, as one
+    // a writer that stopped left unfinished. False for the timeline, which reads such a record to know (see ReadTimelineAsync).
+    private static async Task<AgentSessionHistoryPage> ReadTailAsync(Stream stream, string sessionId,
+        AgentSessionHistoryCursor? cursor, Func<Stamp> getStamp, bool leaveOutLargeTail, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(getStamp);
@@ -157,7 +197,17 @@ internal static partial class AgentJournalHistoryReader
         var probe = start < windowStart ? 1 : 0;
         var aligned = probe == 0 || buffer[0] == (byte)'\n';
         var first = aligned ? probe : buffer.AsSpan(probe).IndexOf((byte)'\n') + probe + 1;
-        if ((!aligned && first == probe) || (first == count && start > bom)) throw Failure("record_too_large");
+        if ((!aligned && first == probe) || (first == count && start > bom))
+        {
+            // No record starts in the window. When it ends the journal without a line feed, what fills it is the last
+            // record, left unfinished: the page holds nothing, and the page before it ends where that record starts.
+            if (!leaveOutLargeTail || cursor is not null || buffer[count - 1] == (byte)'\n') throw Failure("record_too_large");
+            var tailStart = await LastRecordStartAsync(stream, end, bom, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (getStamp() != stamp || stream.Length != stamp.Length) throw Failure("history_changed");
+            return new([], tailStart > bom ? new AgentSessionHistoryCursor(sessionId, stamp.Length, stamp.LastWriteUtcTicks, tailStart) : null, true);
+        }
+
         var boundaries = new List<int>();
         if (first < count) boundaries.Add(first);
         for (var index = first; index < count; index++)
@@ -173,7 +223,14 @@ internal static partial class AgentJournalHistoryReader
             var recordEnd = index + 1 < boundaries.Count ? boundaries[index + 1] : count;
             var terminated = buffer[recordEnd - 1] == (byte)'\n';
             var length = recordEnd - position - (terminated ? 1 : 0);
-            if (length > RecordBytes) throw Failure("record_too_large");
+            if (length > RecordBytes)
+            {
+                // Without its line end, it is the last record of the journal, left unfinished.
+                if (terminated || !leaveOutLargeTail) throw Failure("record_too_large");
+                tailOmitted = true;
+                continue;
+            }
+
             if (!TryDecode(buffer.AsSpan(position, length), out var text))
             {
                 if (terminated) throw Failure("unsupported_format", start + position);
