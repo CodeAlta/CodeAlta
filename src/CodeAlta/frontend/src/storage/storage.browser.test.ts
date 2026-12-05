@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "../browserTarget";
+import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
 import { regionalFormatScript } from "../testRegion";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
@@ -254,8 +254,9 @@ test("Storage edits valid durations only and measures independently without clea
     await act(`${f}.setEpoch(null)`);
     assert.ok(await evaluate("document.body.textContent.includes('Storage settings unavailable')"));
   } finally {
-    socket?.close(); browser?.kill();
-    if (browser && browser.exitCode === null) await new Promise(resolve => browser!.once("exit", resolve));
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 99_999, method: "Browser.close" }));
+    socket?.close();
+    await endBrowser(browser);
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

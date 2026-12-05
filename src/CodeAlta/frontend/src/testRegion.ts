@@ -2,10 +2,8 @@
  * Gives a test the regional format of a United States system, whatever the system it runs on.
  *
  * `formatLocale` follows the regional format of the system when it speaks the language of the application, so a
- * test that writes `$1,234.50` or `Oct 8, 2026` would pass on a US machine and fail on one set to English (Europe),
- * which writes `1,234.50 US$` and `8 Oct 2026`. The browser has no switch for it: `--lang` and
- * `Emulation.setLocaleOverride` leave the default locale of `Intl` as the system has it. Only the construction
- * without a locale is redirected, the one `formatLocale` reads; a format given a locale is untouched.
+ * test that expects `$1,234.50` or `Oct 8, 2026` needs a fixed region. Only the constructor call without a locale,
+ * the one `formatLocale` reads, is redirected; a format given a locale is untouched.
  */
 export const regionalFormatScript = (regional = "en-US"): string => `(() => {
   const original = Intl.DateTimeFormat;
