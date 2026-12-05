@@ -36,6 +36,85 @@ public sealed class ArtifactReviewTests
     }
 
     [TestMethod]
+    public void APersonCanEditTheirOwnComment_WhileKeepingMetadataAndRefusingAgentComments()
+    {
+        var anchor = new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Element, Page = "index.html", Selector = "#chart", TextSnippet = "p95 latency" };
+        var comments = ArtifactReview.Open(new ArtifactReviewComments(), anchor, "abc123", "Alex", ArtifactReviewAuthorKinds.User, "Use a log scale.", Now);
+        var threadId = comments.Threads[0].Id!;
+        var userCommentId = comments.Threads[0].Comments[0].Id!;
+        comments.Threads[0].Comments[0].Attachments = ["pictures/shot.png"];
+        comments = ArtifactReview.Reply(comments, threadId, "CodeAlta", ArtifactReviewAuthorKinds.Agent, "Done.", Now.AddMinutes(1));
+        var agentCommentId = comments.Threads[0].Comments[1].Id!;
+        comments = ArtifactReview.Address(comments, threadId);
+
+        // Editing with the same text is a clean no-op and does not stamp UpdatedAt.
+        var unchanged = ArtifactReview.Edit(comments, threadId, userCommentId, ArtifactReviewAuthorKinds.User, "Use a log scale.", Now.AddMinutes(2));
+        Assert.IsNull(unchanged.Threads[0].Comments[0].UpdatedAt);
+
+        // Editing updates Body and UpdatedAt while keeping Id, Author, CreatedAt, Attachments and thread Status intact.
+        var editedAt = Now.AddMinutes(3);
+        var edited = ArtifactReview.Edit(comments, threadId, userCommentId, ArtifactReviewAuthorKinds.User, "Use a log-10 scale with minor ticks.", editedAt);
+        var updated = edited.Threads[0].Comments[0];
+        Assert.AreEqual("Use a log-10 scale with minor ticks.", updated.Body);
+        Assert.AreEqual(editedAt, updated.UpdatedAt);
+        Assert.AreEqual((userCommentId, "Alex", ArtifactReviewAuthorKinds.User, Now), (updated.Id, updated.Author, updated.AuthorKind, updated.CreatedAt));
+        CollectionAssert.AreEqual(new[] { "pictures/shot.png" }, updated.Attachments!.ToArray());
+        Assert.AreEqual(ArtifactReviewStatuses.Addressed, edited.Threads[0].Status, "Editing a comment leaves the thread state as it was.");
+
+        // Round-trip through JSON preserves UpdatedAt and leaves unedited comments without it.
+        var roundTrip = ArtifactReview.Read(ArtifactReview.Write(edited));
+        Assert.AreEqual(ArtifactManifestState.Current, roundTrip.State);
+        Assert.AreEqual(editedAt, roundTrip.Comments!.Threads[0].Comments[0].UpdatedAt);
+        Assert.IsNull(roundTrip.Comments.Threads[0].Comments[1].UpdatedAt);
+
+        // Refusals: agent caller, agent-authored comment, empty text, unknown ids.
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.Edit(edited, threadId, userCommentId, ArtifactReviewAuthorKinds.Agent, "Nope.", Now.AddMinutes(4)));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.Edit(edited, threadId, agentCommentId, ArtifactReviewAuthorKinds.User, "Changed agent.", Now.AddMinutes(4)));
+        Assert.ThrowsExactly<ArgumentException>(() => ArtifactReview.Edit(edited, threadId, userCommentId, ArtifactReviewAuthorKinds.User, "   ", Now.AddMinutes(4)));
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.Edit(edited, "no-thread", userCommentId, ArtifactReviewAuthorKinds.User, "x", Now.AddMinutes(4)));
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.Edit(edited, threadId, "no-comment", ArtifactReviewAuthorKinds.User, "x", Now.AddMinutes(4)));
+    }
+
+    [TestMethod]
+    public void APersonCanRemoveACommentOrWholeThread_WhileAgentsAreRefused()
+    {
+        var anchor = new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Element, Page = "index.html", Selector = "#chart", TextSnippet = "p95 latency" };
+        var comments = ArtifactReview.Open(new ArtifactReviewComments(), anchor, "abc123", "Alex", ArtifactReviewAuthorKinds.User, "First.", Now);
+        var t1 = comments.Threads[0].Id!;
+        comments = ArtifactReview.Reply(comments, t1, "CodeAlta", ArtifactReviewAuthorKinds.Agent, "Done.", Now.AddMinutes(1));
+        comments = ArtifactReview.Reply(comments, t1, "Alex", ArtifactReviewAuthorKinds.User, "One more tweak.", Now.AddMinutes(2));
+        var c1 = comments.Threads[0].Comments[0].Id!;
+        var cAgent = comments.Threads[0].Comments[1].Id!;
+        var cReply = comments.Threads[0].Comments[2].Id!;
+        comments = ArtifactReview.Open(comments, new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Document }, "abc123", "Alex", ArtifactReviewAuthorKinds.User, "Solo note.", Now.AddMinutes(3));
+        var t2 = comments.Threads[1].Id!;
+        var cSolo = comments.Threads[1].Comments[0].Id!;
+
+        // Removing a reply leaves the rest of the thread intact.
+        var withoutReply = ArtifactReview.DeleteComment(comments, t1, cReply, ArtifactReviewAuthorKinds.User);
+        Assert.HasCount(2, withoutReply.Threads);
+        CollectionAssert.AreEqual(new[] { c1, cAgent }, withoutReply.Threads[0].Comments.Select(static c => c.Id).ToArray());
+
+        // Removing the sole comment of a thread removes the thread itself so the review stays valid.
+        var withoutSolo = ArtifactReview.DeleteComment(withoutReply, t2, cSolo, ArtifactReviewAuthorKinds.User);
+        Assert.HasCount(1, withoutSolo.Threads);
+        Assert.AreEqual(t1, withoutSolo.Threads[0].Id);
+        Assert.AreEqual(ArtifactManifestState.Current, ArtifactReview.Read(ArtifactReview.Write(withoutSolo)).State);
+
+        // Removing a whole thread (even when an agent has replied) removes it completely.
+        var empty = ArtifactReview.DeleteThread(withoutSolo, t1, ArtifactReviewAuthorKinds.User);
+        Assert.IsEmpty(empty.Threads);
+        Assert.AreEqual(ArtifactManifestState.Current, ArtifactReview.Read(ArtifactReview.Write(empty)).State);
+
+        // Refusals: agents cannot delete, person cannot delete an agent's comment individually, unknown ids throw.
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.DeleteComment(comments, t1, cReply, ArtifactReviewAuthorKinds.Agent));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.DeleteComment(comments, t1, cAgent, ArtifactReviewAuthorKinds.User));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.DeleteThread(comments, t1, ArtifactReviewAuthorKinds.Agent));
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.DeleteThread(comments, "no-thread", ArtifactReviewAuthorKinds.User));
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.DeleteComment(comments, t1, "no-comment", ArtifactReviewAuthorKinds.User));
+    }
+
+    [TestMethod]
     public void TheComments_AreSavedInTheReviewFolder_AndReadBackWithWhatThisVersionDoesNotKnow()
     {
         var folder = Path.Combine(Path.GetTempPath(), "codealta-artifact-review-" + Guid.NewGuid().ToString("N"), "review");

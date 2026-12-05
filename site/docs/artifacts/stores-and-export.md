@@ -14,13 +14,14 @@ In CodeAlta Desktop, choose **Export the artifact** in the bar of its tab, then 
 | --- | --- |
 | CodeAlta artifact (`.alta-artifact.zip`) | The artifact as it is, for another CodeAlta: `alta artifact unpack` installs it as a [copy from outside](readme.md#copies-from-outside). |
 | Single HTML file | The page in one file that opens in any web browser, without a network: its styles, scripts and images are written into it. |
-| Word document | The headings, text, lists, tables, links and images of the page. What a script draws and a layout made with CSS are not kept. |
-| PDF document | The page as a web browser prints it. |
+| Word document (`.docx`) | Reflowable headings, text, lists, tables, links and images for Page artifacts; browser-measured landscape editable slides (1 slide per page with native text, tables, charts, and pictures) for Slides and fixed-canvas types. |
+| PowerPoint deck (`.pptx`) | Native editable slides with measured typography, shapes, tables, charts, click builds, and Morph transitions (for Slides, Page, and custom `IArtifactDocumentSource` types). |
+| PDF document (`.pdf`) | Vector PDF printed cleanly by a local Chromium browser (matching 16:9 slide geometry for Slides). |
 | PNG image | A picture of the whole page. |
 
-PDF and PNG need a Chromium browser on the computer (Edge, Chrome). A plugin can add formats.
+PowerPoint, PDF, PNG, and browser-measured Word exports use a local Chromium browser (Edge or Chrome) when available; PowerPoint and Word also support a pure-C# fallback. Slides adds offline HTML (`html`), offline web bundle (`slides-web-zip`), and speaker notes (`notes`), and any plugin can add formats or implement `IArtifactDocumentSource` to plug directly into the shared `docx`/`pptx`/`pdf` engine.
 
-The zip is the one format that carries the artifact whole, with its files and the libraries it uses; the others are what the page shows. A page written in Markdown exports as the zip or as a Word document: the single HTML file, the PDF and the PNG are made from a page of HTML. A script that the page imports as a module from another file is not written into the single HTML file, and is listed as lost.
+The zip is the one format that carries the artifact whole, with its files and the libraries it uses; the others are what the page shows. Markdown pages export to Word, PDF, PowerPoint, and zip. A script that the page imports as a module from another file is not written into the single HTML file, and is listed as lost.
 
 After an export, **What this format did not keep** lists what the file lost, such as a chart a script draws in a Word document.
 

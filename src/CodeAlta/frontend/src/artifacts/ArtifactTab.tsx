@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, HTMLSelect, Menu, MenuDivider, MenuItem, PopoverNext, SegmentedControl, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
@@ -24,7 +24,8 @@ import { NotesDrawer } from "./slides/NotesDrawer";
 import { extractNotesFromInspect } from "./slides/notesModel";
 import { SlideInsertBar } from "./slides/SlideInsertBar";
 import { SlideSorter } from "./slides/SlideSorter";
-import { PresenterView } from "./slides/PresenterView";
+import { PresenterView, type PresenterControllerHandle } from "./slides/PresenterView";
+import { ArtifactActionRegistry, ArtifactViewActionError, registerLiveArtifactTab, safeJson } from "./artifactActions";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import { slideHostDropEvent, type SlideHostDropDetail } from "../hostDrops";
 
@@ -140,7 +141,7 @@ export function messagePreview(text: string): string {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null, onPickFile }: {
+export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onClose, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null, onPickFile }: {
   api: ArtifactsApi;
   /** The space the window shows: a plugin brings the type of an artifact, its stores and its formats to the spaces it is assigned to. */
   spaceId?: string | null;
@@ -152,6 +153,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   title?: string | null;
   visible: boolean;
   onActivate: () => void;
+  /** Closes this artifact tab when requested by `alta artifact view close`. */
+  onClose?: () => void;
   /** The artifact was read: its title, for the tab. */
   onTitle?: (title: string) => void;
   /** Opens a link to the web the user clicked in the page, outside the window; false when it is not opened. */
@@ -562,10 +565,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [editingSaving, setEditingSaving] = useState(false);
   const [editingLoading, setEditingLoading] = useState(false);
   const [editingError, setEditingError] = useState<string | null>(null);
+  const [editingSlideMeta, setEditingSlideMeta] = useState<Readonly<{ sourceFile: string; startLine: number; spanSha256: string }> | null>(null);
   const editingLoadGenRef = useRef(0);
   const editingMarkdownRef = useRef("");
   const editingSavedMarkdownRef = useRef("");
   const editingBaseRevisionRef = useRef("");
+  const editingSlideMetaRef = useRef<Readonly<{ sourceFile: string; startLine: number; spanSha256: string }> | null>(null);
+  editingSlideMetaRef.current = editingSlideMeta;
   const pendingEditBoardIdRef = useRef<string | null>(null);
   const artboardEditorRef = useRef<MarkdownEditorHandle | null>(null);
   const stageViewModeRef = useRef(stageViewMode);
@@ -585,6 +591,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingSaving(false);
     setEditingLoading(false);
     setEditingError(null);
+    setEditingSlideMeta(null);
     setSelection([]);
     setLastFocusedBoardId(null);
     boardInitializedRef.current = null;
@@ -638,6 +645,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
 
   // Frozen, allowlisted fullscreen audience presentation show (e.g. type: "slides").
   const [presentShow, setPresentShow] = useState<ArtifactPresentShow | null>(null);
+  const presenterControllerRef = useRef<PresenterControllerHandle | null>(null);
+  const actionRegistry = useMemo(() => new ArtifactActionRegistry(), []);
+  const [registeredActionTick, setRegisteredActionTick] = useState(0);
+  useEffect(() => actionRegistry.subscribe(() => setRegisteredActionTick(n => n + 1)), [actionRegistry]);
+  const [notesOpenRequest, setNotesOpenRequest] = useState<Readonly<{ open: boolean; seq: number }> | null>(null);
   const [presentBusy, setPresentBusy] = useState(false);
   const [presentNote, setPresentNote] = useState<string | null>(null);
   const presentShowRef = useRef<ArtifactPresentShow | null>(null);
@@ -942,33 +954,57 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     const cur = editingStateRef.current;
     if (!cur.editingBoardId || !cur.editingLoaded || cur.editingSaving || !cur.board) return false;
     const artboard = cur.board.artboards.find(b => b.id === cur.editingBoardId);
-    if (!artboard?.docId || !artboard.docKind) return false;
+    if (!artboard) return false;
+    const isSlideEdit = cur.board.kind === "slides";
+    if (!isSlideEdit && (!artboard.docId || !artboard.docKind)) return false;
     const targetBoardId = cur.editingBoardId;
     const savingText = artboardEditorRef.current?.getValue() ?? editingMarkdownRef.current;
     const baseRev = editingBaseRevisionRef.current || revisionOf.current;
     setEditingSaving(true);
     setEditingError(null);
     try {
-      const op = artboard.docKind === "notes" ? "upsert-artboard" : "upsert-doc";
-      const input = artboard.docKind === "notes"
+      const slideMeta = editingSlideMetaRef.current;
+      const op = isSlideEdit ? "set-slide-source" : (artboard.docKind === "notes" ? "upsert-artboard" : "upsert-doc");
+      const input = isSlideEdit
         ? {
-            id: artboard.id,
-            page: artboard.page,
-            title: artboard.title,
-            kind: "notes",
-            width: artboard.width,
-            height: artboard.height,
-            ...(artboard.mode ? { mode: artboard.mode } : {}),
+            slideId: artboard.id,
             markdown: savingText,
+            expectedSpanSha256: slideMeta?.spanSha256 ?? null,
           }
-        : { id: artboard.docId, markdown: savingText };
+        : artboard.docKind === "notes"
+          ? {
+              id: artboard.id,
+              page: artboard.page,
+              title: artboard.title,
+              kind: "notes",
+              width: artboard.width,
+              height: artboard.height,
+              ...(artboard.mode ? { mode: artboard.mode } : {}),
+              markdown: savingText,
+            }
+          : { id: artboard.docId, markdown: savingText };
       const reply = await runHostOperation(op, input, baseRev, true);
       if (reply.status === "ok") {
         if (editingStateRef.current.editingBoardId === targetBoardId) {
           editingBaseRevisionRef.current = reply.revision || revisionOf.current;
           editingSavedMarkdownRef.current = savingText;
+          if (isSlideEdit && typeof reply.output === "string") {
+            try {
+              const out = JSON.parse(reply.output) as { spanSha256?: string; sourceFile?: string };
+              if (out.spanSha256) {
+                setEditingSlideMeta(prev => ({
+                  sourceFile: out.sourceFile ?? prev?.sourceFile ?? artboard.sourceFile ?? "deck.md",
+                  startLine: prev?.startLine ?? 1,
+                  spanSha256: out.spanSha256!,
+                }));
+              }
+            } catch { /* ignore */ }
+          }
           // Only mark clean if the user has not typed further edits while the save was in flight.
-          setEditingDirty(editingMarkdownRef.current !== savingText);
+          const typedDuringSave = editingMarkdownRef.current !== savingText;
+          setEditingDirty(typedDuringSave);
+          reloadLatest.current(true);
+          return !typedDuringSave;
         }
         reloadLatest.current(true);
         return true;
@@ -991,7 +1027,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   saveEditArtboardRef.current = saveEditArtboard;
 
   const startEditArtboard = async (artboard: BoardArtboard) => {
-    if (!artboard.docId || !artboard.docKind || !host || !viewShown.current) return;
+    const curBoard = editingStateRef.current.board;
+    const isSlideEdit = curBoard?.kind === "slides";
+    if (!isSlideEdit && (!artboard.docId || !artboard.docKind)) return;
+    if (!host || !viewShown.current) return;
     const cur = editingStateRef.current;
     if (cur.editingSaving) return;
     if (cur.editingBoardId && cur.editingBoardId !== artboard.id && cur.editingLoaded) {
@@ -1012,11 +1051,35 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingLoading(true);
     setEditingDirty(false);
     setEditingError(null);
-    if (stageViewModeRef.current === "grid") setStageViewMode("board");
+    setEditingSlideMeta(null);
+    if (stageViewModeRef.current === "grid") setStageViewMode(isSlideEdit ? "focused" : "board");
     setActiveBoardPage(artboard.page);
     setSelection([`board:${artboard.id}`]);
     try {
       const loadRev = revisionOf.current;
+      if (isSlideEdit) {
+        const reply = await runHostOperation("get-slide-source", { slideId: artboard.id }, loadRev, false);
+        if (gen !== editingLoadGenRef.current) return;
+        if (reply.status !== "ok" || typeof reply.output !== "string") {
+          setEditingError(reply.message || "Could not load slide Markdown.");
+          setEditingLoading(false);
+          return;
+        }
+        const parsed = JSON.parse(reply.output) as { markdown?: string; sourceFile?: string; startLine?: number; spanSha256?: string };
+        const md = parsed.markdown ?? "";
+        editingMarkdownRef.current = md;
+        editingSavedMarkdownRef.current = md;
+        editingBaseRevisionRef.current = reply.revision || loadRev;
+        setEditingSlideMeta({
+          sourceFile: parsed.sourceFile || artboard.sourceFile || "deck.md",
+          startLine: parsed.startLine ?? 1,
+          spanSha256: parsed.spanSha256 ?? "",
+        });
+        setEditingMarkdown(md);
+        setEditingLoaded(true);
+        setEditingDirty(false);
+        return;
+      }
       const reply = await runHostOperation("get-model", {}, loadRev, false);
       if (gen !== editingLoadGenRef.current) return;
       if (reply.status !== "ok" || typeof reply.output !== "string") {
@@ -1066,6 +1129,24 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingDirty(false);
     setEditingLoading(false);
     setEditingError(null);
+    setEditingSlideMeta(null);
+  };
+
+  const openSlideInFullEditor = async (artboard: BoardArtboard) => {
+    if (!shell?.openArtifactFiles || !view) return;
+    if (editingSlideMeta && editingBoardId === artboard.id) {
+      shell.openArtifactFiles(view.folder, name, view.projectId ?? null, editingSlideMeta.sourceFile, editingSlideMeta.startLine);
+      return;
+    }
+    try {
+      const reply = await runHostOperation("get-slide-source", { slideId: artboard.id }, revisionOf.current, false);
+      if (reply.status === "ok" && typeof reply.output === "string") {
+        const parsed = JSON.parse(reply.output) as { sourceFile?: string; startLine?: number };
+        shell.openArtifactFiles(view.folder, name, view.projectId ?? null, parsed.sourceFile || artboard.sourceFile || "deck.md", parsed.startLine ?? 1);
+        return;
+      }
+    } catch { /* fall through to default deck.md */ }
+    shell.openArtifactFiles(view.folder, name, view.projectId ?? null, artboard.sourceFile || "deck.md", 1);
   };
 
   const exitEditArtboard = async () => {
@@ -1075,6 +1156,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     if (cur.editingLoaded && (cur.editingDirty || editingMarkdownRef.current !== editingSavedMarkdownRef.current)) {
       const ok = await saveEditArtboardRef.current();
       if (!ok) return;
+      // Re-check live buffer after async save so keystrokes typed during save are never discarded.
+      if (editingMarkdownRef.current !== editingSavedMarkdownRef.current) return;
     }
     discardEditArtboard();
   };
@@ -1098,6 +1181,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     preview: patch => { bridgeOf.current?.previewPatch(patch); boardPreviewRef.current?.(patch); },
     undo: () => undoRef.current(),
     redo: () => redoRef.current(),
+    registerAction: (name, handler) => actionRegistry.register(name, handler),
+    unregisterAction: (name, handler) => actionRegistry.unregister(name, handler),
     setStage: next => {
       if (next.viewMode) setStageViewMode(next.viewMode);
       if (next.activePage) setActiveBoardPage(next.activePage);
@@ -1115,6 +1200,59 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         pendingEditBoardIdRef.current = null;
         void exitEditArtboardRef.current();
       }
+    },
+    fonts: {
+      catalog: req => host.fontCatalog ? host.fontCatalog(open.current, req) : Promise.resolve({ status: "unavailable", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] }),
+      preview: fontId => host.fontPreview ? host.fontPreview(fontId) : Promise.resolve(null),
+      install: async (fontId, options) => {
+        const current = open.current;
+        if (!current || !host.installFont) return { status: "unavailable", error: "Font installation is unavailable." };
+        const prevRev = revisionOf.current;
+        const res = await host.installFont(current, fontId, options);
+        if (res.status === "ok") {
+          if (res.revision) {
+            revisionOf.current = res.revision;
+            // Installing a font only adds assets under assets/fonts/ + assets/catalog.json; preserve compatible undo history across this asset-only revision bump.
+            const topUndo = undoStackRef.current.at(-1);
+            if (topUndo && topUndo.expectedRevision === prevRev) {
+              undoStackRef.current = [...undoStackRef.current.slice(0, -1), { ...topUndo, expectedRevision: res.revision }];
+            }
+          }
+          reloadLatest.current(true);
+        }
+        return res;
+      },
+      importFile: onPickFile && host.importAsset ? async () => {
+        const current = open.current;
+        if (!current) return { status: "closed" };
+        const picked = await onPickFile({
+          title: "Import font file",
+          kind: "Web font",
+          extensions: ["woff2", "woff", "ttf", "otf"],
+        });
+        if (picked.status === "canceled") return { status: "canceled" };
+        if (picked.status !== "ok" || !picked.path) return { status: "failed", error: "Could not open the font file picker." };
+        const fileBase = picked.path.split(/[\\/]/u).pop()?.replace(/\.[^.]+$/u, "") ?? "Custom Font";
+        const inferredFamily = fileBase
+          .replace(/[-_]+(thin|extralight|light|regular|medium|semibold|bold|extrabold|black|italic|variable|\d{3})+$/giu, "")
+          .replace(/[-_]+/gu, " ")
+          .trim() || fileBase;
+        const prevRev = revisionOf.current;
+        const res = await host.importAsset!(current, { sourcePath: picked.path, family: inferredFamily, weight: "400", rights: "internal-only" });
+        if (res.status !== "ok" || !res.path) return { status: res.status, error: res.error ?? "Could not import font file." };
+        if (res.revision) revisionOf.current = res.revision;
+        // Trigger artifact type sync when supported so compiled CSS picks up the new @font-face immediately.
+        const synced = await runHostOperation("sync", null, revisionOf.current, true).catch(() => null);
+        if (synced?.status === "ok" && synced.revision) revisionOf.current = synced.revision;
+        if (revisionOf.current && revisionOf.current !== prevRev) {
+          const topUndo = undoStackRef.current.at(-1);
+          if (topUndo && topUndo.expectedRevision === prevRev) {
+            undoStackRef.current = [...undoStackRef.current.slice(0, -1), { ...topUndo, expectedRevision: revisionOf.current }];
+          }
+        }
+        reloadLatest.current(true);
+        return { status: "ok", path: res.path, family: inferredFamily, stack: `'${inferredFamily}', sans-serif`, revision: revisionOf.current };
+      } : undefined,
     },
   }), [host, editorPath]);
   useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, lastFocusedBoardId, view, stageViewMode, activeBoardPage, undoCounts]);
@@ -1244,7 +1382,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   useEffect(() => {
     if (!pointing && !activePin && !draft) return;
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.key !== "Escape") return;
       if (draft) {
         event.preventDefault();
         const wasInline = Boolean(draft.anchor && draft.box);
@@ -1458,6 +1596,316 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     el.addEventListener(slideHostDropEvent, onHostDrop);
     return () => el.removeEventListener(slideHostDropEvent, onHostDrop);
   }, [stageAdapter, stageViewMode, focusedBoard, view, host, editorCalls]);
+  // Live view state & actions registry for `alta artifact view show/do/close` and Code Mode.
+  const liveSnapshotRef = useRef({
+    view, visible, editing, commenting, tweaking, exporting, viewport, zoom,
+    stageViewMode, activePageId, focusedBoard, selection, board, presentShow,
+    onClose, startPresent, stopPresent, openComments, closeComments, startExport,
+    reload: () => reloadLatest.current(true),
+  });
+  liveSnapshotRef.current = {
+    view, visible, editing, commenting, tweaking, exporting, viewport, zoom,
+    stageViewMode, activePageId, focusedBoard, selection, board, presentShow,
+    onClose, startPresent, stopPresent, openComments, closeComments, startExport,
+    reload: () => reloadLatest.current(true),
+  };
+
+  const buildLiveViewState = useCallback((): Record<string, unknown> => {
+    const s = liveSnapshotRef.current;
+    const activePanel = s.exporting ? "export"
+      : s.commenting ? "comments"
+      : s.tweaking ? "tweaks"
+      : s.editing ? "editor"
+      : "none";
+    const present = presenterControllerRef.current?.getState() ?? (s.presentShow ? {
+      showId: s.presentShow.showId,
+      slideCount: s.presentShow.slideCount,
+    } : null);
+    return {
+      folder: s.view?.folder ?? folder,
+      typeId: s.view?.typeId ?? null,
+      revision: revisionOf.current || null,
+      active: s.visible,
+      panel: activePanel,
+      editorShown: s.editing && !s.commenting && !s.tweaking,
+      commenting: s.commenting,
+      tweaking: s.tweaking,
+      exporting: s.exporting,
+      viewport: s.viewport,
+      zoom: s.zoom,
+      stage: s.board ? {
+        mode: s.stageViewMode,
+        page: s.activePageId || null,
+        activeSlideId: s.focusedBoard?.id ?? null,
+        activeSlideIndex: s.focusedBoard ? s.board.artboards.findIndex(b => b.id === s.focusedBoard!.id) : -1,
+        slideCount: s.board.artboards.length,
+      } : null,
+      selection: s.selection,
+      presenting: Boolean(s.presentShow),
+      present,
+    };
+  }, [folder]);
+
+  useEffect(() => {
+    if (!view || view.document) return;
+    const waitForPresenter = async (timeoutMs = 2000): Promise<PresenterControllerHandle | null> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (presenterControllerRef.current) return presenterControllerRef.current;
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      return presenterControllerRef.current;
+    };
+    const resolveSlideTarget = (raw: unknown): { id: string; index: number } | null => {
+      const s = liveSnapshotRef.current;
+      const slidesList = s.presentShow?.slides ?? s.board?.artboards.map(b => ({ id: b.id })) ?? [];
+      if (slidesList.length === 0) return null;
+      if (typeof raw === "number" && Number.isInteger(raw)) {
+        const idx = raw - 1;
+        return idx >= 0 && idx < slidesList.length ? { id: slidesList[idx]!.id, index: idx } : null;
+      }
+      if (typeof raw === "string") {
+        const key = raw.trim();
+        if (/^[0-9]+$/u.test(key)) {
+          const idx = Number.parseInt(key, 10) - 1;
+          return idx >= 0 && idx < slidesList.length ? { id: slidesList[idx]!.id, index: idx } : null;
+        }
+        const curIdx = s.focusedBoard && s.board ? Math.max(0, s.board.artboards.findIndex(b => b.id === s.focusedBoard!.id)) : 0;
+        if (key === "first") return { id: slidesList[0]!.id, index: 0 };
+        if (key === "last") return { id: slidesList[slidesList.length - 1]!.id, index: slidesList.length - 1 };
+        if (key === "next") {
+          const nextIdx = Math.min(slidesList.length - 1, curIdx + 1);
+          return { id: slidesList[nextIdx]!.id, index: nextIdx };
+        }
+        if (key === "previous" || key === "prev") {
+          const prevIdx = Math.max(0, curIdx - 1);
+          return { id: slidesList[prevIdx]!.id, index: prevIdx };
+        }
+        const foundIdx = slidesList.findIndex(item => item.id === key);
+        if (foundIdx >= 0) return { id: slidesList[foundIdx]!.id, index: foundIdx };
+      }
+      return null;
+    };
+
+    return registerLiveArtifactTab({
+      token: view.token,
+      folder: view.folder,
+      readState: buildLiveViewState,
+      close: () => { liveSnapshotRef.current.onClose?.(); },
+      invoke: async (action, rawInput) => {
+        const s = liveSnapshotRef.current;
+        const input = (rawInput && typeof rawInput === "object" ? rawInput : {}) as Record<string, unknown>;
+        const ok = (output?: unknown) => ({
+          status: "ok" as const,
+          outputJson: safeJson(output ?? null),
+          stateJson: safeJson(buildLiveViewState()),
+        });
+
+        // 1. Built-in host actions (`view.*`) — available on every artifact tab.
+        if (action === "view.state") {
+          return ok(buildLiveViewState());
+        }
+        if (action === "view.reload") {
+          s.reload();
+          return ok({ reloaded: true });
+        }
+        if (action === "view.panel") {
+          const panel = input.panel;
+          if (panel === "none") {
+            setEditing(false); setTweaking(false); setExporting(false); if (s.commenting) s.closeComments();
+            return ok({ panel: "none" });
+          }
+          if (panel === "editor") {
+            setExporting(false); setTweaking(false); if (s.commenting) s.closeComments(); setEditing(true);
+            return ok({ panel: "editor" });
+          }
+          if (panel === "comments") {
+            setExporting(false); setTweaking(false); if (!s.commenting) s.openComments();
+            return ok({ panel: "comments" });
+          }
+          if (panel === "tweaks") {
+            setExporting(false); if (s.commenting) s.closeComments(); setTweaking(true);
+            return ok({ panel: "tweaks" });
+          }
+          if (panel === "export") {
+            s.startExport();
+            return ok({ panel: "export", format: typeof input.format === "string" ? input.format : null });
+          }
+          throw new ArtifactViewActionError("view.invalidInput", "panel must be 'editor', 'comments', 'tweaks', 'export', or 'none'.");
+        }
+        if (action === "view.select") {
+          const ids = Array.isArray(input.ids) ? input.ids.filter((v): v is string => typeof v === "string") : null;
+          if (!ids) throw new ArtifactViewActionError("view.invalidInput", "ids must be an array of strings.");
+          bridgeOf.current?.select(ids);
+          editorShown.current = { ...editorShown.current, selection: [...ids] };
+          setSelection([...ids]);
+          return ok({ ids });
+        }
+        if (action === "view.stage") {
+          if (input.mode !== undefined) {
+            if (input.mode !== "focused" && input.mode !== "board" && input.mode !== "grid") {
+              throw new ArtifactViewActionError("view.invalidInput", "mode must be 'focused', 'board', or 'grid'.");
+            }
+            setStageViewMode(input.mode);
+          }
+          if (typeof input.page === "string" && input.page) {
+            setActiveBoardPage(input.page);
+          }
+          return ok({ mode: input.mode ?? s.stageViewMode, page: typeof input.page === "string" ? input.page : s.activePageId });
+        }
+        if (action === "view.viewport") {
+          if (input.size !== undefined) {
+            const normalizedSize = input.size === "mobile" ? "phone" : input.size;
+            if (normalizedSize !== "fit" && normalizedSize !== "desktop" && normalizedSize !== "tablet" && normalizedSize !== "phone") {
+              throw new ArtifactViewActionError("view.invalidInput", "size must be 'fit', 'desktop', 'tablet', or 'phone'.");
+            }
+            setViewport(normalizedSize);
+          }
+          if (typeof input.zoom === "number" && Number.isFinite(input.zoom)) {
+            setZoom(Math.max(0.25, Math.min(4, input.zoom)));
+          }
+          return ok({ size: input.size ?? s.viewport, zoom: typeof input.zoom === "number" ? input.zoom : s.zoom });
+        }
+        if (action === "view.undo") {
+          const undone = await undoRef.current();
+          return ok(undone ? { status: undone.status, revision: undone.revision ?? null } : { status: "empty", revision: null });
+        }
+        if (action === "view.redo") {
+          const redone = await redoRef.current();
+          return ok(redone ? { status: redone.status, revision: redone.revision ?? null } : { status: "empty", revision: null });
+        }
+
+        // Copies from outside only allow built-in `view.*` actions.
+        if (s.view?.fromOutside) {
+          throw new ArtifactViewActionError("view.unavailable", "Type actions are disabled for copies from outside a project.");
+        }
+
+        // 2. Slides & Present built-in stage actions (scoped strictly to the built-in `slides` type).
+        if (s.view?.typeId === "slides") {
+          if (action === "slides.goto") {
+            const target = resolveSlideTarget(input.slide);
+            if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
+            setSelection([`board:${target.id}`]);
+            setLastFocusedBoardId(target.id);
+            return ok({ slideId: target.id, index: target.index });
+          }
+          if (action === "slides.notes") {
+            if (typeof input.open !== "boolean") throw new ArtifactViewActionError("view.invalidInput", "open must be a boolean.");
+            setNotesOpenRequest(prev => ({ open: input.open as boolean, seq: (prev?.seq ?? 0) + 1 }));
+            return ok({ open: input.open });
+          }
+          if (action === "present.displays") {
+            const displays = host?.presentDisplays ? await host.presentDisplays() : [];
+            return ok({ displays });
+          }
+          if (action === "present.start") {
+            if (!s.presentShow) {
+              await s.startPresent();
+            }
+            const ctrl = await waitForPresenter(2500);
+            if (!ctrl) throw new ArtifactViewActionError("view.unavailable", "Presentation could not start.");
+            if (input.from !== undefined) {
+              const target = resolveSlideTarget(input.from);
+              if (target) await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step: 0 });
+            }
+            if (input.speaker === true) {
+              const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
+              if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
+            }
+            return ok(ctrl.getState());
+          }
+          if (action === "present.stop") {
+            if (!s.presentShow) return ok({ stopped: false, presenting: false });
+            s.stopPresent();
+            return ok({ stopped: true, presenting: false });
+          }
+          if (action === "present.restart") {
+            s.stopPresent();
+            await s.startPresent();
+            const ctrl = await waitForPresenter(2500);
+            return ok(ctrl?.getState() ?? { restarted: true });
+          }
+          if (action.startsWith("present.")) {
+            const ctrl = presenterControllerRef.current;
+            if (!ctrl) {
+              throw new ArtifactViewActionError("view.unavailable", "No presentation is currently running. Start one first with `present.start`.");
+            }
+            if (action === "present.state") return ok(ctrl.getState());
+            if (action === "present.next") {
+              await ctrl.sendCommand({ cmd: "next" });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.previous") {
+              await ctrl.sendCommand({ cmd: "prev" });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.goto") {
+              const target = resolveSlideTarget(input.slide);
+              if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
+              const step = typeof input.step === "number" && Number.isInteger(input.step) && input.step >= 0 ? input.step : 0;
+              await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.blackout") {
+              const current = ctrl.getState();
+              const on = typeof input.on === "boolean" ? input.on : !current.blackout;
+              await ctrl.sendCommand({ cmd: "blackout", on });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.pause") {
+              const current = ctrl.getState();
+              const paused = typeof input.paused === "boolean" ? input.paused : !current.paused;
+              await ctrl.sendCommand({ cmd: "pauseMotion", paused });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.speaker") {
+              const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
+              if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
+              return ok(ctrl.getState());
+            }
+            if (action === "present.timer") {
+              if (input.action !== "pause" && input.action !== "resume" && input.action !== "reset") {
+                throw new ArtifactViewActionError("view.invalidInput", "action must be 'pause', 'resume', or 'reset'.");
+              }
+              const timerState = ctrl.setTimer(input.action);
+              return ok({ ...ctrl.getState(), ...timerState });
+            }
+          }
+        }
+
+        // 3. Editor-script registered actions (via `useArtifactAction` in built-in or third-party plugin editors).
+        if (!actionRegistry.has(action) && s.view?.editor) {
+          setExporting(false); setTweaking(false); if (s.commenting) s.closeComments(); setEditing(true);
+          const ready = await actionRegistry.waitFor(action, 2000);
+          if (!ready) {
+            throw new ArtifactViewActionError("view.unavailable", `Editor script did not mount a handler for '${action}' within 2 seconds.`);
+          }
+        }
+        try {
+          const out = await actionRegistry.invoke(action, input);
+          return ok(out);
+        } catch (err) {
+          if (err instanceof ArtifactViewActionError) throw err;
+          throw new ArtifactViewActionError("view.invalidInput", err instanceof Error ? err.message : String(err));
+        }
+      },
+    });
+  }, [view, host, actionRegistry, buildLiveViewState]);
+
+  // Report live tab state to DesktopArtifactTabs so `alta artifact open --wait` and `alta artifact view list/show` stay in sync.
+  useEffect(() => {
+    if (!host?.viewState || !view || view.document) return;
+    const timer = window.setTimeout(() => {
+      host.viewState!(view, {
+        active: visible,
+        presenting: Boolean(presentShow),
+        stateJson: safeJson(buildLiveViewState()),
+        registeredActions: actionRegistry.list(),
+      });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [host, view, visible, editing, commenting, tweaking, exporting, viewport, zoom, stageViewMode, activePageId, focusedBoard?.id, selection, presentShow, registeredActionTick, actionRegistry, buildLiveViewState]);
+
   const submitDraftComment = (body: string) => {
     const currentDraft = draft;
     const keepPointing = commenting && Boolean(currentDraft?.anchor && currentDraft?.box);
@@ -1514,7 +1962,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         onClick={openChatBeside}><span className="artifact-edit-ai-label">{t("Edit with AI")}</span></Button>}
       {!plain && shell?.openArtifactFiles && !view?.fromOutside && <Button variant="minimal" size="small" disabled={!view}
         icon={<AppIcon name="code" size={15} />} aria-label={t("Open files in editor")} title={t("Open files in editor")}
-        onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
+        onClick={() => {
+          if (board?.kind === "slides" && focusedBoard) void openSlideInFullEditor(focusedBoard);
+          else shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page);
+        }} />}
       {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
         onClick={() => commenting ? closeComments() : openComments()}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
@@ -1567,7 +2018,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       {!plain && shell && <PopoverNext placement="bottom-end" arrow={false} content={<Menu>
         {!view?.fromOutside && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(true)} />}
         {shell.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
-          onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
+          onClick={() => {
+            if (board?.kind === "slides" && focusedBoard) void openSlideInFullEditor(focusedBoard);
+            else shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page);
+          }} />}
         <MenuDivider />
         <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(true)} />
       </Menu>}>
@@ -1631,9 +2085,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       ))}
     </div>}
     {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId && !view.fromOutside} onClose={() => setExporting(false)}
-      onExport={(format, includeReview, options, expectedRevision) => host.export(view, format, includeReview, options, expectedRevision)}
+      onExport={(format, includeReview, options, expectedRevision, attemptId) => host.export(view, format, includeReview, options, expectedRevision, attemptId)}
       onPreviewExport={host.previewExport ? (format, includeReview, options) => host.previewExport!(view, format, includeReview, options) : undefined}
-      onPush={(place, includeReview) => host.push(view, place, includeReview)}
+      onExportProgress={host.exportProgress ? () => host.exportProgress!(view) : undefined}
+      onCancelExport={host.exportCancel ? attemptId => host.exportCancel!(view, attemptId) : undefined}
+      onRevealExport={host.exportReveal ? filePath => host.exportReveal!(view, filePath) : undefined}
+      onOpenExport={host.exportOpen ? filePath => host.exportOpen!(view, filePath) : undefined}
+      onPush={(place, includeReview, attemptId) => host.push(view, place, includeReview, attemptId)}
       onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">
       <AppIcon name="warning" size={16} />
@@ -1904,18 +2362,28 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 editingSaving={editingSaving}
                 editingLoading={editingLoading}
                 editingError={editingError}
+                editingSourceLabel={editingSlideMeta ? `${editingSlideMeta.sourceFile}:${editingSlideMeta.startLine}` : null}
+                editingLinkScope={shell?.resolveLinkScope ? shell.resolveLinkScope(view.folder, view.projectId, editingSlideMeta?.sourceFile ?? focusedBoard?.docPath ?? null) : null}
+                onOpenFullSource={board.kind === "slides" && shell?.openArtifactFiles && focusedBoard ? () => { void openSlideInFullEditor(focusedBoard); } : undefined}
                 artboardEditorRef={artboardEditorRef}
                 onStartEditBoard={stageAdapter?.supportsInlineDocEdit && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
                 onChangeEditMarkdown={next => { editingMarkdownRef.current = next; setEditingMarkdown(next); setEditingDirty(next !== editingSavedMarkdownRef.current); }}
                 onSaveEditBoard={() => { void saveEditArtboard(); }}
                 onDiscardEditBoard={discardEditArtboard}
                 onExitEditBoard={() => { void exitEditArtboard(); }}
+                onStepSlide={board.railMode === "filmstrip" ? delta => { deckKeysRef.current?.step(delta); } : undefined}
               />
               {stageAdapter?.supportsSlideInsertBar && stageViewMode === "focused" && focusedBoard && !view.fromOutside && boundCanvas.onInsertBlock && (
                 <SlideInsertBar
                   slideId={focusedBoard.id}
                   busy={busy}
+                  editingMarkdown={editingBoardId === focusedBoard.id}
                   onInsert={kind => boundCanvas.onInsertBlock?.(focusedBoard.id, kind)}
+                  onToggleMarkdown={() => {
+                    if (editingBoardId === focusedBoard.id) void exitEditArtboard();
+                    else void startEditArtboard(focusedBoard);
+                  }}
+                  onOpenFullMarkdown={shell?.openArtifactFiles ? () => { void openSlideInFullEditor(focusedBoard); } : undefined}
                   onComment={() => { if (!commenting) openComments(); }}
                   onAskAi={shell ? openChatBeside : undefined}
                 />
@@ -1953,6 +2421,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 busy={reviewBusy}
                 pageTitle={pageTitleOf}
                 onReply={(threadId, body) => reviewed(current => host!.reply(current, threadId, body))}
+                onEdit={(threadId, commentId, body) => reviewed(current => host!.editComment(current, threadId, commentId, body))}
+                onDelete={(threadId, commentId) => reviewed(current => host!.deleteComment(current, threadId, commentId ?? null))}
                 onResolve={threadId => {
                   const remainingOpen = activePinThreads.filter(th => th.status === "open" && th.id !== threadId).length;
                   void reviewed(current => host!.resolve(current, threadId), () => {
@@ -1978,6 +2448,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           </div>
           {board && view && stageAdapter?.supportsSpeakerNotes && focusedBoard && (
             <NotesDrawer
+              openRequest={notesOpenRequest}
               slideId={focusedBoard.id}
               slideTitle={focusedBoard.title}
               slideNumber={(focusedBoard.slideIndex ?? board.artboards.findIndex(b => b.id === focusedBoard.id)) + 1}
@@ -2042,12 +2513,16 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onCancelDraft={cancelDraftComment}
               onAdd={submitDraftComment}
               onPicture={thread => host!.picture(view, thread)}
-              onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))} onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
+              onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))}
+              onEdit={(thread, comment, body) => reviewed(current => host!.editComment(current, thread, comment, body))}
+              onDelete={(thread, comment) => reviewed(current => host!.deleteComment(current, thread, comment ?? null))}
+              onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
               onSend={sendReview} onSelectThread={selectThreadInPanel} note={reviewNote} />
           </>}
         </div>}
     {presentShow && (
       <PresenterView
+        controllerRef={presenterControllerRef}
         title={name}
         show={presentShow}
         currentDraftRevision={view?.revision}

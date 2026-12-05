@@ -150,19 +150,39 @@ public sealed class SlidesPluginTests
         {
             var svc = CreateService();
 
-            // 1. Type-specific exporter precedence: slides gets SlidesPdfExporter & SlidesHtmlExporter, while page keeps generic ones.
+            // 1. Unified document export binding & type-specific exporter precedence:
+            //    docx/pptx/pdf come from the shared ArtifactsPlugin engine bound to SlidesArtifactType (IArtifactDocumentSource),
+            //    while html/slides-web-zip/notes come from SlidesPlugin and page keeps generic exporters (including generic pptx).
             var slideExporters = svc.GetExporters(projectPath: null, typeId: SlidesArtifactType.TypeId);
             var pageExporters = svc.GetExporters(projectPath: null, typeId: PageArtifactType.TypeId);
 
-            Assert.IsInstanceOfType<SlidesPdfExporter>(slideExporters.Single(e => e.Contribution.Id == "pdf").Contribution.Handler);
+            var slidePdf = slideExporters.Single(e => e.Contribution.Id == "pdf");
+            var slideDocx = slideExporters.Single(e => e.Contribution.Id == "docx");
+            var slidePptx = slideExporters.Single(e => e.Contribution.Id == "pptx");
+            Assert.AreEqual(ArtifactsPlugin.Id, slidePdf.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, slideDocx.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, slidePptx.PluginId);
+            Assert.AreEqual("Word document", slideDocx.Contribution.DisplayName);
+            StringAssert.Contains(slideDocx.Contribution.Description, "landscape Word slides");
+            Assert.AreEqual("PowerPoint deck", slidePptx.Contribution.DisplayName);
+            Assert.AreEqual("PDF slides", slidePdf.Contribution.DisplayName);
+            Assert.IsNotNull(slideDocx.Contribution.OptionsSchema);
+            Assert.IsNotNull(slidePptx.Contribution.OptionsSchema);
+            Assert.IsNotNull(slidePdf.Contribution.OptionsSchema);
+
             Assert.IsInstanceOfType<SlidesHtmlExporter>(slideExporters.Single(e => e.Contribution.Id == "html").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesWebZipExporter>(slideExporters.Single(e => e.Contribution.Id == "slides-web-zip").Contribution.Handler);
-            Assert.IsInstanceOfType<SlidesPptxExporter>(slideExporters.Single(e => e.Contribution.Id == "pptx").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesNotesExporter>(slideExporters.Single(e => e.Contribution.Id == "notes").Contribution.Handler);
 
-            Assert.IsInstanceOfType<PrintedArtifactExporter>(pageExporters.Single(e => e.Contribution.Id == "pdf").Contribution.Handler);
+            var pagePdf = pageExporters.Single(e => e.Contribution.Id == "pdf");
+            var pageDocx = pageExporters.Single(e => e.Contribution.Id == "docx");
+            var pagePptx = pageExporters.Single(e => e.Contribution.Id == "pptx");
+            Assert.AreEqual(ArtifactsPlugin.Id, pagePdf.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, pageDocx.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, pagePptx.PluginId);
+            Assert.AreEqual("Word document", pageDocx.Contribution.DisplayName);
+            Assert.IsNull(pageDocx.Contribution.OptionsSchema);
             Assert.IsInstanceOfType<SingleHtmlArtifactExporter>(pageExporters.Single(e => e.Contribution.Id == "html").Contribution.Handler);
-            Assert.IsFalse(pageExporters.Any(e => e.Contribution.Id == "pptx"));
 
             // 2. Create a deck with private notes, a skipped slide, and a referenced local asset.
             var folder = Path.Combine(root.FullName, "privacy-deck");
@@ -324,6 +344,151 @@ public sealed class SlidesPluginTests
             await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
                 svc.ExportAsync(folder, "html", staleHtmlOut, false, null, null, null, CancellationToken.None).AsTask());
             Assert.IsFalse(File.Exists(staleHtmlOut));
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task DeckFonts_UpdateMaster_LocalFontFaces_AndExports_WorkEndToEnd()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-slides-fonts-");
+        try
+        {
+            var svc = CreateService();
+            var folder = Path.Combine(root.FullName, "font-deck");
+            await svc.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "Font Deck" }, CancellationToken.None);
+
+            // Bundle a local .woff2 font in assets/fonts/ + assets/catalog.json (matching ArtifactFontService output).
+            Directory.CreateDirectory(Path.Combine(folder, "assets", "fonts"));
+            byte[] woff2 = [0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD];
+            File.WriteAllBytes(Path.Combine(folder, "assets", "fonts", "fraunces-400.woff2"), woff2);
+            File.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
+                """
+                {
+                  "schemaVersion": 1,
+                  "assets": [
+                    {
+                      "path": "assets/fonts/fraunces-400.woff2",
+                      "kind": "font",
+                      "rights": "redistributable",
+                      "family": "Fraunces",
+                      "weight": "400",
+                      "style": "normal",
+                      "license": "OFL-1.1"
+                    }
+                  ]
+                }
+                """);
+
+            // Update deck master fonts via update-master.
+            using var fontUpdate = JsonDocument.Parse(
+                """{"fontDisplay":"\"Fraunces\", Georgia, serif","fontBody":"\"Plus Jakarta Sans\", system-ui, sans-serif","fontMono":"\"JetBrains Mono\", monospace"}""");
+            await svc.RunOperationAsync(folder, "update-master", fontUpdate.RootElement, null, null, CancellationToken.None);
+
+            // Inspect returns font overrides, effective stacks, and localFonts.
+            using var emptyIn = JsonDocument.Parse("{}");
+            var inspectRes = await svc.RunOperationAsync(folder, "inspect", emptyIn.RootElement, null, null, CancellationToken.None);
+            var outEl = inspectRes.Output!.Value;
+            Assert.AreEqual("\"Fraunces\", Georgia, serif", outEl.GetProperty("fontDisplay").GetString());
+            Assert.AreEqual("\"Plus Jakarta Sans\", system-ui, sans-serif", outEl.GetProperty("fontBody").GetString());
+            Assert.AreEqual("\"JetBrains Mono\", monospace", outEl.GetProperty("fontMono").GetString());
+            CollectionAssert.AreEqual(new[] { "Fraunces" }, outEl.GetProperty("localFonts").EnumerateArray().Select(static e => e.GetString()).ToArray());
+
+            // Compiled slide HTML and offline index.html both emit @font-face and font stack overrides.
+            var slideHtml = File.ReadAllText(Path.Combine(folder, "generated", "slides", "intro.html"), Encoding.UTF8);
+            StringAssert.Contains(slideHtml, "font-family: \"Fraunces\";");
+            StringAssert.Contains(slideHtml, "url(\"../../assets/fonts/fraunces-400.woff2\") format(\"woff2\")");
+            StringAssert.Contains(slideHtml, "--slide-font-display: \"Fraunces\", Georgia, serif;");
+
+            var indexHtml = File.ReadAllText(Path.Combine(folder, "index.html"), Encoding.UTF8);
+            StringAssert.Contains(indexHtml, "url(\"assets/fonts/fraunces-400.woff2\") format(\"woff2\")");
+
+            // Offline single-HTML export inlines the bundled .woff2 as a base64 data URI!
+            var offlineHtmlPath = Path.Combine(root.FullName, "deck-offline.html");
+            await svc.ExportAsync(folder, "html", offlineHtmlPath, false, null, null, null, CancellationToken.None);
+            var offlineHtml = File.ReadAllText(offlineHtmlPath, Encoding.UTF8);
+            StringAssert.Contains(offlineHtml, "data:font/woff2;base64," + Convert.ToBase64String(woff2));
+
+            // PPTX theme palette picks up DeckFonts Display and Body primary families!
+            var compiled = SlidesCompiler.Compile(folder, writeOutputs: false);
+            var pptxPalette = SlidesThemeBinding.ResolvePptxThemePalette(folder, SlideThemes.Resolve(compiled.Scene.ThemeId), "dark", compiled.Scene.Fonts);
+            Assert.AreEqual("Fraunces", pptxPalette.HeadingFont);
+            Assert.AreEqual("Plus Jakarta Sans", pptxPalette.BodyFont);
+
+            // Clearing fontDisplay resets it to theme default while keeping fontBody.
+            using var clearDisplay = JsonDocument.Parse("""{"fontDisplay":""}""");
+            await svc.RunOperationAsync(folder, "update-master", clearDisplay.RootElement, null, null, CancellationToken.None);
+            var afterClear = SlidesCompiler.Compile(folder, writeOutputs: false);
+            Assert.IsNull(afterClear.Scene.Fonts?.Display);
+            Assert.AreEqual("\"Plus Jakarta Sans\", system-ui, sans-serif", afterClear.Scene.Fonts?.Body);
+
+            // Private (`internal-only`) and hostile-name fonts:
+            // 1) Local preview keeps the private font while escaping `</style><script>` safely in parsed HTML.
+            // 2) Audience exports (`html` and `slides-web-zip`) MUST omit `internal-only` font bytes and report `slides.omittedPrivateFont`!
+            byte[] privateWoff2 = [0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x50, 0x52, 0x49, 0x56];
+            File.WriteAllBytes(Path.Combine(folder, "assets", "fonts", "corp-brand.woff2"), privateWoff2);
+            File.WriteAllText(Path.Combine(folder, "assets", "catalog.json"),
+                """
+                {
+                  "schemaVersion": 1,
+                  "assets": [
+                    {
+                      "path": "assets/fonts/fraunces-400.woff2",
+                      "kind": "font",
+                      "rights": "redistributable",
+                      "family": "Fraunces</style><script>window.__xss=1</script>",
+                      "weight": "400",
+                      "style": "normal",
+                      "license": "OFL-1.1"
+                    },
+                    {
+                      "path": "assets/fonts/corp-brand.woff2",
+                      "kind": "font",
+                      "rights": "internal-only",
+                      "family": "Corp Brand",
+                      "weight": "400",
+                      "style": "normal"
+                    }
+                  ]
+                }
+                """);
+
+            SlidesCompiler.Compile(folder, writeOutputs: true);
+            var compiledSlideDoc = File.ReadAllText(Path.Combine(folder, "generated", "slides", "intro.html"), Encoding.UTF8);
+            Assert.IsFalse(compiledSlideDoc.Contains("<script>window.__xss=1</script>", StringComparison.OrdinalIgnoreCase), "Font family must not break out of <style> tag.");
+            StringAssert.Contains(compiledSlideDoc, "corp-brand.woff2", "Local preview may still render internal-only fonts.");
+
+            // Offline HTML export omits private font bytes and reports slides.omittedPrivateFont!
+            var privateB64 = Convert.ToBase64String(privateWoff2);
+            var safeHtmlOut = Path.Combine(root.FullName, "deck-safe.html");
+            var htmlExportRes = await svc.ExportAsync(folder, "html", safeHtmlOut, false, null, null, null, CancellationToken.None);
+            var safeHtml = File.ReadAllText(safeHtmlOut, Encoding.UTF8);
+            Assert.IsFalse(safeHtml.Contains(privateB64, StringComparison.Ordinal), "Private font bytes must not be inlined in audience HTML export.");
+            Assert.IsFalse(safeHtml.Contains("corp-brand.woff2", StringComparison.Ordinal), "Private font URL must not be emitted in audience HTML export.");
+            Assert.IsTrue(htmlExportRes.Losses.Any(static p => p.Code == "slides.omittedPrivateFont"));
+
+            // Offline Web ZIP export omits private font file and reports slides.omittedPrivateFont!
+            var safeZipOut = Path.Combine(root.FullName, "deck-safe.zip");
+            var zipExportRes = await svc.ExportAsync(folder, "slides-web-zip", safeZipOut, false, null, null, null, CancellationToken.None);
+            Assert.IsTrue(zipExportRes.Losses.Any(static p => p.Code == "slides.omittedPrivateFont"));
+            using (var zip = ZipFile.OpenRead(safeZipOut))
+            {
+                var names = zip.Entries.Select(static e => e.FullName).ToArray();
+                CollectionAssert.Contains(names, "assets/fonts/fraunces-400.woff2");
+                CollectionAssert.DoesNotContain(names, "assets/fonts/corp-brand.woff2");
+            }
+
+            // Effective fonts honor bound inputs/theme/tokens.json before standalone theme fallback.
+            Directory.CreateDirectory(Path.Combine(folder, "inputs", "theme"));
+            File.WriteAllText(Path.Combine(folder, "inputs", "theme", "tokens.json"),
+                """{"dark":{"font.display":"'Newsreader', Georgia, serif","font.body":"'IBM Plex Sans', sans-serif","font.mono":"'Fira Code', monospace"}}""");
+            var (effDisplay, effBody, effMono) = SlidesThemeBinding.ResolveEffectiveFonts(folder, SlideThemes.Resolve("editorial-dark"), "dark", deckFonts: null);
+            Assert.AreEqual("'Newsreader', Georgia, serif", effDisplay);
+            Assert.AreEqual("'IBM Plex Sans', sans-serif", effBody);
+            Assert.AreEqual("'Fira Code', monospace", effMono);
         }
         finally
         {

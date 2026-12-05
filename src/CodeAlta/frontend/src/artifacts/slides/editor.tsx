@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
+import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
+import { AppIcon } from "../../AppIcon";
 import { useAlta } from "../../pluginScript/PluginScript";
+import { useArtifactAction } from "../../pluginScript/codealta";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
-import { InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
+import { FontPicker, InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
 
 type SlideNodeFrame = Readonly<{
   x: number;
@@ -68,6 +70,7 @@ type SlideInspectDetail = Readonly<{
   tone: string;
   mode: string;
   sourceFile: string;
+  startLine?: number | null;
   isIncluded: boolean;
   hasNotes: boolean;
   notesMarkdown: string;
@@ -91,6 +94,13 @@ type SlidesInspectPayload = Readonly<{
   availableThemes: readonly string[];
   /** Whether a design system gives the deck its theme (the built-in theme then only fills what it leaves). */
   themeBound?: boolean;
+  fontDisplay?: string | null;
+  fontBody?: string | null;
+  fontMono?: string | null;
+  effectiveFontDisplay?: string | null;
+  effectiveFontBody?: string | null;
+  effectiveFontMono?: string | null;
+  localFonts?: readonly string[];
   slide?: SlideInspectDetail | null;
 }>;
 
@@ -175,14 +185,18 @@ export default function SlidesEditor() {
   const [state, setState] = useState<ArtifactEditorState | null>(null);
   const [data, setData] = useState<SlidesInspectPayload | null>(null);
   const [tab, setTab] = useState<"slide" | "element" | "motion" | "deck">("slide");
+  useArtifactAction("slides.inspector", raw => {
+    const requested = raw && typeof raw === "object" ? (raw as { tab?: unknown }).tab : undefined;
+    if (requested !== "slide" && requested !== "element" && requested !== "motion" && requested !== "deck") {
+      throw new Error("tab must be one of 'slide', 'element', 'motion', or 'deck'.");
+    }
+    setTab(requested);
+    return { tab: requested };
+  });
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
-  const [textDraft, setTextDraft] = useState("");
-  const [textDirty, setTextDirty] = useState(false);
-  const [textBaseHash, setTextBaseHash] = useState<string | null>(null);
-  const [textBaseStructureHash, setTextBaseStructureHash] = useState<string | null>(null);
-  const [textConflictIncoming, setTextConflictIncoming] = useState<string | null>(null);
   const [styleColor, setStyleColor] = useState("");
   const [styleBg, setStyleBg] = useState("");
+  const [styleFontFamily, setStyleFontFamily] = useState("");
   const [styleFontSize, setStyleFontSize] = useState("");
   const [styleAlign, setStyleAlign] = useState("");
   const [frameDraft, setFrameDraft] = useState<SlideNodeFrame | null>(null);
@@ -273,11 +287,6 @@ export default function SlidesEditor() {
   useEffect(() => {
     if (!activeNode) {
       activeDraftKeyRef.current = "";
-      setTextDraft("");
-      setTextDirty(false);
-      setTextBaseHash(null);
-      setTextBaseStructureHash(null);
-      setTextConflictIncoming(null);
       setFrameDraft(null);
       setFrameDirty(false);
       setFrameBaseHash(null);
@@ -291,13 +300,9 @@ export default function SlidesEditor() {
     if (switchedNode) {
       setStyleColor("");
       setStyleBg("");
+      setStyleFontFamily("");
       setStyleFontSize("");
       setStyleAlign("");
-      setTextDraft(activeNode.markdown);
-      setTextDirty(false);
-      setTextBaseHash(activeNode.spanSha256);
-      setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-      setTextConflictIncoming(null);
       setFrameDraft(activeNode.frame ?? null);
       setFrameDirty(false);
       setFrameBaseHash(activeNode.spanSha256);
@@ -307,17 +312,6 @@ export default function SlidesEditor() {
     }
 
     // Same node refreshed after an external/concurrent edit: preserve dirty drafts + original guards!
-    if (textDirty) {
-      if (textBaseHash && activeNode.spanSha256 !== textBaseHash && activeNode.markdown !== textDraft) {
-        setTextConflictIncoming(activeNode.markdown);
-      }
-    } else {
-      setTextDraft(activeNode.markdown);
-      setTextBaseHash(activeNode.spanSha256);
-      setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-      setTextConflictIncoming(null);
-    }
-
     if (frameDirty) {
       if (frameBaseHash && activeNode.spanSha256 !== frameBaseHash && activeNode.frame) {
         setFrameConflictIncoming(activeNode.frame);
@@ -328,7 +322,7 @@ export default function SlidesEditor() {
       setFrameBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
       setFrameConflictIncoming(null);
     }
-  }, [activeDraftKey, activeNode?.spanSha256, activeNode?.markdown, activeNode?.frame, activeNode?.structuralGuardSha256]);
+  }, [activeDraftKey, activeNode?.spanSha256, activeNode?.frame, activeNode?.structuralGuardSha256]);
 
   const runOp = useCallback(async (op: string, input: Record<string, unknown>) => {
     setBusy(true);
@@ -426,8 +420,8 @@ export default function SlidesEditor() {
                   />
                 </PropertyRow>
                 <PropertyRow label="Source">
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
-                    <Tag minimal>{slide.sourceFile}</Tag>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", flexWrap: "wrap" }}>
+                    <Tag minimal>{slide.sourceFile}{slide.startLine ? `:${slide.startLine}` : ""}</Tag>
                     <Tooltip content={slide.isIncluded ? "Move the slide back into deck.md" : `Move the slide to its own file, slides/${slide.id}.md`} placement="top">
                       <Button
                         size="small"
@@ -464,76 +458,31 @@ export default function SlidesEditor() {
                     disabled={busy}
                     value={activeNode?.id ?? ""}
                     options={nodes.map(n => ({ label: `${n.id} (${n.kind})`, value: n.id }))}
-                    onChange={next => setSelectedNodeId(next)}
+                    onChange={next => {
+                      setSelectedNodeId(next);
+                      if (slide) {
+                        void alta.rpc.invoke("artifact.select", { ids: [`board:${slide.id}`, next] }).catch(() => undefined);
+                      }
+                    }}
                   />
                 </PropertyRow>
 
-                {activeNode?.textEditable && (
+                {activeNode && (
                   <>
-                    {textConflictIncoming !== null && (
-                      <Callout intent="warning" style={{ marginBottom: 8 }}>
-                        <div style={{ fontSize: 12, marginBottom: 6 }}>
-                          <strong>Concurrent change detected.</strong> Your unsaved draft was preserved.
-                        </div>
-                        <div style={{ fontSize: 11, opacity: 0.85, marginBottom: 6, whiteSpace: "pre-wrap" }}>
-                          Incoming: {textConflictIncoming}
-                        </div>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <Button size="small" onClick={() => {
-                            setTextDraft(activeNode.markdown);
-                            setTextDirty(false);
-                            setTextBaseHash(activeNode.spanSha256);
-                            setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-                            setTextConflictIncoming(null);
-                          }}>Use incoming</Button>
-                          <Button size="small" intent="warning" onClick={() => {
-                            setTextBaseHash(activeNode.spanSha256);
-                            setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-                            setTextConflictIncoming(null);
-                          }}>Keep my draft</Button>
-                        </div>
-                      </Callout>
+                    <PropertyRow label="Kind">
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <Tag minimal intent="primary">{activeNode.kind}</Tag>
+                        {activeNode.slotName && <Tag minimal>slot: {activeNode.slotName}</Tag>}
+                        {activeNode.frame && <Tag minimal>frame</Tag>}
+                      </div>
+                    </PropertyRow>
+                    {activeNode.markdown.trim() && (
+                      <PropertyRow label="Content">
+                        <span style={{ fontSize: 12, opacity: 0.8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", display: "block", width: "100%" }} title="Edit content in the slide Markdown editor">
+                          {activeNode.markdown.replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 80)}
+                        </span>
+                      </PropertyRow>
                     )}
-                    <TextArea
-                      fill
-                      rows={3}
-                      disabled={busy}
-                      value={textDraft}
-                      onChange={e => {
-                        setTextDraft(e.currentTarget.value);
-                        setTextDirty(true);
-                      }}
-                    />
-                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
-                      <Button
-                        size="small"
-                        intent="primary"
-                        disabled={busy || (!textDirty && textDraft === activeNode.markdown)}
-                        onClick={async () => {
-                          setBusy(true);
-                          setError(null);
-                          try {
-                            await alta.rpc.invoke("replace-text", {
-                              slideId: slide.id,
-                              nodeId: activeNode.id,
-                              beforeHash: textBaseHash ?? activeNode.spanSha256,
-                              structuralGuard: textBaseStructureHash ?? activeNode.structuralGuardSha256 ?? null,
-                              markdown: textDraft,
-                            });
-                            setTextDirty(false);
-                            setTextConflictIncoming(null);
-                            await refresh(slide.id);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : String(err));
-                            await refresh(slide.id);
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        Apply Text
-                      </Button>
-                    </div>
                   </>
                 )}
 
@@ -672,6 +621,16 @@ export default function SlidesEditor() {
                   <PropertyRow label="Background">
                     <InputGroup size="small" placeholder="rgba(15,23,42,0.7)" value={styleBg} onValueChange={setStyleBg} />
                   </PropertyRow>
+                  <PropertyRow label="Font">
+                    <FontPicker
+                      key={activeDraftKey}
+                      value={styleFontFamily || data.fontBody || data.effectiveFontBody || "Inter, system-ui, sans-serif"}
+                      localFonts={data.localFonts ?? []}
+                      disabled={busy}
+                      onChange={next => setStyleFontFamily(next)}
+                      onFontInstalled={() => void refresh(selectedSlideId)}
+                    />
+                  </PropertyRow>
                   <PropertyRow label="Font size">
                     <InputGroup size="small" placeholder="32px" value={styleFontSize} onValueChange={setStyleFontSize} />
                   </PropertyRow>
@@ -679,13 +638,14 @@ export default function SlidesEditor() {
                     <MenuSelect value={styleAlign} options={[{ label: "Inherit", value: "" }, { label: "Left", value: "left" }, { label: "Center", value: "center" }, { label: "Right", value: "right" }]} onChange={next => setStyleAlign(next)} />
                   </PropertyRow>
                   <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
-                    <Button size="small" minimal disabled={busy} onClick={() => void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles: null })}>
+                    <Button size="small" minimal disabled={busy} onClick={() => { setStyleColor(""); setStyleBg(""); setStyleFontFamily(""); setStyleFontSize(""); setStyleAlign(""); void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles: null }); }}>
                       Reset
                     </Button>
                     <Button size="small" intent="primary" disabled={busy} onClick={() => {
                       const styles: Record<string, string> = {};
                       if (styleColor.trim()) styles.color = styleColor.trim();
                       if (styleBg.trim()) styles.background = styleBg.trim();
+                      if (styleFontFamily.trim()) styles["font-family"] = styleFontFamily.trim();
                       if (styleFontSize.trim()) styles["font-size"] = styleFontSize.trim();
                       if (styleAlign.trim()) styles["text-align"] = styleAlign.trim();
                       void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles });
@@ -865,6 +825,72 @@ export default function SlidesEditor() {
                     style={{ marginBottom: 0 }}
                     onChange={e => void runOp("update-master", { number: e.currentTarget.checked })}
                   />
+                </PropertyRow>
+              </PropertySection>
+
+              <PropertySection title="Typography" defaultOpen>
+                <PropertyRow label="Display" hint="Headings and slide titles">
+                  <FontPicker
+                    value={data.fontDisplay || data.effectiveFontDisplay || "Inter, system-ui, sans-serif"}
+                    localFonts={data.localFonts ?? []}
+                    disabled={busy}
+                    onChange={next => void runOp("update-master", { fontDisplay: next })}
+                    onFontInstalled={() => void refresh(selectedSlideId)}
+                  />
+                  {data.fontDisplay && (
+                    <Tooltip content="Reset Display font to theme default" placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        icon={<AppIcon name="close" size={11} />}
+                        aria-label="Reset Display font"
+                        onClick={() => void runOp("update-master", { fontDisplay: "" })}
+                      />
+                    </Tooltip>
+                  )}
+                </PropertyRow>
+                <PropertyRow label="Body" hint="Paragraphs, bullets, and tables">
+                  <FontPicker
+                    value={data.fontBody || data.effectiveFontBody || "Inter, system-ui, sans-serif"}
+                    localFonts={data.localFonts ?? []}
+                    disabled={busy}
+                    onChange={next => void runOp("update-master", { fontBody: next })}
+                    onFontInstalled={() => void refresh(selectedSlideId)}
+                  />
+                  {data.fontBody && (
+                    <Tooltip content="Reset Body font to theme default" placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        icon={<AppIcon name="close" size={11} />}
+                        aria-label="Reset Body font"
+                        onClick={() => void runOp("update-master", { fontBody: "" })}
+                      />
+                    </Tooltip>
+                  )}
+                </PropertyRow>
+                <PropertyRow label="Code" hint="Code blocks and inline code">
+                  <FontPicker
+                    value={data.fontMono || data.effectiveFontMono || "JetBrains Mono, monospace"}
+                    localFonts={data.localFonts ?? []}
+                    disabled={busy}
+                    onChange={next => void runOp("update-master", { fontMono: next })}
+                    onFontInstalled={() => void refresh(selectedSlideId)}
+                  />
+                  {data.fontMono && (
+                    <Tooltip content="Reset Code font to theme default" placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        icon={<AppIcon name="close" size={11} />}
+                        aria-label="Reset Code font"
+                        onClick={() => void runOp("update-master", { fontMono: "" })}
+                      />
+                    </Tooltip>
+                  )}
                 </PropertyRow>
               </PropertySection>
 

@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, targetOfView, type ArtifactsApi, type Ar
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "capture" | "picture" | "comments" | "comment" | "reply" | "resolve" | "sendReview"> = {
-  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, capture: async () => silent, picture: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "capture" | "picture" | "comments" | "comment" | "reply" | "editComment" | "deleteComment" | "resolve" | "sendReview" | "fontCatalog" | "fontPreview" | "installFont"> = {
+  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, capture: async () => silent, picture: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, editComment: async () => silent, deleteComment: async () => silent, resolve: async () => silent, sendReview: async () => silent, fontCatalog: async () => silent, fontPreview: async () => silent, installFont: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
@@ -168,6 +168,8 @@ test("the person comments an artifact, answers and resolves its threads, and sen
     comments: async request => { requests.push(["comments", request]); return { status: "ok", threads: [thread] }; },
     comment: async request => { requests.push(["comment", request]); return request.body ? { status: "ok", threads: [thread] } : { status: "invalid" }; },
     reply: async request => { requests.push(["reply", request]); return { status: "read_only" }; },
+    editComment: async request => { requests.push(["editComment", request]); return request.body ? { status: "ok", threads: [thread] } : { status: "invalid" }; },
+    deleteComment: async request => { requests.push(["deleteComment", request]); return request.thread === "t1" ? { status: "ok", threads: [] } : { status: "not_found" }; },
     resolve: async request => { requests.push(["resolve", request]); throw new Error("the host is gone"); },
     sendReview: async request => { requests.push(["sendReview", request]); return request.sessionId === "s1" ? { status: "ok", threads: 2 } : { status: "send_failed", threads: 0 }; },
   };
@@ -185,6 +187,14 @@ test("the person comments an artifact, answers and resolves its threads, and sen
   // What the host refuses says why, and a host that does not answer is a failure, not an exception.
   assert.deepEqual(await host.comment(view, null, ""), { error: "invalid" });
   assert.deepEqual(await host.reply(view, "t1", "Shorter."), { error: "read_only" });
+  assert.deepEqual(await host.editComment(view, "t1", "c1", "Much shorter."), { threads: [thread] });
+  assert.deepEqual(requests.at(-1), ["editComment", { expectedEpoch: "e1", token: "a", thread: "t1", comment: "c1", body: "Much shorter." }]);
+  assert.deepEqual(await host.editComment(view, "t1", "c1", ""), { error: "invalid" });
+  assert.deepEqual(await host.deleteComment(view, "t1"), { threads: [] });
+  assert.deepEqual(requests.at(-1), ["deleteComment", { expectedEpoch: "e1", token: "a", thread: "t1", comment: null }]);
+  assert.deepEqual(await host.deleteComment(view, "t1", "c1"), { threads: [] });
+  assert.deepEqual(requests.at(-1), ["deleteComment", { expectedEpoch: "e1", token: "a", thread: "t1", comment: "c1" }]);
+  assert.deepEqual(await host.deleteComment(view, "none"), { error: "not_found" });
   assert.deepEqual(await host.resolve(view, "t1"), { error: "failed" });
   // What is sent is what was shown: the open threads, each with the stamp it was read with. One that is not open, or
   // that the host gave no stamp for, is not sent, and nothing is asked of the host when none is left.

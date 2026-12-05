@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Xml.Linq;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Plugin.Slides.Export;
 using CodeAlta.Plugin.Slides.Markdown;
@@ -244,7 +245,7 @@ public sealed class SlidesSpikeTests
         var noBrowserMeasurements = new MeasuredDocumentLayout?[ast.Segments.Count];
 
         // 1. Default EditableDeck (IncludeNotes = false, IncludeSkipped = false).
-        var defaultOptions = new SlidesPptxOptions(SlidesExportProfile.EditableDeck, IncludeNotes: false, IncludeSkipped: false);
+        var defaultOptions = new CanvasPptxOptions(CanvasExportProfile.EditableDeck, IncludeNotes: false, IncludeSkipped: false);
         var defaultDeck = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, noBrowserMeasurements, defaultOptions);
         using var defaultStream = new MemoryStream();
         var writer = new SlidesPptxPackageWriter();
@@ -325,7 +326,7 @@ public sealed class SlidesSpikeTests
         }
 
         // 2. Opt-in notes fixture: notesSlide1.xml emitted ONLY for slide 1 (which has notes) and passes OpenXmlValidator.
-        var notesOptions = new SlidesPptxOptions(SlidesExportProfile.EditableDeck, IncludeNotes: true, IncludeSkipped: false);
+        var notesOptions = new CanvasPptxOptions(CanvasExportProfile.EditableDeck, IncludeNotes: true, IncludeSkipped: false);
         var notesDeck = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, noBrowserMeasurements, notesOptions);
         using var notesStream = new MemoryStream();
         await writer.WriteAsync(notesDeck, notesOptions, notesStream, CancellationToken.None);
@@ -341,7 +342,7 @@ public sealed class SlidesSpikeTests
         }
 
         // 3. StrictEditable refuses BEFORE writing bytes when Chromium measurement is absent.
-        var strictOptions = new SlidesPptxOptions(SlidesExportProfile.StrictEditable);
+        var strictOptions = new CanvasPptxOptions(CanvasExportProfile.StrictEditable);
         var strictEx = Assert.ThrowsExactly<ArtifactOperationException>(() =>
             SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, noBrowserMeasurements, strictOptions));
         Assert.AreEqual("pptx.strictRefused", strictEx.Code);
@@ -402,7 +403,7 @@ public sealed class SlidesSpikeTests
         Assert.AreEqual(1, measured.IslandCaptures.Count);
 
         var ast = SlidesMarkdownParser.ParseBytes("C:\\virtual\\deck", Encoding.UTF8.GetBytes("---\nslides: 1\ntitle: Measured\n---\n\n<!-- slide id=\"s1\" -->\n# Measured\n"));
-        var options = new SlidesPptxOptions(SlidesExportProfile.EditableDeck);
+        var options = new CanvasPptxOptions(CanvasExportProfile.EditableDeck);
         var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [measured], options);
         using var pptx = new MemoryStream();
         var writer = new SlidesPptxPackageWriter();

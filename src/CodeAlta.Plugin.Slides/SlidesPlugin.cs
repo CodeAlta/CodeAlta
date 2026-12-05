@@ -17,5 +17,5 @@ public sealed class SlidesPlugin : PluginBase
     public override IEnumerable<ArtifactTypeContribution> GetArtifactTypes() => [SlidesArtifactType.Contribution];
 
     /// <inheritdoc />
-    public override IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => SlidesExporters.All;
+    public override IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => SlidesExporters.PluginExporters;
 }

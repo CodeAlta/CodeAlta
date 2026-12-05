@@ -41,6 +41,7 @@
     <Project Path="CodeAlta.Pseudonymization/CodeAlta.Pseudonymization.csproj" />
     <Project Path="CodeAlta.Search/CodeAlta.Search.csproj" />
     <Project Path="CodeAlta.Artifacts.Format/CodeAlta.Artifacts.Format.csproj" />
+    <Project Path="CodeAlta.Artifacts.Export/CodeAlta.Artifacts.Export.csproj" />
     <Project Path="CodeAlta.Artifacts/CodeAlta.Artifacts.csproj" />
     <Project Path="CodeAlta.Agent.Copilot/CodeAlta.Agent.Copilot.csproj" />
     <Project Path="CodeAlta.Agent.Xai/CodeAlta.Agent.Xai.csproj" />

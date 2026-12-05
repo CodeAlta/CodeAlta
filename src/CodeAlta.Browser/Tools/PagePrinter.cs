@@ -99,6 +99,9 @@ public static class PagePrinter
           if (typeof window.__codealtaFreezeShadersAsync === 'function') {
             try { await window.__codealtaFreezeShadersAsync(null); } catch { }
           }
+          if (typeof window.__codealtaPreparePrint === 'function') {
+            try { window.__codealtaPreparePrint(); } catch { }
+          }
           await frame();
           await frame();
         })()

@@ -46,7 +46,7 @@ export type ArtifactTrustAnswer = "trusted" | "declined" | "unavailable" | "chan
 type ViewReply = Readonly<{ status: string; view?: ArtifactViewOpened | null }>;
 
 /** A comment of a thread of the review of an artifact. */
-export type ArtifactComment = Readonly<{ id: string; author: string; authorKind: string; createdAt: string; body: string }>;
+export type ArtifactComment = Readonly<{ id: string; author: string; authorKind: string; createdAt: string; updatedAt?: string | null; body: string }>;
 
 /** A thread of the review of an artifact: what it is about, and its comments. */
 export type ArtifactThread = Readonly<{
@@ -74,6 +74,14 @@ export type ArtifactExportFormat = Readonly<{
   extension: string;
   description?: string | null;
   optionsSchema?: string | null;
+}>;
+
+/** Live progress snapshot of an active artifact export. */
+export type ArtifactExportProgress = Readonly<{
+  active: boolean;
+  message?: string | null;
+  completed?: number | null;
+  total?: number | null;
 }>;
 
 /** Preflight loss preview for an export format and options at a specific revision. */
@@ -161,18 +169,23 @@ export type ArtifactsApi = Readonly<{
   trust(request: { expectedEpoch: string; token: string; hash: string }): Promise<Readonly<{ status: string }>>;
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
+  viewState?(request: { expectedEpoch: string; token: string; active?: boolean | null; presenting?: boolean | null; stateJson?: string | null; registeredActions?: readonly string[] | null }): Promise<{ status: string }>;
   context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
     problemCount: number; problems: string[] | null; dirty: boolean; selection: string[] | null;
     presence: { activeSlideId: string | null; viewMode: string | null; selectedSlideCount: number; selectedNodeCount: number } | null }): Promise<unknown>;
   formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null;
     places?: readonly ArtifactExportPlace[] | null; kept?: ArtifactLeaving["kept"] }>>;
-  export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null }): Promise<ExportReply>;
+  export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null; attemptId?: string | null }): Promise<ExportReply>;
   previewExport?(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null }): Promise<Readonly<{
     status: string; revision?: string | null; losses?: readonly string[] | null; totalLossCount?: number | null;
   }>>;
-  push(request: { expectedEpoch: string; token: string; choice: string; includeReview: boolean }): Promise<ExportReply>;
+  push(request: { expectedEpoch: string; token: string; choice: string; includeReview: boolean; attemptId?: string | null }): Promise<ExportReply>;
   revisions(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; storeName?: string | null; revisions?: readonly ArtifactRevision[] | null }>>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
+  exportProgress?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; active?: boolean; message?: string | null; completed?: number | null; total?: number | null }>>;
+  exportCancel?(request: { expectedEpoch: string; token: string; attemptId?: string | null }): Promise<Readonly<{ status: string }>>;
+  exportReveal?(request: { expectedEpoch: string; token: string; path: string }): Promise<Readonly<{ status: string }>>;
+  exportOpen?(request: { expectedEpoch: string; token: string; path: string }): Promise<Readonly<{ status: string }>>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
   operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string }): Promise<ArtifactOperated>;
   invoke(request: { expectedEpoch: string; token: string; handler: string; input: string | null }): Promise<Readonly<{ status: string; output?: string | null }>>;
@@ -184,12 +197,46 @@ export type ArtifactsApi = Readonly<{
   captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string }>>;
   picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
+  editComment(request: { expectedEpoch: string; token: string; thread: string; comment: string; body: string }): Promise<ThreadsReply>;
+  deleteComment(request: { expectedEpoch: string; token: string; thread: string; comment?: string | null }): Promise<ThreadsReply>;
   resolve(request: { expectedEpoch: string; token: string; thread: string }): Promise<ThreadsReply>;
   sendReview(request: { expectedEpoch: string; token: string; sessionId: string; threads: { id: string; stamp: string }[] }): Promise<Readonly<{ status: string; threads?: number | null }>>;
   inputsStatus?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; slots?: readonly ArtifactInputSlotStatus[] | null }>>;
   inputsUpdate?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   inputsDetach?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   importAsset?(request: { expectedEpoch: string; token: string; sourcePath?: string | null; rights?: string; family?: string | null; weight?: string | null; license?: string | null; fileName?: string | null; contentBase64?: string | null }): Promise<Readonly<{ status: string; path?: string | null; revision?: string | null; error?: string | null }>>;
+  fontCatalog?(request: { expectedEpoch: string; token?: string | null; query?: string | null; category?: string | null; limit?: number | null; curatedOnly?: boolean }): Promise<Readonly<{
+    status: string;
+    fonts?: readonly ArtifactFontCatalogItem[] | null;
+    totalCount?: number;
+    source?: string | null;
+    offline?: boolean;
+    localFonts?: readonly string[] | null;
+  }>>;
+  fontPreview?(request: { expectedEpoch: string; fontId: string }): Promise<Readonly<{
+    status: string;
+    fontId?: string | null;
+    family?: string | null;
+    format?: string | null;
+    dataBase64?: string | null;
+    fromCache?: boolean;
+  }>>;
+  installFont?(request: { expectedEpoch: string; token: string; fontId: string; weights?: readonly number[] | null; styles?: readonly string[] | null; subsets?: readonly string[] | null }): Promise<Readonly<{
+    status: string;
+    fontId?: string | null;
+    family?: string | null;
+    category?: string | null;
+    stack?: string | null;
+    license?: string | null;
+    rights?: string | null;
+    files?: readonly string[] | null;
+    revision?: string | null;
+    stamp?: string | null;
+    localFonts?: readonly string[] | null;
+    synced?: boolean;
+    syncWarning?: string | null;
+    error?: string | null;
+  }>>;
   board?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; boardJson?: string | null }>>;
   presentStart?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{
     status: string; showId?: string | null; frozenRevision?: string | null; slideCount?: number | null; audienceUrl?: string | null; error?: string | null;
@@ -205,6 +252,57 @@ export type ArtifactPresentDisplay = Readonly<{
   id: string;
   name: string;
   isPrimary: boolean;
+}>;
+
+/** An open-source font family from the host's Fontsource catalog. */
+export type ArtifactFontCatalogItem = Readonly<{
+  id: string;
+  family: string;
+  category: string;
+  weights: readonly number[];
+  styles: readonly string[];
+  subsets: readonly string[];
+  defSubset: string;
+  variable: boolean;
+  license: string;
+  curated: boolean;
+}>;
+
+/** Result of searching/browsing the host font catalog. */
+export type ArtifactFontCatalogResult = Readonly<{
+  status: string;
+  fonts: readonly ArtifactFontCatalogItem[];
+  totalCount: number;
+  source: string;
+  offline: boolean;
+  localFonts: readonly string[];
+}>;
+
+/** Cached/fetched single-weight WOFF2 preview bytes for live picker rendering. */
+export type ArtifactFontPreviewResult = Readonly<{
+  fontId: string;
+  family: string;
+  format: string;
+  dataBase64: string;
+  fromCache: boolean;
+}>;
+
+/** Result of installing a remote font family into an artifact's `assets/fonts/`. */
+export type ArtifactFontInstallResult = Readonly<{
+  status: string;
+  fontId?: string | null;
+  family?: string | null;
+  category?: string | null;
+  stack?: string | null;
+  license?: string | null;
+  rights?: string | null;
+  files?: readonly string[] | null;
+  revision?: string | null;
+  stamp?: string | null;
+  localFonts?: readonly string[] | null;
+  synced?: boolean;
+  syncWarning?: string | null;
+  error?: string | null;
 }>;
 
 export type ArtifactPresentAudienceState = Readonly<{
@@ -284,7 +382,13 @@ export type ArtifactsHost = Readonly<{
   /** Atomically detaches an optional input slot. */
   inputsDetach?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   /** Imports a local or dropped media asset into `assets/` with magic-byte checks, deduplication, and rights tracking. */
-  importAsset?(view: ArtifactViewOpened, request: Readonly<{ sourcePath?: string; fileName?: string; contentBase64?: string; rights?: string }>): Promise<Readonly<{ status: string; path: string | null; revision: string | null; error: string | null }>>;
+  importAsset?(view: ArtifactViewOpened, request: Readonly<{ sourcePath?: string; fileName?: string; contentBase64?: string; rights?: string; family?: string; weight?: string; license?: string }>): Promise<Readonly<{ status: string; path: string | null; revision: string | null; error: string | null }>>;
+  /** Searches/browses the open-source Fontsource font catalog (and lists fonts bundled in `view`). */
+  fontCatalog?(view: ArtifactViewOpened | null, request?: Readonly<{ query?: string; category?: string; limit?: number; curatedOnly?: boolean }>): Promise<ArtifactFontCatalogResult>;
+  /** Fetches a cached WOFF2 preview payload for one Fontsource font family. */
+  fontPreview?(fontId: string): Promise<ArtifactFontPreviewResult | null>;
+  /** Downloads and installs a Fontsource font family into `view`'s `assets/fonts/` and `assets/catalog.json`. */
+  installFont?(view: ArtifactViewOpened, fontId: string, options?: Readonly<{ weights?: readonly number[]; styles?: readonly string[]; subsets?: readonly string[] }>): Promise<ArtifactFontInstallResult>;
   /** Reads a bounded, link-safe `generated/board.json` via RPC without violating Desktop's connect-src CSP. */
   board?(view: ArtifactViewOpened): Promise<unknown | null>;
   /** Starts a frozen, allowlisted audience-only presentation snapshot (`/p/<showToken>/index.html`). */
@@ -308,22 +412,32 @@ export type ArtifactsHost = Readonly<{
    * shows beside none (the tab is hidden, or the user is in no session). Nothing is waited for: the host is told.
    */
   shows(view: ArtifactViewOpened, sessionId: string | null, shown?: ArtifactShown): void;
+  /** Reports the tab's live UI state and registered view actions for `alta artifact view`. */
+  viewState?(view: ArtifactViewOpened, payload: Readonly<{ active: boolean; presenting: boolean; stateJson: string | null; registeredActions: readonly string[] }>): void;
   /** Where the artifact of a view can go: the formats of a file and the places of the stores the person connected; nothing when the host cannot say. */
   leaving(view: ArtifactViewOpened): Promise<ArtifactLeaving>;
   /**
    * Writes the artifact of a view to a file the person chooses. When secrets are found in what would leave, the export
    * waits: the answer says where they are, and names the export (`exportDecide`).
    */
-  export(view: ArtifactViewOpened, format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportResult>;
+  export(view: ArtifactViewOpened, format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null, attemptId?: string | null): Promise<ArtifactExportResult>;
   /** Previews fidelity losses for a format + options at the current revision without writing a file. */
   previewExport?(view: ArtifactViewOpened, format: string, includeReview?: boolean, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportPreviewResult>;
   /**
    * Keeps the artifact of a view in a place of a store: a new artifact there, or a new revision of the one the store
    * keeps. It waits for the person as an export does when secrets are found (`exportDecide`).
    */
-  push(view: ArtifactViewOpened, place: ArtifactExportPlace, includeReview: boolean): Promise<ArtifactExportResult>;
+  push(view: ArtifactViewOpened, place: ArtifactExportPlace, includeReview: boolean, attemptId?: string | null): Promise<ArtifactExportResult>;
   /** The decision of the person for what waits to leave: let what was found leave, which the system then asks them to confirm, or not. */
   exportDecide(view: ArtifactViewOpened, exportId: string, allow: boolean): Promise<ArtifactExportResult>;
+  /** Reads the latest progress snapshot for an in-flight export of this view. */
+  exportProgress?(view: ArtifactViewOpened): Promise<ArtifactExportProgress | null>;
+  /** Cancels an in-flight export of this view (matching `attemptId` when supplied). */
+  exportCancel?(view: ArtifactViewOpened, attemptId?: string | null): Promise<boolean>;
+  /** Reveals a file previously exported by this view in the OS file manager (Explorer/Finder). */
+  exportReveal?(view: ArtifactViewOpened, path: string): Promise<boolean>;
+  /** Opens a file previously exported by this view with the OS default application. */
+  exportOpen?(view: ArtifactViewOpened, path: string): Promise<boolean>;
   /** The revisions the store of the artifact of a view keeps of it. */
   revisions(view: ArtifactViewOpened): Promise<ArtifactRevisionsResult>;
   /** Saves values of the tweaks of the artifact of a view: `ok`, or why not (`invalid`, `read_only`, `failed`…). */
@@ -345,6 +459,10 @@ export type ArtifactsHost = Readonly<{
   /** The picture of what a thread is about, as the address of an image; null when the thread has none that can be read. */
   picture(view: ArtifactViewOpened, thread: string): Promise<string | null>;
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
+  /** Changes the text of a comment of the person in a thread. */
+  editComment(view: ArtifactViewOpened, thread: string, comment: string, body: string): Promise<ArtifactThreadsResult>;
+  /** Removes a comment of the person from a thread, or the whole thread when `comment` is omitted. */
+  deleteComment(view: ArtifactViewOpened, thread: string, comment?: string | null): Promise<ArtifactThreadsResult>;
   /** Resolves a thread, which only the person does. */
   resolve(view: ArtifactViewOpened, thread: string): Promise<ArtifactThreadsResult>;
   /**
@@ -375,6 +493,17 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     } catch { return { error: "failed" }; }
   };
   return {
+    viewState(view, payload) {
+      if (!api.viewState) return;
+      void api.viewState({
+        expectedEpoch: epoch,
+        token: view.token,
+        active: payload.active,
+        presenting: payload.presenting,
+        stateJson: payload.stateJson,
+        registeredActions: [...payload.registeredActions],
+      }).catch(() => undefined);
+    },
     shows(view, sessionId, shown) {
       const p = shown?.presence;
       void api.context({
@@ -397,9 +526,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return reply.status === "ok" ? { formats: reply.formats ?? [], places: reply.places ?? [], kept: reply.kept ?? null } : nothing;
       } catch { return nothing; }
     },
-    async push(view, place, includeReview) {
+    async push(view, place, includeReview, attemptId) {
+      const req: { expectedEpoch: string; token: string; choice: string; includeReview: boolean; attemptId?: string | null } = {
+        expectedEpoch: epoch, token: view.token, choice: place.choice, includeReview,
+      };
+      if (attemptId) req.attemptId = attemptId;
       try {
-        return exported(await api.push({ expectedEpoch: epoch, token: view.token, choice: place.choice, includeReview }));
+        return exported(await api.push(req));
       } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     async revisions(view) {
@@ -408,12 +541,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return { status: reply.status, storeName: reply.storeName ?? null, revisions: reply.status === "ok" ? reply.revisions ?? [] : [] };
       } catch { return { status: "failed", revisions: [] }; }
     },
-    async export(view, format, includeReview, options, expectedRevision) {
-      const req: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null } = {
+    async export(view, format, includeReview, options, expectedRevision, attemptId) {
+      const req: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null; attemptId?: string | null } = {
         expectedEpoch: epoch, token: view.token, format, includeReview,
       };
       if (options !== undefined) req.options = options;
       if (expectedRevision !== undefined) req.expectedRevision = expectedRevision;
+      if (attemptId) req.attemptId = attemptId;
       try { return exported(await api.export(req)); } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     async previewExport(view, format, includeReview = false, options, expectedRevision) {
@@ -437,6 +571,42 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     },
     async exportDecide(view, exportId, allow) {
       try { return exported(await api.exportDecide({ expectedEpoch: epoch, token: view.token, exportId, allow })); } catch { return { status: "failed", findings: [], losses: [] }; }
+    },
+    async exportProgress(view) {
+      if (!api.exportProgress) return null;
+      try {
+        const reply = await api.exportProgress({ expectedEpoch: epoch, token: view.token });
+        if (reply.status !== "ok") return null;
+        return { active: reply.active === true, message: reply.message ?? null, completed: reply.completed ?? null, total: reply.total ?? null };
+      } catch {
+        return null;
+      }
+    },
+    async exportCancel(view, attemptId) {
+      if (!api.exportCancel) return false;
+      try {
+        const req: { expectedEpoch: string; token: string; attemptId?: string | null } = { expectedEpoch: epoch, token: view.token };
+        if (attemptId) req.attemptId = attemptId;
+        return (await api.exportCancel(req)).status === "ok";
+      } catch {
+        return false;
+      }
+    },
+    async exportReveal(view, path) {
+      if (!api.exportReveal) return false;
+      try {
+        return (await api.exportReveal({ expectedEpoch: epoch, token: view.token, path })).status === "ok";
+      } catch {
+        return false;
+      }
+    },
+    async exportOpen(view, path) {
+      if (!api.exportOpen) return false;
+      try {
+        return (await api.exportOpen({ expectedEpoch: epoch, token: view.token, path })).status === "ok";
+      } catch {
+        return false;
+      }
     },
     async board(view) {
       if (!api.board) return null;
@@ -533,9 +703,9 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
           token: view.token,
           sourcePath: request.sourcePath ?? null,
           rights: request.rights ?? "unknown",
-          family: null,
-          weight: null,
-          license: null,
+          family: request.family ?? null,
+          weight: request.weight ?? null,
+          license: request.license ?? null,
           fileName: request.fileName ?? null,
           contentBase64: request.contentBase64 ?? null,
         });
@@ -547,6 +717,60 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         };
       } catch {
         return { status: "failed", path: null, revision: null, error: "Could not import asset." };
+      }
+    },
+    async fontCatalog(view, request) {
+      if (!api.fontCatalog) return { status: "unavailable", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] };
+      try {
+        const reply = await api.fontCatalog({
+          expectedEpoch: epoch,
+          token: view?.token ?? null,
+          query: request?.query ?? null,
+          category: request?.category ?? null,
+          limit: request?.limit ?? 60,
+          curatedOnly: request?.curatedOnly ?? false,
+        });
+        return {
+          status: reply.status,
+          fonts: reply.fonts ?? [],
+          totalCount: reply.totalCount ?? (reply.fonts?.length ?? 0),
+          source: reply.source ?? "none",
+          offline: reply.offline === true,
+          localFonts: reply.localFonts ?? [],
+        };
+      } catch {
+        return { status: "failed", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] };
+      }
+    },
+    async fontPreview(fontId) {
+      if (!api.fontPreview || !fontId) return null;
+      try {
+        const reply = await api.fontPreview({ expectedEpoch: epoch, fontId });
+        if (reply.status !== "ok" || !reply.dataBase64 || !reply.fontId) return null;
+        return {
+          fontId: reply.fontId,
+          family: reply.family ?? reply.fontId,
+          format: reply.format ?? "woff2",
+          dataBase64: reply.dataBase64,
+          fromCache: reply.fromCache === true,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async installFont(view, fontId, options) {
+      if (!api.installFont) return { status: "unavailable", error: "Font installation is unavailable." };
+      try {
+        return await api.installFont({
+          expectedEpoch: epoch,
+          token: view.token,
+          fontId,
+          weights: options?.weights ?? null,
+          styles: options?.styles ?? null,
+          subsets: options?.subsets ?? null,
+        });
+      } catch {
+        return { status: "failed", error: "Could not install font." };
       }
     },
     async saveTweaks(view, values) {
@@ -577,6 +801,8 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
       } catch { return null; }
     },
     reply: (view, thread, body) => threads(() => api.reply({ expectedEpoch: epoch, token: view.token, thread, body })),
+    editComment: (view, thread, comment, body) => threads(() => api.editComment({ expectedEpoch: epoch, token: view.token, thread, comment, body })),
+    deleteComment: (view, thread, comment = null) => threads(() => api.deleteComment({ expectedEpoch: epoch, token: view.token, thread, comment })),
     resolve: (view, thread) => threads(() => api.resolve({ expectedEpoch: epoch, token: view.token, thread })),
     async inputsStatus(view) {
       if (!api.inputsStatus) return [];

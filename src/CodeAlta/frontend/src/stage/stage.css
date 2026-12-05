@@ -448,6 +448,27 @@
   color-scheme: light dark;
 }
 
+.stage-board-static-slide {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--panel-2);
+  background-size: cover;
+  background-position: center;
+}
+
+.stage-board-static-frame {
+  display: block;
+  border: 0;
+  pointer-events: none;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.stage-board-static-slide[data-loaded] > .stage-board-static-frame {
+  opacity: 1;
+}
+
 .stage-artboard-culled {
   display: grid;
   place-items: center;
@@ -883,8 +904,10 @@
   background: transparent;
 }
 
-.stage-filmstrip-card:focus-visible {
+button.stage-filmstrip-card.stage-rail-board-btn:focus,
+button.stage-filmstrip-card.stage-rail-board-btn:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .stage-filmstrip-num {
@@ -912,12 +935,9 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 
-.stage-filmstrip-card[data-selected] .stage-filmstrip-frame {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-
+.stage-filmstrip-card[data-selected] .stage-filmstrip-frame,
 .stage-filmstrip-card:focus-visible .stage-filmstrip-frame {
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .stage-filmstrip-thumb {

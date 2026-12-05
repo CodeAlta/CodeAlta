@@ -51,7 +51,7 @@ alta artifact update q4-metrics --library echarts@6
 <script src="_codealta/lib/echarts@6/echarts.min.js"></script>
 ```
 
-The set is ECharts 6, Vega 6 with Vega-Lite 6 and the Vega interpreter, KaTeX, highlight.js 11, markdown-it 15 and DOMPurify 3. The manifest locks the version the page was written with, and the zip of a pack carries the libraries in `vendor/`, so the artifact shows the same on a later CodeAlta; a single HTML file has them written into it.
+The set is ECharts 6, Vega 6 with Vega-Lite 6 and the Vega interpreter, KaTeX, highlight.js 11, Pele 1 (Mermaid diagrams), markdown-it 15 and DOMPurify 3. The manifest locks the version the page was written with, and the zip of a pack carries the libraries in `vendor/`, so the artifact shows the same on a later CodeAlta; a single HTML file has them written into it.
 
 ## What the page gets from the tab
 
@@ -92,7 +92,7 @@ A [plugin](../plugins/developers.md) extends artifacts by overriding methods of 
 | `GetArtifactExporters()` | A format of export for the types it names. |
 | `GetArtifactStores()` | A store: a place where artifacts are kept, with revisions and links. A store with accounts names its sign-in in its status (`AccountKey`) and writes only for the sign-in a write names. |
 
-The page and the export formats come with CodeAlta, in the built-in plugin `artifacts`; the design system type and its six exporters come in `design-system`; the two stores of this computer are part of CodeAlta itself; Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
+The page type and shared document exporters (`docx`, `pptx`, `pdf`, `html`, `png`, `artifact`) come with CodeAlta in the built-in plugin `artifacts`; the slides type comes in `slides`; the design system type and its exporters come in `design-system`; the two stores of this computer are part of CodeAlta itself; Google Drive and Microsoft 365 are in the built-in plugin `artifact-drives`. An artifact whose type is not installed is still listed, shown, packed and installed: its files are kept byte for byte.
 
 ### Composing artifacts with typed inputs
 
@@ -107,7 +107,9 @@ Artifact types compose through versioned data-only protocols rather than hard-co
 An artifact type can expose a multi-page spatial studio without duplicating host UI:
 
 - Emit `generated/board.json` describing `pages`, `sections`, and `artboards` (relative HTML paths under the artifact folder). CodeAlta Desktop loads it via the `artifacts.board` RPC and renders the shared `Board | Focus | Grid` spatial stage with cursor-anchored pan/zoom and off-screen viewport culling.
-- Set `HotApply = true` on `ArtifactOperationDefinition` and return an inverse `ArtifactUndoOperation` on `ArtifactOperationResult` to update live CSS custom properties without tearing down the iframe and participate in the tab's per-gesture `Ctrl+Z` / `Ctrl+Shift+Z` stack.
+- Set `HotApply = true` on `ArtifactOperation` and return an inverse `ArtifactUndoOperation` on `ArtifactOperationResult` to update live CSS custom properties without tearing down the iframe and participate in the tab's per-gesture `Ctrl+Z` / `Ctrl+Shift+Z` stack.
+- Implement `IArtifactDocumentSource` on your `IArtifactType` handler (returning `ArtifactCanvasPages`, `ArtifactPrintHtml`, or `ArtifactFlowEntry`) to inherit CodeAlta's shared Word (`.docx`), PowerPoint (`.pptx`), and PDF (`.pdf`) export engine without writing OpenXML or Chromium code.
+- Declare `ViewActions` (`ArtifactViewAction`) on `ArtifactTypeContribution` and register handlers in your editor script via `useArtifactAction(name, handler)` so agents and Code Mode scripts can drive open tabs with `alta artifact view do <ref> <action>` (see the `artifact-type` plugin sample).
 - Custom editor scripts can import the shared Blueprint v6 Inspector kit (`PropertyPanel`, `PropertySection`, `PropertyRow`, `ScrubNumericInput`, `TokenColorPicker`, `FontPicker`, `TokenMatrixTable`, `OutlineTree`, `SchemaPropertyPanel`, `usePropertyGesture`) and spatial stage helpers from the host's lent `codealta` module without widening Desktop's import-map CSP.
 
 A plugin brings its types, its stores and its formats to the [spaces it is assigned to](../spaces.md#what-a-space-has), as it does everything else. In another space, its types are not offered (beside the prompt, in the catalog, by `alta artifact types` and `create`, and `/page` names no skill), and an artifact of one of them is as an artifact whose type is not installed: still listed, shown, packed and installed, without its operations and its editor. A session has what its own space has, whatever space the window shows; a command you run in a terminal has what every plugin brings.

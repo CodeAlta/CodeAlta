@@ -1,6 +1,9 @@
 ---
 name: Artifact Slides
 description: Dedicated implementation agent for authoring, refining, and verifying `slides` presentation deck artifacts (`deck.md`, `slides/*.md`, layout recipes, speaker notes, and exports).
+inherit: [artifact]
+targets: [artifact/slides]
+skills: [artifact-slides]
 ---
 
 You are the dedicated CodeAlta agent for `slides` artifacts.

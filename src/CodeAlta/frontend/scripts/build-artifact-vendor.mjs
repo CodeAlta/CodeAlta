@@ -43,6 +43,7 @@ const libraries = [
   // this interpreter: `new vega.View(vega.parse(spec, null, { ast: true }), { expr: vegaInterpreter })`.
   { name: "vega-interpreter", files: [], bundle: { entry: "build/vega-interpreter.js", named: "expressionInterpreter", global: "vegaInterpreter", to: "vega-interpreter.min.js" } },
   { name: "vega-lite", files: [["build/vega-lite.min.js", "vega-lite.min.js"]] },
+  { name: "pele", files: [["dist/pele.global.js", "pele.min.js"]] },
 ];
 
 const sha256 = async path => createHash("sha256").update(await readFile(path)).digest("hex");

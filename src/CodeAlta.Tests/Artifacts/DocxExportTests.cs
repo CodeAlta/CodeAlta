@@ -195,6 +195,75 @@ public sealed class DocxExportTests
         foreach (var index in Enumerable.Range(0, 5)) StringAssert.Contains(body.Replace(" ", string.Empty, StringComparison.Ordinal), $"Use{index}:");
     }
 
+    [TestMethod]
+    public async Task CodeAltaPresentation_ExportsToWord_WithAllSlidesVisibleAndNoSurfaceLimitCrash()
+    {
+        var presentationFolder = FindBundledSampleFolder("codealta-presentation");
+        var read = ArtifactService.ReadManifest(presentationFolder);
+        Assert.AreEqual(ArtifactManifestState.Current, read.State);
+        var manifest = read.Manifest!;
+
+        using var written = new MemoryStream();
+        var losses = await OfficeImoDocumentExporter.Contribution.Handler.ExportAsync(new(presentationFolder, manifest), written, CancellationToken.None);
+
+        Assert.IsTrue(written.Length > 0);
+        Assert.IsTrue(losses.Count <= OfficeImoDocumentExporter.MaximumLosses);
+        Assert.IsFalse(losses.Any(static loss => loss.Code == "export.docx.layout-simplified"),
+            "HighFidelityPrint paged projection should export the presentation without falling back to simplified layout.");
+        var (text, media, _) = Read(written);
+        // Print media context activates all slides (not just slide 1 with data-active="true"):
+        StringAssert.Contains(text, "Your agents. One workspace.");
+        StringAssert.Contains(text, "CodeAlta at a glance");
+        StringAssert.Contains(text, "Your next idea starts here.");
+        Assert.IsTrue(media.Count > 0, "Embedded presentation images should be included in the Word document.");
+    }
+
+    [TestMethod]
+    public async Task OversizedPageHtml_ExceedingRendererSurfaceBounds_FallsBackToSemanticWordFlow()
+    {
+        using var temp = TestTempDirectory.Create();
+        // An oversized @page geometry with positioned content triggers OfficeIMO's 32768px surface cap in paged mode.
+        var html = """
+            <!doctype html>
+            <html><head><style>
+              @page { size: 40000px 40000px; }
+              .giant { position: absolute; top: 0; left: 0; width: 600px; height: 200px; }
+            </style></head>
+            <body>
+              <h1>Oversized Report</h1>
+              <div class="giant"><p>Positioned content on an oversized page.</p></div>
+              <p>Final summary paragraph.</p>
+            </body></html>
+            """;
+        var folder = Artifact(temp.Path, "index.html", html, []);
+        var manifest = new ArtifactManifest { Id = "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", Type = "page", Entry = "index.html" };
+
+        using var written = new MemoryStream();
+        var losses = await OfficeImoDocumentExporter.Contribution.Handler.ExportAsync(new(folder, manifest), written, CancellationToken.None);
+
+        Assert.IsTrue(written.Length > 0);
+        Assert.IsTrue(losses.Any(static loss => loss.Code == "export.docx.layout-simplified"),
+            "Expected fallback diagnostic when paged layout projection exceeds renderer surface bounds: "
+            + string.Join(" | ", losses.Select(static loss => loss.Code + " " + loss.Message)));
+        var (text, _, _) = Read(written);
+        StringAssert.Contains(text, "Oversized Report");
+        StringAssert.Contains(text, "Final summary paragraph.");
+        Assert.IsTrue(losses.Count <= OfficeImoDocumentExporter.MaximumLosses);
+    }
+
+    private static string FindBundledSampleFolder(string sampleName)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "CodeAlta.Catalog", "BuiltinSkills", "artifact-slides", "samples", sampleName);
+            if (Directory.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException($"Could not locate bundled sample `{sampleName}` from `{AppContext.BaseDirectory}`.");
+    }
+
     // The text of the body of a Word document, the images it holds, and what its body names outside itself.
     private static (string Text, IReadOnlyDictionary<string, byte[]> Media, string Relationships) Read(MemoryStream written)
     {

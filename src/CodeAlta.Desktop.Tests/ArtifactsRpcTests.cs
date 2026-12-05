@@ -242,6 +242,19 @@ public sealed class ArtifactsRpcTests
         var replied = await service.ReplyAsync(new(Epoch, view.Token, thread.Id, "Shorter still."), CancellationToken.None);
         Assert.AreEqual(("open", 3), (replied.Threads[0].Status, replied.Threads[0].Comments.Count));
         Assert.AreNotEqual(thread.Stamp, replied.Threads[0].Stamp, "A thread that changed is not the one that was shown.");
+        // The person can edit their own comment; editing updates the body, records UpdatedAt, changes the thread stamp,
+        // and refuses empty text, missing ids, or comments written by an agent.
+        var edited = await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, replied.Threads[0].Comments[2].Id, "  Shorter still, max 5 words.  "), CancellationToken.None);
+        Assert.AreEqual("ok", edited.Status);
+        Assert.AreEqual("Shorter still, max 5 words.", edited.Threads[0].Comments[2].Body);
+        Assert.IsNotNull(edited.Threads[0].Comments[2].UpdatedAt);
+        Assert.IsNull(edited.Threads[0].Comments[0].UpdatedAt);
+        Assert.AreNotEqual(replied.Threads[0].Stamp, edited.Threads[0].Stamp, "Editing a comment changes the thread stamp.");
+        Assert.AreEqual("invalid", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, replied.Threads[0].Comments[2].Id, "   "), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, "", "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, "none", "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.EditCommentAsync(new(Epoch, view.Token, "none", replied.Threads[0].Comments[2].Id, "x"), CancellationToken.None)).Status);
+        Assert.AreEqual("failed", (await service.EditCommentAsync(new(Epoch, view.Token, thread.Id, replied.Threads[0].Comments[1].Id, "Rewrite agent."), CancellationToken.None)).Status);
         Assert.AreEqual("not_found", (await service.ReplyAsync(new(Epoch, view.Token, "none", "x"), CancellationToken.None)).Status);
         Assert.AreEqual("resolved", (await service.ResolveAsync(new(Epoch, view.Token, secret.Id), CancellationToken.None)).Threads[2].Status);
         await service.ResolveAsync(new(Epoch, view.Token, named.Id), CancellationToken.None);
@@ -254,7 +267,7 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("01a21c24-9a9c-7fa8-acec-0156382564e2", session);
         StringAssert.StartsWith(prompt, "# Comments on the artifact `` Q4 `report` ``\n\nI read the 2 open threads of the review of this artifact in CodeAlta, and I ask you to address them. Its folder is `" + report + "`.");
         StringAssert.Contains(prompt, $"## Thread `{thread.Id}`\n- Page: `pages/start.html`\n- Element: `main > h1`\n- Its text: `Start of the report`\n\n" +
-            "Comment of a person (`user`):\n> The title is too long.\n\nComment of an agent (`codex`):\n> Shortened.\n\nComment of a person (`user`):\n> Shorter still.\n");
+            "Comment of a person (`user`):\n> The title is too long.\n\nComment of an agent (`codex`):\n> Shortened.\n\nComment of a person (`user`):\n> Shorter still, max 5 words.\n");
         // A comment is quoted line by line: nothing it holds is a heading or a line of the prompt.
         StringAssert.Contains(prompt, "- About the artifact as a whole\n\nComment of a person (`user`):\n> Add a summary.\n> # Not a heading of the prompt\n");
         StringAssert.Contains(prompt, "`alta artifact comment address <folder> <thread>`");
@@ -301,6 +314,51 @@ public sealed class ArtifactsRpcTests
 
         static (string Status, int Count) Of(ArtifactCommentsResponse response) => (response.Status, response.Threads.Count);
         static (string Status, int Threads) Sent(ArtifactReviewSendResponse response) => (response.Status, response.Threads);
+    }
+
+    [TestMethod]
+    public async Task RemovingAnArtifactCommentOrThread_UpdatesTheReview_AndCleansUpItsPicture()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "delete-report"), "Delete report");
+        File.WriteAllText(Path.Combine(report, "index.html"), "<!doctype html><h1>Title</h1>");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [] });
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch)
+        {
+            CapturePicture = (_, _, _, _, _, _, _, _) => Task.FromResult<byte[]?>(png),
+        };
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var captured = await service.CaptureAsync(new(Epoch, view.Token, 10, 10, 80, 40), "main", CancellationToken.None);
+        Assert.AreEqual("ok", captured.Status);
+        var opened = await service.CommentAsync(new(Epoch, view.Token, "index.html", "h1", "Title", null, "First comment.") { Picture = captured.Id }, CancellationToken.None);
+        var thread = opened.Threads.Single();
+        var picturePath = Path.Combine(report, "review", "pictures", $"{thread.Id}.png");
+        Assert.IsTrue(File.Exists(picturePath));
+
+        // Add an agent reply and a second user reply; deleting the second user reply leaves the thread and its picture intact.
+        await artifacts.ChangeReviewAsync(report, (comments, now) => ArtifactReview.Reply(comments, thread.Id, "codex", ArtifactReviewAuthorKinds.Agent, "Noted.", now), CancellationToken.None);
+        var withReply = await service.ReplyAsync(new(Epoch, view.Token, thread.Id, "Extra reply."), CancellationToken.None);
+        var agentCommentId = withReply.Threads[0].Comments[1].Id;
+        var extraReplyId = withReply.Threads[0].Comments[2].Id;
+
+        Assert.AreEqual("invalid", (await service.DeleteCommentAsync(new(Epoch, view.Token, "", null), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, ""), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, "none"), CancellationToken.None)).Status);
+        Assert.AreEqual("failed", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, agentCommentId), CancellationToken.None)).Status);
+
+        var afterReplyDeleted = await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, extraReplyId), CancellationToken.None);
+        Assert.AreEqual("ok", afterReplyDeleted.Status);
+        Assert.AreEqual(2, afterReplyDeleted.Threads.Single().Comments.Count);
+        Assert.IsTrue(File.Exists(picturePath), "The thread still exists, so its picture stays.");
+
+        // Deleting the whole thread removes it and cleans up its orphaned picture file.
+        var afterThreadDeleted = await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, null), CancellationToken.None);
+        Assert.AreEqual("ok", afterThreadDeleted.Status);
+        Assert.IsEmpty(afterThreadDeleted.Threads);
+        Assert.IsFalse(File.Exists(picturePath), "Removing a thread cleans up its unreferenced review picture.");
+        Assert.AreEqual("not_found", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, null), CancellationToken.None)).Status);
     }
 
     [TestMethod]
@@ -1841,6 +1899,143 @@ public sealed class ArtifactsRpcTests
         var boardReply = _service.Board(new(Epoch, view.Token));
         Assert.AreEqual("ok", boardReply.Status);
         StringAssert.Contains(boardReply.BoardJson, "\"defaultView\":\"board\"");
+    }
+
+    [TestMethod]
+    public async Task ExportCancel_MatchesAttemptId_AndExportOpen_RestrictsToSafeDocumentExtensions()
+    {
+        var outDir = Directory.CreateDirectory(Path.Combine(_root, "export-guard")).FullName;
+        var chooseStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chooseGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var revealed = new List<string>();
+        var opened = new List<string>();
+
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [],
+            Exporters = static () =>
+            [
+                new(new ArtifactExporterContribution { Id = "txt", DisplayName = "Text", FileExtension = ".txt", MediaType = "text/plain", Handler = new TinyExporter() }, "test"),
+                new(new ArtifactExporterContribution { Id = "bat", DisplayName = "Batch", FileExtension = ".bat", MediaType = "text/plain", Handler = new TinyExporter() }, "test"),
+            ],
+            Trust = _trust,
+            Confirmer = _person,
+        });
+        Func<CancellationToken, Task<string?>> chooseNext = async ct =>
+        {
+            chooseStarted.TrySetResult();
+            return await chooseGate.Task.WaitAsync(ct);
+        };
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            ChooseSavePath = (_, _, _, _, ct) => chooseNext(ct),
+            RevealExportFile = path => { revealed.Add(path); return true; },
+            OpenExportFile = path => { opened.Add(path); return true; },
+        };
+
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "guard"), "Guard");
+        var view = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+
+        // Cancelling when nothing is active reports not_found.
+        Assert.AreEqual("not_found", service.ExportCancel(new(Epoch, view.Token, "attempt-0")).Status);
+
+        // Start attempt-1, wait until ChooseSavePath is in flight, then verify wrong AttemptId does NOT cancel it,
+        // while matching AttemptId cancels it cleanly even during preparation.
+        var exportTask1 = service.ExportAsync(new(Epoch, view.Token, "txt", false) { AttemptId = "attempt-1" }, CancellationToken.None);
+        await chooseStarted.Task.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual("not_found", service.ExportCancel(new(Epoch, view.Token, "stale-attempt")).Status);
+        Assert.AreEqual("ok", service.ExportCancel(new(Epoch, view.Token, "attempt-1")).Status);
+        Assert.AreEqual("cancelled", (await exportTask1).Status);
+
+        // Export a safe .txt file and a non-document .bat file.
+        var txtPath = Path.Combine(outDir, "ok.txt");
+        chooseNext = _ => Task.FromResult<string?>(txtPath);
+        Assert.AreEqual("ok", (await service.ExportAsync(new(Epoch, view.Token, "txt", false) { AttemptId = "attempt-2" }, CancellationToken.None)).Status);
+
+        var batPath = Path.Combine(outDir, "script.bat");
+        chooseNext = _ => Task.FromResult<string?>(batPath);
+        Assert.AreEqual("ok", (await service.ExportAsync(new(Epoch, view.Token, "bat", false) { AttemptId = "attempt-3" }, CancellationToken.None)).Status);
+
+        // Arbitrary non-exported path is rejected for both reveal and open.
+        var arbitrary = Path.Combine(outDir, "other.txt");
+        File.WriteAllText(arbitrary, "nope");
+        Assert.AreEqual("invalid", service.ExportReveal(new(Epoch, view.Token, arbitrary)).Status);
+        Assert.AreEqual("invalid", service.ExportOpen(new(Epoch, view.Token, arbitrary)).Status);
+
+        // Safe document opens and reveals; script/executable reveals in Explorer/Finder but is refused for OS shell-open.
+        Assert.AreEqual("ok", service.ExportReveal(new(Epoch, view.Token, txtPath)).Status);
+        Assert.AreEqual("ok", service.ExportOpen(new(Epoch, view.Token, txtPath)).Status);
+        Assert.AreEqual("ok", service.ExportReveal(new(Epoch, view.Token, batPath)).Status);
+        Assert.AreEqual("unsupported", service.ExportOpen(new(Epoch, view.Token, batPath)).Status);
+        CollectionAssert.AreEqual(new[] { txtPath, batPath }, revealed);
+        CollectionAssert.AreEqual(new[] { txtPath }, opened);
+    }
+
+    [TestMethod]
+    public async Task ArtifactFontsRpc_CatalogPreviewAndInstall_WorkAcrossArtifactViews()
+    {
+        byte[] woff2 = [0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44];
+        const string catalogJson = """
+            [
+              { "id": "fraunces", "family": "Fraunces", "category": "serif", "weights": [400, 700], "styles": ["normal"], "subsets": ["latin"], "defSubset": "latin", "variable": true, "license": "OFL-1.1" }
+            ]
+            """;
+
+        using var handler = new StubFontHttpHandler(url =>
+        {
+            if (url == "https://api.fontsource.org/v1/fonts")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(catalogJson, System.Text.Encoding.UTF8, "application/json") };
+            if (url.StartsWith("https://cdn.jsdelivr.net/fontsource/fonts/fraunces@latest/", StringComparison.Ordinal))
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(woff2) };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        });
+        using var fonts = new ArtifactFontService(Path.Combine(_root, "font-cache"), handler);
+
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "font-page"), "Font Page");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [] });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch)
+        {
+            Fonts = fonts,
+        };
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var cat = await service.FontCatalogAsync(new(Epoch, view.Token, "frau", "serif", 20), CancellationToken.None);
+        Assert.AreEqual("ok", cat.Status);
+        Assert.AreEqual(1, cat.Fonts.Count);
+        Assert.AreEqual("fraunces", cat.Fonts[0].Id);
+
+        var preview = await service.FontPreviewAsync(new(Epoch, "fraunces"), CancellationToken.None);
+        Assert.AreEqual("ok", preview.Status);
+        Assert.AreEqual("Fraunces", preview.Family);
+        Assert.AreEqual(Convert.ToBase64String(woff2), preview.DataBase64);
+
+        var installed = await service.InstallFontAsync(new(Epoch, view.Token, "fraunces", [400, 700], ["normal"]), CancellationToken.None);
+        Assert.AreEqual("ok", installed.Status);
+        Assert.AreEqual("Fraunces", installed.Family);
+        Assert.AreEqual("Fraunces, Georgia, 'Times New Roman', serif", installed.Stack);
+        Assert.AreEqual(2, installed.Files!.Count);
+        CollectionAssert.AreEqual(new[] { "Fraunces" }, installed.LocalFonts!.ToArray());
+
+        // Stale epoch and invalid font id are rejected cleanly.
+        Assert.AreEqual("stale_epoch", (await service.FontCatalogAsync(new("wrong-epoch", view.Token, null, null, null), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.InstallFontAsync(new(Epoch, view.Token, "../bad", null, null), CancellationToken.None)).Status);
+    }
+
+    private sealed class StubFontHttpHandler(Func<string, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request.RequestUri!.ToString()));
+    }
+
+    private sealed class TinyExporter : IArtifactExporter
+    {
+        public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+        {
+            await output.WriteAsync("hello"u8.ToArray(), cancellationToken);
+            return [];
+        }
     }
 
     // Stands for the person at the computer.

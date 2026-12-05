@@ -349,15 +349,23 @@ export function FrontMatterWidget({
   );
 }
 
-/** Local or web image widget resolved through CodeAlta's `MarkdownImagesContext`. */
+/** Local or web image widget resolved through CodeAlta's `MarkdownImagesContext` (block or inline). */
 export function ImageBlockWidget({
   alt,
   src,
+  title,
+  attrBadge,
+  inline = false,
+  asSpan = false,
   readOnly,
   onEditSource,
 }: Readonly<{
   alt: string;
   src: string;
+  title?: string | null;
+  attrBadge?: string | null;
+  inline?: boolean;
+  asSpan?: boolean;
   readOnly: boolean;
   onEditSource: () => void;
 }>) {
@@ -366,45 +374,219 @@ export function ImageBlockWidget({
   const kind = markdownHrefKind(src);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
     if (kind === "file" && images) return images.peek(src, scope)?.url ?? null;
-    if (kind === "web") return src;
     return null;
   });
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    if (kind === "web") {
-      setResolvedUrl(src);
-      return;
-    }
     if (kind === "file" && images) {
       const known = images.peek(src, scope);
-      if (known) {
-        setResolvedUrl(known.url);
+      if (known !== undefined) {
+        setResolvedUrl(known?.url ?? null);
         return;
       }
+      setResolvedUrl(null);
       let active = true;
       void images.load(src, scope).then(img => {
-        if (active && img) setResolvedUrl(img.url);
+        if (active) setResolvedUrl(img?.url ?? null);
+      }, () => {
+        if (active) setResolvedUrl(null);
       });
       return () => { active = false; };
     }
     setResolvedUrl(null);
   }, [src, kind, images, scope]);
 
+  const tooltip = readOnly
+    ? (title || alt || src)
+    : `${title || alt || src} — Click to edit image link`;
+  const handleClick = (event: React.MouseEvent) => {
+    if (readOnly) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onEditSource();
+  };
+
+  if (inline) {
+    return (
+      <span
+        className="ca-md-inline-image-widget"
+        title={tooltip}
+        onClick={handleClick}
+      >
+        {resolvedUrl && !failed ? (
+          <img src={resolvedUrl} alt={alt} draggable={false} onError={() => setFailed(true)} />
+        ) : (
+          <span className="ca-md-inline-image-fallback">
+            <AppIcon name="fileImage" size={12} /> {alt || src}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  const Tag = asSpan ? "span" : "div";
   return (
-    <div
+    <Tag
       className="ca-md-block-widget ca-md-image-widget"
-      onClick={() => { if (!readOnly) onEditSource(); }}
+      title={tooltip}
+      onClick={handleClick}
     >
       {resolvedUrl && !failed ? (
-        <img src={resolvedUrl} alt={alt} onError={() => setFailed(true)} />
+        <img src={resolvedUrl} alt={alt} draggable={false} onError={() => setFailed(true)} />
       ) : (
         <span className="ca-md-image-caption">
           <AppIcon name="fileImage" size={13} /> {alt || src}
         </span>
       )}
-      {alt && resolvedUrl && !failed && <span className="ca-md-image-caption">{alt}</span>}
+      {resolvedUrl && !failed && (alt || attrBadge) && (
+        <span className="ca-md-image-caption">
+          {alt}
+          {attrBadge && <code className="ca-md-image-attr-badge">{attrBadge}</code>}
+        </span>
+      )}
+    </Tag>
+  );
+}
+
+/** Strips active elements, event handlers, and external URLs from inline SVG markup and returns an isolated data-URI image. */
+export function sanitizeInlineSvgToDataUri(raw: string): string | null {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(raw, "image/svg+xml");
+    const svg = doc.documentElement;
+    if (!svg || svg.localName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return null;
+    if (!svg.getAttribute("xmlns")) {
+      svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    }
+    const forbidden = new Set(["script", "foreignobject", "iframe", "object", "embed", "animate", "animatemotion", "animatetransform", "set", "style"]);
+    const stripExternalCss = (value: string) => value
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/url\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, "none");
+    const walk = (el: Element) => {
+      for (const child of Array.from(el.children)) {
+        if (forbidden.has(child.localName.toLowerCase())) {
+          child.remove();
+        } else {
+          walk(child);
+        }
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith("on")) {
+          el.removeAttribute(attr.name);
+        } else if (name === "style") {
+          el.setAttribute(attr.name, stripExternalCss(attr.value));
+        } else if (name === "href" || name === "xlink:href" || name === "src") {
+          if (!attr.value.trim().startsWith("#")) el.removeAttribute(attr.name);
+        }
+      }
+    };
+    walk(svg);
+    const serialized = new XMLSerializer().serializeToString(svg);
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts a concise, safe plain-text summary (one line per block element) from an HTML snippet. */
+function extractHtmlPreviewLines(rawHtml: string): readonly { tag: string; summary: string }[] {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<body>${rawHtml}</body>`, "text/html");
+    const items: { tag: string; summary: string }[] = [];
+    for (const child of Array.from(doc.body.children)) {
+      const tag = child.localName.toLowerCase();
+      if (tag === "script" || tag === "style") continue;
+      const cls = child.getAttribute("class")?.trim();
+      const label = cls ? `<${tag}.${cls.split(/\s+/)[0]}>` : `<${tag}>`;
+      const img = child.querySelector("img");
+      const text = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+      const summary = text || (img ? `[image: ${img.getAttribute("alt") || img.getAttribute("src") || "img"}]` : label);
+      items.push({ tag: label, summary: summary.length > 140 ? `${summary.slice(0, 139)}…` : summary });
+    }
+    return items.slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Clean, safe preview card for raw HTML / inline SVG blocks in Markdown documents (including Slides `deck.md`).
+ * Renders sanitized inline SVGs visually and structured HTML blocks as readable summary cards with optional
+ * syntax-highlighted HTML source inspection — clicking opens raw source editing in CodeMirror.
+ */
+export function HtmlBlockWidget({
+  html,
+  readOnly,
+  onEditSource,
+}: Readonly<{
+  html: string;
+  readOnly: boolean;
+  onEditSource: () => void;
+}>) {
+  const [showSource, setShowSource] = useState(false);
+  const trimmed = html.trim();
+  const isSvg = /^<svg\b/i.test(trimmed);
+  const safeSvgUri = useMemo(() => (isSvg ? sanitizeInlineSvgToDataUri(trimmed) : null), [isSvg, trimmed]);
+  const summaryLines = useMemo(() => (!isSvg ? extractHtmlPreviewLines(trimmed) : []), [isSvg, trimmed]);
+  const highlighted = useMemo(() => (showSource || (!safeSvgUri && summaryLines.length === 0) ? highlightCode(trimmed, "xml") : null), [showSource, safeSvgUri, summaryLines.length, trimmed]);
+
+  return (
+    <div
+      className="ca-md-block-widget ca-md-html-widget"
+      role="region"
+      aria-label={isSvg ? "Inline SVG block" : "HTML block"}
+      onClick={() => { if (!readOnly) onEditSource(); }}
+    >
+      <div className="ca-md-html-widget-head" onClick={e => e.stopPropagation()}>
+        <span className="ca-md-html-widget-badge">{isSvg ? "SVG" : "HTML"}</span>
+        <span className="ca-md-html-widget-actions">
+          {(safeSvgUri || summaryLines.length > 0) && (
+            <Button
+              size="small"
+              minimal
+              icon={<AppIcon name={showSource ? "window" : "code"} size={12} />}
+              text={showSource ? "Preview" : "Source"}
+              onClick={() => setShowSource(s => !s)}
+            />
+          )}
+          {!readOnly && (
+            <Button
+              size="small"
+              minimal
+              icon={<AppIcon name="edit" size={12} />}
+              text="Edit"
+              onClick={onEditSource}
+            />
+          )}
+        </span>
+      </div>
+
+      {!showSource && safeSvgUri ? (
+        <div className="ca-md-html-svg-preview">
+          <img className="ca-md-html-svg-img" src={safeSvgUri} alt="Inline SVG preview" draggable={false} />
+        </div>
+      ) : !showSource && summaryLines.length > 0 ? (
+        <div className="ca-md-html-summary">
+          {summaryLines.map((item, idx) => (
+            <div key={idx} className="ca-md-html-summary-row">
+              <span className="ca-md-html-summary-tag">{item.tag}</span>
+              <span className="ca-md-html-summary-text">{item.summary}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <pre className="ca-md-html-source">
+          {highlighted ? (
+            <code className="hljs language-xml" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          ) : (
+            <code>{trimmed}</code>
+          )}
+        </pre>
+      )}
     </div>
   );
 }

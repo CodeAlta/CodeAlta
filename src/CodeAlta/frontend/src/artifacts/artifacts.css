@@ -127,11 +127,40 @@
 .artifact-inline-thread-item { display: grid; gap: 5px; padding-top: 6px; border-top: 1px solid var(--line); }
 .artifact-inline-thread-item:first-child { padding-top: 0; border-top: 0; }
 .artifact-inline-thread-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.artifact-inline-thread-actions { display: inline-flex; align-items: center; gap: 4px; }
 .artifact-inline-reply-row { display: flex; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .artifact-inline-reply-input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
 .artifact-thread > header { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .artifact-thread-about, .artifact-comment-about { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.artifact-thread-comment-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .artifact-thread-comment strong { display: block; font-size: 12px; }
+.artifact-thread-comment-edited { color: var(--muted); font-size: 11px; }
+.artifact-thread-comment-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+.artifact-comment-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+.artifact-thread-comment:hover .artifact-comment-edit-btn,
+.artifact-thread-comment:focus-within .artifact-comment-edit-btn,
+.artifact-comment-edit-btn:hover,
+.artifact-comment-edit-btn:focus-visible { opacity: 1; }
+.artifact-comment-edit-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
+.artifact-comment-delete-btn:hover:not(:disabled) { color: var(--red); }
+.artifact-comment-edit-btn:disabled { opacity: 0.25; cursor: default; }
+.artifact-comment-edit-form { margin-top: 4px; }
+.artifact-inline-edit-form { display: grid; gap: 6px; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg); }
+.artifact-inline-edit-input { font-size: 13px; line-height: 1.45; min-height: 44px; resize: vertical; }
 .artifact-thread-comment p { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .artifact-comment-form { display: grid; gap: 6px; }
 .artifact-comments > .artifact-comment-form { flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
@@ -140,7 +169,7 @@
 .artifact-thread-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .artifact-thread-picture img { max-width: 100%; max-height: 240px; border: 1px solid var(--panel-border, rgba(127, 127, 127, .4)); border-radius: 3px; }
 .artifact-comment-selector { display: block; padding: 2px 5px; overflow-wrap: anywhere; border-radius: 3px; background: var(--panel-2); color: var(--muted); font-family: var(--code-font); font-size: 11px; }
-.artifact-comment-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.artifact-comment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .artifact-comments > footer { display: flex; flex-direction: column; gap: 6px; flex: none; padding: 8px 10px; border-top: 1px solid var(--line); }
 .artifact-comments > footer p { margin: 0; color: var(--muted); }
 .artifact-comments-target { font-size: 12px; color: var(--muted); }
@@ -187,6 +216,16 @@
 .artifact-export-label { color: var(--muted); }
 .artifact-export-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; }
 .artifact-export-checks .bp6-checkbox { margin: 0; }
+.artifact-export-progress { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.artifact-export-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text); }
+.artifact-export-progress-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.artifact-export-done { display: grid; gap: 8px; }
+.artifact-export-path-row { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.artifact-export-path-link { all: unset; cursor: pointer; display: block; text-align: left; }
+.artifact-export-path-link code, .artifact-export-path-text { display: block; font-family: var(--code-font); font-size: 12px; line-height: 1.4; color: var(--accent); word-break: break-all; }
+.artifact-export-path-link:hover code { text-decoration: underline; }
+.artifact-export-path-text { color: var(--text); }
+.artifact-export-path-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .artifact-export-findings { max-height: 180px; margin: 4px 0 0; padding-inline-start: 18px; overflow: auto; color: var(--muted); font-family: var(--code-font); font-size: 12px; }
 /* A line between the bar and the page: a decision that failed, or a link the page proposes. */
 .artifact-strip { display: flex; align-items: center; gap: 10px; flex: none; margin: 0; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }

@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugins.Abstractions;
 using OfficeIMO;
 using OfficeIMO.Html;
@@ -16,7 +17,7 @@ namespace CodeAlta.Plugin.Artifacts;
 /// with CSS are not, and the export says what was lost. Nothing is fetched from the web and the converter reads no file
 /// by itself: the images of the artifact are given to it in the text.
 /// </summary>
-public sealed class OfficeImoDocumentExporter : IArtifactExporter
+public sealed class OfficeImoDocumentExporter : IArtifactExporter, IArtifactFlowDocxBackend
 {
     /// <summary>The id of the format.</summary>
     public const string FormatId = "docx";
@@ -26,6 +27,9 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
 
     /// <summary>The most characters of images written into the text a document is made from.</summary>
     internal const long MaximumImageCharacters = 64L * 1024 * 1024;
+
+    /// <summary>Gets the shared reflowable DOCX backend supplied to <see cref="ArtifactDocumentExportEngine"/>.</summary>
+    internal static IArtifactFlowDocxBackend FlowBackend { get; } = new OfficeImoDocumentExporter();
 
     /// <summary>Gets the contribution of the exporter.</summary>
     public static ArtifactExporterContribution Contribution { get; } = new()
@@ -38,6 +42,14 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
         Handler = new OfficeImoDocumentExporter(),
     };
 
+    /// <inheritdoc />
+    public bool CanExportFlow(string entry)
+        => SingleHtmlArtifactExporter.IsHtml(entry) || ArtifactMarkdownPage.IsMarkdown(entry);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ArtifactProblem>> ExportFlowAsync(string folder, string entry, Stream output, CancellationToken cancellationToken)
+        => ExportAsync(new ArtifactExportContext(folder, new ArtifactManifest { Id = "00000000-0000-0000-0000-000000000000", Type = "page", Entry = entry }), output, cancellationToken);
+
     /// <summary>Tells whether an artifact has a page this format writes: its entry is an HTML or a Markdown document.</summary>
     /// <param name="context">The artifact.</param>
     /// <returns>Whether it can be exported.</returns>
@@ -45,7 +57,7 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
     {
         ArgumentNullException.ThrowIfNull(context);
         var entry = context.Manifest.Entry ?? ArtifactContent.IndexDocument;
-        return SingleHtmlArtifactExporter.IsHtml(entry) || ArtifactMarkdownPage.IsMarkdown(entry);
+        return CanExportFlow(entry);
     }
 
     /// <inheritdoc />
@@ -113,14 +125,44 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
         using var none = new HttpClient(new NoNetwork());
         // The profile of the library for a page nobody vouches for (an image only when the page holds it as data, no
         // linked style sheet, bounds on what it reads and decodes), with a client that reaches nothing and no folder to read from.
+        // Parse with HighFidelityPrint so @media print rules apply (e.g. showing all slides in a deck with page breaks
+        // and hiding screen-only HUD overlays) and editable-layout projection runs in paged mode instead of exceeding
+        // continuous image surface dimensions on long multi-page documents.
+        var parseOptions = HtmlConversionDocumentOptions.UntrustedDefaults;
+        parseOptions.Profile = HtmlConversionProfile.HighFidelityPrint;
+        var parsed = HtmlConversionDocument.Parse(page.Html, parseOptions);
         var options = HtmlWordExportOptions.UntrustedDefaults;
         options.HttpClient = none;
         cancellationToken.ThrowIfCancellationRequested();
-        using var word = HtmlConversionDocument.Parse(page.Html, null).ToWord(options, out OfficeConversionReport report);
-        cancellationToken.ThrowIfCancellationRequested();
-        word.Save(target);
+        WordDocument word;
+        OfficeConversionReport report;
+        try
+        {
+            word = parsed.ToWord(options, out report, cancellationToken);
+        }
+        catch (InvalidOperationException ex) when (options.ImportEditableLayoutRegions && IsLayoutProjectionLimitFailure(ex))
+        {
+            // A page whose positioned/paged layout still exceeds the layout engine's surface or page-count bounds
+            // converts cleanly in semantic document flow when editable layout projection is disabled.
+            var fallback = HtmlWordExportOptions.UntrustedDefaults;
+            fallback.HttpClient = none;
+            fallback.ImportEditableLayoutRegions = false;
+            word = parsed.ToWord(fallback, out report, cancellationToken);
+            losses.Add(new("export.docx.layout-simplified",
+                "Positioned or floating CSS layout exceeded Word layout projection bounds and was converted in semantic document flow."));
+        }
+
+        using (word)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            word.Save(target);
+        }
         Report(report, folder, losses);
     }
+
+    private static bool IsLayoutProjectionLimitFailure(InvalidOperationException exception)
+        => exception.Message.Contains("maximum image surface dimensions", StringComparison.OrdinalIgnoreCase)
+           || exception.Message.Contains("maximum page count", StringComparison.OrdinalIgnoreCase);
 
     // What the document does not keep, one line per kind of loss, the gravest first. A message of the converter names
     // no folder of this computer.

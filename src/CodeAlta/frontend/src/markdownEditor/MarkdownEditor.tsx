@@ -21,6 +21,7 @@ import {
 import { createMarkdownLanguage, findFrontMatter } from "./markdownParser";
 import { WidgetPortalRegistry } from "./portalRegistry";
 import { richBlocksExtension } from "./richBlocks";
+import { MarkdownToc } from "./MarkdownToc";
 import { MarkdownToolbar } from "./MarkdownToolbar";
 
 /** Imperative handle exposed by `<MarkdownEditor>` for host panels (ProjectEditor, Artboards). */
@@ -32,6 +33,8 @@ export type MarkdownEditorHandle = Readonly<{
   flush: () => void;
   getScrollTop: () => number;
   setScrollTop: (top: number) => void;
+  /** Scrolls the editor smoothly to a 1-based line number and places the cursor there. */
+  revealLine: (line: number) => void;
 }>;
 
 export type MarkdownEditorProps = Readonly<{
@@ -49,6 +52,8 @@ export type MarkdownEditorProps = Readonly<{
   onModeChange?: (nextMode: "edit" | "read") => void;
   /** Controls toolbar visibility. `"visible"` shows formatting toolbar; `"hidden"` hides it. */
   toolbar?: "visible" | "hidden";
+  /** Controls the floating Table of Contents overlay. `"auto"` shows it when headings or slides exist; `"hidden"` hides it. */
+  toc?: "auto" | "hidden";
   /** Optional extra controls rendered at the far right of the toolbar (e.g. Save / Done). */
   trailingToolbar?: ReactNode;
   /** Optional relative link/image resolution scope for workspace files. */
@@ -126,6 +131,7 @@ export function MarkdownEditor({
   mode = "edit",
   onModeChange,
   toolbar = "visible",
+  toc = "auto",
   trailingToolbar,
   linkScope = null,
   onOpenLink,
@@ -142,9 +148,12 @@ export function MarkdownEditor({
   const effectiveScope = linkScope ?? hostScope;
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const surfaceHostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
   const [formatting, setFormatting] = useState<ActiveFormattingState>(EMPTY_FORMATTING);
+  const [tocText, setTocText] = useState<string>(() => normalizeLf(value));
+  const [activeLine, setActiveLine] = useState<number>(1);
 
   const registry = useMemo(() => new WidgetPortalRegistry(), []);
   const portals = useSyncExternalStore(registry.subscribe, registry.snapshot, registry.snapshot);
@@ -182,10 +191,11 @@ export function MarkdownEditor({
     if (!parent) return;
 
     const reportCursor = (state: EditorState) => {
-      const cb = callbacksRef.current.onCursorChange;
-      if (!cb) return;
       const sel = state.selection.main;
       const line = state.doc.lineAt(sel.head);
+      setActiveLine(line.number);
+      const cb = callbacksRef.current.onCursorChange;
+      if (!cb) return;
       cb({
         line: line.number,
         column: sel.head - line.from + 1,
@@ -263,8 +273,12 @@ export function MarkdownEditor({
         livePreviewExtension(),
         richBlocksExtension(registry),
         EditorView.updateListener.of(update => {
-          if (update.docChanged && !syncingExternalRef.current) {
-            callbacksRef.current.onChange?.(applyEol(update.state.doc.toString(), eolRef.current));
+          if (update.docChanged) {
+            const text = update.state.doc.toString();
+            setTocText(text);
+            if (!syncingExternalRef.current) {
+              callbacksRef.current.onChange?.(applyEol(text, eolRef.current));
+            }
           }
           if (update.docChanged || update.selectionSet) {
             setFormatting(getActiveFormattingState(update.state));
@@ -361,6 +375,17 @@ export function MarkdownEditor({
     setScrollTop(top: number) {
       if (viewRef.current) viewRef.current.scrollDOM.scrollTop = Math.max(0, top);
     },
+    revealLine(lineNumber: number) {
+      const view = viewRef.current;
+      if (!view) return;
+      const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.floor(lineNumber)));
+      const line = view.state.doc.line(clamped);
+      view.dispatch({
+        selection: EditorSelection.cursor(line.from),
+        effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 48 }),
+      });
+      view.focus();
+    },
   }), [value, registry]);
 
   const content = (
@@ -391,7 +416,27 @@ export function MarkdownEditor({
           trailing={trailingToolbar}
         />
       )}
-      <div ref={containerRef} className="ca-md-surface" />
+      <div ref={surfaceHostRef} className="ca-md-surface-wrap">
+        <div ref={containerRef} className="ca-md-surface" />
+        {toc !== "hidden" && (
+          <MarkdownToc
+            text={tocText}
+            activeLine={activeLine}
+            boundsRef={surfaceHostRef}
+            onNavigateLine={lineNumber => {
+              const view = viewRef.current;
+              if (!view) return;
+              const clamped = Math.max(1, Math.min(view.state.doc.lines, Math.floor(lineNumber)));
+              const line = view.state.doc.line(clamped);
+              view.dispatch({
+                selection: EditorSelection.cursor(line.from),
+                effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 48 }),
+              });
+              view.focus();
+            }}
+          />
+        )}
+      </div>
       {portals.map(entry => createPortal(entry.render(), entry.container, entry.id))}
     </div>
   );

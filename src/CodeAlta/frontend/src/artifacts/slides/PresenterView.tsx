@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Button, Callout, Menu, MenuDivider, MenuItem, PopoverNext, PortalProvider, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon, type IconName } from "../../AppIcon";
 import { SlideThumb } from "../../stage/SlideThumb";
@@ -6,6 +6,26 @@ import type { ArtifactPresentAudienceState, ArtifactPresentDisplay, ArtifactPres
 
 /** What the speaker console needs to draw a slide: the compiled document of the draft and its size. */
 export type PresenterSlidePreview = Readonly<{ src: string; width: number; height: number; mode?: string | null }>;
+
+/** Live imperative controller exposed to `ArtifactTab` so agents and Code Mode can drive the active show. */
+export type PresenterControllerHandle = Readonly<{
+  sendCommand(payload: Record<string, unknown>): Promise<ArtifactPresentAudienceState>;
+  getState(): Readonly<{
+    showId: string;
+    slideId: string;
+    index: number;
+    slideCount: number;
+    step: number;
+    maxStep: number;
+    blackout: boolean;
+    paused: boolean;
+    speaker: boolean;
+    timerRunning: boolean;
+    elapsedSec: number;
+  }>;
+  openSpeaker(displayId?: string | null): Promise<Readonly<{ ok: boolean; displayId?: string | null; error?: string }>>;
+  setTimer(action: "pause" | "resume" | "reset"): Readonly<{ timerRunning: boolean; elapsedSec: number }>;
+}>;
 
 export type PresenterViewProps = Readonly<{
   title: string;
@@ -18,6 +38,8 @@ export type PresenterViewProps = Readonly<{
   onAudienceCommand?: (showId: string, command: Record<string, unknown>) => Promise<ArtifactPresentAudienceState | null>;
   onRestartShow?: () => void;
   onExit: () => void;
+  /** Optional ref populated with the live presenter controller while mounted. */
+  controllerRef?: MutableRefObject<PresenterControllerHandle | null>;
 }>;
 
 /** Elapsed time as the speaker reads it: minutes and seconds, with hours once the talk passes one. */
@@ -81,6 +103,7 @@ export function PresenterView({
   onAudienceCommand,
   onRestartShow,
   onExit,
+  controllerRef,
 }: PresenterViewProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const slides = show.slides ?? [];
@@ -116,6 +139,7 @@ export function PresenterView({
   });
 
   useEffect(() => {
+    frameReadyRef.current = false;
     setAckState({
       slideId: slides[0]?.id ?? "",
       index: 0,
@@ -152,15 +176,23 @@ export function PresenterView({
 
   const applyAcknowledgedState = useCallback((next: Partial<ArtifactPresentAudienceState> | null | undefined) => {
     if (!next) return;
-    setAckState(prev => ({
-      slideId: typeof next.slideId === "string" ? next.slideId : prev.slideId,
-      index: typeof next.index === "number" && Number.isFinite(next.index) ? next.index : prev.index,
-      step: typeof next.step === "number" && Number.isFinite(next.step) ? next.step : prev.step,
-      maxStep: typeof next.maxStep === "number" && Number.isFinite(next.maxStep) ? next.maxStep : prev.maxStep,
-      slideCount: typeof next.slideCount === "number" && Number.isFinite(next.slideCount) ? next.slideCount : prev.slideCount,
-      blackout: typeof next.blackout === "boolean" ? next.blackout : prev.blackout,
-      paused: typeof next.paused === "boolean" ? next.paused : prev.paused,
-    }));
+    setAckState(prev => {
+      const merged: ArtifactPresentAudienceState = {
+        slideId: typeof next.slideId === "string" ? next.slideId : prev.slideId,
+        index: typeof next.index === "number" && Number.isFinite(next.index) ? next.index : prev.index,
+        step: typeof next.step === "number" && Number.isFinite(next.step) ? next.step : prev.step,
+        maxStep: typeof next.maxStep === "number" && Number.isFinite(next.maxStep) ? next.maxStep : prev.maxStep,
+        slideCount: typeof next.slideCount === "number" && Number.isFinite(next.slideCount) ? next.slideCount : prev.slideCount,
+        blackout: typeof next.blackout === "boolean" ? next.blackout : prev.blackout,
+        paused: typeof next.paused === "boolean" ? next.paused : prev.paused,
+      };
+      ackStateRef.current = merged;
+      if (ackWaitersRef.current.length > 0) {
+        const waiters = ackWaitersRef.current.splice(0, ackWaitersRef.current.length);
+        for (const fn of waiters) fn(merged);
+      }
+      return merged;
+    });
   }, []);
 
   // Poll the separate audience window lightly while in Dual-Window Speaker View so audience-side close/disconnect or
@@ -192,6 +224,13 @@ export function PresenterView({
         // The pointer moves over the slide, which is another document: the player says so.
         wakeHud();
       } else if (data.type === "codealta.slides.present.state") {
+        if (!frameReadyRef.current) {
+          frameReadyRef.current = true;
+          if (frameReadyWaitersRef.current.length > 0) {
+            const readyWaiters = frameReadyWaitersRef.current.splice(0, frameReadyWaitersRef.current.length);
+            for (const fn of readyWaiters) fn();
+          }
+        }
         applyAcknowledgedState(data as Partial<ArtifactPresentAudienceState>);
       }
     };
@@ -253,20 +292,135 @@ export function PresenterView({
     return () => window.removeEventListener("keydown", onKey);
   }, [onExit, sendCommand, slides.length, ackState.blackout, ackState.paused]);
 
-  const openDualWindow = async (displayId: string | null) => {
-    if (!onOpenAudienceWindow || openingWindow) return;
+  const ackWaitersRef = useRef<Array<(state: ArtifactPresentAudienceState) => void>>([]);
+  const ackStateRef = useRef(ackState);
+  ackStateRef.current = ackState;
+  const frameReadyRef = useRef(false);
+  const frameReadyWaitersRef = useRef<Array<() => void>>([]);
+  const audienceWindowOpenRef = useRef(audienceWindowOpen);
+  audienceWindowOpenRef.current = audienceWindowOpen;
+  const timerRunningRef = useRef(timerRunning);
+  timerRunningRef.current = timerRunning;
+  const elapsedSecRef = useRef(elapsedSec);
+  elapsedSecRef.current = elapsedSec;
+  const selectedDisplayIdRef = useRef(selectedDisplayId);
+  selectedDisplayIdRef.current = selectedDisplayId;
+  const slidesCountRef = useRef(slides.length);
+  slidesCountRef.current = slides.length;
+
+  const waitForFrameReady = useCallback((timeoutMs = 2000): Promise<void> => {
+    if (frameReadyRef.current || audienceWindowOpenRef.current) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        frameReadyWaitersRef.current = frameReadyWaitersRef.current.filter(fn => fn !== finish);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, timeoutMs);
+      frameReadyWaitersRef.current.push(finish);
+    });
+  }, []);
+
+  const openDualWindow = useCallback(async (displayId: string | null): Promise<Readonly<{ ok: boolean; displayId?: string | null; error?: string }>> => {
+    if (!onOpenAudienceWindow) return { ok: false, error: "Dual-window speaker view is unavailable in this host." };
+    if (openingWindow) return { ok: false, error: "Audience window is already opening." };
     setOpeningWindow(true);
     setAudienceWindowError(null);
     try {
       const res = await onOpenAudienceWindow(show.showId, show.audienceUrl, title, displayId);
-      if (res.ok) setAudienceWindowOpen(true);
-      else setAudienceWindowError(res.error || "The audience window could not be opened.");
+      if (res.ok) {
+        audienceWindowOpenRef.current = true;
+        setAudienceWindowOpen(true);
+      } else {
+        setAudienceWindowError(res.error || "The audience window could not be opened.");
+      }
+      return res;
     } catch {
       setAudienceWindowError("The audience window could not be opened.");
+      return { ok: false, error: "The audience window could not be opened." };
     } finally {
       setOpeningWindow(false);
     }
-  };
+  }, [onOpenAudienceWindow, openingWindow, show.showId, show.audienceUrl, title]);
+
+  const openDualWindowRef = useRef(openDualWindow);
+  openDualWindowRef.current = openDualWindow;
+
+  const sendCommandWithAck = useCallback(async (payload: Record<string, unknown>): Promise<ArtifactPresentAudienceState> => {
+    if (audienceWindowOpenRef.current && onAudienceCommand) {
+      const next = await onAudienceCommand(show.showId, payload);
+      if (!next) {
+        audienceWindowOpenRef.current = false;
+        setAudienceWindowOpen(false);
+        onExit();
+        return ackStateRef.current;
+      }
+      applyAcknowledgedState(next);
+      return next;
+    }
+    if (!frameReadyRef.current) {
+      await waitForFrameReady(2000);
+    }
+    const wait = new Promise<ArtifactPresentAudienceState>(resolve => {
+      const timer = window.setTimeout(() => {
+        ackWaitersRef.current = ackWaitersRef.current.filter(fn => fn !== finish);
+        resolve(ackStateRef.current);
+      }, 450);
+      const finish = (s: ArtifactPresentAudienceState) => {
+        window.clearTimeout(timer);
+        resolve(s);
+      };
+      ackWaitersRef.current.push(finish);
+    });
+    try {
+      frameRef.current?.contentWindow?.postMessage({ type: "codealta.slides.present.command", ...payload }, "*");
+    } catch {
+      return ackStateRef.current;
+    }
+    return await wait;
+  }, [onAudienceCommand, show.showId, onExit, applyAcknowledgedState, waitForFrameReady]);
+
+  useEffect(() => {
+    if (!controllerRef) return;
+    controllerRef.current = {
+      sendCommand: sendCommandWithAck,
+      getState: () => ({
+        showId: show.showId,
+        slideId: ackStateRef.current.slideId,
+        index: ackStateRef.current.index,
+        slideCount: Math.max(slidesCountRef.current, ackStateRef.current.slideCount),
+        step: ackStateRef.current.step,
+        maxStep: ackStateRef.current.maxStep,
+        blackout: ackStateRef.current.blackout,
+        paused: ackStateRef.current.paused,
+        speaker: audienceWindowOpenRef.current,
+        timerRunning: timerRunningRef.current,
+        elapsedSec: elapsedSecRef.current,
+      }),
+      openSpeaker: displayId => openDualWindowRef.current(displayId ?? (selectedDisplayIdRef.current || null)),
+      setTimer: action => {
+        if (action === "pause") {
+          timerRunningRef.current = false;
+          setTimerRunning(false);
+          return { timerRunning: false, elapsedSec: elapsedSecRef.current };
+        }
+        if (action === "resume") {
+          timerRunningRef.current = true;
+          setTimerRunning(true);
+          return { timerRunning: true, elapsedSec: elapsedSecRef.current };
+        }
+        elapsedSecRef.current = 0;
+        setElapsedSec(0);
+        return { timerRunning: timerRunningRef.current, elapsedSec: 0 };
+      },
+    };
+    return () => {
+      if (controllerRef) controllerRef.current = null;
+    };
+  }, [controllerRef, sendCommandWithAck, show.showId]);
 
   const foundIdx = slides.findIndex(s => s.id === ackState.slideId);
   const activeIdx = foundIdx >= 0 ? foundIdx : Math.max(0, Math.min(slides.length - 1, ackState.index));

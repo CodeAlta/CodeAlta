@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugin.Slides;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Export;
@@ -169,10 +170,10 @@ public sealed class SlidesSlice4Tests
         // Export PPTX and validate OpenXML schema + verify <p:timing>, exact shape IDs, p159:morph, p:fade fallback, and !!hero-card!
         var outPptx = Path.Combine(_root, "motion.pptx");
         var ast = CodeAlta.Plugin.Slides.Markdown.SlidesMarkdownParser.Parse(folder);
-        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [null, null], new SlidesPptxOptions(IncludeBuildSteps: true));
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [null, null], new CanvasPptxOptions(IncludeBuildSteps: true));
         await using (var fs = File.Create(outPptx))
         {
-            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
+            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new CanvasPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
         }
 
         // OpenXML validator check (zero schema errors!).
@@ -315,12 +316,12 @@ public sealed class SlidesSlice4Tests
             ],
             [], []);
 
-        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [fakeMeasured1, fakeMeasured2], new SlidesPptxOptions(IncludeBuildSteps: true));
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [fakeMeasured1, fakeMeasured2], new CanvasPptxOptions(IncludeBuildSteps: true));
         var measuredPptx = Path.Combine(_root, "measured-motion.pptx");
         IReadOnlyList<ArtifactProblem> writeLosses;
         await using (var fs = File.Create(measuredPptx))
         {
-            writeLosses = await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
+            writeLosses = await new SlidesPptxPackageWriter().WriteAsync(deckInput, new CanvasPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
         }
 
         Assert.IsTrue(writeLosses.Any(static l => l.Code == "slides.pptx.magicMoveFallback"), "Incompatible Magic Move pair must report magicMoveFallback loss.");
@@ -350,7 +351,7 @@ public sealed class SlidesSlice4Tests
         var handoutPptx = Path.Combine(_root, "handout-steps.pptx");
         await using (var fs = File.Create(handoutPptx))
         {
-            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(OneSlidePerBuildStep: true), fs, CancellationToken.None);
+            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new CanvasPptxOptions(OneSlidePerBuildStep: true), fs, CancellationToken.None);
         }
         using (var zh = ZipFile.OpenRead(handoutPptx))
         {

@@ -14,7 +14,7 @@ namespace CodeAlta.Plugin.Slides;
 /// Built-in <c>slides</c> artifact type implementation: creation, validation, description, and guarded
 /// <c>artifact.operate</c> handlers over <c>deck.md</c> and optional <c>slides/*.md</c> includes.
 /// </summary>
-public sealed partial class SlidesArtifactType : IArtifactType
+public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumentSource
 {
     /// <summary>The artifact type id (<c>slides</c>).</summary>
     public const string TypeId = "slides";
@@ -46,13 +46,35 @@ public sealed partial class SlidesArtifactType : IArtifactType
             },
         ],
         CreateInputSchema = """{"type":"object","properties":{"mode":{"type":"string","enum":["starter","blank"],"description":"Initial content template (default 'starter')."},"layoutMode":{"type":"string","enum":["single-file","multi-file"],"description":"Authoring layout: single `deck.md` or per-slide `slides/*.md` includes (default 'single-file')."},"theme":{"type":"string","enum":["editorial-dark","swiss-paper","midnight-tech","warm-canvas","high-contrast"],"description":"Standalone theme when no design-system is bound."},"title":{"type":"string","description":"Deck title."}},"additionalProperties":false}""",
+        ViewActions = CreateSlidesViewActions(),
         Handler = new SlidesArtifactType(),
     };
+
+    private static ArtifactViewAction[] CreateSlidesViewActions() =>
+    [
+        new() { Name = "slides.goto", Description = "Select and focus a slide in the editor by slide id, 1-based slide number, or 'next', 'previous', 'first', 'last'.", InputSchema = """{"type":"object","properties":{"slide":{"type":["string","integer"],"description":"Slide id, 1-based index, or 'next' | 'previous' | 'first' | 'last'."}},"required":["slide"],"additionalProperties":false}""" },
+        new() { Name = "slides.notes", Description = "Open or close the speaker notes drawer in Focus view.", InputSchema = """{"type":"object","properties":{"open":{"type":"boolean","description":"True to expand the speaker notes drawer, false to collapse it."}},"required":["open"],"additionalProperties":false}""" },
+        new() { Name = "slides.inspector", Description = "Switch the active tab of the Slides Inspector panel ('slide', 'element', 'motion', or 'deck').", InputSchema = """{"type":"object","properties":{"tab":{"type":"string","enum":["slide","element","motion","deck"]}},"required":["tab"],"additionalProperties":false}""" },
+        new() { Name = "present.start", Description = "Start presenting the deck in full-tab Present mode, optionally jumping to a slide or opening a second-display Speaker View.", InputSchema = """{"type":"object","properties":{"from":{"type":["string","integer"],"description":"Optional starting slide id or 1-based slide number."},"speaker":{"type":"boolean","description":"True to also open the separate audience window for dual-display Speaker View."},"display":{"type":"string","description":"Optional display id from present.displays for the audience window."}},"additionalProperties":false}""" },
+        new() { Name = "present.stop", Description = "Exit the active presentation show and close any separate audience window." },
+        new() { Name = "present.restart", Description = "Rebuild and restart the active presentation show from the current saved deck revision." },
+        new() { Name = "present.next", Description = "Advance the active presentation by one click build step or to the next slide." },
+        new() { Name = "present.previous", Description = "Step the active presentation backward by one click build step or to the previous slide." },
+        new() { Name = "present.goto", Description = "Jump the active presentation directly to a slide id or 1-based slide number (and optional build step).", InputSchema = """{"type":"object","properties":{"slide":{"type":["string","integer"],"description":"Slide id or 1-based slide number."},"step":{"type":"integer","minimum":0,"description":"Optional build step index."}},"required":["slide"],"additionalProperties":false}""" },
+        new() { Name = "present.blackout", Description = "Toggle or explicitly set screen blackout during presentation.", InputSchema = """{"type":"object","properties":{"on":{"type":"boolean","description":"True to turn blackout on, false to turn it off; omit to toggle."}},"additionalProperties":false}""" },
+        new() { Name = "present.pause", Description = "Toggle or explicitly pause/resume slide animations and shaders during presentation.", InputSchema = """{"type":"object","properties":{"paused":{"type":"boolean","description":"True to pause motion, false to resume; omit to toggle."}},"additionalProperties":false}""" },
+        new() { Name = "present.speaker", Description = "Open the separate audience window for dual-display Speaker View during an active show.", InputSchema = """{"type":"object","properties":{"display":{"type":"string","description":"Optional target display id from present.displays."}},"additionalProperties":false}""" },
+        new() { Name = "present.displays", Description = "List connected OS displays available for dual-display Speaker View.", ReadOnly = true },
+        new() { Name = "present.timer", Description = "Pause, resume, or reset the presenter rehearsal timer.", InputSchema = """{"type":"object","properties":{"action":{"type":"string","enum":["pause","resume","reset"]}},"required":["action"],"additionalProperties":false}""" },
+        new() { Name = "present.state", Description = "Read the current presentation state (active slide, build step, blackout, paused, speaker mode, elapsed timer; never speaker notes).", ReadOnly = true },
+    ];
 
     /// <inheritdoc />
     public IReadOnlyList<ArtifactOperation> Operations { get; } =
     [
         new() { Name = "get-deck", Description = "Returns the compiled slide scene, sections, layouts, notes presence, and diagnostics.", ReadOnly = true, Handler = GetDeckAsync },
+        new() { Name = "get-slide-source", Description = "Returns the exact Markdown source slice and 1-based line numbers for a single slide.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"}},"required":["slideId"],"additionalProperties":false}""", Handler = GetSlideSourceAsync },
+        new() { Name = "set-slide-source", Description = "Replaces a single slide's Markdown source span with SHA-256 guard and exact undo.", Staged = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"markdown":{"type":"string"},"expectedSpanSha256":{"type":["string","null"]}},"required":["slideId","markdown"],"additionalProperties":false}""", Handler = SetSlideSourceAsync },
         new() { Name = "inspect", Description = "Returns inspector metadata for the selected slide (or deck master) including available layouts and themes.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"selection":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}""", Handler = InspectAsync },
         new() { Name = "check-deck", Description = "Runs structural, syntax, unmapped-slot, and asset lint checks on the deck.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"measureOverflow":{"type":"boolean","description":"Measure rendered slide canvas overflow in headless Chromium (default true)."}},"additionalProperties":false}""", Handler = CheckDeckAsync },
         new() { Name = "render-previews", Description = "Renders compiled slides to PNG images and labeled grid contact-sheet PNGs in a temporary directory for visual verification without modifying the deck.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slides":{"type":"array","items":{"type":"string"},"description":"Optional subset of slide IDs to render (default: all slides)."},"contactSheet":{"type":"boolean","description":"Compose labeled grid contact sheets (default: true)."},"columns":{"type":"integer","minimum":1,"maximum":4,"description":"Columns per contact sheet (default: 3)."},"perSheet":{"type":"integer","minimum":1,"maximum":16,"description":"Slides per contact sheet (default: 9)."},"scale":{"type":"number","minimum":0.25,"maximum":1.0,"description":"Render scale relative to canvas size (default: 0.5 for 960x540 thumbnails; use 1.0 for full 1920x1080)."},"stillMs":{"type":"number","minimum":0,"maximum":60000,"description":"Optional animation/shader seek position in milliseconds."}},"additionalProperties":false}""", Handler = RenderPreviewsAsync },
@@ -67,7 +89,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
         new() { Name = "split-deck", Description = "Extracts all inline slides into `slides/<id>.md` include files.", Staged = true, Handler = SplitDeckAsync },
         new() { Name = "merge-deck", Description = "Inlines all included `slides/*.md` files back into `deck.md`.", Staged = true, Handler = MergeDeckAsync },
         new() { Name = "set-notes", Description = "Updates or clears the top-level `::: notes` speaker notes block of a slide.", Staged = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"markdown":{"type":"string"}},"required":["slideId","markdown"],"additionalProperties":false}""", Handler = SetNotesAsync },
-        new() { Name = "update-master", Description = "Updates deck frontmatter title, theme, chrome (`header`, `footer`, `logo`, `number`), or defaults (`layout`, `transition`, `mode`).", Staged = true, InputSchema = """{"type":"object","properties":{"title":{"type":"string"},"theme":{"type":"string"},"header":{"type":["string","null"]},"footer":{"type":["string","null"]},"logo":{"type":["string","null"]},"number":{"type":"boolean"},"defaultLayout":{"type":"string"},"defaultTransition":{"type":"string"},"defaultMode":{"type":"string"}},"additionalProperties":false}""", Handler = UpdateMasterAsync },
+        new() { Name = "update-master", Description = "Updates deck frontmatter title, theme, chrome (`header`, `footer`, `logo`, `number`), defaults (`layout`, `transition`, `mode`), or deck fonts (`fontDisplay`, `fontBody`, `fontMono`).", Staged = true, InputSchema = """{"type":"object","properties":{"title":{"type":"string"},"theme":{"type":"string"},"header":{"type":["string","null"]},"footer":{"type":["string","null"]},"logo":{"type":["string","null"]},"number":{"type":"boolean"},"defaultLayout":{"type":"string"},"defaultTransition":{"type":"string"},"defaultMode":{"type":"string"},"fontDisplay":{"type":["string","null"]},"fontBody":{"type":["string","null"]},"fontMono":{"type":["string","null"]}},"additionalProperties":false}""", Handler = UpdateMasterAsync },
         new() { Name = "sync", Description = "Recompiles `deck.md` and included slides into `generated/` and `index.html`.", Staged = true, Handler = SyncAsync },
         // Slice 2 direct content, geometry, style, custom layout, and atomic batch operations.
         new() { Name = "replace-text", Description = "Replaces a node's inner Markdown text span after verifying `beforeHash` and optional `structuralGuard`.", Staged = true, HotApply = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"nodeId":{"type":"string"},"beforeHash":{"type":"string"},"structuralGuard":{"type":["string","null"]},"markdown":{"type":"string"},"text":{"type":"string"}},"required":["slideId","nodeId","beforeHash"],"additionalProperties":false}""", Handler = ReplaceTextAsync },
@@ -229,6 +251,12 @@ public sealed partial class SlidesArtifactType : IArtifactType
             ? scene.Slides.FirstOrDefault(s => string.Equals(s.Id, slideId, StringComparison.Ordinal))
             : scene.Slides.FirstOrDefault();
 
+        var resolvedTheme = SlideThemes.Resolve(scene.ThemeId);
+        var (effectiveDisplay, effectiveBody, effectiveMono) = SlidesThemeBinding.ResolveEffectiveFonts(
+            context.Folder,
+            resolvedTheme,
+            scene.Defaults.Mode,
+            compiled.Ast.Frontmatter.Fonts);
         var payload = new JsonObject
         {
             ["title"] = scene.Title,
@@ -250,6 +278,13 @@ public sealed partial class SlidesArtifactType : IArtifactType
             ["themeBound"] = SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "inputs/theme/tokens.css", out _)
                 || SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "inputs/theme/slides.css", out _),
             ["availableThemes"] = new JsonArray(SlideThemes.AllIds.Select(static id => (JsonNode)id).ToArray()),
+            ["fontDisplay"] = compiled.Ast.Frontmatter.Fonts?.Display,
+            ["fontBody"] = compiled.Ast.Frontmatter.Fonts?.Body,
+            ["fontMono"] = compiled.Ast.Frontmatter.Fonts?.Mono,
+            ["effectiveFontDisplay"] = effectiveDisplay,
+            ["effectiveFontBody"] = effectiveBody,
+            ["effectiveFontMono"] = effectiveMono,
+            ["localFonts"] = new JsonArray(ArtifactFontCss.ListFontFamilies(context.Folder).Select(static f => (JsonNode)f).ToArray()),
         };
 
         if (slide is not null)
@@ -268,6 +303,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
                 ["tone"] = slide.Tone,
                 ["mode"] = slide.Mode,
                 ["sourceFile"] = slide.SourceFile,
+                ["startLine"] = seg is not null && compiled.Ast.SourceFiles.TryGetValue(seg.SourceFile, out var segSrcBytes) ? ComputeStartLine(segSrcBytes, seg.ContentSpan.ByteOffset, seg.ContentSpan.ByteLength) : 1,
                 ["isIncluded"] = slide.IsIncluded,
                 ["hasNotes"] = slide.HasNotes,
                 ["notesMarkdown"] = slide.NotesMarkdown ?? string.Empty,
@@ -928,7 +964,23 @@ public sealed partial class SlidesArtifactType : IArtifactType
             Transition: HasProperty(context.Input, "defaultTransition") ? (RequireOneOf("defaultTransition", GetString(context.Input, "defaultTransition"), SlideTransitions) ?? fm.Defaults.Transition) : fm.Defaults.Transition,
             Mode: HasProperty(context.Input, "defaultMode") ? (RequireOneOf("defaultMode", GetString(context.Input, "defaultMode"), SlideModes) ?? fm.Defaults.Mode) : fm.Defaults.Mode);
 
-        var updatedFm = fm with { Title = newTitle, Theme = newTheme, Chrome = newChrome, Defaults = newDefaults };
+        string? ReadFontUpdate(string key, string? current)
+        {
+            if (!HasProperty(context.Input, key)) return current;
+            var raw = GetString(context.Input, key);
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return SlidesMarkdownParser.SanitizeFontStack(raw)
+                ?? throw new ArtifactOperationException("slides.invalidInput", $"`{key}` is not a valid CSS font-family stack.");
+        }
+
+        var fontDisplay = ReadFontUpdate("fontDisplay", fm.Fonts?.Display);
+        var fontBody = ReadFontUpdate("fontBody", fm.Fonts?.Body);
+        var fontMono = ReadFontUpdate("fontMono", fm.Fonts?.Mono);
+        var newFonts = fontDisplay is not null || fontBody is not null || fontMono is not null
+            ? new DeckFonts(fontDisplay, fontBody, fontMono)
+            : null;
+
+        var updatedFm = fm with { Title = newTitle, Theme = newTheme, Chrome = newChrome, Defaults = newDefaults, Fonts = newFonts };
         var eol = ast.DefaultLineEnding;
         var rootBytes = ast.SourceFiles[ast.RootFile];
         byte[] updatedRoot;
@@ -1200,6 +1252,14 @@ public sealed partial class SlidesArtifactType : IArtifactType
             if (updatedFm.Chrome.Number) parts.Add("number: true");
             UpsertTopKey("chrome", parts.Count == 0 ? null : $"chrome: {{ {string.Join(", ", parts)} }}");
         }
+        if (HasProperty(input, "fontDisplay") || HasProperty(input, "fontBody") || HasProperty(input, "fontMono"))
+        {
+            var fp = new List<string>();
+            if (!string.IsNullOrWhiteSpace(updatedFm.Fonts?.Display)) fp.Add($"display: {YamlQuote(updatedFm.Fonts.Display)}");
+            if (!string.IsNullOrWhiteSpace(updatedFm.Fonts?.Body)) fp.Add($"body: {YamlQuote(updatedFm.Fonts.Body)}");
+            if (!string.IsNullOrWhiteSpace(updatedFm.Fonts?.Mono)) fp.Add($"mono: {YamlQuote(updatedFm.Fonts.Mono)}");
+            UpsertTopKey("fonts", fp.Count == 0 ? null : $"fonts: {{ {string.Join(", ", fp)} }}");
+        }
 
         return string.Join(eol, lines) + (hadTrailingNewline ? eol : string.Empty);
     }
@@ -1222,6 +1282,15 @@ public sealed partial class SlidesArtifactType : IArtifactType
             if (!string.IsNullOrWhiteSpace(fm.Chrome.Logo)) parts.Add($"logo: {YamlQuote(fm.Chrome.Logo)}");
             if (fm.Chrome.Number) parts.Add("number: true");
             sb.Append("chrome: { ").Append(string.Join(", ", parts)).Append(" }").Append(eol);
+        }
+
+        if (fm.Fonts is not null && (!string.IsNullOrWhiteSpace(fm.Fonts.Display) || !string.IsNullOrWhiteSpace(fm.Fonts.Body) || !string.IsNullOrWhiteSpace(fm.Fonts.Mono)))
+        {
+            var fp = new List<string>();
+            if (!string.IsNullOrWhiteSpace(fm.Fonts.Display)) fp.Add($"display: {YamlQuote(fm.Fonts.Display)}");
+            if (!string.IsNullOrWhiteSpace(fm.Fonts.Body)) fp.Add($"body: {YamlQuote(fm.Fonts.Body)}");
+            if (!string.IsNullOrWhiteSpace(fm.Fonts.Mono)) fp.Add($"mono: {YamlQuote(fm.Fonts.Mono)}");
+            sb.Append("fonts: { ").Append(string.Join(", ", fp)).Append(" }").Append(eol);
         }
 
         if (fm.Layouts.Count > 0)
@@ -1307,6 +1376,215 @@ public sealed partial class SlidesArtifactType : IArtifactType
         => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
             ? prop.GetString()
             : null;
+
+    private static ValueTask<ArtifactOperationResult> GetSlideSourceAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var slideId = GetString(context.Input, "slideId");
+        if (string.IsNullOrWhiteSpace(slideId))
+            throw new ArtifactOperationException("slides.invalidInput", "`slideId` is required.");
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        var seg = compiled.Ast.Segments.FirstOrDefault(s => string.Equals(s.SlideId, slideId, StringComparison.Ordinal))
+            ?? throw new ArtifactOperationException("slides.notFound", $"Slide `{slideId}` was not found.");
+        if (!compiled.Ast.SourceFiles.TryGetValue(seg.SourceFile, out var sourceBytes))
+            throw new ArtifactOperationException("slides.notFound", $"Source file `{seg.SourceFile}` was not found.");
+
+        var (editOffset, editLength) = ComputeEditableSlideSpan(sourceBytes, seg.ContentSpan.ByteOffset, seg.ContentSpan.ByteLength);
+        var sliceBytes = sourceBytes.AsSpan(editOffset, editLength);
+        var markdown = Utf8.GetString(sliceBytes);
+        var startLine = CountLinesBefore(sourceBytes, editOffset);
+        var endLine = startLine + CountNewlines(sliceBytes);
+        var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sliceBytes));
+
+        var payload = new JsonObject
+        {
+            ["slideId"] = seg.SlideId,
+            ["sourceFile"] = seg.SourceFile,
+            ["isIncluded"] = seg.IsIncluded,
+            ["startLine"] = startLine,
+            ["endLine"] = endLine,
+            ["byteOffset"] = editOffset,
+            ["byteLength"] = editLength,
+            ["spanSha256"] = sha,
+            ["markdown"] = markdown,
+        };
+        using var doc = JsonDocument.Parse(payload.ToJsonString());
+        return new(new ArtifactOperationResult { Output = doc.RootElement.Clone() });
+    }
+
+    private static ValueTask<ArtifactOperationResult> SetSlideSourceAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var slideId = GetString(context.Input, "slideId");
+        if (string.IsNullOrWhiteSpace(slideId))
+            throw new ArtifactOperationException("slides.invalidInput", "`slideId` is required.");
+        if (context.Input is not { ValueKind: JsonValueKind.Object } obj
+            || !obj.TryGetProperty("markdown", out var mdProp)
+            || mdProp.ValueKind != JsonValueKind.String)
+        {
+            throw new ArtifactOperationException("slides.invalidInput", "`markdown` string is required.");
+        }
+
+        var nextMarkdown = mdProp.GetString() ?? string.Empty;
+        var expectedSha = GetString(context.Input, "expectedSpanSha256");
+        if (string.IsNullOrWhiteSpace(expectedSha))
+            throw new ArtifactOperationException("slides.invalidInput", "`expectedSpanSha256` is required.");
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        var seg = compiled.Ast.Segments.FirstOrDefault(s => string.Equals(s.SlideId, slideId, StringComparison.Ordinal))
+            ?? throw new ArtifactOperationException("slides.notFound", $"Slide `{slideId}` was not found.");
+        if (!compiled.Ast.SourceFiles.TryGetValue(seg.SourceFile, out var sourceBytes))
+            throw new ArtifactOperationException("slides.notFound", $"Source file `{seg.SourceFile}` was not found.");
+
+        var (editOffset, editLength) = ComputeEditableSlideSpan(sourceBytes, seg.ContentSpan.ByteOffset, seg.ContentSpan.ByteLength);
+        var oldSlice = sourceBytes.AsSpan(editOffset, editLength).ToArray();
+        var actualSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(oldSlice));
+        if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+            throw new ArtifactOperationException("conflict.spanChanged", "Slide source changed concurrently; reload before saving.");
+
+        // Preserve target file's own line ending (important for included CRLF/LF files that differ from deck.md).
+        var eol = DetectFileLineEnding(sourceBytes, compiled.Ast.DefaultLineEnding);
+        // Leading/trailing blank separator lines around `---` stay outside [editOffset, editOffset + editLength)
+        // so editing a slide cannot accidentally drop separator padding and merge neighboring slides.
+        var normalized = nextMarkdown
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\r", "\n", StringComparison.Ordinal)
+            .Trim('\n');
+        if (string.IsNullOrWhiteSpace(normalized))
+            throw new ArtifactOperationException("slides.invalidInput", "Slide Markdown cannot be empty.");
+        if (eol == "\r\n")
+            normalized = normalized.Replace("\n", "\r\n", StringComparison.Ordinal);
+
+        var newSlice = Utf8.GetBytes(normalized);
+        if (oldSlice.AsSpan().SequenceEqual(newSlice))
+        {
+            var unchangedPayload = new JsonObject
+            {
+                ["slideId"] = seg.SlideId,
+                ["sourceFile"] = seg.SourceFile,
+                ["spanSha256"] = actualSha,
+                ["changed"] = false,
+            };
+            using var unchangedDoc = JsonDocument.Parse(unchangedPayload.ToJsonString());
+            return new(new ArtifactOperationResult { Output = unchangedDoc.RootElement.Clone() });
+        }
+
+        var updatedBytes = new byte[sourceBytes.Length - editLength + newSlice.Length];
+        Buffer.BlockCopy(sourceBytes, 0, updatedBytes, 0, editOffset);
+        Buffer.BlockCopy(newSlice, 0, updatedBytes, editOffset, newSlice.Length);
+        Buffer.BlockCopy(sourceBytes, editOffset + editLength, updatedBytes, editOffset + newSlice.Length, sourceBytes.Length - (editOffset + editLength));
+
+        var fullPath = ArtifactPath.Combine(context.Folder, seg.SourceFile);
+        var originalFileBytes = File.ReadAllBytes(fullPath);
+        File.WriteAllBytes(fullPath, updatedBytes);
+        SlidesCompileResult recompiled;
+        try
+        {
+            recompiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+            // Reject any edit that collapses/absorbs neighboring slides (e.g. an unclosed fence or malformed header).
+            if (recompiled.Ast.Segments.Count < compiled.Ast.Segments.Count)
+            {
+                File.WriteAllBytes(fullPath, originalFileBytes);
+                throw new ArtifactOperationException("slides.invalidInput", "Slide edit would merge or drop a neighboring slide (check for unclosed code/container fences).");
+            }
+            recompiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        }
+        catch (ArtifactOperationException)
+        {
+            throw;
+        }
+        catch
+        {
+            File.WriteAllBytes(fullPath, originalFileBytes);
+            throw;
+        }
+
+        var newSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(newSlice));
+
+        var inversePayload = new JsonObject
+        {
+            ["sourceFile"] = seg.SourceFile,
+            ["byteOffset"] = editOffset,
+            ["deleteLength"] = newSlice.Length,
+            ["expectedSpanSha256"] = newSha,
+            ["replacementBase64"] = Convert.ToBase64String(oldSlice),
+            ["label"] = $"Undo edit slide {seg.SlideId}",
+        };
+        using var undoDoc = JsonDocument.Parse(inversePayload.ToJsonString());
+        var undoOp = new ArtifactUndoOperation("patch-span", undoDoc.RootElement.Clone(), $"Undo edit slide {seg.SlideId}");
+
+        var outPayload = new JsonObject
+        {
+            ["slideId"] = seg.SlideId,
+            ["sourceFile"] = seg.SourceFile,
+            ["spanSha256"] = newSha,
+            ["changed"] = true,
+        };
+        using var outDoc = JsonDocument.Parse(outPayload.ToJsonString());
+        return new(new ArtifactOperationResult
+        {
+            Changed = [seg.SourceFile],
+            Output = outDoc.RootElement.Clone(),
+            Undo = undoOp,
+            Diagnostics = recompiled.Diagnostics,
+        });
+    }
+
+    /// <summary>
+    /// Computes the editable byte slice inside a slide's content span, keeping UTF-8 BOM and leading/trailing
+    /// blank separator newlines around `---` boundaries outside the editable region so saving never breaks deck splitting.
+    /// </summary>
+    private static (int Offset, int Length) ComputeEditableSlideSpan(byte[] sourceBytes, int byteOffset, int byteLength)
+    {
+        var start = Math.Clamp(byteOffset, 0, sourceBytes.Length);
+        var end = Math.Clamp(byteOffset + byteLength, start, sourceBytes.Length);
+        // Preserve leading UTF-8 BOM outside the editable slice (common in standalone included slide files).
+        if (start == 0 && end >= 3 && sourceBytes[0] == 0xEF && sourceBytes[1] == 0xBB && sourceBytes[2] == 0xBF)
+            start = 3;
+        while (start < end && (sourceBytes[start] == (byte)'\r' || sourceBytes[start] == (byte)'\n'))
+            start++;
+        while (end > start && (sourceBytes[end - 1] == (byte)'\r' || sourceBytes[end - 1] == (byte)'\n'))
+            end--;
+        return (start, end - start);
+    }
+
+    private static string DetectFileLineEnding(byte[] sourceBytes, string fallback)
+    {
+        for (var i = 0; i < sourceBytes.Length; i++)
+        {
+            if (sourceBytes[i] == (byte)'\n')
+                return i > 0 && sourceBytes[i - 1] == (byte)'\r' ? "\r\n" : "\n";
+        }
+        return fallback;
+    }
+
+    private static int CountLinesBefore(byte[] sourceBytes, int byteOffset)
+    {
+        var pos = Math.Clamp(byteOffset, 0, sourceBytes.Length);
+        var line = 1;
+        for (var i = 0; i < pos; i++)
+        {
+            if (sourceBytes[i] == (byte)'\n') line++;
+        }
+        return line;
+    }
+
+    private static int ComputeStartLine(byte[] sourceBytes, int byteOffset, int byteLength)
+    {
+        var (start, _) = ComputeEditableSlideSpan(sourceBytes, byteOffset, byteLength);
+        return CountLinesBefore(sourceBytes, start);
+    }
+
+    private static int CountNewlines(ReadOnlySpan<byte> slice)
+    {
+        var count = 0;
+        for (var i = 0; i < slice.Length; i++)
+        {
+            if (slice[i] == (byte)'\n') count++;
+        }
+        return count;
+    }
 
     private static bool? GetBool(JsonElement? input, string name)
         => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False

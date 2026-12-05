@@ -338,7 +338,7 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
         var showPrefix = $"{Scheme}://{origin}/p/{token}/";
         var csp = string.Join("; ",
             "default-src 'none'",
-            "script-src 'unsafe-inline'",
+            $"script-src 'unsafe-inline' {showPrefix}{ArtifactContent.HostLibraryPrefix}",
             $"style-src 'unsafe-inline' {showPrefix}",
             $"img-src {showPrefix} data: blob:",
             $"font-src {showPrefix} data:",
@@ -450,6 +450,14 @@ internal sealed partial class DesktopArtifactViews : INeoResourceProvider
             try { audiencePath = Uri.UnescapeDataString(audienceRest); }
             catch (UriFormatException) { return NotFound(); }
             if (string.IsNullOrEmpty(audiencePath)) audiencePath = ArtifactContent.IndexDocument;
+            if (audiencePath.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
+            {
+                if (ArtifactContent.ResolveHostLibrary(audiencePath[ArtifactContent.HostLibraryPrefix.Length..], _vendorRoot) is not { } libFile)
+                    return NotFound();
+                if (head) return NeoResourceResponse.FromBytes(default, libFile.ContentType, audience.Headers);
+                if (ArtifactContent.Read(_vendorRoot!, libFile) is not { } libBytes) return NotFound();
+                return NeoResourceResponse.FromBytes(libBytes, libFile.ContentType, audience.Headers);
+            }
             if (!ArtifactPath.IsSafe(audiencePath) || !audience.Files.TryGetValue(audiencePath, out var frozenFile))
                 return NotFound();
             return NeoResourceResponse.FromBytes(head ? default : frozenFile.Bytes, frozenFile.ContentType, audience.Headers);

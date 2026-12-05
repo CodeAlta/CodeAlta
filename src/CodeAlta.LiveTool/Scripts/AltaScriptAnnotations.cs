@@ -344,6 +344,87 @@ internal static class AltaScriptAnnotations
             Result = "McpToolCall",
         },
 
+        ["artifact types"] = new()
+        {
+            Stdin = AltaStdinKind.None,
+            Result = "(ArtifactTypeInfo | AltaRecord)[]",
+        },
+
+        ["artifact open"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactOpened",
+        },
+
+        ["artifact view list"] = new()
+        {
+            Stdin = AltaStdinKind.None,
+            Result = "(ArtifactViewItem | ArtifactViewSummary)[]",
+        },
+
+        ["artifact view show"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactViewState",
+        },
+
+        ["artifact view do"] = new()
+        {
+            Required = ["ref", "action"],
+            Stdin = AltaStdinKind.Json,
+            StdinDescription = "Optional JSON object payload for the view action (alternatively pass `input`).",
+            Result = "ArtifactViewActionResult",
+        },
+
+        ["artifact view close"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactViewClosed",
+        },
+
+        ["artifact stores"] = new()
+        {
+            Stdin = AltaStdinKind.None,
+            Result = "AltaRecord[]",
+        },
+
+        ["artifact push"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "AltaRecord",
+        },
+
+        ["artifact pull"] = new()
+        {
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactDetail",
+        },
+
+        ["artifact font list"] = new()
+        {
+            Stdin = AltaStdinKind.None,
+            Result = "AltaRecord[]",
+        },
+
+        ["artifact font preview"] = new()
+        {
+            Required = ["fontId"],
+            Stdin = AltaStdinKind.None,
+            Result = "AltaRecord",
+        },
+
+        ["artifact font install"] = new()
+        {
+            Required = ["ref", "fontId"],
+            Stdin = AltaStdinKind.None,
+            Result = "AltaRecord",
+        },
+
         ["artifact list"] = new()
         {
             Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
@@ -1104,6 +1185,93 @@ internal static class AltaScriptAnnotations
           bytes: number;
           includeReview: boolean;
           losses: ArtifactProblem[];
+        }
+
+        interface ArtifactViewActionInfo {
+          name: string;
+          description: string;
+          readOnly: boolean;
+          inputSchema?: unknown;
+          outputSchema?: unknown;
+        }
+
+        interface ArtifactTypeInfo extends AltaRecord {
+          type: "alta.artifact.type";
+          id: string;
+          name: string;
+          description: string;
+          command: string;
+          skill?: string;
+          agentPrompt?: string;
+          typeVersion: number;
+          minTypeVersion: number;
+          pluginId: string;
+          createInputSchema?: unknown;
+          operations: unknown[];
+          viewActions: ArtifactViewActionInfo[];
+          exporters: unknown[];
+        }
+
+        interface ArtifactOpened extends AltaRecord {
+          type: "alta.artifact.opened";
+          id?: string;
+          path?: string;
+          document?: string;
+          shownIn: "window" | "browser";
+          url?: string;
+          launched?: boolean;
+          window?: string;
+          active?: boolean;
+          presenting?: boolean;
+          state?: Record<string, unknown>;
+          registeredActions?: string[];
+        }
+
+        interface ArtifactViewItem extends AltaRecord {
+          type: "alta.artifact.view.item";
+          id?: string;
+          folder: string;
+          title?: string;
+          typeId?: string;
+          window?: string;
+          active: boolean;
+          presenting: boolean;
+          fromOutside: boolean;
+        }
+
+        interface ArtifactViewSummary extends AltaRecord {
+          type: "alta.artifact.view.summary";
+          count: number;
+        }
+
+        interface ArtifactViewState extends AltaRecord {
+          type: "alta.artifact.view.state";
+          id?: string;
+          folder: string;
+          typeId?: string;
+          window?: string;
+          active: boolean;
+          presenting: boolean;
+          fromOutside: boolean;
+          state?: Record<string, unknown>;
+          registeredActions: string[];
+          actions: ArtifactViewActionInfo[];
+        }
+
+        interface ArtifactViewActionResult extends AltaRecord {
+          type: "alta.artifact.view.action";
+          id?: string;
+          folder: string;
+          action: string;
+          status: string;
+          output?: unknown;
+          state?: Record<string, unknown>;
+        }
+
+        interface ArtifactViewClosed extends AltaRecord {
+          type: "alta.artifact.view.closed";
+          folder: string;
+          closed: boolean;
         }
         """;
 }

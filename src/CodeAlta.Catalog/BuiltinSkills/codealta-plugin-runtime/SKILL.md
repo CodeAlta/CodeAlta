@@ -1,6 +1,6 @@
 ---
 name: codealta-plugin-runtime
-description: Create, build, reload, test or troubleshoot a CodeAlta plugin that adds commands, UI, agent tools, alta commands, settings or session hooks.
+description: Create, build, reload, test or troubleshoot a CodeAlta plugin that adds commands, UI, artifact types/exporters/stores, agent tools, alta commands, settings or session hooks.
 ---
 
 # CodeAlta plugins
@@ -36,7 +36,7 @@ In a CodeAlta Desktop session, `alta ui activate` gives the session the tools fo
 
 - **Tool hooks.** If a pre-call check must not be skipped, override `ToolHooksFailClosed` to return `true`. Otherwise a throw or a timeout is logged and the call goes on. Honor the cancellation token and the call's capabilities (`CanBlock`, `CanModifyArguments`); use `ShellCommand` and `ModifiedFiles` rather than parsing the tool arguments yourself. Hooks do not bypass CodeAlta's permissions or sandbox. Declare `StartsPrograms` for an agent tool that can run arbitrary commands.
 - **HTML.** A fragment is sanitized, inert HTML: `<script>`, event attributes and inline styles are removed. Encode user text with `PluginHtml.Encode`. Use `data-alta-command` or, in a dialog, `data-alta-action` to reach C#. Supply Markdown or a terminal control for TUI; it does not render HTML.
-- **Canvases and scripts.** A canvas is a Desktop tab that views state owned by the plugin. It can show a fragment or a JavaScript module supplied separately with `PluginScript`; only a canvas script can call C# through `alta.rpc`. For any plugin JavaScript, read the [script API](references/script-api.md) and [library index](references/script-libraries.md) first. Import the libraries supplied by the window; do not install or bundle another copy. Use `alta.html` to sanitize HTML in a module.
+- **Canvases and scripts.** A canvas is a Desktop tab that views state owned by the plugin. It can show a fragment or a JavaScript module supplied separately with `PluginScript`; canvas scripts and artifact editor scripts can call C# through `alta.rpc`. For any plugin JavaScript, read the [script API](references/script-api.md) and [library index](references/script-libraries.md) first. Import the libraries supplied by the window; do not install or bundle another copy. Use `alta.html` to sanitize HTML in a module.
 - **Settings.** Declare ordinary user preferences with `GetSettings()` and read them through `Services.Settings`, not by opening the config file. Do not grant agents write access to settings that protect data or access. For a custom Settings page, use a canvas with `PluginCanvasPlacement.Settings`.
 - **Logging.** Add `using XenoAtom.Logging;` for extension methods such as `Logger.Info(...)`.
 
@@ -51,6 +51,9 @@ Pass the API type to `alta plugin api`, then read `plugin.cs` in the linked samp
 | Status or content around the prompt | `GetUiContributions()` | `PluginUiContribution` | [ui-status](samples/ui-status/), [ui-all-regions](samples/ui-all-regions/) |
 | Window or menu button | `GetUiContributions()` | `PluginButtonContribution` | [canvas-checklist](samples/canvas-checklist/) |
 | Canvas | `GetCanvases()` | `PluginCanvasContribution` | [canvas-checklist](samples/canvas-checklist/), [canvas-board](samples/canvas-board/), [canvas-flow](samples/canvas-flow/), [canvas-plot](samples/canvas-plot/) |
+| Artifact type | `GetArtifactTypes()` | `ArtifactTypeContribution`, `IArtifactType`, `IArtifactDocumentSource`, `ArtifactViewAction` | [artifact-type](samples/artifact-type/) |
+| Artifact exporter | `GetArtifactExporters()` | `ArtifactExporterContribution`, `IArtifactExporter` | [artifact-type](samples/artifact-type/) |
+| Artifact store | `GetArtifactStores()` | `ArtifactStoreContribution`, `IArtifactStore` | [Writing artifacts](https://codealta.io/docs/artifacts/developers/#extending-with-a-plugin) |
 | Welcome page card | `GetLandingCards()` | `PluginLandingCardContribution` | [landing-card](samples/landing-card/) |
 | Setting | `GetSettings()` | `PluginSettingContribution` | [settings](samples/settings/) |
 | Prompt picker | `GetPromptPickers()` | `PluginPromptPickerContribution` | [todo](samples/todo/) |

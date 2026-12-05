@@ -357,6 +357,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null) policies.AddRange(ArtifactPolicies);
         if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null
             && (context.Services.Get<IAltaArtifactView>() is not null || context.Services.Get<CodeAlta.Artifacts.ArtifactBrowserServer>() is not null)) policies.Add(ArtifactOpenPolicy);
+        if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null
+            && context.Services.Get<IAltaArtifactLiveViews>() is not null) policies.AddRange(ArtifactViewPolicies);
         if (releaseNotes) policies.AddRange(ReleaseNotesPolicies);
         if (spaces && context.Services.Get<IAltaSpaceView>() is not null) policies.Add(SpaceSwitchPolicy);
         if (appearance) policies.AddRange(AppearancePolicies);

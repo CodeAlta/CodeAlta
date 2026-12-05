@@ -74,6 +74,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
         ArtifactPlaces = new ArtifactPlaces(projectCatalog, catalogOptions);
         ArtifactBrowser = new ArtifactBrowserServer(ArtifactLibraries.ShippedFolder());
+        ArtifactFonts = new ArtifactFontService(ArtifactFontService.CacheRootOf(catalogOptions.GlobalRoot));
         ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
         Artifacts = new ArtifactService(new ArtifactServiceOptions
         {
@@ -470,6 +471,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     /// <summary>Gets what shows an artifact in a web browser of this computer; it listens from the first artifact it is asked to show.</summary>
     public ArtifactBrowserServer ArtifactBrowser { get; }
+
+    /// <summary>Gets the shared open-source font catalog, disk cache, and artifact font installer.</summary>
+    public ArtifactFontService ArtifactFonts { get; }
 
     /// <summary>Gets what says where a copy of an artifact is, and whether it is a folder of a project.</summary>
     public ArtifactPlaces ArtifactPlaces { get; }
@@ -1064,6 +1068,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
         await ArtifactCode.DisposeAsync().ConfigureAwait(false);
         await ArtifactBrowser.DisposeAsync().ConfigureAwait(false);
+        ArtifactFonts.Dispose();
     }
 
     /// <summary>Closes owned read/command admission and starts their independent shutdown controls without joining them.</summary>

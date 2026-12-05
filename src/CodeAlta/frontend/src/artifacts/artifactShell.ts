@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { MarkdownLinkScope } from "../markdownLinks";
 import type { ArtifactTypeCard } from "./ArtifactTypeChoice";
 
 /** Lightweight visual/text preview for an artifact catalog card. */
@@ -41,7 +42,9 @@ export type ArtifactShellApi = Readonly<{
   startNewArtifact(request?: StartNewArtifactRequest): void;
   openArtifactMode(request: OpenArtifactModeRequest): Promise<boolean>;
   openArtifactTab(request: Readonly<{ folder: string; title?: string | null; projectId?: string | null; beside?: boolean }>): void;
-  openArtifactFiles?(folder: string, title: string, projectId: string | null, entry?: string | null): void;
+  openArtifactFiles?(folder: string, title: string, projectId: string | null, entry?: string | null, line?: number | null): void;
+  /** Resolves a `MarkdownLinkScope` for a Markdown file inside an artifact folder so inline images/links resolve relative to it. */
+  resolveLinkScope?(folder: string, projectId: string | null | undefined, entry?: string | null): MarkdownLinkScope | null;
   renameArtifact(folder: string, title: string, description?: string | null): Promise<ArtifactMutationResult>;
   deleteArtifact(folder: string, deleteFiles: boolean): Promise<ArtifactMutationResult>;
   cardPreview(folder: string): Promise<ArtifactCardPreview | null>;

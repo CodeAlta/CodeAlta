@@ -297,6 +297,7 @@ import { speech as speechApi } from "#neoastra";
 import { mcpApps as mcpAppsApi } from "#neoastra";
 import { artifacts as artifactsApi } from "#neoastra";
 import { ArtifactTab } from "./artifacts/ArtifactTab";
+import { closeLiveArtifactTab, dispatchLiveArtifactAction } from "./artifacts/artifactActions";
 import { createMcpAppsHost, McpAppsContext } from "./mcpApps/mcpAppHost";
 import type { SessionDisplayView, SessionOptionsChoice, SpaceSessionResourcesResponse } from "#neoastra";
 import { globalConfig } from "#neoastra";
@@ -3195,6 +3196,36 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       try {
         for await (const request of await artifactsApi.watch({ expectedEpoch: terminalEpoch }, { signal: abort.signal })) {
           if (abort.signal.aborted) return;
+          if (request.kind === "action" && request.requestId && request.action) {
+            const reqId = request.requestId;
+            const tok = request.token ?? "";
+            void dispatchLiveArtifactAction(request.token, request.folder, request.action, request.inputJson).then(outcome =>
+              artifactsApi.viewResult({
+                expectedEpoch: terminalEpoch,
+                requestId: reqId,
+                token: tok,
+                status: outcome.status,
+                errorCode: outcome.errorCode ?? null,
+                errorMessage: outcome.errorMessage ?? null,
+                outputJson: outcome.outputJson ?? null,
+                stateJson: outcome.stateJson ?? null,
+              }).catch(() => undefined));
+            continue;
+          }
+          if (request.kind === "close" && request.requestId) {
+            const outcome = closeLiveArtifactTab(request.token, request.folder);
+            void artifactsApi.viewResult({
+              expectedEpoch: terminalEpoch,
+              requestId: request.requestId,
+              token: request.token ?? "",
+              status: outcome.status,
+              errorCode: outcome.errorCode ?? null,
+              errorMessage: outcome.errorMessage ?? null,
+              outputJson: outcome.outputJson ?? null,
+              stateJson: outcome.stateJson ?? null,
+            }).catch(() => undefined);
+            continue;
+          }
           if (!request.folder || request.folder.length > artifactFolderLimit) continue;
           const project = request.projectId ? currentSnapshot.current?.projects.find(candidate => candidate.id === request.projectId) : undefined;
           openFileLatest.current(artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null }));
@@ -4049,7 +4080,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         const tab = artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null, beside: request.beside });
         openFileLatest.current(tab);
       },
-      openArtifactFiles: (folder, _title, projId, entry) => {
+      openArtifactFiles: (folder, _title, projId, entry, line) => {
         const projects = currentSnapshot.current?.projects ?? [];
         const norm = (value: string) => value.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLowerCase();
         const targetFolder = norm(folder);
@@ -4067,7 +4098,25 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             filePath = null;
           }
         }
-        openEditorLatest.current({ id: existing.id, path: existing.path }, { path: filePath, line: null, column: null, explorer: true });
+        openEditorLatest.current({ id: existing.id, path: existing.path }, { path: filePath, line: line ?? null, column: null, explorer: true });
+      },
+      resolveLinkScope: (folder, projId, entry) => {
+        const projects = currentSnapshot.current?.projects ?? [];
+        const norm = (value: string) => value.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLowerCase();
+        const targetFolder = norm(folder);
+        const exact = projects.find(p => !p.archived && norm(p.path) === targetFolder);
+        const existing = exact ?? (projId ? projects.find(p => !p.archived && p.id === projId) : undefined);
+        if (!existing) return null;
+        let baseDir = "";
+        if (!exact) {
+          const root = norm(existing.path);
+          if (!targetFolder.startsWith(`${root}/`)) return null;
+          baseDir = folder.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").slice(existing.path.replace(/[\\/]+$/u, "").length + 1);
+        }
+        const cleanEntry = entry?.replace(/^\/+/u, "").replace(/\\/gu, "/") ?? "";
+        const entryDir = cleanEntry.includes("/") ? cleanEntry.slice(0, cleanEntry.lastIndexOf("/")) : "";
+        const directory = [baseDir, entryDir].filter(Boolean).join("/") || undefined;
+        return { projectId: existing.id, directory };
       },
       renameArtifact: async (folder, title, description) => {
         const reply = await artifactsApi.rename({ expectedEpoch: epoch, folder, title, description: description ?? null });
@@ -7163,7 +7212,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} onGone={() => closeFile(tab)} />
               : isArtifactTab(tab)
               ? <ArtifactTab key={fileTabKey(tab)} api={artifactsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} spaceId={spaceId} folder={tab.key ?? ""} title={tab.name}
-                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
+                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} onClose={() => closeFile(tab)}
                 onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))}
                 onOpenLink={url => { openMessageLink(url, null); return true; }}
                 onShowSession={id => showHostSession.current(id)}

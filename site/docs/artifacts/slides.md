@@ -4,7 +4,7 @@ title: Slides
 
 # Slides
 
-A slides artifact is a presentation deck kept as a folder of your project, by default `artifacts/<name>/`. Its source is plain Markdown (`deck.md`, plus optional per-slide files under `slides/`), which CodeAlta compiles into 16:9 slides you edit, present and export to PowerPoint (`.pptx`), PDF and offline HTML.
+A slides artifact is a presentation deck kept as a folder of your project, by default `artifacts/<name>/`. Its source is plain Markdown (`deck.md`, plus optional per-slide files under `slides/`), which CodeAlta compiles into 16:9 slides you edit, present and export to PowerPoint (`.pptx`), Word (`.docx`), PDF and offline HTML.
 
 ## Create a presentation deck
 
@@ -22,6 +22,21 @@ A deck opens in **Focus** view, between the **Slides** filmstrip and the **Inspe
 - **Board** is a free canvas: drag slides anywhere to lay out a story. Positions are saved in `storyboard.yaml` and do not change the order of the deck until you choose **Apply board order to deck…**.
 - **Speaker notes**, under the focused slide, opens a Markdown editor for the private notes of the slide; drag its top edge to give it more room. Notes are saved when you leave the editor, go to another slide or press `Ctrl`+`S`. They are never part of what the audience sees, and leave with an export only when you ask.
 - The **Slides** filmstrip shows each slide with its number; its title, section and layout are in its tooltip, and small marks say that it is skipped or has notes.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-focus.webp" alt="CodeAlta Desktop Slides in Focus view showing the left filmstrip, a full-bleed WebGL aurora shader slide, the floating insert bar, speaker notes drawer, and the Elements inspector." loading="lazy">
+  <figcaption class="small text-secondary mt-2">Focus view on the dark CodeAlta keynote sample: the collapsible slide filmstrip on the left, live WebGL shader canvas in the center, floating insert toolbar below, and the Elements inspector on the right.</figcaption>
+</figure>
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-sorter.webp" alt="CodeAlta Desktop Slides in Sorter view showing warm archival paper slide cards grouped by section, a dimmed skipped appendix slide, and the slide actions bar." loading="lazy">
+  <figcaption class="small text-secondary mt-2">Sorter view on the warm archival paper corporate review sample: scan sections at a glance, reorder or duplicate cards, and skip appendix slides so they stay out of audience exports.</figcaption>
+</figure>
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-board.webp" alt="CodeAlta Desktop Slides in Board view showing a freeform zoomed-out storyboard canvas across 38 slides with the Apply board order button and canvas navigation controls." loading="lazy">
+  <figcaption class="small text-secondary mt-2">Board view lays out an entire presentation across a freeform pan-and-zoom canvas saved in <code>storyboard.yaml</code> without changing deck order until you apply it.</figcaption>
+</figure>
 
 | Key | Where | Does |
 | --- | --- | --- |
@@ -41,13 +56,26 @@ Every edit is written back to the Markdown, and can be undone, also deleting or 
 - The **Slide** tab sets the layout (`title`, `section`, `content`, `two-column`, `content-chart`, `table`, `quote`, `blank`, and the layouts you saved), the tone (surface, alternate surface, accent, inverted), the light or dark mode and the transition of the slide. **Motion** sets entrances, click steps and Magic Move. **Deck** sets the theme, the header, the footer and slide numbers.
 - **Ask AI** opens a session beside the deck that knows which slide and block you look at.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-agent.webp" alt="CodeAlta Desktop Artifact Mode with an AI session on the left analyzing slide 3 and the warm archival paper quarterly revenue chart slide on the right." loading="lazy">
+  <figcaption class="small text-secondary mt-2">Edit with AI (Artifact Mode) opens an agent session beside the deck with live slide context, ready to review figures, adjust layouts, or refine charts directly in Markdown.</figcaption>
+</figure>
+
 A picture or a video whose file is not yet in the deck shows as a labelled placeholder, and the deck check lists it: put the file under `assets/` and correct the path in the **Elements** tab.
 
 ## Charts, diagrams, and animated backgrounds
 
 - **Data charts** (`::: chart`): write the data as CSV or a Markdown table, with `type=bar|column|line|pie`. The chart is drawn in the colors of the theme, and exported to PowerPoint as a real chart with its data.
 - **Animated backgrounds** (`::: shader`): animate a picture of the deck (`image="assets/…"`) or a backdrop in the colors of the theme with a built-in preset (`aurora`, `ripple`, `kenburns`, `mesh`, `waves`) or your own shader. They pause when the system asks for reduced motion, and exports use a still frame (`still=<ms>`).
+- **LaTeX equations**: write inline `$O(n \log n)$`, chemistry `$\ce{CO2 + H2O}$`, display `$$ ... $$`, or fenced ```math` blocks rendered offline with KaTeX.
+- **Mermaid diagrams**: write standard fenced ```mermaid` blocks (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `gantt`, `timeline`, and more) rendered as theme-matched SVGs that follow each slide's light or dark palette.
+- **Language syntax highlighting**: add a language tag (```csharp`, ```typescript`, ```python`, ```sql`, etc.) to any fenced code block for light/dark token highlighting that exports as native colored editable runs in PowerPoint and Word.
 - **SVG diagrams**: inline SVG is drawn as written; scripts and other unsafe parts are removed.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-rich.webp" alt="A warm archival paper slide rendering a theme-matched Mermaid routing flowchart, KaTeX inline and display SLA equations, and light-mode C# syntax highlighting side by side." loading="lazy">
+  <figcaption class="small text-secondary mt-2">First-class technical content rendered offline from plain Markdown: a theme-matched Mermaid diagram, KaTeX inline and display equations, and light/dark language syntax highlighting that exports as native colored runs in PowerPoint and Word.</figcaption>
+</figure>
 
 ## Bind a design system theme
 
@@ -72,19 +100,40 @@ Select **Present** or press `F5`. The slides fill the window. A small bar of con
 
 **Speaker view**, in the controls, opens the slides in a second window for the audience, on the display you choose, and keeps for you the current and the next slide, your notes and a timer. Share the audience window in a call: your notes are only in the main window. The show presents the deck as it was when it started; when the deck changes meanwhile, the bar offers to restart.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-speaker.webp" alt="CodeAlta Desktop dual-window Speaker View showing the current slide, next slide preview, elapsed timer, private speaker notes, slide jumper strip, and presentation controls." loading="lazy">
+  <figcaption class="small text-secondary mt-2">Dual-window Speaker View keeps the current and next slides, elapsed timer, private speaker notes, and navigation HUD in your window while the audience window shows only the clean slides.</figcaption>
+</figure>
+
 ## Export
 
 Select **Export** in the header of the artifact: a dialog asks for the format and its options. Before writing the file, it lists what the format will not keep as written.
 
 | Format | Output |
 | --- | --- |
-| **PowerPoint deck** (`.pptx`) | Editable text, tables, shapes and charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
+| **PowerPoint deck** (`.pptx`) | Editable text, syntax-highlighted code, tables, shapes, native charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
+| **Word document** (`.docx`) | Landscape 1-slide-per-page Word document with native editable text, tables, charts and pictures (or exact visual-copy pages) and optional speaker notes |
 | **PDF slides** (`.pdf`) | One 16:9 page per slide |
 | **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta |
 | **Offline web bundle** (`.zip`) | The same player with its media as separate files, for large decks or hosting |
 | **Speaker notes** (`.md`) | The titles of the slides with their notes |
 
 Speaker notes, skipped slides and review comments stay out of an export unless you include them.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-export.webp" alt="CodeAlta Desktop Export dialog over a warm archival paper revenue chart slide listing PowerPoint, Word, PDF, Offline HTML, PNG, Offline web bundle, and Speaker notes formats." loading="lazy">
+  <figcaption class="small text-secondary mt-2">The unified Export dialog offers editable PowerPoint (<code>.pptx</code>), Word (<code>.docx</code>), 16:9 PDF, offline HTML, web bundles, and speaker notes from the same Markdown deck.</figcaption>
+</figure>
+
+## Drive the deck from an agent or Code Mode
+
+Agents and Code Mode scripts can control an open Slides tab directly through `alta artifact view` (`alta.artifact.view.*` in `exec`):
+
+- Open and wait for the tab: `alta artifact open <ref> --wait`
+- Switch views and navigate: `alta artifact view do <ref> view.stage --input '{"mode":"board"}'`, `slides.goto`, `slides.notes`, `slides.inspector`
+- Control Present mode: `present.start`, `present.next`, `present.previous`, `present.goto`, `present.blackout`, `present.pause`, `present.speaker`, `present.timer`, `present.state`, `present.restart`, `present.stop`
+
+Speaker notes are never returned in live view state or action outputs.
 
 ## Folder layout
 

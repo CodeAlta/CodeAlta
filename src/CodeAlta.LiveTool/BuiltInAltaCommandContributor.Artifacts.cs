@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
@@ -7,6 +8,7 @@ using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 // The contracts of plugins have a `Command` of their own: only the two types of artifacts used here are named.
 using ArtifactOperationException = CodeAlta.Plugins.Abstractions.ArtifactOperationException;
+using ArtifactViewAction = CodeAlta.Plugins.Abstractions.ArtifactViewAction;
 using IArtifactType = CodeAlta.Plugins.Abstractions.IArtifactType;
 
 namespace CodeAlta.LiveTool;
@@ -55,6 +57,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("artifact inputs bind", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact inputs update", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact inputs detach", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact font search", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact font list", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact font install", requiresRuntime: false, supportsCatalogOnlyContext: true),
     ];
 
     private static Command CreateArtifactCommand(AltaCommandContext context)
@@ -64,6 +69,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactListCommand(context));
         group.Add(CreateArtifactShowCommand(context));
         if (context.Services.Get<IAltaArtifactView>() is not null || context.Services.Get<ArtifactBrowserServer>() is not null) group.Add(CreateArtifactOpenCommand(context));
+        if (context.Services.Get<IAltaArtifactLiveViews>() is not null) group.Add(CreateArtifactViewCommand(context));
         group.Add(CreateArtifactCreateCommand(context));
         group.Add(CreateArtifactRemixCommand(context));
         group.Add(CreateArtifactKeepCommand(context));
@@ -85,6 +91,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactRevisionsCommand(context));
         group.Add(CreateArtifactLinkCommand(context));
         group.Add(CreateArtifactInputsCommand(context));
+        group.Add(CreateArtifactFontCommand(context));
         AddHelpText(
             group,
             "An artifact is a folder with a manifest `artifact.json` (its card: title, description, icon; its type; what it asks for) and the files of its type. Its project declares it in its map, `.alta/projects.toml`, so it is listed like a sub-project.",
@@ -158,16 +165,32 @@ internal sealed partial class BuiltInAltaCommandContributor
     // Where a host can show an artifact: the policy of the command is added where the command is (see the policies of the root).
     private static readonly AltaCommandPolicy ArtifactOpenPolicy = Read("artifact open", requiresRuntime: false, supportsCatalogOnlyContext: true);
 
+    private static readonly AltaCommandPolicy[] ArtifactViewPolicies =
+    [
+        Read("artifact view list", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact view show", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact view do", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact view close", requiresRuntime: false, supportsCatalogOnlyContext: true),
+    ];
+
     private static Command CreateArtifactOpenCommand(AltaCommandContext context)
     {
         string? reference = null;
         var browser = false;
+        var wait = false;
+        string? timeoutRaw = null;
         var window = context.Services.Get<IAltaArtifactView>() is not null;
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>() is not null;
         var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window." : "Show an artifact to the user, in the web browser of this computer.");
         command.Add("<ref>", window ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project." : "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         if (window && context.Services.Get<ArtifactBrowserServer>() is not null)
             command.Add("browser", "Show it in the web browser of this computer instead of a tab of the window.", value => browser = value is not null);
-        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser).ConfigureAwait(false));
+        if (window && liveViews)
+        {
+            command.Add("wait", "Wait until the tab finishes opening and return its initial live view state.", value => wait = value is not null);
+            command.Add("timeout=", "Seconds to wait with --wait (default 10, max 60).", value => timeoutRaw = value);
+        }
+        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser, wait, timeoutRaw).ConfigureAwait(false));
         AddHelpText(command, [
             "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
             "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
@@ -176,7 +199,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         return command;
     }
 
-    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference, bool browser)
+    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference, bool browser, bool wait = false, string? timeoutRaw = null)
     {
         const string CommandPath = "alta artifact open";
         var view = context.Services.Get<IAltaArtifactView>();
@@ -235,6 +258,23 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             record["shownIn"] = "window";
+            if (wait && context.Services.Get<IAltaArtifactLiveViews>() is { } liveViews)
+            {
+                var timeout = ParseViewTimeout(timeoutRaw, out var timeoutError);
+                if (timeoutError is not null) return UsageError(context, "usage.invalidTimeout", timeoutError, CommandPath);
+                var live = await liveViews.WaitUntilOpenAsync(target.Folder, timeout, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+                if (live is null)
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.timeout", AltaExitCodes.TimeoutOrCancellation,
+                        "The tab did not finish loading before the wait timeout elapsed.", CommandPath);
+                    return AltaExitCodes.TimeoutOrCancellation;
+                }
+                record["window"] = live.WindowLabel;
+                record["active"] = live.Active;
+                record["presenting"] = live.Presenting;
+                record["state"] = ParseOptionalJson(live.StateJson);
+                record["registeredActions"] = live.RegisteredActions;
+            }
         }
         else
         {
@@ -1114,6 +1154,16 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["outputSchema"] = SchemaValue(operation.OutputSchema),
         })];
 
+    private static object?[] ViewActionRecords(IReadOnlyList<ArtifactViewAction> actions)
+        => [.. actions.Select(static action => new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["name"] = action.Name,
+            ["description"] = action.Description,
+            ["readOnly"] = action.ReadOnly,
+            ["inputSchema"] = SchemaValue(action.InputSchema),
+            ["outputSchema"] = SchemaValue(action.OutputSchema),
+        })];
+
     // A schema is given as JSON, not as a text that holds JSON.
     private static object? SchemaValue(string? schema)
     {
@@ -1202,6 +1252,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                     ["maxCount"] = slot.MaxCount,
                 }).ToArray(),
                 ["operations"] = OperationRecords(type.Handler),
+                ["viewActions"] = ViewActionRecords(type.ViewActions),
                 // The formats an artifact of this type is exported to (`alta artifact export --format`).
                 ["exporters"] = artifacts.GetExporters(scope, type.Id).Select(static exporter => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -1436,7 +1487,11 @@ internal sealed partial class BuiltInAltaCommandContributor
                     }
                 }
 
-                if (artifact.Type is { } type) record["operations"] = OperationRecords(type.Contribution.Handler);
+                if (artifact.Type is { } type)
+                {
+                    record["operations"] = OperationRecords(type.Contribution.Handler);
+                    record["viewActions"] = ViewActionRecords(type.Contribution.ViewActions);
+                }
                 record["content"] = await artifacts.DescribeAsync(target.Folder, target.Scope, context.CancellationToken).ConfigureAwait(false);
             }
 
@@ -2519,6 +2574,523 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["next"] = unregistered ? "The map is a file of the repository: tell the user to review it in Changes and commit it." : null,
         });
         if (unregistered || deleteFiles) NotifyArtifactsChanged(context);
+        return AltaExitCodes.Success;
+    }
+
+    private static Command CreateArtifactFontCommand(AltaCommandContext context)
+    {
+        var group = Group("font", "Browse open-source web fonts (Fontsource / Google Fonts) and install them offline into any artifact's `assets/fonts/`.");
+
+        // alta artifact font search [query] [--category ...] [--limit N] [--curated]
+        string? query = null;
+        string? category = null;
+        var limit = 30;
+        var curatedOnly = false;
+        var searchCmd = Leaf("search", "Search the open-source Fontsource font catalog (2,100+ families, no API key required).");
+        searchCmd.Add("<query>?", "Optional search query matching font family, id, or category.", value => query = value);
+        searchCmd.Add("category=", "Filter by category: `sans-serif`, `serif`, `display`, `monospace`, or `handwriting`.", value => category = value);
+        searchCmd.Add("limit=", "Maximum number of fonts to return (1–200, default 30).", value => { if (int.TryParse(value, out var n)) limit = Math.Clamp(n, 1, 200); });
+        searchCmd.Add("curated", "Return only the curated featured open-source picks.", value => curatedOnly = value is not null);
+        searchCmd.Add(async (_, _) => await HandleArtifactFontSearchAsync(context, query, category, limit, curatedOnly).ConfigureAwait(false));
+        AddHelpText(searchCmd,
+            "Each hit returns `id` (pass to `alta artifact font install`), `family`, `category`, `weights`, `styles`, `variable`, `license`, and `stack`.",
+            "Examples: `alta artifact font search fraunces`; `alta artifact font search --category serif --curated`; `alta artifact font search mono --limit 15`.");
+        group.Add(searchCmd);
+
+        // alta artifact font list <ref>
+        string? listRef = null;
+        var listCmd = Leaf("list", "List local fonts currently bundled in an artifact's `assets/catalog.json`.");
+        listCmd.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => listRef = value);
+        listCmd.Add(async (_, _) => await HandleArtifactFontListAsync(context, listRef).ConfigureAwait(false));
+        AddHelpText(listCmd, "Example: `alta artifact font list brand-system`.");
+        group.Add(listCmd);
+
+        // alta artifact font install <ref> <font-id> [--weights 400,600,700] [--styles normal,italic] [--subsets latin]
+        string? installRef = null;
+        string? fontId = null;
+        string? weightsCsv = null;
+        string? stylesCsv = null;
+        string? subsetsCsv = null;
+        var installCmd = Leaf("install", "Download and bundle an open-source Fontsource font into an artifact's `assets/fonts/` and `assets/catalog.json` for offline rendering.");
+        installCmd.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => installRef = value);
+        installCmd.Add("<font-id>", "Fontsource font id from `alta artifact font search` (e.g. `inter`, `fraunces`, `jetbrains-mono`).", value => fontId = value);
+        installCmd.Add("weights=", "Optional comma-separated weights (e.g. `400,600,700`). Defaults to smart weights from 400–700.", value => weightsCsv = value);
+        installCmd.Add("styles=", "Optional comma-separated styles (`normal`, `italic`). Defaults to normal plus regular/bold italic when available.", value => stylesCsv = value);
+        installCmd.Add("subsets=", "Optional comma-separated subsets (e.g. `latin,latin-ext`). Defaults to `latin` or the font's default subset.", value => subsetsCsv = value);
+        installCmd.Add(async (_, _) => await HandleArtifactFontInstallAsync(context, installRef, fontId, weightsCsv, stylesCsv, subsetsCsv).ConfigureAwait(false));
+        AddHelpText(installCmd,
+            "Downloads WOFF2 files into the shared CodeAlta cache (`~/.alta/cache/fonts`), copies them into `assets/fonts/` with redistribution rights recorded in `assets/catalog.json`, and runs `sync` when the artifact type defines it.",
+            "Returns `family`, `stack` (ready to pass to `set-token`, `set-typography-style`, `update-master`, or CSS), `files`, `license`, `rights`, and `revision`.",
+            "Examples: `alta artifact font install brand-system fraunces`; `alta artifact font install q4-deck space-grotesk --weights 400,600,700`.");
+        group.Add(installCmd);
+
+        AddHelpText(group,
+            "Every artifact runs offline without external CDN requests. Use `alta artifact font search` and `alta artifact font install` to bundle any open-source Fontsource / Google Font locally into `assets/fonts/`.",
+            "Examples: `alta artifact font search serif`; `alta artifact font install my-deck fraunces`; `alta artifact font list my-deck`.");
+        return group;
+    }
+
+    private static (ArtifactFontService Service, bool Owned) ResolveFontService(AltaCommandContext context)
+    {
+        if (context.Services.Get<ArtifactFontService>() is { } shared)
+            return (shared, false);
+        var globalRoot = context.Services.Get<CatalogOptions>()?.GlobalRoot
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".alta");
+        return (new ArtifactFontService(ArtifactFontService.CacheRootOf(globalRoot)), true);
+    }
+
+    private static async ValueTask<int> HandleArtifactFontSearchAsync(AltaCommandContext context, string? query, string? category, int limit, bool curatedOnly)
+    {
+        const string CommandPath = "alta artifact font search";
+        var (fonts, owned) = ResolveFontService(context);
+        try
+        {
+            var result = await fonts.SearchCatalogAsync(query, category, limit, curatedOnly, context.CancellationToken).ConfigureAwait(false);
+            foreach (var entry in result.Fonts)
+            {
+                AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "alta.artifact.font",
+                    ["id"] = entry.Id,
+                    ["family"] = entry.Family,
+                    ["category"] = entry.Category,
+                    ["weights"] = entry.Weights,
+                    ["styles"] = entry.Styles,
+                    ["subsets"] = entry.Subsets,
+                    ["variable"] = entry.Variable,
+                    ["license"] = entry.License,
+                    ["curated"] = entry.Curated,
+                    ["stack"] = ArtifactFontCss.BuildFontStack(entry.Family, entry.Category),
+                });
+            }
+
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.font.summary",
+                ["returned"] = result.Fonts.Count,
+                ["totalCount"] = result.TotalCount,
+                ["source"] = result.Source,
+                ["offline"] = result.Offline,
+            });
+            return AltaExitCodes.Success;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception) || exception is HttpRequestException)
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+        finally
+        {
+            if (owned) fonts.Dispose();
+        }
+    }
+
+    private static async ValueTask<int> HandleArtifactFontListAsync(AltaCommandContext context, string? reference)
+    {
+        const string CommandPath = "alta artifact font list";
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is null) return AltaExitCodes.ServiceUnavailable;
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        var entries = ArtifactFontCss.ReadCatalogFonts(target.Folder);
+        foreach (var entry in entries)
+        {
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.font.local",
+                ["family"] = entry.Family,
+                ["path"] = entry.Path,
+                ["weight"] = entry.Weight,
+                ["style"] = entry.Style,
+                ["rights"] = entry.Rights,
+                ["license"] = entry.License,
+                ["source"] = entry.Source,
+            });
+        }
+
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactFontInstallAsync(
+        AltaCommandContext context,
+        string? reference,
+        string? fontId,
+        string? weightsCsv,
+        string? stylesCsv,
+        string? subsetsCsv)
+    {
+        const string CommandPath = "alta artifact font install";
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+        var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        if (RefuseArtifactChange(context, caller, target.Folder, "install a font into an artifact") is { } refused) return refused;
+        if (!ArtifactFontService.IsValidFontId(fontId))
+            return UsageError(context, "usage.invalidFontId", "A Fontsource font id is required (lowercase letters, digits, hyphens — e.g. `fraunces` or `inter`). Run `alta artifact font search` to find ids.", CommandPath);
+
+        int[]? weights = null;
+        if (!string.IsNullOrWhiteSpace(weightsCsv))
+        {
+            var parsed = new List<int>();
+            foreach (var token in weightsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!int.TryParse(token, out var w) || w is < 100 or > 1000)
+                    return UsageError(context, "usage.invalidWeights", $"Invalid font weight `{token}`.", CommandPath);
+                parsed.Add(w);
+            }
+            weights = parsed.ToArray();
+        }
+
+        var styles = string.IsNullOrWhiteSpace(stylesCsv) ? null : stylesCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var subsets = string.IsNullOrWhiteSpace(subsetsCsv) ? null : subsetsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var (fonts, owned) = ResolveFontService(context);
+        try
+        {
+            var installed = await fonts.InstallIntoArtifactAsync(
+                artifacts,
+                target.Folder,
+                fontId!,
+                weights,
+                styles,
+                subsets,
+                target.Repository?.ProjectPath,
+                context.CancellationToken).ConfigureAwait(false);
+
+            var record = ArtifactRecord(context, "alta.artifact.font.installed", target, ArtifactService.ReadManifest(target.Folder));
+            record["fontId"] = installed.FontId;
+            record["family"] = installed.Family;
+            record["category"] = installed.Category;
+            record["stack"] = installed.Stack;
+            record["license"] = installed.License;
+            record["rights"] = installed.Rights;
+            record["files"] = installed.Files;
+            record["revision"] = installed.Revision;
+            record["synced"] = installed.Synced;
+            if (!string.IsNullOrWhiteSpace(installed.SyncWarning))
+                record["syncWarning"] = installed.SyncWarning;
+            AltaJsonlWriter.WriteRecord(context.Stdout, record);
+            NotifyArtifactsChanged(context);
+            return AltaExitCodes.Success;
+        }
+        catch (KeyNotFoundException ex)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.fontNotFound", AltaExitCodes.NotFound, ex.Message, CommandPath);
+            return AltaExitCodes.NotFound;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception) || exception is HttpRequestException)
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+        finally
+        {
+            if (owned) fonts.Dispose();
+        }
+    }
+
+    private static Command CreateArtifactViewCommand(AltaCommandContext context)
+    {
+        var view = Group("view", "Inspect and control open artifact tabs in the CodeAlta Desktop window (list views, read live state, run built-in or type view actions, close tabs).");
+
+        // alta artifact view list [--project <p> | --all]
+        string? listProject = null;
+        var listAll = false;
+        var list = Leaf("list", "List open artifact tabs in the window: id, folder, type, window, active, presenting.");
+        list.Add("project=", "Filter open views to artifacts inside this project (id, slug, or path).", value => listProject = value);
+        list.Add("all", "List open views across all projects in the current space.", value => listAll = value is not null);
+        list.Add(async (_, _) => await HandleArtifactViewListAsync(context, listProject, listAll).ConfigureAwait(false));
+        AddHelpText(list, "Example: `alta artifact view list`.");
+        view.Add(list);
+
+        // alta artifact view show <ref>
+        string? showRef = null;
+        var show = Leaf("show", "Read the live UI state and available actions of an open artifact tab.");
+        show.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => showRef = value);
+        show.Add(async (_, _) => await HandleArtifactViewShowAsync(context, showRef).ConfigureAwait(false));
+        AddHelpText(show, "Returns the tab's live state (panels, stage mode, selection, zoom, presentation status; never speaker notes) and all available built-in `view.*` and type-declared actions.");
+        view.Add(show);
+
+        // alta artifact view do <ref> <action> [--input <json> | --stdin] [--timeout <seconds>]
+        string? doRef = null;
+        string? doAction = null;
+        string? doInput = null;
+        var doStdin = false;
+        string? doTimeout = null;
+        var run = Leaf("do", "Run a built-in (`view.*`) or type-declared live view action on an open artifact tab (such as `present.start`, `present.next`, `slides.goto`, or `view.stage`).");
+        run.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => doRef = value);
+        run.Add("<action>", "Action name (for example `view.stage`, `slides.goto`, `present.start`, `present.next`).", value => doAction = value);
+        run.Add("input=", "Optional JSON object payload for the action.", value => doInput = value);
+        run.Add("stdin", "Read the JSON input payload from stdin (up to 64 KiB).", value => doStdin = value is not null);
+        run.Add("timeout=", "Seconds to wait for the tab to answer (default 10, max 60).", value => doTimeout = value);
+        run.Add(async (_, _) => await HandleArtifactViewDoAsync(context, doRef, doAction, doInput, doStdin, doTimeout).ConfigureAwait(false));
+        AddHelpText(run,
+            "Run `alta artifact view show <ref>` to discover the exact built-in and type-declared actions available on the tab.",
+            """Examples: `alta artifact view do deck view.stage --input '{"mode":"focused"}'`; `alta artifact view do deck present.start`; `alta artifact view do deck present.next`.""");
+        view.Add(run);
+
+        // alta artifact view close <ref> [--timeout <seconds>]
+        string? closeRef = null;
+        string? closeTimeout = null;
+        var close = Leaf("close", "Close an open artifact tab in the window.");
+        close.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => closeRef = value);
+        close.Add("timeout=", "Seconds to wait for the tab to close (default 10, max 60).", value => closeTimeout = value);
+        close.Add(async (_, _) => await HandleArtifactViewCloseAsync(context, closeRef, closeTimeout).ConfigureAwait(false));
+        AddHelpText(close, "Example: `alta artifact view close deck`.");
+        view.Add(close);
+
+        return view;
+    }
+
+    private static TimeSpan ParseViewTimeout(string? raw, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(raw)) return IAltaArtifactLiveViews.DefaultTimeout;
+        if (!double.TryParse(raw.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+            || double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds <= 0 || seconds > 60)
+        {
+            error = "--timeout must be a number of seconds between 0 and 60.";
+            return IAltaArtifactLiveViews.DefaultTimeout;
+        }
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private static object? ParseOptionalJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return json;
+        }
+    }
+
+    private static int WriteLiveViewError(AltaCommandContext context, string code, string message, string commandPath)
+    {
+        var exitCode = code switch
+        {
+            "view.notOpen" or "view.actionNotFound" or "view.closed" => AltaExitCodes.NotFound,
+            "view.timeout" => AltaExitCodes.TimeoutOrCancellation,
+            "view.busy" or "view.outputTooLarge" => AltaExitCodes.Failure,
+            "view.otherSpace" => AltaExitCodes.PolicyDenied,
+            "view.invalidInput" => AltaExitCodes.Usage,
+            _ => AltaExitCodes.ServiceUnavailable,
+        };
+        AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, code, exitCode, message, commandPath);
+        return exitCode;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewListAsync(AltaCommandContext context, string? projectRef, bool all)
+    {
+        const string CommandPath = "alta artifact view list";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+
+        string? filterRoot = null;
+        if (!all)
+        {
+            if (!string.IsNullOrWhiteSpace(projectRef))
+            {
+                if (context.Services.Get<ProjectCatalog>() is not { } catalog
+                    || await ResolveProjectAsync(catalog, projectRef, context, includeArchived: true).ConfigureAwait(false) is not { } project)
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "project.notFound", AltaExitCodes.NotFound, $"Project '{projectRef}' was not found.", CommandPath);
+                    return AltaExitCodes.NotFound;
+                }
+                filterRoot = Path.GetFullPath(project.ProjectPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            }
+            else
+            {
+                var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
+                if (caller.Project is { } currentProject)
+                {
+                    var rootPath = caller.CheckoutRoot ?? currentProject.ProjectPath;
+                    filterRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                }
+            }
+        }
+
+        var views = await liveViews.ListAsync(context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        var count = 0;
+        foreach (var item in views)
+        {
+            if (filterRoot is not null)
+            {
+                var full = Path.GetFullPath(item.Folder);
+                var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!full.StartsWith(filterRoot, cmp) && !string.Equals(full + Path.DirectorySeparatorChar, filterRoot, cmp))
+                    continue;
+            }
+            count++;
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.view.item",
+                ["version"] = 1,
+                ["correlationId"] = context.CorrelationId,
+                ["id"] = item.Id,
+                ["folder"] = item.Folder,
+                ["title"] = item.Title,
+                ["typeId"] = item.TypeId,
+                ["window"] = item.WindowLabel,
+                ["active"] = item.Active,
+                ["presenting"] = item.Presenting,
+                ["fromOutside"] = item.FromOutside,
+            });
+        }
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.summary",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["count"] = count,
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewShowAsync(AltaCommandContext context, string? reference)
+    {
+        const string CommandPath = "alta artifact view show";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+
+        var live = await liveViews.GetStateAsync(target.Folder, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (live is null)
+            return WriteLiveViewError(context, "view.notOpen", $"No open tab is currently showing '{target.Folder}'. Open it first with `alta artifact open {reference} --wait`.", CommandPath);
+
+        var open = artifacts.Open(target.Folder, target.Scope);
+        var availableActions = new List<ArtifactViewAction>(BuiltInArtifactViewActions.All);
+        if (!live.FromOutside && open.Type is { } registeredType)
+            availableActions.AddRange(registeredType.Contribution.ViewActions);
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.state",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["id"] = open.Manifest.Manifest?.Id,
+            ["folder"] = live.Folder,
+            ["typeId"] = live.TypeId ?? open.Manifest.Manifest?.Type,
+            ["window"] = live.WindowLabel,
+            ["active"] = live.Active,
+            ["presenting"] = live.Presenting,
+            ["fromOutside"] = live.FromOutside,
+            ["state"] = ParseOptionalJson(live.StateJson),
+            ["registeredActions"] = live.RegisteredActions,
+            ["actions"] = ViewActionRecords(availableActions),
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewDoAsync(
+        AltaCommandContext context,
+        string? reference,
+        string? actionName,
+        string? inputInline,
+        bool useStdin,
+        string? timeoutRaw)
+    {
+        const string CommandPath = "alta artifact view do";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+
+        var normalizedAction = NormalizeOptionalText(actionName);
+        if (normalizedAction is null || !ArtifactViewAction.IsValidName(normalizedAction))
+            return UsageError(context, "usage.invalidAction", "An action name is required (lowercase segments separated by dots, such as `view.stage` or `present.next`).", CommandPath);
+
+        if (!string.IsNullOrWhiteSpace(inputInline) && useStdin)
+            return UsageError(context, "usage.inputConflict", "Pass either --input or --stdin, not both.", CommandPath);
+
+        var timeout = ParseViewTimeout(timeoutRaw, out var timeoutError);
+        if (timeoutError is not null) return UsageError(context, "usage.invalidTimeout", timeoutError, CommandPath);
+
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+
+        var open = artifacts.Open(target.Folder, target.Scope);
+        var isBuiltIn = BuiltInArtifactViewActions.Find(normalizedAction) is not null;
+        var declaredByType = open.Type?.Contribution.ViewActions.FirstOrDefault(a => string.Equals(a.Name, normalizedAction, StringComparison.Ordinal));
+        if (!isBuiltIn && declaredByType is null)
+        {
+            return WriteLiveViewError(context, "view.actionNotFound",
+                $"Action '{normalizedAction}' is not a built-in `view.*` action or declared by artifact type '{open.Manifest.Manifest?.Type ?? "unknown"}'. Run `alta artifact view show {reference}` to list available actions.",
+                CommandPath);
+        }
+
+        string? inputJson = null;
+        if (useStdin)
+        {
+            var raw = await context.Stdin.ReadToEndAsync(context.CancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(raw)) inputJson = raw.Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(inputInline))
+        {
+            inputJson = inputInline.Trim();
+        }
+
+        if (inputJson is not null)
+        {
+            if (Encoding.UTF8.GetByteCount(inputJson) > IAltaArtifactLiveViews.MaximumPayloadBytes)
+                return WriteLiveViewError(context, "view.invalidInput", $"Action input exceeds the {IAltaArtifactLiveViews.MaximumPayloadBytes} byte limit.", CommandPath);
+            try
+            {
+                using var parsed = JsonDocument.Parse(inputJson);
+                if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+                    return WriteLiveViewError(context, "view.invalidInput", "Action input must be a JSON object.", CommandPath);
+            }
+            catch (JsonException ex)
+            {
+                return WriteLiveViewError(context, "view.invalidInput", $"Action input is not valid JSON: {ex.Message}", CommandPath);
+            }
+        }
+
+        var result = await liveViews.InvokeAsync(target.Folder, normalizedAction, inputJson, timeout, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (!string.Equals(result.Status, "ok", StringComparison.Ordinal))
+            return WriteLiveViewError(context, result.ErrorCode ?? "view.unavailable", result.ErrorMessage ?? "The artifact view could not complete the action.", CommandPath);
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.action",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["id"] = open.Manifest.Manifest?.Id,
+            ["folder"] = target.Folder,
+            ["action"] = normalizedAction,
+            ["status"] = result.Status,
+            ["output"] = ParseOptionalJson(result.OutputJson),
+            ["state"] = ParseOptionalJson(result.StateJson),
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewCloseAsync(AltaCommandContext context, string? reference, string? timeoutRaw)
+    {
+        const string CommandPath = "alta artifact view close";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+
+        var timeout = ParseViewTimeout(timeoutRaw, out var timeoutError);
+        if (timeoutError is not null) return UsageError(context, "usage.invalidTimeout", timeoutError, CommandPath);
+
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+
+        var result = await liveViews.CloseAsync(target.Folder, timeout, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (!string.Equals(result.Status, "ok", StringComparison.Ordinal))
+            return WriteLiveViewError(context, result.ErrorCode ?? "view.unavailable", result.ErrorMessage ?? "The artifact tab could not be closed.", CommandPath);
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.closed",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["folder"] = target.Folder,
+            ["closed"] = true,
+        });
         return AltaExitCodes.Success;
     }
 

@@ -1581,13 +1581,41 @@ public sealed partial class ArtifactService
     /// <returns>The formats, one per id: for an id two plugins bring, the first one, a format every project uses before one of the project.</returns>
     public IReadOnlyList<ArtifactExporterRegistration> GetExporters(string? projectPath, string? typeId = null)
     {
+        var documentSource = typeId is not null
+            ? GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId)?.Contribution.Handler as IArtifactDocumentSource
+            : null;
+
         var exporters = new List<ArtifactExporterRegistration>();
         var indexById = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var exporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
+        foreach (var rawExporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
         {
-            if (exporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, exporter.ProjectPath))) continue;
-            if (!Offered(exporter.PluginId, exporter.ProjectPath)) continue;
-            if (typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
+            if (rawExporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, rawExporter.ProjectPath))) continue;
+            if (!Offered(rawExporter.PluginId, rawExporter.ProjectPath)) continue;
+            if (typeId is not null && rawExporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
+
+            // Bind generic shared document exporters (docx/pptx/pdf) before selecting the winning exporter per id so
+            // a global generic exporter that declines this IArtifactDocumentSource never shadows a valid fallback
+            // (for example a project-scoped exporter for the same format id).
+            var exporter = rawExporter;
+            if (documentSource is not null
+                && exporter.Contribution.Types is null or { Count: 0 }
+                && exporter.Contribution.BindDocumentSource is { } binder)
+            {
+                var bound = binder(documentSource);
+                if (bound is null) continue;
+                var orig = exporter.Contribution;
+                exporter = exporter with
+                {
+                    Contribution = bound with
+                    {
+                        Id = orig.Id,
+                        FileExtension = orig.FileExtension,
+                        MediaType = orig.MediaType,
+                        BindDocumentSource = null,
+                    },
+                };
+            }
+
             if (!indexById.TryGetValue(exporter.Contribution.Id, out var existingIndex))
             {
                 indexById[exporter.Contribution.Id] = exporters.Count;
@@ -1652,14 +1680,20 @@ public sealed partial class ArtifactService
         => ExportAsync(folder, format, outputPath, includeReview, exportOptions, consent, projectPath, replace, expectedRevision: null, cancellationToken);
 
     /// <summary>Exports an artifact to a file, optionally refusing with <see cref="ArtifactConflictException"/> if the artifact's revision changed since <paramref name="expectedRevision"/>.</summary>
-    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+    public ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
         string? projectPath, bool replace, string? expectedRevision, CancellationToken cancellationToken)
+        => ExportAsync(folder, format, outputPath, includeReview, exportOptions, consent, projectPath, replace, expectedRevision, onProgress: null, cancellationToken);
+
+    /// <summary>Exports an artifact to a file with optional progress reporting and revision locking.</summary>
+    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+        string? projectPath, bool replace, string? expectedRevision, Action<ArtifactExportProgress>? onProgress, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(format);
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
         var full = FullPath(folder);
         var output = Path.GetFullPath(outputPath);
         if (IsWithin(output, full)) throw new ArgumentException("The export of an artifact is not written inside the artifact.", nameof(outputPath));
+        onProgress?.Invoke(new ArtifactExportProgress("Preparing export…"));
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Read(full, projectPath);
         if (expectedRevision is not null && !string.Equals(artifact.Revision, expectedRevision, StringComparison.Ordinal))
@@ -1684,6 +1718,7 @@ public sealed partial class ArtifactService
             Directory.CreateDirectory(copy);
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
+            onProgress?.Invoke(new ArtifactExportProgress("Scanning files for secrets…"));
             var findings = new List<ArtifactSecretFinding>();
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
@@ -1699,12 +1734,14 @@ public sealed partial class ArtifactService
             IReadOnlyList<ArtifactProblem> losses;
             string digest;
             long bytes;
+            onProgress?.Invoke(new ArtifactExportProgress($"Exporting {exporter.DisplayName}…"));
             await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
-                losses = await exporter.Handler.ExportAsync(new ArtifactExportContext(copy, Clone(manifest)) { Options = exportOptions, IncludeReview = includeReview }, stream, cancellationToken)
+                losses = await exporter.Handler.ExportAsync(new ArtifactExportContext(copy, Clone(manifest)) { Options = exportOptions, IncludeReview = includeReview, ReportProgress = onProgress }, stream, cancellationToken)
                     .ConfigureAwait(false) ?? [];
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 bytes = stream.Length;
+                onProgress?.Invoke(new ArtifactExportProgress("Finalizing export…"));
                 // The file itself too: an exporter could have written a secret into it that the copy did not hold.
                 findings.AddRange(await ScanExportAsync(Path.GetFileName(output), stream, known, cancellationToken).ConfigureAwait(false));
                 // A format that keeps the files of the artifact (a zip) holds each secret once: it is told once.

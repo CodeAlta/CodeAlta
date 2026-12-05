@@ -29,6 +29,9 @@ test("what was not kept or not sent is said in words", () => {
   assert.deepEqual(commentAuthor({ author: "user", authorKind: "user" }), { label: "A person", text: "" });
   assert.deepEqual(commentAuthor({ author: "codex", authorKind: "agent" }), { label: null, text: "codex" });
   assert.ok("A person" in messages);
+  assert.ok("Edit comment" in messages);
+  assert.ok("Delete comment" in messages);
+  assert.ok("edited" in messages);
   assert.ok("The artifact as a whole" in messages);
 });
 

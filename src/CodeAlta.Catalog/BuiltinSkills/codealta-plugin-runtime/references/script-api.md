@@ -9,7 +9,7 @@ Named runtime exports only; no default export. `interfaceVersion` is **2**, also
 <!-- exports: codealta -->
 | Use | Exports |
 | --- | --- |
-| Elements and hooks | `html`, `useAlta`, `useVisible`, `useTheme`, `useRpc`, `useStream` |
+| Elements and hooks | `html`, `useAlta`, `useVisible`, `useTheme`, `useRpc`, `useStream`, `useArtifactAction` |
 | Content and links | `Markdown`, `Code`, `Diagram`, `VegaLite`, `Equation`, `FileLink`, `SessionLink` |
 | Icons | `Icon`, `BrandIcon`, `brandIconNames`, `isBrandIcon` |
 | Charts | `Chart`, `Sparkline`, `StatTile`, `CalendarHeatmap`, `WeekdayHourHeatmap` |
@@ -103,6 +103,8 @@ Required props are in **bold**. Optional callbacks are functions, not strings.
 | `CalendarHeatmap` | **`data: { date: string, value: number }[]`, `from: string`, `to: string`, `ariaLabel: string`**; dates are `YYYY-MM-DD`. `onSelect?: (date, value: number \| null) => void`, `describe?: (date, value) => string`, `weekStart?: number` (1 = Monday, 0 = Sunday), `hatched?: string[]` (days drawn hatched over their color; say why in `describe`). The callback's first argument is a **date string**, not an event or object. Unlisted days have null values; invalid/reversed date bounds throw. |
 | `WeekdayHourHeatmap` | **`matrix: number[][]`, `ariaLabel: string`**; seven rows of 24 values, first row is `weekStart` (default Monday). `onSelect?: (weekday, hour, value) => void`, `describe?: (weekday, hour, value) => string`, `weekStart?: number` |
 | `Chart` | **`option: object`, `ariaLabel: string`**; ECharts option (prefer plain data). `height?: number` (240), `renderer?: "svg" \| "canvas"`, `visible?: boolean`, `update?: "replace" \| "merge"`, `group?: string`, `hideTableToggle?: boolean`, `className?: string`. `onSelect?: (datum) => void`, where datum has `name`, `seriesName`, `seriesIndex`, `dataIndex`, `value`, `data`. `onPeriod?: ({ start, end, from, to }) => void`: start/end are percentages; from/to are axis values. `table?: { columns: string[], rows: (string \| number \| null)[][] }` overrides the inferred table. |
+| `FontPicker` | **`value: string`, `onChange: (nextStack: string) => void`**; `localFonts?: readonly string[]`, `disabled?: boolean`, `fontHost?: FontPickerHost \| null`, `onFontInstalled?: (info: FontInstallInfo) => void`. Reusable artifact font picker: automatically connects to `artifact.fonts.*` RPCs (`catalog`, `preview`, `install`, `importFile`) inside any artifact editor to browse 2,100+ Fontsource web fonts with live CSP-safe previews, bundle `.woff2` files into `assets/fonts/` + `assets/catalog.json`, pick system-installed fonts, or import local font files. On C#, artifact compilers can call `ArtifactFontCss.EmitFontFaces` (`CodeAlta.Artifacts.Format`) to emit `@font-face` rules. |
+| `TextStylePicker` | **`fontFamily: string`, `fontSizePx: number`, `fontWeight: number`, `lineHeight: number`, `onChange: (patch) => void`**; `letterSpacingEm?: number`, `localFonts?: readonly string[]`, `disabled?: boolean`, `fontHost?: FontPickerHost \| null`, `onFontInstalled?: (info: FontInstallInfo) => void`. Composite typography editor wrapping `FontPicker`, weight, size, line-height, and tracking. |
 
 Calendar heatmaps support keyboard arrows, Enter and Space. They draw SVG, not ECharts. Charts and heatmaps use the host's theme automatically. A chart's width follows its container.
 
@@ -182,3 +184,16 @@ pickFile({ extension, kind?, title? })  — one file of a kind ("zip"); same ans
 A pick opens nothing: the script decides what the path is for. `status` is `ok` (with the full `path`), `canceled`, `busy` (another dialog is open), `unavailable` (no dialog here: ask for the path another way) or `failed`.
 
 Do not append the project name to the title: the window already labels project-scoped tabs with their project. Icons on C# contributions use Lucide names; Blueprint button `icon` props use Blueprint's names.
+
+## Artifact editor scripts
+
+An `ArtifactTypeContribution` can supply an `Editor` script (`PluginScript.File("ui/editor.js")`) that CodeAlta Desktop mounts in the Inspector side panel beside the artifact page. The script uses the same `codealta` module (including the Blueprint v6 Inspector kit) and talks to its artifact through reserved `alta.rpc` calls:
+
+| Call / hook | Purpose |
+| --- | --- |
+| `alta.rpc.invoke("artifact.state")` / `subscribe("artifact.state", fn)` | Reads and follows `{ id, type, folder, revision, page, selection, viewMode, activePage, canUndo, canRedo }`. Selected artboards use `board:<id>` ids. |
+| `alta.rpc.invoke("artifact.operate", { operation, input, expectedRevision })` | Runs a declared `IArtifactType` operation and returns `{ revision, changed, output, hotApplied? }` (errors: `artifact.conflict`, `invalid_request`, or the type's `ArtifactOperationException` code). |
+| `alta.rpc.invoke("artifact.select", { ids })` | Updates the tab selection. |
+| `alta.rpc.invoke("artifact.stage.set", { viewMode?, activePage?, editBoardId? })` | Switches `focused` / `board` / `grid` stage mode or active board page. |
+| `alta.rpc.invoke("artifact.undo")` / `"artifact.redo"` | Triggers host per-tab undo or redo. |
+| `useArtifactAction(name, handler)` | Registers a type-declared `ArtifactViewAction` handler so agents and Code Mode scripts can invoke it via `alta artifact view do <ref> <name>`. |

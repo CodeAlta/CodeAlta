@@ -36,7 +36,7 @@ compose the same `ArtifactService` (`CodeAltaHost`, `CliHost`), without the view
   origin (`.source.json`) decides nothing.
 - **One path for changes.** The window, an agent and the editor of a type change an artifact through the operations
   of its type (`ArtifactService.RunOperationAsync`), each against the revision its caller read (`artifact.conflict`).
-  Operations may declare `HotApply` on `ArtifactOperationDefinition` and return an inverse `ArtifactUndoOperation`
+  Operations may declare `HotApply` on `ArtifactOperation` and return an inverse `ArtifactUndoOperation`
   on `ArtifactOperationResult` for 60 fps host preview and per-tab undo/redo.
   The catalog canvas runs the commands themselves, for the person.
 - **Generic typed inputs (`uses` and `inputs/`).** Artifact types compose through versioned data-only protocols
@@ -88,7 +88,8 @@ flowchart LR
 - **The session beside the tab** is told what the tab shows (`<artifact-view-context>`); what a copy from outside
   says of itself is never part of that note.
 
-The pushes of the tab ("show this artifact") ride one channel, `artifacts.watch`, routed per window; see the
+The pushes of the tab (`kind`: `show`, `action`, `close`) ride one channel, `artifacts.watch`, routed per window, with
+tab replies returning over `artifacts.viewResult` and live state snapshots over `artifacts.viewState` for `alta artifact view`; see the
 [channel budget](desktop.md#limits-and-the-channel-budget).
 
 ## Trust and code
@@ -171,9 +172,12 @@ a folder of a project or of a place the person connected.
 ## Extending
 
 A plugin brings types (`GetArtifactTypes`: creation, operations, checks, upgrade, a skill, an editor script shown
-beside the page), export formats (`GetArtifactExporters`) and stores (`GetArtifactStores`); see [plugins](plugins.md).
-A type never draws in the frame of the page: its editor is a script of the plugin in a panel of the tab, whose calls
-are the operations of the type.
+beside the page, and optional `ViewActions` invoked via `alta artifact view do`), export formats (`GetArtifactExporters`)
+and stores (`GetArtifactStores`); see [plugins](plugins.md). An `IArtifactType` that implements `IArtifactDocumentSource`
+automatically inherits CodeAlta's shared headless `CodeAlta.Artifacts.Export` engine for Word (`.docx`), PowerPoint
+(`.pptx`), and PDF (`.pdf`) without implementing OpenXML or Chromium drivers. A type never draws in the frame of the
+page: its editor is a script of the plugin in a panel of the tab, whose calls are the operations of the type and whose
+live view actions register through `useArtifactAction`.
 
 What a plugin of the user brings is offered in the spaces the plugin is assigned to. `ArtifactService.InSpace(spaceId)`
 gives the engine as a space has it (the same locks and records; one predicate, `Offered`, for the types, the stores and

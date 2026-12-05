@@ -39,6 +39,13 @@ public sealed record ArtifactExporterContribution
     /// <summary>Gets what writes the export.</summary>
     public required IArtifactExporter Handler { get; init; }
 
+    /// <summary>
+    /// Gets an optional binder used by generic shared document exporters (<c>docx</c>, <c>pptx</c>, <c>pdf</c>) when
+    /// an artifact type implements <see cref="IArtifactDocumentSource"/>. Returning <see langword="null"/> indicates
+    /// the document source declined this format for that type.
+    /// </summary>
+    public Func<IArtifactDocumentSource, ArtifactExporterContribution?>? BindDocumentSource { get; init; }
+
     /// <summary>Gets a message that says why the contribution is not valid, or <see langword="null"/> when it is.</summary>
     /// <returns>The reason, in a sentence.</returns>
     public string? Validate()
@@ -83,6 +90,12 @@ public interface IArtifactExporter
     ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken);
 }
 
+/// <summary>Progress reported by an <see cref="IArtifactExporter"/> while an export runs.</summary>
+/// <param name="Message">Short status message shown to the user, such as <c>Measuring slide 12 of 38</c>.</param>
+/// <param name="Completed">Completed units of work when known; null when indeterminate.</param>
+/// <param name="Total">Total units of work when known and positive; null when indeterminate.</param>
+public sealed record ArtifactExportProgress(string Message, int? Completed = null, int? Total = null);
+
 /// <summary>An artifact to export, as an exporter receives it.</summary>
 /// <param name="Folder">The full path of a copy of the artifact, which the exporter reads and does not change.</param>
 /// <param name="Manifest">The manifest of the artifact.</param>
@@ -93,4 +106,7 @@ public sealed record ArtifactExportContext(string Folder, ArtifactManifest Manif
 
     /// <summary>Gets a value indicating whether the review record is part of the export.</summary>
     public bool IncludeReview { get; init; }
+
+    /// <summary>Gets an optional callback that receives progress updates while the export runs; null when the caller does not track progress.</summary>
+    public Action<ArtifactExportProgress>? ReportProgress { get; init; }
 }

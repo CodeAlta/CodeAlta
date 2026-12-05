@@ -11,6 +11,8 @@ import {
   overlapsAny,
   parseFencedCodeInfo,
   parseGfmAlertBlockquote,
+  parseInlineImage,
+  trimTrailingColonFenceFromTable,
   type SourceRange,
 } from "./markdownParser";
 import type { WidgetPortalRegistry } from "./portalRegistry";
@@ -18,6 +20,7 @@ import {
   CodeBlockWidget,
   FrontMatterWidget,
   GfmAlertWidget,
+  HtmlBlockWidget,
   ImageBlockWidget,
   MathBlockWidget,
   MermaidBlockWidget,
@@ -62,17 +65,18 @@ class ReactPortalBlockWidget extends WidgetType {
     readonly cacheKey: string,
     readonly renderFn: (view: EditorView) => ReactNode,
     readonly ignoreAllEvents = true,
+    readonly inlineHost = false,
   ) {
     super();
   }
 
   eq(other: ReactPortalBlockWidget): boolean {
-    return this.cacheKey === other.cacheKey;
+    return this.cacheKey === other.cacheKey && this.inlineHost === other.inlineHost;
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const container = document.createElement("div");
-    container.className = "ca-md-portal-host";
+    const container = document.createElement(this.inlineHost ? "span" : "div");
+    container.className = this.inlineHost ? "ca-md-portal-inline-host" : "ca-md-portal-host";
     const registry = view.state.facet(portalRegistryFacet);
     if (registry) {
       const id = `md-portal-${nextPortalId++}`;
@@ -123,7 +127,7 @@ function focusRange(view: EditorView, pos: number) {
   view.focus();
 }
 
-/** Verifies the exact Table AST node at `[from, to)` still matches `expectedRaw` before mutating. */
+/** Verifies the exact Table AST node at `[from, to)` (after trimming any trailing `:::` fence) still matches `expectedRaw` before mutating. */
 function verifyExactTableRange(state: EditorState, from: number, to: number, expectedRaw: string): SourceRange | null {
   const doc = state.doc;
   if (from < 0 || to > doc.length || from > to) return null;
@@ -133,8 +137,10 @@ function verifyExactTableRange(state: EditorState, from: number, to: number, exp
     if (!node.parent) return null;
     node = node.parent;
   }
-  if (!node || node.from !== from || node.to !== to) return null;
-  return { from: node.from, to: node.to };
+  if (!node || node.from !== from) return null;
+  const trimmed = trimTrailingColonFenceFromTable(doc, node.from, node.to);
+  if (trimmed.to !== to) return null;
+  return { from: trimmed.from, to: trimmed.to };
 }
 
 function buildRichBlockDecorations(state: EditorState): DecorationSet {
@@ -183,14 +189,17 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
 
       // GFM Table -> Full Interactive React Table Editor (unless explicitly toggled to raw Markdown)
       if (name === "Table") {
-        excludedRanges.push({ from, to });
-        const raw = doc.sliceString(from, to);
-        const isRaw = !readMode && rawTableRange !== null && rawTableRange.from <= to && rawTableRange.to >= from;
+        const trimmedTable = trimTrailingColonFenceFromTable(doc, from, to);
+        const tFrom = trimmedTable.from;
+        const tTo = trimmedTable.to;
+        const raw = trimmedTable.raw;
+        excludedRanges.push({ from: tFrom, to: tTo });
+        const isRaw = !readMode && rawTableRange !== null && rawTableRange.from <= tTo && rawTableRange.to >= tFrom;
         if (!isRaw) {
-          const tableIndex = doc.lineAt(from).number;
+          const tableIndex = doc.lineAt(tFrom).number;
           const widget = new ReactPortalBlockWidget(
             `table:${tableIndex}`,
-            `table:${from}:${to}:${raw}:${readOnly}`,
+            `table:${tFrom}:${tTo}:${raw}:${readOnly}`,
             view => (
               <TableWidget
                 key={`tbl:${tableIndex}`}
@@ -198,7 +207,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                 readOnly={readOnly}
                 onCommit={nextMarkdown => {
                   if (view.state.readOnly || view.state.facet(markdownReadModeFacet)) return;
-                  const liveRange = verifyExactTableRange(view.state, from, to, raw);
+                  const liveRange = verifyExactTableRange(view.state, tFrom, tTo, raw);
                   if (!liveRange) return;
                   view.dispatch({
                     changes: { from: liveRange.from, to: liveRange.to, insert: nextMarkdown },
@@ -207,7 +216,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                 }}
                 onDeleteTable={() => {
                   if (view.state.readOnly || view.state.facet(markdownReadModeFacet)) return;
-                  const liveRange = verifyExactTableRange(view.state, from, to, raw);
+                  const liveRange = verifyExactTableRange(view.state, tFrom, tTo, raw);
                   if (!liveRange) return;
                   const endWithNewline = liveRange.to < view.state.doc.length && view.state.doc.sliceString(liveRange.to, liveRange.to + 1) === "\n"
                     ? liveRange.to + 1
@@ -221,7 +230,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                 }}
                 onSwitchToRaw={() => {
                   if (view.state.readOnly || view.state.facet(markdownReadModeFacet)) return;
-                  const liveRange = verifyExactTableRange(view.state, from, to, raw);
+                  const liveRange = verifyExactTableRange(view.state, tFrom, tTo, raw);
                   if (!liveRange) return;
                   view.dispatch({
                     effects: setRawTableRangeEffect.of(liveRange),
@@ -230,11 +239,11 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                   view.focus();
                 }}
                 onExitAbove={() => {
-                  const before = Math.max(0, from - 1);
+                  const before = Math.max(0, tFrom - 1);
                   focusRange(view, before);
                 }}
                 onExitBelow={() => {
-                  const after = Math.min(view.state.doc.length, to + 1);
+                  const after = Math.min(view.state.doc.length, tTo + 1);
                   focusRange(view, after);
                 }}
                 onOpenLink={(url, e) => {
@@ -245,12 +254,12 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
               />
             ),
           ).attachRegistry(registry);
-          entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
+          entries.push({ from: tFrom, to: tTo, deco: Decoration.replace({ widget, block: true }) });
         } else {
           // Raw Markdown table mode: show a clean banner button above the raw pipes so the user can return to Visual table mode in one click
           const bannerWidget = new ReactPortalBlockWidget(
-            `raw-table-bar:${from}`,
-            `raw-table-bar:${from}:${to}`,
+            `raw-table-bar:${tFrom}`,
+            `raw-table-bar:${tFrom}:${tTo}`,
             view => (
               <div className="ca-md-raw-table-bar" onMouseDown={e => e.stopPropagation()}>
                 <span>Raw Markdown table</span>
@@ -266,7 +275,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
               </div>
             ),
           ).attachRegistry(registry);
-          entries.push({ from, to: from, deco: Decoration.widget({ widget: bannerWidget, side: -1, block: true }) });
+          entries.push({ from: tFrom, to: tFrom, deco: Decoration.widget({ widget: bannerWidget, side: -1, block: true }) });
         }
         return false;
       }
@@ -362,31 +371,103 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
         }
       }
 
-      // Standalone image paragraph (`![alt](src)`)
-      if (name === "Paragraph") {
-        const raw = doc.sliceString(from, to).trim();
-        const imgMatch = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)$/.exec(raw);
-        if (imgMatch) {
-          const active = !readMode && isRangeActive(selection, from, to);
+      // Raw HTML / inline SVG blocks (excluding HTML comments such as `<!-- slide ... -->` handled as banners)
+      if (name === "HTMLBlock") {
+        const trimmedBlock = trimTrailingColonFenceFromTable(doc, from, to);
+        const hFrom = trimmedBlock.from;
+        const hTo = trimmedBlock.to;
+        const raw = trimmedBlock.raw.trim();
+        if (raw && !raw.startsWith("<!--")) {
+          excludedRanges.push({ from: hFrom, to: hTo });
+          const active = !readMode && isRangeActive(selection, hFrom, hTo);
           if (!active) {
-            const alt = imgMatch[1]!;
-            const src = imgMatch[2]!;
             const widget = new ReactPortalBlockWidget(
-              `img:${from}`,
-              `img:${from}:${to}:${alt}:${src}:${readOnly}`,
+              `html:${hFrom}`,
+              `html:${hFrom}:${hTo}:${raw}:${readOnly}`,
               view => (
-                <ImageBlockWidget
-                  alt={alt}
-                  src={src}
+                <HtmlBlockWidget
+                  html={raw}
                   readOnly={readOnly}
-                  onEditSource={() => focusRange(view, from)}
+                  onEditSource={() => focusRange(view, hFrom)}
                 />
               ),
             ).attachRegistry(registry);
-            entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
-            return false;
+            entries.push({ from: hFrom, to: hTo, deco: Decoration.replace({ widget, block: true }) });
+          }
+          return false;
+        }
+      }
+
+      // Standalone image paragraph (`![alt](src)` or `![alt](src){.shot}`)
+      if (name === "Paragraph") {
+        const raw = doc.sliceString(from, to);
+        const leadWs = raw.length - raw.trimStart().length;
+        const trailWs = raw.length - raw.trimEnd().length;
+        const trimmedFrom = from + leadWs;
+        const trimmedTo = to - trailWs;
+        if (trimmedTo > trimmedFrom && doc.sliceString(trimmedFrom, trimmedFrom + 1) === "!") {
+          const firstChild = node.node.firstChild;
+          if (firstChild && firstChild.name === "Image" && firstChild.from === trimmedFrom) {
+            const parsed = parseInlineImage(doc, firstChild.from, firstChild.to);
+            if (parsed && parsed.fullTo === trimmedTo) {
+              excludedRanges.push({ from, to });
+              const active = !readMode && isRangeActive(selection, from, to);
+              if (!active) {
+                const widget = new ReactPortalBlockWidget(
+                  `img:${from}`,
+                  `img:${from}:${to}:${parsed.alt}:${parsed.url}:${parsed.attrText ?? ""}:${readOnly}`,
+                  view => (
+                    <ImageBlockWidget
+                      alt={parsed.alt}
+                      src={parsed.url}
+                      title={parsed.title}
+                      attrBadge={parsed.attrText}
+                      readOnly={readOnly}
+                      onEditSource={() => focusRange(view, trimmedFrom)}
+                    />
+                  ),
+                ).attachRegistry(registry);
+                entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
+              }
+              return false;
+            }
           }
         }
+      }
+
+      // Inline or container-nested Markdown images (`![alt](src)` / `![alt](src){.shot}` inside paragraphs,
+      // `:::` containers, list items, blockquotes, or links) — rendered inline whenever the cursor is not editing the link.
+      if (name === "Image") {
+        if (doc.lineAt(from).number !== doc.lineAt(to).number) return false;
+        const parsed = parseInlineImage(doc, from, to);
+        if (!parsed) return false;
+        const replaceTo = parsed.fullTo;
+        const active = !readMode && isRangeActive(selection, from, replaceTo);
+        if (!active) {
+          const line = doc.lineAt(from);
+          const soloOnLine = line.text.slice(0, from - line.from).trim() === ""
+            && line.text.slice(replaceTo - line.from).trim() === "";
+          const widget = new ReactPortalBlockWidget(
+            `inline-img:${from}`,
+            `inline-img:${from}:${replaceTo}:${soloOnLine ? "b" : "i"}:${parsed.alt}:${parsed.url}:${parsed.attrText ?? ""}:${readOnly}`,
+            view => (
+              <ImageBlockWidget
+                alt={parsed.alt}
+                src={parsed.url}
+                title={parsed.title}
+                attrBadge={parsed.attrText}
+                inline={!soloOnLine}
+                asSpan
+                readOnly={readOnly}
+                onEditSource={() => focusRange(view, from)}
+              />
+            ),
+            true,
+            true,
+          ).attachRegistry(registry);
+          entries.push({ from, to: replaceTo, deco: Decoration.replace({ widget }) });
+        }
+        return false;
       }
     },
   });
