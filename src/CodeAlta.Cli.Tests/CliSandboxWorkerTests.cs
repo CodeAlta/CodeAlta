@@ -357,10 +357,11 @@ public sealed class CliSandboxWorkerTests
             lock (background) AssertDiesOnUnhandledException(background.ToString());
 
             // An exception nothing handles, on a thread of a .NET program (PowerShell 7, started by Windows PowerShell): 0xE0434352.
-            // Its Microsoft Store package is on the PATH and does not start in a container: asked there.
-            var started = await worker.InvokeAsync(Call("shell_command", new { command = Through("& pwsh -NoProfile -Command \"'pwsh-started'\"") }), host, CancellationToken.None)
+            // Its Microsoft Store package is on the PATH and does not start in a container: asked there, by an exit code
+            // of its own, which an error that shows the command does not hold.
+            var started = await worker.InvokeAsync(Call("shell_command", new { command = Through("& pwsh -NoProfile -Command \"exit 37\"; exit $LASTEXITCODE") }), host, CancellationToken.None)
                 .WithinAsync(Deadline);
-            if (!Text(started).Contains("pwsh-started", StringComparison.Ordinal)) Assert.Inconclusive("PowerShell 7 is the program this test crashes, and it does not start in the container.");
+            if (!Text(started).Contains("exit=37", StringComparison.Ordinal)) Assert.Inconclusive("PowerShell 7 is the program this test crashes, and it does not start in the container.");
             var crash = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(
                 "[System.Threading.Thread]::new([System.Threading.ThreadStart]{ throw 'crash' }).Start(); Start-Sleep -Seconds 60"));
             var crashed = await worker.InvokeAsync(Call("shell_command", new { command = Through($"& pwsh -NoProfile -EncodedCommand {crash}; exit $LASTEXITCODE") }), host, CancellationToken.None)
