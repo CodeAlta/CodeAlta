@@ -93,7 +93,7 @@ public sealed partial class SessionRuntimeService
     // The session as the list shows it: in that scope, with that title. For a session that was never named, the title
     // is the first line of its summary.
     private async Task<string> ValidateListedSessionAsync(AgentSessionMetadata metadata, string? projectId, string workspacePath, string confirmedTitle,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool requireRemoteAccess = false)
     {
         if (metadata.WorkspacePath != workspacePath) return "session_missing";
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -101,6 +101,8 @@ public sealed partial class SessionRuntimeService
         if (session is null || session.SessionId != metadata.SessionId || session.ProjectRef != projectId
             || session.Kind != (projectId is null ? SessionViewKind.GlobalSession : SessionViewKind.ProjectSession))
             return "session_missing";
-        return ListedTitle(metadata, session.Kind, ProjectOf(session, projects)) == confirmedTitle ? "ok" : "session_missing";
+        var project = ProjectOf(session, projects);
+        if (requireRemoteAccess && project is { Archived: true }) return "scope_missing";
+        return ListedTitle(metadata, session.Kind, project) == confirmedTitle ? "ok" : "session_missing";
     }
 }

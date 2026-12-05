@@ -39,6 +39,15 @@ export const sessionChildrenMessages = {
     "Diese Sitzung und die {count} Sitzungen darunter werden mit ihrem Verlauf gelöscht. Projekte und ihre Dateien bleiben erhalten.",
     "このセッションとその下の {count} 件のセッションは履歴ごと削除されます。プロジェクトとそのファイルは残ります。",
     "此会话及其下方的 {count} 个会话将连同历史记录一起删除。项目及其文件会保留。"],
+  "Other machines are asked first. Older versions keep their sessions. A refusal does not restore sessions already deleted.": [
+    "Primero se solicita a los otros equipos. Las versiones anteriores conservan sus sesiones. Si un equipo se niega, las sesiones ya eliminadas no se restauran.",
+    "Les autres machines sont sollicitées d’abord. Les anciennes versions conservent leurs sessions. Un refus ne restaure pas les sessions déjà supprimées.",
+    "Andere Rechner werden zuerst gefragt. Ältere Versionen behalten ihre Sitzungen. Bei einer Ablehnung werden bereits gelöschte Sitzungen nicht wiederhergestellt.",
+    "先に他のマシンに削除を依頼します。古いバージョンではセッションが残ります。拒否されても、すでに削除されたセッションは復元されません。",
+    "先向其他机器请求删除。旧版本会保留其会话。请求被拒绝时，已经删除的会话不会恢复。"],
+  "{count} sessions on machines that cannot delete from here were kept. Update those machines to delete them.": ["Se conservaron {count} sesiones en máquinas que no pueden eliminar desde aquí. Actualiza esas máquinas para eliminarlas.",
+    "{count} sessions sur des machines qui ne peuvent pas supprimer depuis ici ont été conservées. Mettez ces machines à jour pour les supprimer.", "{count} Sitzungen auf Maschinen, die von hier aus nicht löschen können, wurden behalten. Aktualisiere diese Maschinen, um sie zu löschen.",
+    "ここから削除できないマシン上の {count} 件のセッションは残されました。削除するには、それらのマシンを更新してください。", "在无法从这里删除的机器上的 {count} 个会话已保留。请更新这些机器后再删除。"],
   "Deleted {count} sessions.": ["Se eliminaron {count} sesiones.", "{count} sessions supprimées.", "{count} Sitzungen gelöscht.", "{count} 件のセッションを削除しました。", "已删除 {count} 个会话。"],
   // Why the child sessions could not be read or deleted.
   "The child sessions changed. Check them again before deleting.": ["Las sesiones hijas cambiaron. Revísalas antes de eliminar.",

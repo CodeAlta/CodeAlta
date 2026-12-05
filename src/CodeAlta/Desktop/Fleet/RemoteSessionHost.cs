@@ -179,6 +179,24 @@ internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
         return true;
     }
 
+    /// <summary>Asks for the list again until it no longer holds a session, or the wait ends.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="timeout">How long to wait.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>Whether the machine no longer lists the session.</returns>
+    public async Task<bool> WaitUnlistedAsync(string sessionId, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var deadline = _time.GetUtcNow() + timeout;
+        while (Lists(sessionId))
+        {
+            if (_time.GetUtcNow() > deadline) return false;
+            RequestRefresh();
+            await Task.Delay(TimeSpan.FromMilliseconds(100), _time, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
     /// <summary>Asks for the list again now, instead of at the next interval.</summary>
     public void RequestRefresh()
     {

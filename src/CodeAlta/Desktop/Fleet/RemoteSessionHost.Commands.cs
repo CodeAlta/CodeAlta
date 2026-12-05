@@ -451,4 +451,19 @@ internal sealed partial class RemoteSessionHost
         RequestRefresh();
         return created;
     }
+
+    /// <summary>Deletes an idle session of the machine with its history, as its own window would; never its project or files.</summary>
+    /// <param name="parameters">The session and the title shown when asking.</param>
+    /// <param name="retryKey">The key of the deletion: the same key again is the same answer.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>What the machine did; see <see cref="FleetDeleteSessionResult"/>.</returns>
+    /// <exception cref="ObjectDisposedException">The machine is not online.</exception>
+    /// <exception cref="FleetException">The machine refused the call (a permission).</exception>
+    public async Task<FleetDeleteSessionResult> DeleteRemoteSessionAsync(FleetDeleteSessionParams parameters, string retryKey, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        var deleted = await RequireClient().DeleteSessionAsync(parameters, retryKey, cancellationToken).ConfigureAwait(false);
+        RequestRefresh();
+        return deleted;
+    }
 }

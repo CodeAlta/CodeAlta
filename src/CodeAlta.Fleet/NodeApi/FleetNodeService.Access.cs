@@ -247,6 +247,7 @@ public sealed partial class FleetNodeService
         FleetQueueParams value => value.SessionId,
         FleetSteerParams value => value.SessionId,
         FleetAbortParams value => value.SessionId,
+        FleetDeleteSessionParams value => value.SessionId,
         FleetPermissionAnswerParams value => value.SessionId,
         FleetAskAnswerParams value => value.SessionId,
         FleetMoveStartParams value => value.SessionId,

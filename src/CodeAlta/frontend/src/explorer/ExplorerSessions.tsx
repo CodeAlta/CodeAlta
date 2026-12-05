@@ -246,10 +246,9 @@ export function ExplorerSessions({ entries, global, projectId, more, omitted = 0
         }}
         onKeyDown={event => {
           const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-          // Delete, Backspace, F2 and the keys of Fork Session and Archive Session on a row do what the same entries of
-          // its menu do, for its session; the row keeps F2 from Rename Project (data-rename-keys) and the other keys from
-          // their commands (data-session-keys).
-          if (isSessionDeleteKey(event, composing) && event.target === event.currentTarget.firstElementChild) {
+          // Row shortcuts act on that session. The row keeps F2 from Rename Project (data-rename-keys) and the other
+          // shortcuts from their commands (data-session-keys).
+          if (isSessionDeleteKey(event, composing, session) && event.target === event.currentTarget.firstElementChild) {
             event.preventDefault(); event.stopPropagation();
             if (access(session).delete) onAction(session, "delete");
             return;
@@ -287,7 +286,8 @@ export function ExplorerSessions({ entries, global, projectId, more, omitted = 0
             ...(global ? [] : [{ key: "move", label: t("Move to project…"), icon: "folderInput" as const, disabled: !allowed.move, onSelect: () => onAction(session, "move") }]),
             ...(spaces ? [{ key: "space", label: t("Move to space…"), icon: "space" as const, disabled: !allowed.space, onSelect: () => onAction(session, "space") }] : []),
             { key: "archive", label: archiveAsks?.(session) ? t("Archive…") : t("Archive"), icon: "archive", endNode: <KeyGesture gesture={sessionRowGesture("archive")} />, disabled: !allowed.archive, onSelect: () => onAction(session, "archive") },
-            { key: "delete", label: deleteAsks ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true, endNode: <KeyGesture gesture="Delete" />, disabled: !allowed.delete, onSelect: () => onAction(session, "delete") },
+            { key: "delete", label: deleteAsks ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true,
+              endNode: session.machineId ? undefined : <KeyGesture gesture="Delete" />, disabled: !allowed.delete, onSelect: () => onAction(session, "delete") },
             ...(menuEntries?.(session) ?? []),
             ...pluginEntries,
           ]} />}

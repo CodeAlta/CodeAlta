@@ -94,7 +94,7 @@ public sealed class RemoteChildSessionsTests
         Assert.AreEqual("ok", tree.Status);
         var child = tree.Children.Single();
         Assert.AreEqual((childId, parent.SessionId, 1, "test-node"), (child.Session.Id, child.ParentSessionId, child.Depth, child.Session.MachineName));
-        CollectionAssert.DoesNotContain(tree.DescendantIds.ToArray(), childId, "A session of another machine is never deleted with the tree of this computer.");
+        CollectionAssert.DoesNotContain(tree.DescendantIds.ToArray(), childId, "The local tree deletion names only local journals; the owning machine deletes its child.");
 
         // A message across machines: the parent sends its child another prompt, and gets that answer too.
         await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId && session.State == "idle"), "the child to be idle", token);
