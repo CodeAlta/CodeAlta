@@ -385,7 +385,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   const drag = useSessionTabDrag(root, model, guard,
     (action, current) => sessionLayoutActionAllowed(model, action, state, snapshot, current, files), apply,
     dragOut ? { over: (node, point) => { const tab = outTab(node); if (tab) dragOut.over(tab, point); },
-      drop: (node, point) => { const tab = outTab(node); if (tab) dragOut.drop(tab, point); } } : undefined);
+      drop: (node, point) => { const tab = outTab(node); if (tab) dragOut.drop(tab, point); } } : undefined, tabClicked);
   // A tab dropped here from another window goes to the pane it was dropped on, once the dock has it.
   useLayoutEffect(() => {
     if (!arrival) return;
@@ -399,6 +399,16 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   // A double click on the title of the transient tab keeps what it shows, as in a code editor: the session that was
   // looked at, or the prompt of a new session. The single tab of the sessions has nothing to keep.
   const lastClick = useRef<{ id: string; at: number } | null>(null);
+  /** What follows the release of a press on a tab at the time `at`: `clicked` is the tab it showed, if it was a click. */
+  function tabClicked(clicked: string | undefined, at: number) {
+    // A click on a session tab (or the New session tab) hands the keyboard to that session's prompt.
+    if (clicked && !clicked.startsWith("file:")) onSessionTabClick?.();
+    // A press on a tab is captured by the dock, which may be dragging it: no double click names the tab, so two
+    // clicks of the same tab in a short time are one.
+    const twice = !!clicked && lastClick.current?.id === clicked && at - lastClick.current.at < 500;
+    lastClick.current = clicked && !twice ? { id: clicked, at } : null;
+    if (twice) keepNode(clicked!);
+  }
   function keepNode(id: string) {
     if (state.single || !guard()()) return;
     if (id === sessionDraftNodeId) { if (!state.active) keepDraft?.(); return; }
@@ -489,16 +499,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
       if (menu && !(event.target as HTMLElement).closest(".session-tab-popup")) setMenu(null);
       drag.down(event);
       drag.keepTabBarPress(event);
-    }} onPointerMoveCapture={drag.move} onPointerUpCapture={event => {
-      // A click on a session tab (or the New session tab) hands the keyboard to that session's prompt.
-      const clicked = drag.up(event);
-      if (clicked && !clicked.startsWith("file:")) onSessionTabClick?.();
-      // A press on a tab is captured by the dock, which may be dragging it: no double click names the tab, so two
-      // clicks of the same tab in a short time are one.
-      const twice = !!clicked && lastClick.current?.id === clicked && event.timeStamp - lastClick.current.at < 500;
-      lastClick.current = clicked && !twice ? { id: clicked, at: event.timeStamp } : null;
-      if (twice) keepNode(clicked!);
-    }}
+    }} onPointerMoveCapture={drag.move} onPointerUpCapture={event => tabClicked(drag.up(event), event.timeStamp)}
     onPointerCancelCapture={drag.end} onLostPointerCapture={drag.end}
     onMouseDownCapture={event => keepMiddleButtonFromTab(event, ".flexlayout__tab_button")}
     onMouseUpCapture={event => keepMiddleButtonFromTab(event, ".flexlayout__tab_button")}

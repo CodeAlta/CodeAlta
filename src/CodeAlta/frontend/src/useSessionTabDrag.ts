@@ -15,7 +15,8 @@ export type SessionTabDragOut = Readonly<{
 }>;
 
 export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model: Model, capture: () => () => boolean,
-  allowed: (action: Action, current: () => boolean) => boolean, apply: (action: Action, current: () => boolean) => void, out?: SessionTabDragOut) {
+  allowed: (action: Action, current: () => boolean) => boolean, apply: (action: Action, current: () => boolean) => void, out?: SessionTabDragOut,
+  lateClick?: (id: string, at: number) => void) {
   const [preview, setPreview] = useState<SessionTabDrop | null>(null);
   const gesture = useRef<{ pointerId: number; node: TabNode; header: HTMLElement; x: number; y: number;
     dragging: boolean; current: () => boolean; outside?: boolean; told?: number } | null>(null);
@@ -29,9 +30,10 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
   // The press the dock stopped holding before its release: the release of that pointer is still the dock's, and it is
   // a click of the tab when the press had not become a drag and was not given up.
   const lost = useRef<{ pointerId: number; press: TabPress | null } | null>(null);
-  // The frame at which a release is judged again, and what judges it then: the window as it is drawn by then.
-  const judging = useRef(0);
-  const judge = useRef(clickReleased); judge.current = clickReleased;
+  // The release of a press on its tab that came after the list of sessions was replaced and before the window was drawn
+  // with it: this render cannot say whether the tab may be shown, the next one does. `at` is the time of the release.
+  const awaited = useRef<{ press: TabPress; at: number } | null>(null);
+  const lateClickLatest = useRef(lateClick); lateClickLatest.current = lateClick;
   const giveUpClick = () => { if (lost.current?.press) lost.current = { pointerId: lost.current.pointerId, press: null }; };
 
   /** Stops holding the press. `click` says whether its release may still be a click of its tab. */
@@ -49,20 +51,33 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
       && allowed(Actions.selectTab(pending.node.getId()), pending.current)
       && !root.current?.ownerDocument.querySelector(modalDialog);
   }
-  useLayoutEffect(() => { if (gesture.current && !current()) cancel(); });
+  useLayoutEffect(() => {
+    if (gesture.current && !current()) cancel();
+    const late = awaited.current, fresh = capture();
+    if (!late || !fresh()) return;
+    awaited.current = null;
+    if (!show(late.press, fresh)) return;
+    focusTabSoon(late.press);
+    lateClickLatest.current?.(late.press.node.getId(), late.at);
+  });
   useEffect(() => {
     const window = root.current?.ownerDocument.defaultView;
     const blur = () => cancel();
-    const forget = () => { lost.current = null; cancelAnimationFrame(judging.current); judging.current = 0; };
+    const forget = () => { lost.current = null; awaited.current = null; };
     // A new press, wherever it is in the window, ends what was left of the one before: its release is not a click of that
     // tab. So does the release of that press outside the dock, which the dock does not see.
     const pressed = (event: globalThis.PointerEvent) => { if (event.isPrimary && !gesture.current) forget(); };
     const released = (event: globalThis.PointerEvent) => { if (lost.current?.pointerId === event.pointerId) lost.current = null; };
+    // The Escape key gives up a press the dock no longer holds, wherever the keyboard is; any key says that the person
+    // went on with something else than the release that waits.
+    const key = (event: globalThis.KeyboardEvent) => { awaited.current = null; if (event.key === "Escape") giveUpClick(); };
     window?.addEventListener("blur", blur);
     window?.addEventListener("pointerdown", pressed, true);
     window?.addEventListener("pointerup", released);
+    window?.addEventListener("keydown", key, true);
     return () => {
       window?.removeEventListener("blur", blur); window?.removeEventListener("pointerdown", pressed, true); window?.removeEventListener("pointerup", released);
+      window?.removeEventListener("keydown", key, true);
       cancel(false, false); forget();
     };
   }, [model, root]);
@@ -138,15 +153,20 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
   function move(event: PointerEvent<HTMLDivElement>) {
     const pending = gesture.current;
     if (!pending) {
-      // The pointer goes away from where its press was: that is the start of a drag the dock no longer follows, not a click.
-      if (lost.current?.pointerId === event.pointerId && lost.current.press && draggedFrom(lost.current.press, event.clientX, event.clientY)) giveUpClick();
+      // The pointer goes away from where its press was: that is the start of a drag the dock no longer follows, not a
+      // click. Nor is it one once another button is held: the main button can then be released and pressed again
+      // without a release or a press of the pointer.
+      if (lost.current?.pointerId === event.pointerId && lost.current.press
+        && (event.buttons & ~1 || draggedFrom(lost.current.press, event.clientX, event.clientY))) giveUpClick();
       return;
     }
     if (pending.pointerId !== event.pointerId) return;
-    if (!current()) { cancel(); return; }
+    // The move that ends the hold counts: a press that is that far from where it began is no click.
+    const near = !draggedFrom(pending, event.clientX, event.clientY);
+    if (!current()) { cancel(near); return; }
     // No button at all is what a web view says of a pointer that enters or leaves it; another button alone means that
     // the main one was released while it was held, which is no click.
-    if (!(event.buttons & 1)) { cancel(event.buttons === 0); return; }
+    if (!(event.buttons & 1)) { cancel(near && event.buttons === 0); return; }
     event.preventDefault(); event.stopPropagation();
     if (!pending.dragging && !draggedFrom(pending, event.clientX, event.clientY)) return;
     pending.dragging = true;
@@ -166,23 +186,23 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
    * view reported a move of the pointer with no button (WebKitGTK does when the pointer enters or leaves it). The tab
    * is shown when it is still there and may still be shown, as the window is at the release.
    *
-   * A release that comes after the list of sessions was replaced and before the window is drawn with it cannot be
-   * judged: what this render knows is no longer true. It is judged once more (`again`) two frames later, by the
-   * window as it is then; the keyboard stays on the tab in that case.
+   * Where the release is, is judged at the release. Whether the tab may be shown cannot be when the release comes
+   * after the list of sessions was replaced and before the window is drawn with it: what this render knows is no
+   * longer true. The render that follows shows the tab (`awaited`), and tells it as a late click.
    */
-  function clickReleased(press: TabPress, clientX: number, clientY: number, again = true): boolean {
+  function clickReleased(press: TabPress, clientX: number, clientY: number, at: number): boolean {
     const container = root.current, id = press.node.getId(), fresh = capture();
-    if (!fresh()) {
-      if (again) judging.current = requestAnimationFrame(() => { judging.current = requestAnimationFrame(() => {
-        judging.current = 0;
-        if (judge.current(press, clientX, clientY, false)) focusTabSoon(press);
-      }); });
-      return false;
-    }
     const header = container?.ownerDocument.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('.flexlayout__tab_button[role="tab"]');
     if (!container || draggedFrom(press, clientX, clientY) || !header || !container.contains(header)
-      || header.querySelector<HTMLElement>("[data-session-node]")?.dataset.sessionNode !== id || model.getNodeById(id) !== press.node
-      || container.ownerDocument.querySelector(modalDialog) || !allowed(Actions.selectTab(id), fresh)) return false;
+      || header.querySelector<HTMLElement>("[data-session-node]")?.dataset.sessionNode !== id) return false;
+    if (fresh()) return show(press, fresh);
+    awaited.current = { press, at };
+    return false;
+  }
+  /** Shows the tab of a press when it is still there and may be shown. */
+  function show(press: TabPress, fresh: () => boolean): boolean {
+    const id = press.node.getId();
+    if (model.getNodeById(id) !== press.node || root.current?.ownerDocument.querySelector(modalDialog) || !allowed(Actions.selectTab(id), fresh)) return false;
     apply(Actions.selectTab(id), fresh);
     return true;
   }
@@ -207,7 +227,7 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
       lost.current = null; suppressClick.current = true;
       event.preventDefault(); event.stopPropagation();
       // The release of another button of the pointer is not the release of the press.
-      if (!held.press || event.button !== 0 || !clickReleased(held.press, event.clientX, event.clientY)) return undefined;
+      if (!held.press || event.button !== 0 || !clickReleased(held.press, event.clientX, event.clientY, event.timeStamp)) return undefined;
       focusTabSoon(held.press);
       return held.press.node.getId();
     }
@@ -228,7 +248,7 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     if (drop) apply(drop.action, pending.current);
     else if (valid && !pending.dragging) { apply(Actions.selectTab(pending.node.getId()), pending.current); clicked = true; }
     // What the press was held with is no longer true, and the window has not been drawn again yet to say so.
-    else if (!pending.dragging) clicked = clickReleased(pending, event.clientX, event.clientY);
+    else if (!pending.dragging) clicked = clickReleased(pending, event.clientX, event.clientY, event.timeStamp);
     focusTabSoon(pending);
     return clicked ? pending.node.getId() : undefined;
   }
@@ -237,9 +257,7 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     if (gesture.current?.pointerId === event.pointerId) cancel(false);
   }
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
-    // The Escape key also gives up a press the dock no longer holds; the key then goes on to what else reads it.
-    if (!gesture.current) { giveUpClick(); return false; }
+    if (!gesture.current || event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
     cancel(false); event.preventDefault(); event.stopPropagation(); return true;
   }
   function click(detail: number) {

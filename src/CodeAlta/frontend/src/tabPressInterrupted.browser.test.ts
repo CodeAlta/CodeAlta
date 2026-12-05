@@ -77,6 +77,8 @@ test("a tab released after the list of sessions was read again and before the wi
     await mouse.up(one);
     await answered;
     await shown(["one - Project*", "two again - Project"], "the pressed tab in front, in the window drawn with the new list");
+    // That late click is a click like any other: the prompt of its session has the keyboard.
+    await until(`!!document.activeElement?.closest('#session-prompt')`, "the prompt with the keyboard after the late click");
     assert.deepEqual(exceptions, []);
   }, new URL("./sessionListRefresh.neoastra.mount.ts", import.meta.url));
 });
@@ -128,6 +130,13 @@ test("a tab press that the dock stopped holding is a click only when it never be
     await mouse.up(beside(two, 20));
     await unchanged(first, "a drag started after the dock stopped holding the press shows no tab");
 
+    // Nor is a press that was already as far as a drag when the dock stopped holding it, and came back to be released.
+    await mouse.down(two);
+    await mouse.move(beside(two, 20), false);
+    await mouse.move(beside(two, 1), false);
+    await mouse.up(beside(two, 1));
+    await unchanged(first, "a press that went away before the dock stopped holding it shows no tab");
+
     // Nor is a press that the Escape key ended, while the dock held it or after.
     await mouse.down(two);
     await escape();
@@ -135,6 +144,7 @@ test("a tab press that the dock stopped holding is a click only when it never be
     await unchanged(first, "a press ended by the Escape key shows no tab");
     await mouse.down(two);
     await mouse.move(beside(two, 1), false);
+    await evaluate(`(document.querySelector('.window-brand .activity-rail button').focus(), !document.activeElement.closest('.session-tabs'))`);
     await escape();
     await mouse.up(beside(two, 1));
     await unchanged(first, "a press the dock stopped holding, then ended by the Escape key, shows no tab");
@@ -146,8 +156,7 @@ test("a tab press that the dock stopped holding is a click only when it never be
     await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: editor.x, y: editor.y, button: "left", buttons: 2, clickCount: 1 });
     await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: editor.x, y: editor.y, button: "right", buttons: 0, clickCount: 1 });
     await unchanged(first, "a press released while another button is held shows no tab");
-    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await escape();
 
     // The window lost the keyboard for a moment during the press: the release on the tab still shows it.
     await mouse.down(two);
