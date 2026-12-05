@@ -22,6 +22,8 @@ export type SessionView = Readonly<{
   summary: string | null;
   lastActivity: string | null;
   live: Live | null;
+  /** The session is archived: read from a search, with Restore in place of the prompt. */
+  archived?: boolean;
 }>;
 
 /** The server pages six sessions at a time, and fifty at most. */
@@ -70,7 +72,7 @@ export function createSessionStore() {
       parentTitle: session?.parentTitle ?? (session?.parentId ? known.get(session.parentId)?.title : null) ?? null,
       machineId: otherMachine(session?.machineId ?? state?.machineId), machine: session?.machine ?? null, machineState: session?.machineState ?? null,
       can: session?.can ?? null, features: session?.features ?? null,
-      summary: session?.summary ?? null, lastActivity: session?.lastActivity ?? null, live: state,
+      summary: session?.summary ?? null, lastActivity: session?.lastActivity ?? null, live: state, archived: !!session?.archived,
     };
   };
 

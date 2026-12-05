@@ -108,11 +108,16 @@ public sealed class MobilePushTests
         using var push = await MobilePush.LoadAsync(state, access, default, delivery);
         Assert.IsTrue(await push.SubscribeAsync(phone, Subscription(receiver), default));
         Assert.IsTrue(await push.SubscribeAsync(second, Subscription(receiver, "second"), default));
-        var alta = new FakeAlta().Answer("session status s1", FakeAlta.Status("s1", "p1", "private"));
+        var alta = new FakeAlta().Answer("session status s1", FakeAlta.Status("s1", "p1", "private"))
+            .Answer("session status old", FakeAlta.Status("old", "p1", "private", state: "archived"));
         var spaces = new FakeSpaces("personal");
         var sessions = new MobileSessions(alta, spaces, new MobileLive());
         await push.SendAsync(new("s1", "approval"), sessions, default);
         Assert.AreEqual(0, delivery.Requests.Count, "Space restrictions apply to push as well as the page.");
+        spaces.Assigned = [];
+        await push.SendAsync(new("old", "completed"), sessions, default);
+        Assert.AreEqual(0, delivery.Requests.Count, "An archived session tells nothing, though the page reads it.");
+        spaces.Assigned = ["personal"];
         await push.UnsubscribeAsync(phone, default);
         spaces.Assigned = [];
         await push.SendAsync(new("s1", "approval"), sessions, default);

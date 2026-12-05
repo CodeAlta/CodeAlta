@@ -54,6 +54,7 @@ export function createSessionFind(options: Readonly<{
   const { window } = options, document = window.document;
   // What is typed, and what opens the folds: the same while the work is searched, nothing otherwise.
   let typed: RegExp | null = null, looked: RegExp | null = null, inWork = false;
+  let pending: { text: string; target: () => HTMLElement | undefined } | null = null;
   // The activities that hold what is looked for that the user folded while it is.
   let folded = new Set<string>();
   const bar = createFindBar({
@@ -72,22 +73,39 @@ export function createSessionFind(options: Readonly<{
     partial: options.hasOlder,
     more: { label: "Search older messages", busy: "Reading older messages…", available: options.hasOlder, run: readOlder },
     onPattern: (pattern, text) => {
+      if (pending && pending.text !== text) pending = null;
       typed = pattern && text.trim().length >= findOpensFrom ? pattern : null;
       looked = inWork ? typed : null;
       folded = new Set();
       options.redraw();
     },
     onOpen: () => { document.body.classList.add("session-finding"); place(); options.layout(); },
-    onClose: () => { document.body.classList.remove("session-finding"); typed = looked = null; folded = new Set(); options.redraw(); options.layout(); },
+    onClose: () => { pending = null; document.body.classList.remove("session-finding"); typed = looked = null; folded = new Set(); options.redraw(); options.layout(); },
   });
   document.body.append(bar.element);
 
   async function readOlder() {
+    if (pending && bar.isLookingFor(pending.text)) { await findTarget(pending); return; }
     for (let pages = 0; pages < searchedOlderPages && bar.isOpen() && options.hasOlder(); pages++) {
       const first = options.firstHeld();
       await options.readOlder();
       if (options.firstHeld() === first) break;
     }
+  }
+
+  async function findTarget(wanted: NonNullable<typeof pending>) {
+    const looking = () => pending === wanted && bar.isLookingFor(wanted.text);
+    let message = wanted.target();
+    for (let pages = 0; pages < searchedOlderPages && looking() && !message && options.hasOlder(); pages++) {
+      const first = options.firstHeld();
+      await options.readOlder();
+      if (!looking() || options.firstHeld() === first) break;
+      message = wanted.target();
+    }
+    if (!looking() || !message) return;
+    pending = null;
+    bar.refresh();
+    bar.revealIn(message);
   }
 
   // The bar stays on the top of what is seen, where a browser that does not shrink the page for its keyboard has moved it.
@@ -102,6 +120,21 @@ export function createSessionFind(options: Readonly<{
 
   return {
     bar,
+    /**
+     * Opens the search on a text without the keyboard, as a message found by the search of the sessions opens it, and reads
+     * older pages until the selected message (or, without a target, the text) is in the timeline.
+     */
+    async find(text: string, target?: () => HTMLElement | undefined) {
+      pending = target ? { text, target } : null;
+      bar.open(text);
+      if (pending) { await findTarget(pending); return; }
+      for (let pages = 0; pages < searchedOlderPages && bar.isLookingFor(text) && bar.count() === 0 && options.hasOlder(); pages++) {
+        const first = options.firstHeld();
+        await options.readOlder();
+        if (!bar.isLookingFor(text) || options.firstHeld() === first) break;
+        bar.refresh();
+      }
+    },
     /** Whether the search opens a block that the user did not open. */
     opens: (block: TimelineBlock, expanded: ReadonlySet<string>): boolean => !expanded.has(block.key) && !folded.has(block.key) && holds(block),
     /**

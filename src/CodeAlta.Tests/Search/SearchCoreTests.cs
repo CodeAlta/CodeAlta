@@ -186,12 +186,15 @@ public sealed class SearchIndexStoreTests
         Assert.HasCount(3, (await fixture.SearchAsync("release")).Hits);
         Assert.HasCount(1, (await fixture.SearchAsync("release", new SearchScope { ProjectId = "p2" })).Hits);
         Assert.HasCount(2, (await fixture.SearchAsync("release", new SearchScope { Projects = new HashSet<string> { "p1" } })).Hits, "a project of another space is not found, global items are");
+        Assert.HasCount(1, (await fixture.SearchAsync("release", new SearchScope { Projects = new HashSet<string> { "P1", "p3" }, RequireProject = true })).Hits);
         Assert.HasCount(1, (await fixture.SearchAsync("release", new SearchScope { Kinds = new HashSet<SearchKind> { SearchKind.Doc } })).Hits);
         Assert.HasCount(2, (await fixture.SearchAsync("release", new SearchScope { ExcludedProjects = new HashSet<string> { "P1" } })).Hits);
         fixture.Host.Settings = SearchSettings.Default with { ExcludedProjects = ["p2"] };
         Assert.HasCount(2, (await fixture.SearchAsync("release")).Hits, "the excluded projects of the settings apply to every query");
         fixture.Host.Settings = SearchSettings.Default with { Enabled = false };
-        Assert.IsEmpty((await fixture.SearchAsync("release")).Hits, "no index, no answer");
+        var disabled = await fixture.SearchAsync("release");
+        Assert.IsEmpty(disabled.Hits, "no index, no answer");
+        Assert.IsFalse(disabled.Enabled);
     }
 
     [TestMethod]

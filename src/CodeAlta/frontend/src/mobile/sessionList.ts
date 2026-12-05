@@ -39,8 +39,9 @@ export function createSessionList(options: Readonly<{
   const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // A card: its title and the time, its facts on one line, then what it waits for or does. A sub-agent under its parent does
-  // not repeat the space and the project of the parent; one shown on its own names its parent.
-  function card(row: TreeRow, now: number): { element: HTMLDivElement; version: string } {
+  // not repeat the space and the project of the parent; one shown on its own names its parent. A card out of the list
+  // (`swiped` false) has no archive: only the rows of the list are swiped.
+  function card(row: TreeRow, now: number, swiped = true): { element: HTMLDivElement; version: string } {
     const view = row.view, live = view.live;
     const state = dotOf(view, now), approving = approvalWaiting(live), waiting = approving || askWaiting(live);
     const when = live?.at ?? view.lastActivity;
@@ -49,7 +50,7 @@ export function createSessionList(options: Readonly<{
     const space = showSpaces(sessions.spaces) && !sameProject;
     const meta = sessionMeta(view, { space, live: true, project: !sameProject, child: false });
     const lineText = live?.line ?? view.summary;
-    const chip = options.machine?.(view) ?? null, archivable = options.canArchive?.(view) !== false;
+    const chip = options.machine?.(view) ?? null, archivable = swiped && options.canArchive?.(view) !== false;
     const elsewhere = !approving && askMarkElsewhere(live?.asking);
     const version = JSON.stringify([chip, archivable, elsewhere, state, waiting, approving, view.title, ago(when, now), live?.kind, lineText, live?.activity, meta, row.parentElsewhere,
       row.subAgents && [summaryVersion(row.subAgents, now), row.open]]);
@@ -257,6 +258,9 @@ export function createSessionList(options: Readonly<{
 
   return {
     render,
+    /** The card of one session, as the list draws it, for the results of a search: without its sub-agents, naming its parent. */
+    cardOf: (view: SessionView): HTMLDivElement =>
+      card({ view, depth: 0, rails: [], more: false, subAgents: null, open: false, ...(view.parentId ? { parentElsewhere: { title: view.parentTitle ?? null } } : {}) }, Date.now(), false).element,
     /** Takes the latest order at once (the user came back to the list, or refreshed it), and draws it. */
     settle() { calm.settle(); touching = false; render(); },
     /** Whether a new order waits for the list to be quiet. */

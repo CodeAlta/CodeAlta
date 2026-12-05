@@ -44,6 +44,7 @@ internal static partial class MobileTimeline
         {
             ["seq"] = sequence, ["at"] = MobileAlta.Text(record, "timestamp"), ["kind"] = kind, ["text"] = text, ["activityId"] = activityId,
         };
+        if (kind is "user.message" or "assistant.message" && MobileAlta.Text(metadata, "contentId") is { } contentId) entry["contentId"] = contentId;
         if (attachments is { Count: > 0 }) entry["attachments"] = attachments;
         if (kind == "user.message")
         {

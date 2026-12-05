@@ -436,6 +436,21 @@ public sealed partial class AltaLiveToolTests
 
             var actual = await CreateDispatcher(services).InvokeAsync(list, caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
             AssertSameRecords(expected, actual, string.Join(' ', list));
+
+            var selected = await CreateDispatcher(services).InvokeAsync(
+                ["session", "list", "--state", "all", "--id", ids[1], "--id", "missing"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.Success, selected.ExitCode, selected.Stdout + selected.Stderr);
+            var item = ReadJsonLines(selected.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.item");
+            Assert.AreEqual(ids[1], item.GetProperty("sessionId").GetString());
+            Assert.AreEqual("archived", item.GetProperty("state").GetString());
+
+            var spaces = new SpaceCatalog(services.Get<ProjectCatalog>()!);
+            Assert.IsNotNull((await spaces.CreateAsync("Work").ConfigureAwait(false)).Space);
+            services.Add(spaces);
+            var scoped = await CreateDispatcher(services).InvokeAsync(
+                ["session", "list", "--state", "all", "--space", "work", "--space", "default", "--id", ids[1]], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.Success, scoped.ExitCode, scoped.Stdout + scoped.Stderr);
+            Assert.AreEqual(ids[1], ReadJsonLines(scoped.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.item").GetProperty("sessionId").GetString());
         }
         finally
         {

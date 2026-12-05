@@ -221,8 +221,14 @@ public sealed record SearchScope
     /// <summary>Gets the space of the caller: sessions of another space are not found. Null for every space.</summary>
     public string? SpaceId { get; init; }
 
+    /// <summary>Gets the spaces to include, in addition to the caller's own scope; null means no additional filter.</summary>
+    public IReadOnlySet<string>? Spaces { get; init; }
+
     /// <summary>Gets the projects the caller can see (those of its space), or null for every project.</summary>
     public IReadOnlySet<string>? Projects { get; init; }
+
+    /// <summary>Gets whether items without a project are kept out of a search scoped to projects.</summary>
+    public bool RequireProject { get; init; }
 
     /// <summary>Gets the one project to look in, or null.</summary>
     public string? ProjectId { get; init; }
@@ -365,6 +371,9 @@ public sealed record SearchResponse
 {
     /// <summary>Gets the hits, the best first.</summary>
     public required IReadOnlyList<SearchHit> Hits { get; init; }
+
+    /// <summary>Gets whether the search index is enabled on this computer.</summary>
+    public bool Enabled { get; init; } = true;
 
     /// <summary>Gets how it was answered: <see cref="SearchMode.Keyword"/>, or <see cref="SearchMode.Auto"/> for both.</summary>
     public SearchMode Mode { get; init; }

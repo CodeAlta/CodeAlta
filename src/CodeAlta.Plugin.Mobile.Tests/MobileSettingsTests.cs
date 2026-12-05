@@ -343,15 +343,15 @@ public sealed class MobileSettingsTests
         await using var developer = new Fixture(cli, state, plugin: MobileFakes.Plugin(cli, developerPort: developerPort)) { IsDeveloper = true };
         await developer.StartAsync(port, 4443, write: false);
         Assert.AreEqual(0, developer.Plugin.Access!.PhoneCount, "developer access does not load normal phone keys");
-        using var beforePairing = await phone.GetAsync(developerUrl + "/api/sessions");
+        using var beforePairing = await phone.GetAsync(developerUrl + "/api/search?q=notes");
         Assert.AreEqual(HttpStatusCode.Unauthorized, beforePairing.StatusCode, "signing in to the normal instance does not sign in to the developer instance");
 
         using var developerLogin = await phone.PostAsJsonAsync(developerUrl + "/api/login", new { token = await developer.Plugin.Access!.PairAsync(default) });
         Assert.AreEqual(HttpStatusCode.OK, developerLogin.StatusCode);
         using var normalSessions = await phone.GetAsync(normalUrl + "/api/sessions");
         Assert.AreEqual(HttpStatusCode.OK, normalSessions.StatusCode, "signing in on another port does not replace the first cookie");
-        using var developerSessions = await phone.GetAsync(developerUrl + "/api/sessions");
-        Assert.AreEqual(HttpStatusCode.OK, developerSessions.StatusCode);
+        using var developerSearch = await phone.GetAsync(developerUrl + "/api/search?q=notes");
+        Assert.AreEqual(HttpStatusCode.OK, developerSearch.StatusCode);
         Assert.AreNotEqual(await phone.GetStringAsync(normalUrl + "/api/push"), await phone.GetStringAsync(developerUrl + "/api/push"),
             "each instance has its own push identity");
 
@@ -360,7 +360,7 @@ public sealed class MobileSettingsTests
         var saved = await state.ReadJsonAsync<MobileAccessFile>(PluginStateScope.User, MobileAccess.FileName);
         Assert.IsNotNull(saved);
         Assert.IsEmpty(saved.Phones, "a developer write must not bring back phones the normal instance signed out");
-        using var afterReset = await phone.GetAsync(developerUrl + "/api/sessions");
+        using var afterReset = await phone.GetAsync(developerUrl + "/api/search?q=notes");
         Assert.AreEqual(HttpStatusCode.OK, afterReset.StatusCode, "resetting the normal instance does not sign the developer instance out");
     }
 

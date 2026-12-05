@@ -56,8 +56,9 @@ internal sealed partial class MobileServer
         var (page, error) = await MachineAsync(machineId, writing ? "drive" : null, cancellationToken, writing ? ActionId(context.Request) : null).ConfigureAwait(false);
         if (error is not null) return error;
         // Check the session independently of every action. It may have moved spaces since the list was fetched.
-        if (await page!.Sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is null) return Json(null);
+        if (await page!.Sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is not { } session) return Json(null);
         var resource = context.Request.RouteValues["resource"] as string ?? "";
+        if (writing && resource != "restore" && MobileSessions.IsArchived(session)) return ArchivedWrite();
         if (machineId != MobileMachines.Local && (resource.StartsWith("linked-images/", StringComparison.Ordinal)
             || resource is "file" or "chart-data" or "takeover")) return Results.NotFound();
         long? Long(string key) => long.TryParse(context.Request.Query[key], NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;

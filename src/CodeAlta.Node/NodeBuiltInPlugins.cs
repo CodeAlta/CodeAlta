@@ -47,7 +47,7 @@ internal static class NodeBuiltInPlugins
         Id = MobileId, DisplayName = "Mobile",
         Description = "The sessions of this machine on a phone, through Tailscale or Dev Tunnels.",
         EnabledByDefault = false, Frontends = PluginFrontends.Desktop | PluginFrontends.Node,
-        PluginType = typeof(MobilePlugin), Factory = static () => new MobilePlugin(),
+        PluginType = typeof(MobilePlugin), Factory = static () => new MobilePlugin(hasConversationIndex: false),
     };
 
     /// <summary>The id of the Statistics plugin.</summary>
