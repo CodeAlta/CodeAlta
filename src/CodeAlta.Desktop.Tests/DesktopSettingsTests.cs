@@ -208,6 +208,35 @@ public sealed class DesktopSettingsTests
         Assert.IsTrue(fixture.Settings.Told(events[1].Change!));
         fixture.Settings.Announce("sessions.archive_policies", lists[4], lists[3], Agent);
         Assert.AreEqual((lists[3].GetRawText(), lists[4].GetRawText()), (events[2].Previous, events[2].Value));
+
+        // A change that does not start where the one kept ended follows a change the user made in the window: it is not
+        // joined to the one kept, whose Undo would take back what the user did, and it takes its place.
+        fixture.Settings.Announce("sessions.archive_policies", lists[9], lists[8], Agent);
+        Assert.AreEqual((lists[8].GetRawText(), lists[9].GetRawText()), (events[3].Previous, events[3].Value));
+        var stillKept = new List<SettingsEvent>();
+        using (fixture.Settings.Watch(null, stillKept.Add)) Assert.AreEqual(events[3].Change, stillKept.Single().Change);
+    }
+
+    [TestMethod]
+    public async Task APageThatStartsWatching_IsGivenEveryChangeTheHostKeeps()
+    {
+        using var fixture = Fixture.Create();
+        // More settings changed than a page was once given at a time.
+        var ids = fixture.Catalog.Settings.Select(static setting => setting.Id).Take(100).ToArray();
+        Assert.IsTrue(ids.Length > 40, "More than the 32 events a page was given room for.");
+        foreach (var id in ids) fixture.Settings.Announce(id, Value("1"), Value("0"), Agent);
+
+        var service = new SettingsService(fixture.Settings, "host");
+        using var timeout = new CancellationTokenSource(TestTime.Seconds(30));
+        await using var stream = service.WatchAsync(new("host"), null, timeout.Token).GetAsyncEnumerator();
+        var given = new List<string>();
+        for (var index = 0; index < ids.Length; index++)
+        {
+            Assert.IsTrue(await stream.MoveNextAsync());
+            given.Add(stream.Current.Id!);
+        }
+
+        CollectionAssert.AreEqual(ids, given);
     }
 
     [TestMethod]

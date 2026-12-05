@@ -1609,11 +1609,30 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="IOException">The configuration file cannot be read, locked or saved.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
-    public SessionArchivePolicyEdit AddGlobalSessionArchivePolicy(SessionArchivePolicy policy) => AddSessionArchivePolicy(_options.ConfigPath, policy);
+    public SessionArchivePolicyEdit AddGlobalSessionArchivePolicy(SessionArchivePolicy policy) => AddSessionArchivePolicy(_options.ConfigPath, policy, null);
+
+    /// <summary>
+    /// Adds an archive policy to the user's configuration file, as <see cref="AddGlobalSessionArchivePolicy(SessionArchivePolicy)"/>
+    /// does, and says so to <paramref name="saved"/> while the file is still locked: what tells of the changes of the file
+    /// tells of them in the order they were written, also when two of them are made at once.
+    /// </summary>
+    /// <param name="policy">The policy.</param>
+    /// <param name="saved">Called with the change once the file is saved, before another writer can change it; not called when nothing was written.</param>
+    /// <returns>How it ended, with the policies before and now.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidDataException">The configuration file cannot be parsed.</exception>
+    /// <exception cref="IOException">The configuration file cannot be read, locked or saved.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
+    public SessionArchivePolicyEdit AddGlobalSessionArchivePolicy(SessionArchivePolicy policy, Action<SessionArchivePolicyEdit> saved)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        return AddSessionArchivePolicy(_options.ConfigPath, policy, saved);
+    }
 
     /// <summary>
     /// Adds an archive policy at the end of those of the configuration file of a project, as
-    /// <see cref="AddGlobalSessionArchivePolicy"/> does for the user's file.
+    /// <see cref="AddGlobalSessionArchivePolicy(SessionArchivePolicy)"/> does for the user's file.
     /// </summary>
     /// <param name="projectRoot">The folder of the project.</param>
     /// <param name="policy">The policy.</param>
@@ -1625,7 +1644,7 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
     public SessionArchivePolicyEdit AddProjectSessionArchivePolicy(string projectRoot, SessionArchivePolicy policy)
-        => AddSessionArchivePolicy(GetProjectConfigPath(projectRoot), policy);
+        => AddSessionArchivePolicy(GetProjectConfigPath(projectRoot), policy, null);
 
     /// <summary>
     /// Removes one archive policy of the user's configuration file: the one at a place of the file, or the one written a
@@ -1642,10 +1661,30 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
     public SessionArchivePolicyEdit RemoveGlobalSessionArchivePolicy(int index, CodeAltaSessionArchivePolicyDocument? written = null)
-        => RemoveSessionArchivePolicy(_options.ConfigPath, index, written);
+        => RemoveSessionArchivePolicy(_options.ConfigPath, index, written, null);
 
     /// <summary>
-    /// Removes one archive policy of the configuration file of a project, as <see cref="RemoveGlobalSessionArchivePolicy"/>
+    /// Removes one archive policy of the user's configuration file, as
+    /// <see cref="RemoveGlobalSessionArchivePolicy(int, CodeAltaSessionArchivePolicyDocument?)"/> does, and says so to
+    /// <paramref name="saved"/> while the file is still locked (see <see cref="AddGlobalSessionArchivePolicy(SessionArchivePolicy, Action{SessionArchivePolicyEdit})"/>).
+    /// </summary>
+    /// <param name="index">The place of the policy in the file, from 0; negative to find it by how it is written.</param>
+    /// <param name="written">How the policy to remove is written; <see langword="null"/> to remove whatever is at <paramref name="index"/>.</param>
+    /// <param name="saved">Called with the change once the file is saved, before another writer can change it; not called when nothing was written.</param>
+    /// <returns>How it ended, with the policies before and now.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="saved"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidDataException">The configuration file cannot be parsed.</exception>
+    /// <exception cref="IOException">The configuration file cannot be read, locked or saved.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
+    public SessionArchivePolicyEdit RemoveGlobalSessionArchivePolicy(int index, CodeAltaSessionArchivePolicyDocument? written, Action<SessionArchivePolicyEdit> saved)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        return RemoveSessionArchivePolicy(_options.ConfigPath, index, written, saved);
+    }
+
+    /// <summary>
+    /// Removes one archive policy of the configuration file of a project, as <see cref="RemoveGlobalSessionArchivePolicy(int, CodeAltaSessionArchivePolicyDocument?)"/>
     /// does for the user's file.
     /// </summary>
     /// <param name="projectRoot">The folder of the project.</param>
@@ -1658,12 +1697,12 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
     public SessionArchivePolicyEdit RemoveProjectSessionArchivePolicy(string projectRoot, int index, CodeAltaSessionArchivePolicyDocument? written = null)
-        => RemoveSessionArchivePolicy(GetProjectConfigPath(projectRoot), index, written);
+        => RemoveSessionArchivePolicy(GetProjectConfigPath(projectRoot), index, written, null);
 
-    private SessionArchivePolicyEdit AddSessionArchivePolicy(string path, SessionArchivePolicy policy)
+    private SessionArchivePolicyEdit AddSessionArchivePolicy(string path, SessionArchivePolicy policy, Action<SessionArchivePolicyEdit>? saved)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        return EditSessionArchivePolicies(path, (policies, before) =>
+        return EditSessionArchivePolicies(path, saved, (policies, before) =>
         {
             if (before.Any(entry => entry.Policy?.IsSameAs(policy) == true)) return (SessionArchivePolicyEdit.Exists, null);
             if (policies.Count >= SessionArchivePolicy.MaximumPolicies) return (SessionArchivePolicyEdit.Full, null);
@@ -1673,8 +1712,8 @@ public sealed partial class CodeAltaConfigStore
         });
     }
 
-    private SessionArchivePolicyEdit RemoveSessionArchivePolicy(string path, int index, CodeAltaSessionArchivePolicyDocument? written)
-        => EditSessionArchivePolicies(path, (policies, _) =>
+    private SessionArchivePolicyEdit RemoveSessionArchivePolicy(string path, int index, CodeAltaSessionArchivePolicyDocument? written, Action<SessionArchivePolicyEdit>? saved)
+        => EditSessionArchivePolicies(path, saved, (policies, _) =>
         {
             var at = index >= 0 && index < policies.Count && (written is null || SessionArchivePolicy.AreWrittenTheSame(policies[index], written))
                 ? index
@@ -1687,7 +1726,7 @@ public sealed partial class CodeAltaConfigStore
 
     // One change of the policies of a file, under the lock of the file: the policies are read, changed and saved with no
     // other writer between.
-    private SessionArchivePolicyEdit EditSessionArchivePolicies(string path,
+    private SessionArchivePolicyEdit EditSessionArchivePolicies(string path, Action<SessionArchivePolicyEdit>? saved,
         Func<List<CodeAltaSessionArchivePolicyDocument>, IReadOnlyList<SessionArchivePolicyEntry>, (string Status, CodeAltaSessionArchivePolicyDocument? Changed)> edit)
     {
         ThrowIfReadOnly();
@@ -1705,7 +1744,10 @@ public sealed partial class CodeAltaConfigStore
         // An empty list is not written: the table goes with it when it holds nothing else.
         document.Sessions.ArchivePolicies = policies;
         Save(path, document);
-        return new(status, before, SessionArchivePolicy.ReadEntries(policies), changed);
+        var done = new SessionArchivePolicyEdit(status, before, SessionArchivePolicy.ReadEntries(policies), changed);
+        // Still under the lock of the file: the next writer, of this process or another, has not read it yet.
+        saved?.Invoke(done);
+        return done;
     }
 
     /// <summary>

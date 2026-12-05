@@ -19,6 +19,9 @@ export type SettingWrite = Readonly<{ status: string; value: unknown; previous: 
 /** What the hub knows: the settings the host lists (null until it answered, or without a host). */
 export type SettingsHubSnapshot = Readonly<{ descriptors: readonly SettingsDescriptor[] | null }>;
 
+// As many changes as the host keeps for a page (one per setting), with room for those that follow.
+const maximumWaiting = 512;
+
 /** What listens to the events of the registry; true says a `changed` was shown to the user. */
 export type SettingsEventListener = (event: SettingsEvent) => boolean | void;
 
@@ -68,10 +71,13 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
     const change = event.change!;
     // The host gave it twice: its first answer may not have arrived.
     if (shown.has(change)) { tell(change); return; }
+    // The host keeps one change per setting: this one takes the place of an older one of the same setting that waits,
+    // which would otherwise be shown after it.
+    waiting = waiting.filter(other => other.id !== event.id || (other.projectId ?? null) !== (event.projectId ?? null));
     let showed = false;
     if (catalogAnswered) for (const listener of [...eventListeners]) showed = listener(event) === true || showed;
     if (!showed) {
-      if (!waiting.some(other => other.change === change)) waiting = [...waiting, event].slice(-64);
+      waiting = [...waiting, event].slice(-maximumWaiting);
       return;
     }
     shown.add(change);

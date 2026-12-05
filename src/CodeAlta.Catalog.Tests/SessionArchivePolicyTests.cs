@@ -162,6 +162,38 @@ public sealed class SessionArchivePolicyTests
     }
 
     [TestMethod]
+    public void AChangeOfTheUserFile_IsToldWhileTheFileIsLocked_SoChangesAreToldInTheOrderTheyAreWritten()
+    {
+        WithStore((store, _) =>
+        {
+            var told = new List<string>();
+            void Tell(SessionArchivePolicyEdit edit)
+            {
+                lock (told) told.Add($"{edit.Before.Count}>{edit.After.Count}");
+            }
+
+            Task<SessionArchivePolicyEdit>? second = null;
+            store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["audit"], [], TimeSpan.FromDays(7), null), edit =>
+            {
+                // Another writer starts while this change is being told: it waits for the file, and is told after it.
+                second = Task.Run(() => store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["bug"], [], null, 3), Tell));
+                Assert.IsFalse(second.Wait(TimeSpan.FromMilliseconds(300)), "The file is still locked while its change is told."); // not a limit
+                Tell(edit);
+            });
+            Assert.IsTrue(second!.Wait(TestTime.Seconds(30)));
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, second.Result.Status);
+            CollectionAssert.AreEqual(new[] { "0>1", "1>2" }, told);
+
+            // Nothing written, nothing told.
+            Assert.AreEqual(SessionArchivePolicyEdit.Exists, store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["audit"], [], TimeSpan.FromDays(7), null), Tell).Status);
+            Assert.AreEqual(SessionArchivePolicyEdit.NotFound, store.RemoveGlobalSessionArchivePolicy(9, null, Tell).Status);
+            Assert.HasCount(2, told);
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, store.RemoveGlobalSessionArchivePolicy(0, null, Tell).Status);
+            CollectionAssert.AreEqual(new[] { "0>1", "1>2", "2>1" }, told);
+        });
+    }
+
+    [TestMethod]
     public void TheFileOfAProjectWhoseFolderHoldsTheProfile_IsTheFileOfTheUser()
     {
         WithStore((store, root) =>

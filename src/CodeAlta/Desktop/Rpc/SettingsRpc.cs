@@ -117,8 +117,9 @@ internal sealed class SettingsService
     internal async IAsyncEnumerable<SettingsEvent> WatchAsync(SettingsRequest request, string? label, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) yield break;
-        // A page that does not read keeps the newest events.
-        var events = Channel.CreateBounded<SettingsEvent>(new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        // A page that does not read keeps the newest events. It is given at once every change the host keeps for it: there
+        // is room for all of them, and for the events that follow.
+        var events = Channel.CreateBounded<SettingsEvent>(new BoundedChannelOptions(DesktopSettings.MaximumUntold + 32) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
         using var registration = _settings.Watch(label, value => events.Writer.TryWrite(value));
         await foreach (var value in events.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) yield return value;
     }

@@ -4284,7 +4284,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         void settingValues.set(entry, parseSettingValue(event.previous), event.projectId ?? null).then(reply => {
           if (reply.status !== "ok") showToast({ intent: "warning", icon: "warning-sign", timeout: 6000, message: t("The change could not be undone.") });
         });
-      } } }, `setting-change-${entry.id}`);
+      } } }, `setting-change-${entry.id}:${event.projectId ?? ""}`);
     return true;
   };
   const pluginProjectId = projectId ?? null;

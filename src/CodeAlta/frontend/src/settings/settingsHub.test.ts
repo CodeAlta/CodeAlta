@@ -110,6 +110,27 @@ test("the host is told of a change only once it was shown: one that cannot be sh
   stop();
 });
 
+test("a change of a setting takes the place of an older one of the same setting that waits", async () => {
+  const { api, streams, told, timers, soon, answerCatalog } = host(false);
+  const hub = createSettingsHub(api, { timers });
+  const shown: string[] = [];
+  hub.onEvent(event => { if (event.kind !== "changed") return; shown.push(event.change ?? ""); return true; });
+  const stop = hub.connect("host");
+  await turn();
+
+  // Three changes wait for the catalog: the host keeps one per setting, so the second of a setting replaced the first.
+  streams[0].give(change("c1"));
+  streams[0].give(change("c2"));
+  streams[0].give(change("c3", "sessions.title"));
+  streams[0].give({ ...change("c4"), projectId: "p1" });
+  await turn();
+  answerCatalog();
+  await turn();
+  soon();
+  assert.deepEqual([shown, told], [["c2", "c3", "c4"], ["c2", "c3", "c4"]], "the older change is not shown after the one that replaced it");
+  stop();
+});
+
 test("the other events are given as they come, to every listener", async () => {
   const { api, streams, told, timers } = host();
   const hub = createSettingsHub(api, { timers });

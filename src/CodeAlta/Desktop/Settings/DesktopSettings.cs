@@ -39,7 +39,7 @@ internal sealed class DesktopSettings : IAltaSettings
     private static readonly TimeSpan WindowApply = TimeSpan.FromSeconds(2.5);
     // The settings whose change is kept until a page of the main window says it showed it: one change per setting, of
     // the settings changed last when there are more.
-    private const int MaximumUntold = 256;
+    internal const int MaximumUntold = 256;
 
     private readonly DesktopSettingsCatalog _catalog;
     private readonly FrozenDictionary<string, DesktopSettingBinding> _bindings;
@@ -343,10 +343,12 @@ internal sealed class DesktopSettings : IAltaSettings
         {
             // What the user was not shown of a setting is one change, from the value they knew to the one it has now:
             // however many changes follow each other, they are told of each setting, and Undo gives back what they knew.
+            // A change that does not start where the one kept ended follows a change the user made themselves, in the
+            // window: they have seen the setting since, and Undo must not take back what they did, so the one kept goes.
             var before = _untold.FindIndex(kept => string.Equals(kept.Id, change.Id, StringComparison.Ordinal) && string.Equals(kept.ProjectId, change.ProjectId, StringComparison.Ordinal));
             if (before >= 0)
             {
-                change = change with { Previous = _untold[before].Previous };
+                if (string.Equals(_untold[before].Value, change.Previous, StringComparison.Ordinal)) change = change with { Previous = _untold[before].Previous };
                 _untold.RemoveAt(before);
             }
 

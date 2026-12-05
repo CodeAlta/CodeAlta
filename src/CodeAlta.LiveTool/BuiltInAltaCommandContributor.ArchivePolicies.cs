@@ -147,7 +147,10 @@ internal sealed partial class BuiltInAltaCommandContributor
         SessionArchivePolicyEdit edit;
         try
         {
-            edit = project is null ? store.AddGlobalSessionArchivePolicy(policy!) : store.AddProjectSessionArchivePolicy(project.ProjectPath, policy!);
+            // The window is told while the file is still locked: changes made at once are told in the order they were written.
+            edit = project is null
+                ? store.AddGlobalSessionArchivePolicy(policy!, saved => settings?.Announce(ArchivePoliciesSettingId, ArchivePoliciesJson(saved.After), ArchivePoliciesJson(saved.Before), OriginOf(context)))
+                : store.AddProjectSessionArchivePolicy(project.ProjectPath, policy!);
         }
         catch (Exception exception) when (IsArchivePolicyFileFailure(exception))
         {
@@ -159,7 +162,6 @@ internal sealed partial class BuiltInAltaCommandContributor
         var added = edit.Status == SessionArchivePolicyEdit.Ok;
         // The policy the file already had is the one answered, with its number.
         var place = added ? edit.After.Count - 1 : edit.Before.ToList().FindIndex(entry => entry.Policy?.IsSameAs(policy!) == true);
-        if (added) settings?.Announce(ArchivePoliciesSettingId, ArchivePoliciesJson(edit.After), ArchivePoliciesJson(edit.Before), OriginOf(context));
         var record = ArchivePolicyRecord(context, "alta.session.archive_policy.changed", edit.After[place].Document, place + 1, project);
         record["change"] = added ? "added" : "unchanged";
         record["unknownLabels"] = unknownLabels!.Count > 0 ? unknownLabels : null;
@@ -185,7 +187,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         SessionArchivePolicyEdit edit;
         try
         {
-            edit = project is null ? store.RemoveGlobalSessionArchivePolicy(number - 1) : store.RemoveProjectSessionArchivePolicy(project.ProjectPath, number - 1);
+            edit = project is null
+                ? store.RemoveGlobalSessionArchivePolicy(number - 1, null, saved => settings?.Announce(ArchivePoliciesSettingId, ArchivePoliciesJson(saved.After), ArchivePoliciesJson(saved.Before), OriginOf(context)))
+                : store.RemoveProjectSessionArchivePolicy(project.ProjectPath, number - 1);
         }
         catch (Exception exception) when (IsArchivePolicyFileFailure(exception))
         {
@@ -194,7 +198,6 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         if (edit.Status != SessionArchivePolicyEdit.Ok)
             return NotFound(context, "archivePolicy.notFound", $"No archive policy has the number {number}: `alta session archive-policy list{ArchivePolicyProjectOption(project)}` numbers them.");
-        settings?.Announce(ArchivePoliciesSettingId, ArchivePoliciesJson(edit.After), ArchivePoliciesJson(edit.Before), OriginOf(context));
         var record = ArchivePolicyRecord(context, "alta.session.archive_policy.changed", edit.Changed!, number, project);
         record["change"] = "removed";
         // What was not applied cannot be added again as it was.
