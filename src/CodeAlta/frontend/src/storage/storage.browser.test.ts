@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "../browserTarget";
+import { regionalFormatScript } from "../testRegion";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 test("Storage edits valid durations only and measures independently without cleanup actions", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
@@ -62,6 +63,7 @@ test("Storage edits valid durations only and measures independently without clea
       oldScratchpadBytes: bytes ? "3145728" : "0", oldScratchpadFiles: bytes ? "12" : "0" } });
     await command("Page.enable");
     await command("Emulation.setDeviceMetricsOverride", { width: 1000, height: 1100, deviceScaleFactor: 1, mobile: false });
+    await command("Page.addScriptToEvaluateOnNewDocument", { source: regionalFormatScript() });
     await command("Page.navigate", { url: pathToFileURL(page).href });
     await until(`${amount} && ${state}.scans.length > 0`);
     assert.deepEqual(await evaluate(`[document.querySelector('#storage-scratchpad').checked, ${amount}.value, ${unit}.value, ${mode}.value, ${state}.saves.length]`), [true, "3", "months", "duration", 0]);
