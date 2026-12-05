@@ -201,6 +201,45 @@ internal sealed partial class ArtifactsService
     }
 
     /// <summary>
+    /// Removes a comment of the person from a thread, or removes the whole thread when <see cref="ArtifactCommentDeleteRequest.Comment"/>
+    /// is omitted. When a thread is removed, its review picture is cleaned up on a best-effort basis.
+    /// </summary>
+    [NeoRpcMethod("deleteComment")]
+    public async Task<ArtifactCommentsResponse> DeleteCommentAsync(ArtifactCommentDeleteRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, []);
+        if (string.IsNullOrEmpty(request.Thread) || request.Comment is "") return new("invalid", []);
+        ArtifactReviewThread? removedThread = null;
+        string? orphanPicture = null;
+        var response = await ChangeAsync(view, (comments, _) =>
+        {
+            var before = comments.Threads.FirstOrDefault(thread => thread?.Id == request.Thread);
+            var updated = request.Comment is null
+                ? ArtifactReview.DeleteThread(comments, request.Thread, ArtifactReviewAuthorKinds.User)
+                : ArtifactReview.DeleteComment(comments, request.Thread, request.Comment, ArtifactReviewAuthorKinds.User);
+            if (before is not null && !updated.Threads.Any(thread => thread?.Id == request.Thread) && PictureOf(before) is { } picture
+                && !updated.Threads.Any(thread => string.Equals(PictureOf(thread), picture, StringComparison.OrdinalIgnoreCase)))
+            {
+                removedThread = before;
+                orphanPicture = picture;
+            }
+            return updated;
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (response.Status == "ok" && removedThread is not null && orphanPicture is not null)
+        {
+            var reviewFolder = ArtifactService.GetReviewFolder(view.Folder);
+            if (PictureFileOf(reviewFolder, removedThread) is { } file)
+            {
+                try { file.Delete(); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* best-effort cleanup */ }
+            }
+        }
+
+        return response;
+    }
+
+    /// <summary>
     /// Sends open threads of the review to a session, as a prompt of the person: the threads the person was shown, and
     /// only as they were shown (<see cref="ArtifactCommentThread.Stamp"/>). The review is a file of the artifact, which
     /// somebody else may have written: sending is what makes the person ask for what they read. A session at work gets
@@ -539,6 +578,13 @@ internal sealed record ArtifactCommentReplyRequest(string ExpectedEpoch, string 
 /// <param name="Comment">The id of the comment.</param>
 /// <param name="Body">The new text of the comment.</param>
 internal sealed record ArtifactCommentEditRequest(string ExpectedEpoch, string Token, string Thread, string Comment, string Body);
+
+/// <summary>A request to remove a comment from a thread, or the whole thread when <paramref name="Comment"/> is null.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Token">The token of the view.</param>
+/// <param name="Thread">The id of the thread.</param>
+/// <param name="Comment">The id of the comment to remove, or null to remove the thread.</param>
+internal sealed record ArtifactCommentDeleteRequest(string ExpectedEpoch, string Token, string Thread, string? Comment = null);
 
 /// <summary>A request about a thread.</summary>
 /// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>

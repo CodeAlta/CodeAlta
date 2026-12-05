@@ -18,12 +18,14 @@ const initialThreads: ArtifactThread[] = [
     comments: [
       { id: "c1", author: "user", authorKind: "user", createdAt: "2026-12-05T10:00:00Z", body: "Make the title shorter." },
       { id: "c2", author: "codex", authorKind: "agent", createdAt: "2026-12-05T10:01:00Z", body: "Shortened to 4 words." },
+      { id: "c3", author: "user", authorKind: "user", createdAt: "2026-12-05T10:02:00Z", body: "Also tighten spacing." },
     ],
   },
 ];
 
 const fixture = {
   edits: [] as { source: string; threadId: string; commentId: string; body: string }[],
+  deletes: [] as { source: string; threadId: string; commentId: string | null }[],
   selected: [] as string[],
   popoverClosed: 0,
   failNext: false,
@@ -49,6 +51,21 @@ function Harness() {
     return true;
   };
 
+  const remove = (source: string) => async (threadId: string, commentId: string | null = null): Promise<boolean> => {
+    fixture.deletes.push({ source, threadId, commentId });
+    if (fixture.failNext) {
+      fixture.failNext = false;
+      return false;
+    }
+    setThreads(current => current.flatMap(thread => {
+      if (thread.id !== threadId) return [thread];
+      if (commentId === null) return [];
+      const next = thread.comments.filter(comment => comment.id !== commentId);
+      return next.length === 0 ? [] : [{ ...thread, comments: next }];
+    }));
+    return true;
+  };
+
   return createElement(
     "div",
     { style: { display: "flex", gap: "16px", position: "relative", width: "900px", height: "520px" } },
@@ -68,6 +85,7 @@ function Harness() {
         onAdd: () => undefined,
         onReply: async () => true,
         onEdit: edit("sidebar"),
+        onDelete: remove("sidebar"),
         onResolve: () => undefined,
         onSend: () => undefined,
         onSelectThread: thread => { fixture.selected.push(thread.id); },
@@ -83,6 +101,7 @@ function Harness() {
         busy: false,
         onReply: async () => true,
         onEdit: edit("inline"),
+        onDelete: remove("inline"),
         onResolve: () => undefined,
         onClose: () => { fixture.popoverClosed++; },
       }),

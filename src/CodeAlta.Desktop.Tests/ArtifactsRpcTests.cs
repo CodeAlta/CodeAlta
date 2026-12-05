@@ -317,6 +317,51 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task RemovingAnArtifactCommentOrThread_UpdatesTheReview_AndCleansUpItsPicture()
+    {
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "delete-report"), "Delete report");
+        File.WriteAllText(Path.Combine(report, "index.html"), "<!doctype html><h1>Title</h1>");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [] });
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch)
+        {
+            CapturePicture = (_, _, _, _, _, _, _, _) => Task.FromResult<byte[]?>(png),
+        };
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var captured = await service.CaptureAsync(new(Epoch, view.Token, 10, 10, 80, 40), "main", CancellationToken.None);
+        Assert.AreEqual("ok", captured.Status);
+        var opened = await service.CommentAsync(new(Epoch, view.Token, "index.html", "h1", "Title", null, "First comment.") { Picture = captured.Id }, CancellationToken.None);
+        var thread = opened.Threads.Single();
+        var picturePath = Path.Combine(report, "review", "pictures", $"{thread.Id}.png");
+        Assert.IsTrue(File.Exists(picturePath));
+
+        // Add an agent reply and a second user reply; deleting the second user reply leaves the thread and its picture intact.
+        await artifacts.ChangeReviewAsync(report, (comments, now) => ArtifactReview.Reply(comments, thread.Id, "codex", ArtifactReviewAuthorKinds.Agent, "Noted.", now), CancellationToken.None);
+        var withReply = await service.ReplyAsync(new(Epoch, view.Token, thread.Id, "Extra reply."), CancellationToken.None);
+        var agentCommentId = withReply.Threads[0].Comments[1].Id;
+        var extraReplyId = withReply.Threads[0].Comments[2].Id;
+
+        Assert.AreEqual("invalid", (await service.DeleteCommentAsync(new(Epoch, view.Token, "", null), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, ""), CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, "none"), CancellationToken.None)).Status);
+        Assert.AreEqual("failed", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, agentCommentId), CancellationToken.None)).Status);
+
+        var afterReplyDeleted = await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, extraReplyId), CancellationToken.None);
+        Assert.AreEqual("ok", afterReplyDeleted.Status);
+        Assert.AreEqual(2, afterReplyDeleted.Threads.Single().Comments.Count);
+        Assert.IsTrue(File.Exists(picturePath), "The thread still exists, so its picture stays.");
+
+        // Deleting the whole thread removes it and cleans up its orphaned picture file.
+        var afterThreadDeleted = await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, null), CancellationToken.None);
+        Assert.AreEqual("ok", afterThreadDeleted.Status);
+        Assert.IsEmpty(afterThreadDeleted.Threads);
+        Assert.IsFalse(File.Exists(picturePath), "Removing a thread cleans up its unreferenced review picture.");
+        Assert.AreEqual("not_found", (await service.DeleteCommentAsync(new(Epoch, view.Token, thread.Id, null), CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
     public async Task APlainHtmlFileOfAProject_IsShownAsAPage_WithNothingOfAnArtifact()
     {
         var site = Directory.CreateDirectory(Path.Combine(_contoso.ProjectPath, "site")).FullName;

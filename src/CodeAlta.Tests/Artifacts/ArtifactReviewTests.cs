@@ -76,6 +76,45 @@ public sealed class ArtifactReviewTests
     }
 
     [TestMethod]
+    public void APersonCanRemoveACommentOrWholeThread_WhileAgentsAreRefused()
+    {
+        var anchor = new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Element, Page = "index.html", Selector = "#chart", TextSnippet = "p95 latency" };
+        var comments = ArtifactReview.Open(new ArtifactReviewComments(), anchor, "abc123", "Alex", ArtifactReviewAuthorKinds.User, "First.", Now);
+        var t1 = comments.Threads[0].Id!;
+        comments = ArtifactReview.Reply(comments, t1, "CodeAlta", ArtifactReviewAuthorKinds.Agent, "Done.", Now.AddMinutes(1));
+        comments = ArtifactReview.Reply(comments, t1, "Alex", ArtifactReviewAuthorKinds.User, "One more tweak.", Now.AddMinutes(2));
+        var c1 = comments.Threads[0].Comments[0].Id!;
+        var cAgent = comments.Threads[0].Comments[1].Id!;
+        var cReply = comments.Threads[0].Comments[2].Id!;
+        comments = ArtifactReview.Open(comments, new ArtifactReviewAnchor { Kind = ArtifactReviewAnchorKinds.Document }, "abc123", "Alex", ArtifactReviewAuthorKinds.User, "Solo note.", Now.AddMinutes(3));
+        var t2 = comments.Threads[1].Id!;
+        var cSolo = comments.Threads[1].Comments[0].Id!;
+
+        // Removing a reply leaves the rest of the thread intact.
+        var withoutReply = ArtifactReview.DeleteComment(comments, t1, cReply, ArtifactReviewAuthorKinds.User);
+        Assert.HasCount(2, withoutReply.Threads);
+        CollectionAssert.AreEqual(new[] { c1, cAgent }, withoutReply.Threads[0].Comments.Select(static c => c.Id).ToArray());
+
+        // Removing the sole comment of a thread removes the thread itself so the review stays valid.
+        var withoutSolo = ArtifactReview.DeleteComment(withoutReply, t2, cSolo, ArtifactReviewAuthorKinds.User);
+        Assert.HasCount(1, withoutSolo.Threads);
+        Assert.AreEqual(t1, withoutSolo.Threads[0].Id);
+        Assert.AreEqual(ArtifactManifestState.Current, ArtifactReview.Read(ArtifactReview.Write(withoutSolo)).State);
+
+        // Removing a whole thread (even when an agent has replied) removes it completely.
+        var empty = ArtifactReview.DeleteThread(withoutSolo, t1, ArtifactReviewAuthorKinds.User);
+        Assert.IsEmpty(empty.Threads);
+        Assert.AreEqual(ArtifactManifestState.Current, ArtifactReview.Read(ArtifactReview.Write(empty)).State);
+
+        // Refusals: agents cannot delete, person cannot delete an agent's comment individually, unknown ids throw.
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.DeleteComment(comments, t1, cReply, ArtifactReviewAuthorKinds.Agent));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.DeleteComment(comments, t1, cAgent, ArtifactReviewAuthorKinds.User));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ArtifactReview.DeleteThread(comments, t1, ArtifactReviewAuthorKinds.Agent));
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.DeleteThread(comments, "no-thread", ArtifactReviewAuthorKinds.User));
+        Assert.ThrowsExactly<KeyNotFoundException>(() => ArtifactReview.DeleteComment(comments, t1, "no-comment", ArtifactReviewAuthorKinds.User));
+    }
+
+    [TestMethod]
     public void TheComments_AreSavedInTheReviewFolder_AndReadBackWithWhatThisVersionDoesNotKnow()
     {
         var folder = Path.Combine(Path.GetTempPath(), "codealta-artifact-review-" + Guid.NewGuid().ToString("N"), "review");

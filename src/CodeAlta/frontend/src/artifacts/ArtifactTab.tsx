@@ -2049,6 +2049,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 pageTitle={pageTitleOf}
                 onReply={(threadId, body) => reviewed(current => host!.reply(current, threadId, body))}
                 onEdit={(threadId, commentId, body) => reviewed(current => host!.editComment(current, threadId, commentId, body))}
+                onDelete={(threadId, commentId) => reviewed(current => host!.deleteComment(current, threadId, commentId ?? null))}
                 onResolve={threadId => {
                   const remainingOpen = activePinThreads.filter(th => th.status === "open" && th.id !== threadId).length;
                   void reviewed(current => host!.resolve(current, threadId), () => {
@@ -2140,6 +2141,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
               onPicture={thread => host!.picture(view, thread)}
               onReply={(thread, body) => reviewed(current => host!.reply(current, thread, body))}
               onEdit={(thread, comment, body) => reviewed(current => host!.editComment(current, thread, comment, body))}
+              onDelete={(thread, comment) => reviewed(current => host!.deleteComment(current, thread, comment ?? null))}
               onResolve={thread => void reviewed(current => host!.resolve(current, thread))}
               onSend={sendReview} onSelectThread={selectThreadInPanel} note={reviewNote} />
           </>}

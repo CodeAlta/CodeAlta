@@ -127,6 +127,7 @@
 .artifact-inline-thread-item { display: grid; gap: 5px; padding-top: 6px; border-top: 1px solid var(--line); }
 .artifact-inline-thread-item:first-child { padding-top: 0; border-top: 0; }
 .artifact-inline-thread-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.artifact-inline-thread-actions { display: inline-flex; align-items: center; gap: 4px; }
 .artifact-inline-reply-row { display: flex; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .artifact-inline-reply-input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
 .artifact-thread > header { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -134,8 +135,8 @@
 .artifact-thread-comment-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .artifact-thread-comment strong { display: block; font-size: 12px; }
 .artifact-thread-comment-edited { color: var(--muted); font-size: 11px; }
+.artifact-thread-comment-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
 .artifact-comment-edit-btn {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -155,6 +156,7 @@
 .artifact-comment-edit-btn:hover,
 .artifact-comment-edit-btn:focus-visible { opacity: 1; }
 .artifact-comment-edit-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
+.artifact-comment-delete-btn:hover:not(:disabled) { color: var(--red); }
 .artifact-comment-edit-btn:disabled { opacity: 0.25; cursor: default; }
 .artifact-comment-edit-form { margin-top: 4px; }
 .artifact-inline-edit-form { display: grid; gap: 6px; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg); }
@@ -167,7 +169,7 @@
 .artifact-thread-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .artifact-thread-picture img { max-width: 100%; max-height: 240px; border: 1px solid var(--panel-border, rgba(127, 127, 127, .4)); border-radius: 3px; }
 .artifact-comment-selector { display: block; padding: 2px 5px; overflow-wrap: anywhere; border-radius: 3px; background: var(--panel-2); color: var(--muted); font-family: var(--code-font); font-size: 11px; }
-.artifact-comment-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.artifact-comment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .artifact-comments > footer { display: flex; flex-direction: column; gap: 6px; flex: none; padding: 8px 10px; border-top: 1px solid var(--line); }
 .artifact-comments > footer p { margin: 0; color: var(--muted); }
 .artifact-comments-target { font-size: 12px; color: var(--muted); }

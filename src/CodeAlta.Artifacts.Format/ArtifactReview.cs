@@ -348,6 +348,67 @@ public static class ArtifactReview
         return Change(comments, threadId, static thread => thread with { Status = ArtifactReviewStatuses.Resolved });
     }
 
+    /// <summary>Removes a thread from the review. Only a person does this.</summary>
+    /// <param name="comments">The comments of the review.</param>
+    /// <param name="threadId">The id of the thread.</param>
+    /// <param name="authorKind">Who asks: one of <see cref="ArtifactReviewAuthorKinds"/>.</param>
+    /// <returns>The comments without that thread.</returns>
+    /// <exception cref="ArgumentException">The author kind is not one of the two.</exception>
+    /// <exception cref="UnauthorizedAccessException">An agent asks.</exception>
+    /// <exception cref="KeyNotFoundException">No thread has that id.</exception>
+    public static ArtifactReviewComments DeleteThread(ArtifactReviewComments comments, string threadId, string authorKind)
+    {
+        ArgumentNullException.ThrowIfNull(comments);
+        ArgumentException.ThrowIfNullOrEmpty(threadId);
+        if (!ArtifactReviewAuthorKinds.IsKnown(authorKind)) throw new ArgumentException("The author kind must be `user` or `agent`.", nameof(authorKind));
+        if (authorKind != ArtifactReviewAuthorKinds.User) throw new UnauthorizedAccessException("Only a person removes a thread of a review.");
+        var threads = comments.Threads.ToList();
+        var index = threads.FindIndex(thread => thread?.Id == threadId);
+        if (index < 0) throw new KeyNotFoundException($"The review has no thread '{threadId}'.");
+        threads.RemoveAt(index);
+        return comments with { Threads = threads };
+    }
+
+    /// <summary>
+    /// Removes a comment of a person from a thread. When it is the last comment of the thread, the thread itself is removed.
+    /// </summary>
+    /// <param name="comments">The comments of the review.</param>
+    /// <param name="threadId">The id of the thread.</param>
+    /// <param name="commentId">The id of the comment.</param>
+    /// <param name="authorKind">Who asks: one of <see cref="ArtifactReviewAuthorKinds"/>.</param>
+    /// <returns>The comments without that comment (or without the thread when it was the last comment).</returns>
+    /// <exception cref="ArgumentException">The author kind is not one of the two.</exception>
+    /// <exception cref="UnauthorizedAccessException">An agent asks, or the comment was not written by a person.</exception>
+    /// <exception cref="KeyNotFoundException">No thread or comment has that id.</exception>
+    public static ArtifactReviewComments DeleteComment(ArtifactReviewComments comments, string threadId, string commentId, string authorKind)
+    {
+        ArgumentNullException.ThrowIfNull(comments);
+        ArgumentException.ThrowIfNullOrEmpty(threadId);
+        ArgumentException.ThrowIfNullOrEmpty(commentId);
+        if (!ArtifactReviewAuthorKinds.IsKnown(authorKind)) throw new ArgumentException("The author kind must be `user` or `agent`.", nameof(authorKind));
+        if (authorKind != ArtifactReviewAuthorKinds.User) throw new UnauthorizedAccessException("Only a person removes a comment of a review.");
+        var threads = comments.Threads.ToList();
+        var threadIndex = threads.FindIndex(thread => thread?.Id == threadId);
+        if (threadIndex < 0) throw new KeyNotFoundException($"The review has no thread '{threadId}'.");
+        var thread = threads[threadIndex];
+        var list = thread.Comments.ToList();
+        var commentIndex = list.FindIndex(comment => comment?.Id == commentId);
+        if (commentIndex < 0) throw new KeyNotFoundException($"The thread '{threadId}' has no comment '{commentId}'.");
+        if (list[commentIndex].AuthorKind != ArtifactReviewAuthorKinds.User)
+            throw new UnauthorizedAccessException("Only a comment of a person can be removed.");
+        if (list.Count == 1)
+        {
+            threads.RemoveAt(threadIndex);
+            return comments with { Threads = threads };
+        }
+
+        if (commentIndex == 0 && list[0].Attachments is { Count: > 0 } attachments && list[1].Attachments is not { Count: > 0 })
+            list[1] = list[1] with { Attachments = attachments };
+        list.RemoveAt(commentIndex);
+        threads[threadIndex] = thread with { Comments = list };
+        return comments with { Threads = threads };
+    }
+
     /// <summary>Reads the comments of the review of an artifact folder; none when the file is not there.</summary>
     /// <param name="reviewFolder">The review folder of the artifact.</param>
     /// <returns>What reading gave.</returns>

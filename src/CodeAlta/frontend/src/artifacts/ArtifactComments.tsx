@@ -119,7 +119,7 @@ function ThreadPicture({ read }: { read: () => Promise<string | null> }) {
  * The review of an artifact, beside its page: the person points at an element or comments the artifact as a whole,
  * answers and resolves the threads, and sends what is open to a session. An agent answers with `alta artifact comment`.
  */
-export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, pageTitle, activeThreadId, activeArtboardTitle, onPoint, onWhole, onThisArtboard, onCancelDraft, onAdd, onReply, onEdit, onResolve, onSend, onPicture, onSelectThread }: {
+export function ArtifactComments({ threads, problem, note, pointing, draft, sessions, busy, width, pageTitle, activeThreadId, activeArtboardTitle, onPoint, onWhole, onThisArtboard, onCancelDraft, onAdd, onReply, onEdit, onDelete, onResolve, onSend, onPicture, onSelectThread }: {
   /** The threads; null while they are read. */
   threads: readonly ArtifactThread[] | null;
   /** Why the last request failed. */
@@ -149,6 +149,8 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   onReply: (thread: string, body: string) => Promise<boolean>;
   /** Changes the text of a comment of a person in a thread; resolves to whether it was kept. */
   onEdit?: (thread: string, comment: string, body: string) => Promise<boolean>;
+  /** Removes a comment of a person from a thread, or the whole thread when `comment` is omitted; resolves to whether it was kept. */
+  onDelete?: (thread: string, comment?: string | null) => Promise<boolean>;
   onResolve: (thread: string) => void;
   onSend: (sessionId: string) => void;
   /** Reads the picture of what a thread is about, as the address of an image; null when it has none that can be read. */
@@ -162,6 +164,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
   const [reply, setReply] = useState("");
   const [editing, setEditing] = useState<Readonly<{ threadId: string; commentId: string; original: string }> | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<Readonly<{ threadId: string; commentId: string | null }> | null>(null);
   const editInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [to, setTo] = useState("");
   // A new draft starts empty; the session that is chosen stays one that is offered.
@@ -175,10 +178,15 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     el.setSelectionRange(len, len);
   }, [editing?.threadId, editing?.commentId]);
   useEffect(() => {
-    if (!editing || !threads) return;
-    const exists = threads.some(thread => thread.id === editing.threadId && thread.comments.some(comment => comment.id === editing.commentId));
-    if (!exists) { setEditing(null); setEditBody(""); }
-  }, [threads, editing]);
+    if (!threads) return;
+    if (editing && !threads.some(thread => thread.id === editing.threadId && thread.comments.some(comment => comment.id === editing.commentId))) {
+      setEditing(null); setEditBody("");
+    }
+    if (confirmDelete && !threads.some(thread => thread.id === confirmDelete.threadId
+      && (confirmDelete.commentId === null || thread.comments.some(comment => comment.id === confirmDelete.commentId)))) {
+      setConfirmDelete(null);
+    }
+  }, [threads, editing, confirmDelete]);
   const target = sessions.some(session => session.id === to) ? to : sessions[0]?.id ?? "";
   const open = threads ? openThreads(threads) : 0;
   const add = () => { if (body.trim() && !busy) onAdd(body.trim()); };
@@ -191,6 +199,7 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
     if (!onEdit || busy || comment.authorKind !== "user") return;
     setReplying(null);
     setReply("");
+    setConfirmDelete(null);
     setEditing({ threadId, commentId: comment.id, original: comment.body });
     setEditBody(comment.body);
   };
@@ -206,6 +215,22 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
         setEditing(current => current?.threadId === threadId && current.commentId === commentId ? null : current);
         setEditBody(current => current.trim() === next ? "" : current);
       }
+    });
+  };
+  const startDelete = (threadId: string, commentId: string | null = null) => {
+    if (!onDelete || busy) return;
+    setReplying(null);
+    setReply("");
+    setEditing(null);
+    setEditBody("");
+    setConfirmDelete({ threadId, commentId });
+  };
+  const cancelDelete = () => setConfirmDelete(null);
+  const runDelete = () => {
+    if (!confirmDelete || !onDelete || busy) return;
+    const { threadId, commentId } = confirmDelete;
+    void onDelete(threadId, commentId).then(kept => {
+      if (kept) setConfirmDelete(current => current?.threadId === threadId && current.commentId === commentId ? null : current);
     });
   };
 
@@ -255,25 +280,48 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
             </header>
             {thread.selector && <code className="artifact-comment-selector">{thread.selector}</code>}
             {thread.hasPicture && onPicture && <ThreadPicture key={thread.id} read={() => onPicture(thread.id)} />}
-            {thread.comments.map(comment => {
+            {thread.comments.map((comment, index) => {
               const author = commentAuthor(comment);
               const canEdit = Boolean(onEdit && comment.authorKind === "user");
+              const canDeleteReply = Boolean(onDelete && comment.authorKind === "user" && thread.comments.length > 1 && index > 0);
               const isEditing = editing?.threadId === thread.id && editing.commentId === comment.id;
+              const isConfirmingReplyDelete = confirmDelete?.threadId === thread.id && confirmDelete.commentId === comment.id;
               return <div key={comment.id} className="artifact-thread-comment" data-author={comment.authorKind} data-editing={isEditing || undefined}>
                 <div className="artifact-thread-comment-head">
                   <strong>{author.label ? t(author.label) : author.text}</strong>
                   {comment.updatedAt && <span className="artifact-thread-comment-edited" title={comment.updatedAt}>{t("edited")}</span>}
-                  {canEdit && !isEditing && (
-                    <button
-                      type="button"
-                      className="artifact-comment-edit-btn"
-                      disabled={busy}
-                      aria-label={t("Edit comment")}
-                      title={t("Edit comment")}
-                      onClick={event => { event.stopPropagation(); startEdit(thread.id, comment); }}
-                    >
-                      <AppIcon name="edit" size={12} />
-                    </button>
+                  {!isEditing && (canEdit || canDeleteReply) && (
+                    <span className="artifact-thread-comment-actions" onClick={event => event.stopPropagation()}>
+                      {isConfirmingReplyDelete ? <>
+                        <Button size="small" variant="minimal" disabled={busy} onClick={cancelDelete}>{t("Keep")}</Button>
+                        <Button size="small" intent="danger" disabled={busy} onClick={runDelete}>{t("Delete")}</Button>
+                      </> : <>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            className="artifact-comment-edit-btn"
+                            disabled={busy}
+                            aria-label={t("Edit comment")}
+                            title={t("Edit comment")}
+                            onClick={() => startEdit(thread.id, comment)}
+                          >
+                            <AppIcon name="edit" size={12} />
+                          </button>
+                        )}
+                        {canDeleteReply && (
+                          <button
+                            type="button"
+                            className="artifact-comment-edit-btn artifact-comment-delete-btn"
+                            disabled={busy}
+                            aria-label={t("Delete comment")}
+                            title={t("Delete comment")}
+                            onClick={() => startDelete(thread.id, comment.id)}
+                          >
+                            <AppIcon name="trash" size={12} />
+                          </button>
+                        )}
+                      </>}
+                    </span>
                   )}
                 </div>
                 {isEditing
@@ -298,9 +346,15 @@ export function ArtifactComments({ threads, problem, note, pointing, draft, sess
                   <Button size="small" intent="primary" disabled={!reply.trim() || busy} onClick={() => answer(thread.id)}>{t("Reply")}</Button>
                 </div>
               </div>
+              : confirmDelete?.threadId === thread.id && confirmDelete.commentId === null
+              ? <div className="artifact-comment-actions" onClick={e => e.stopPropagation()}>
+                <Button size="small" variant="minimal" disabled={busy} onClick={cancelDelete}>{t("Keep")}</Button>
+                <Button size="small" intent="danger" disabled={busy} onClick={runDelete}>{t("Delete")}</Button>
+              </div>
               : <div className="artifact-comment-actions" onClick={e => e.stopPropagation()}>
-                <Button size="small" variant="minimal" disabled={busy} onClick={() => { cancelEdit(); setReplying(thread.id); setReply(""); }}>{t("Reply")}</Button>
+                <Button size="small" variant="minimal" disabled={busy} onClick={() => { cancelEdit(); cancelDelete(); setReplying(thread.id); setReply(""); }}>{t("Reply")}</Button>
                 {thread.status !== "resolved" && <Button size="small" variant="minimal" icon={<AppIcon name="check" size={14} />} disabled={busy} onClick={() => onResolve(thread.id)}>{t("Resolve")}</Button>}
+                {onDelete && <Button size="small" variant="minimal" icon={<AppIcon name="trash" size={14} />} disabled={busy} title={t("Delete comment")} onClick={() => startDelete(thread.id)}>{t("Delete")}</Button>}
               </div>}
           </article>;
         })}

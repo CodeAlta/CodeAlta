@@ -178,6 +178,7 @@ export const artifactMessages = {
   "The comments of this artifact cannot be read.": ["No se pueden leer los comentarios de este artefacto.", "Les commentaires de cet artefact ne peuvent pas être lus.", "Die Kommentare dieses Artefakts können nicht gelesen werden.", "このアーティファクトのコメントを読み取れません。", "无法读取此工件的评论。"],
   "A person": ["Una persona", "Une personne", "Eine Person", "人", "某人"],
   "Edit comment": ["Editar comentario", "Modifier le commentaire", "Kommentar bearbeiten", "コメントを編集", "编辑评论"],
+  "Delete comment": ["Eliminar comentario", "Supprimer le commentaire", "Kommentar löschen", "コメントを削除", "删除评论"],
   "edited": ["editado", "modifié", "bearbeitet", "編集済み", "已编辑"],
   "This copy came from outside your projects: it is shown here, and not given to a web browser.": ["Esta copia vino de fuera de sus proyectos: se muestra aquí y no se entrega a un navegador web.", "Cette copie vient de l’extérieur de vos projets : elle est affichée ici, et n’est pas confiée à un navigateur web.", "Diese Kopie stammt von außerhalb Ihrer Projekte: Sie wird hier angezeigt und nicht an einen Webbrowser übergeben.", "このコピーはプロジェクトの外部から来たものです。ここに表示され、Web ブラウザーには渡されません。", "此副本来自您的项目之外：它在此处显示，不会交给网页浏览器。"],
   "The artifact could not be shown in the browser.": ["No se pudo mostrar el artefacto en el navegador.", "L’artefact n’a pas pu être affiché dans le navigateur.", "Das Artefakt konnte nicht im Browser angezeigt werden.", "アーティファクトをブラウザーに表示できませんでした。", "无法在浏览器中显示工件。"],
