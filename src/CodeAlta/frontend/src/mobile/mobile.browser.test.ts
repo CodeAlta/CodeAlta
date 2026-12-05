@@ -591,6 +591,15 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     assert.equal(await evaluate("document.getElementById('delete-name').textContent"), "Faster parser");
     await click("#delete-keep");
     assert.equal(count("POST", "/api/sessions/new1/delete"), 0, "Keep it deletes nothing");
+    // A browser history change is not blocked by a modal sheet. It must not retarget the confirmation.
+    await click("#bar-more");
+    await evaluate(tapMenuItem("#menu-delete"));
+    await waitFor(shown("#delete-confirm"), "the confirmation before navigation");
+    await evaluate("location.hash = '#/session/s1'");
+    await waitFor(`location.hash === "#/session/s1" && document.getElementById("delete-sheet").hidden`, "navigation dismissed the old confirmation");
+    assert.equal(count("POST", "/api/sessions/s1/delete"), 0, "the newly opened session was not confirmed");
+    await evaluate("location.hash = '#/session/new1'");
+    await waitFor(`document.querySelector('#detail-title').textContent === "Faster parser"`, "the original session again");
     await click("#bar-more");
     await evaluate(tapMenuItem("#menu-delete"));
     await click("#delete-confirm");

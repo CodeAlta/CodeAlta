@@ -1864,12 +1864,15 @@ export function startMobile(window: Window & typeof globalThis) {
   }
 
   // ---- Rename and delete, from "⋯" beside the prompt ----
-  const renameSheet = createSheet(document, $("rename-sheet")), deleteSheet = createSheet(document, $("delete-sheet"));
+  let renameTarget: string | null = null, deleteTarget: string | null = null;
+  const renameSheet = createSheet(document, $("rename-sheet"), () => { renameTarget = null; });
+  const deleteSheet = createSheet(document, $("delete-sheet"), () => { deleteTarget = null; });
   const renameInput = $<HTMLInputElement>("rename-title"), renameNote = $("rename-note"), renameSave = $<HTMLButtonElement>("rename-save");
   let renaming = false;
   $("menu-rename").addEventListener("click", () => barMenu.close(() => {
     const id = detail.id;
     if (!id) return;
+    renameTarget = id;
     renameInput.value = sessions.view(id)?.title ?? "";
     renameNote.textContent = "";
     renameSheet.open(renameInput);
@@ -1878,8 +1881,8 @@ export function startMobile(window: Window & typeof globalThis) {
   $("rename-cancel").addEventListener("click", () => renameSheet.close());
   $("rename-form").addEventListener("submit", event => { event.preventDefault(); void rename(); });
   async function rename() {
-    const id = detail.id, title = renameInput.value.trim();
-    if (!id || renaming) return;
+    const id = renameTarget, title = renameInput.value.trim();
+    if (!id || id !== detail.id || renaming) return;
     if (!title) { renameNote.textContent = "A title is not empty."; return; }
     if (title === sessions.view(id)?.title) { renameSheet.close(); return; }
     renaming = true;
@@ -1887,13 +1890,13 @@ export function startMobile(window: Window & typeof globalThis) {
     try {
       await api.rename(id, title);
     } catch (error) {
-      if (!(error instanceof SignedOutError)) renameNote.textContent = `Not renamed: ${failureText(error, host)}`;
+      if (renameTarget === id && !(error instanceof SignedOutError)) renameNote.textContent = `Not renamed: ${failureText(error, host)}`;
       return;
     } finally {
       renaming = false;
       renameSave.disabled = false;
     }
-    renameSheet.close();
+    if (renameTarget === id) renameSheet.close();
     // The title the server keeps (trimmed, as the desktop keeps it); when this read fails, the next read of the list shows it.
     try { sessions.applySession(await api.session(id)); } catch { scheduleListRead(0); }
     if (detail.id === id) showDetailHead();
@@ -1902,14 +1905,15 @@ export function startMobile(window: Window & typeof globalThis) {
   $("menu-delete").addEventListener("click", () => barMenu.close(() => {
     const id = detail.id;
     if (!id) return;
+    deleteTarget = id;
     $("delete-name").textContent = sessions.view(id)?.title || "Untitled session";
     deleteSheet.open($("delete-keep"));
   }));
   $("delete-keep").addEventListener("click", () => deleteSheet.close());
   $("delete-confirm").addEventListener("click", () => {
-    const id = detail.id;
+    const id = deleteTarget;
     deleteSheet.close();
-    if (!id) return;
+    if (!id || id !== detail.id) return;
     const title = sessions.view(id)?.title || "Session";
     window.location.hash = "#/";
     void leave(id, () => api.remove(id), "Not deleted").then(() => showToast(`Deleted “${shortTitle(title)}”`), () => { /* said by leave */ });
@@ -1926,6 +1930,10 @@ export function startMobile(window: Window & typeof globalThis) {
     let id: string | null = opened === null ? null : localKey(opened, machines.find(m => m.this)?.deviceId);
     const creating = hash === "#/new" && !signedOut;
     if (signedOut) id = null;
+    if (id !== detail.id) {
+      renameSheet.close();
+      deleteSheet.close();
+    }
     const returning = !id && !creating && $("home").hidden;
     // What shows changed under the menu: it closes, and the bar takes the commands of this page.
     barMenu.dismiss();
