@@ -670,6 +670,15 @@ type = "fake-agent"
         StringAssert.Contains(invalid.Message, "models.tiers.quick[1]");
         Assert.IsTrue(invalid.Tiers.All(static list => list.Targets.Count == 0));
 
+        // Saving the tiers repairs them, and keeps Adaptive, which could not be read while they were wrong.
+        File.WriteAllText(fixture.ConfigPath, "[models.tiers]\nquick = [\"haiku\"]\n\n[models.adaptive]\nlevel = \"max\"\n\n[models.adaptive.medium]\nmodel = \"codex:gpt-6.1-sol@low\"\n");
+        Assert.AreEqual("invalid", ReadTiers(service, new(Epoch)).Status);
+        var repaired = SaveTiers(service, new(Epoch, [new("quick", [new("claude-code", "haiku", ["High"])])], new(false, true, true, false, 5)));
+        Assert.AreEqual("ok", repaired.Status);
+        Assert.AreEqual("haiku", repaired.Tiers.Single(static list => list.Tier == "quick").Targets.Single().ModelId);
+        Assert.AreEqual("max", repaired.Adaptive!.Level);
+        Assert.AreEqual("gpt-6.1-sol", repaired.Adaptive.Levels.Single().Model.ModelId);
+
         Assert.AreEqual("stale_epoch", ReadTiers(service, new("another")).Status);
         Assert.AreEqual("unavailable", ReadTiers(new GlobalConfigService(), new(Epoch)).Status);
     }

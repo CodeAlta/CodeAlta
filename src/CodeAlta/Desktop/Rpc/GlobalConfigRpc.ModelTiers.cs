@@ -150,13 +150,6 @@ internal sealed partial class GlobalConfigService
         return await ModelTiersAsync(new(request.ExpectedEpoch), cancellationToken).ConfigureAwait(false);
     }
 
-    // Adaptive as the file sets it up, read under the gate; none when the file cannot be read, which a save then fixes.
-    private AdaptiveModelSettings? LoadAdaptive()
-    {
-        try { return _store!.LoadGlobalModelSettings().Adaptive; }
-        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException) { return null; }
-    }
-
     /// <summary>
     /// Saves the tiers of models and the fallback, or with a space the tiers and the fallback of that space
     /// (<c>UseGlobal</c> gives it the global ones again). A target that is not one is refused with what is wrong.
@@ -230,8 +223,9 @@ internal sealed partial class GlobalConfigService
         {
             try
             {
-                // The tiers and the fallback are saved here: Adaptive stays as the file has it.
-                _store.SaveGlobalModelSettings(settings with { Adaptive = LoadAdaptive() });
+                // The tiers and the fallback are saved here: Adaptive stays as the file writes it, also when this save
+                // repairs tiers the file writes wrong, which nothing can read then.
+                _store.SaveGlobalModelTiers(settings.Tiers, settings.Fallback);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or FormatException)
             {

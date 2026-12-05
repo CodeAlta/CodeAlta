@@ -297,6 +297,31 @@ public sealed partial class CodeAltaConfigStore
         Save(_options.ConfigPath, document);
     }
 
+    /// <summary>
+    /// Saves the global model tiers and provider fallback, and keeps <c>[models.adaptive]</c> as the file writes it:
+    /// the save that repairs tiers the file writes wrong, which <see cref="LoadGlobalModelSettings"/> cannot read then.
+    /// </summary>
+    /// <param name="tiers">The tiers.</param>
+    /// <param name="fallback">The fallback.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="InvalidDataException">The existing configuration is invalid.</exception>
+    /// <exception cref="IOException">The configuration cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
+    public void SaveGlobalModelTiers(ModelTiers.ModelTierSettings tiers, ModelTiers.ModelFallbackSettings fallback)
+    {
+        ArgumentNullException.ThrowIfNull(tiers);
+        ArgumentNullException.ThrowIfNull(fallback);
+        ThrowIfReadOnly();
+        using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
+        var document = LoadDocument(_options.ConfigPath);
+        var adaptive = document.Models?.Adaptive;
+        var models = new ModelTiers.ModelSettings(tiers, fallback).ToDocument();
+        if (adaptive is not null) (models ??= new CodeAltaModelSettingsDocument()).Adaptive = adaptive;
+        document.Models = models;
+        Save(_options.ConfigPath, document);
+    }
+
     /// <summary>Reads global cleanup policy. Only an actually missing file uses the enabled defaults.</summary>
     /// <remarks>Unlike a File.Exists probe, an inaccessible file must not look like permission to delete.</remarks>
     /// <exception cref="InvalidDataException">The configuration or duration is invalid.</exception>
