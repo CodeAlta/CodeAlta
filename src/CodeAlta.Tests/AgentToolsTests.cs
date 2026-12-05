@@ -2585,10 +2585,67 @@ public sealed class AgentToolsTests
         CollectionAssert.AreEqual((byte[])[.. "new é\n"u8], await RunAsync("write_file", "plain.txt", [.. "old\n"u8], new { path = "plain.txt", content = "new é\n" }));
         CollectionAssert.AreEqual((byte[])[.. "new é\n"u8], await RunAsync("write_file", "created.txt", null, new { path = "created.txt", content = "new é\n" }));
         CollectionAssert.AreEqual(mark, await RunAsync("write_file", "emptied.txt", [.. mark, .. "old\n"u8], new { path = "emptied.txt", content = "" }));
-        // The mark of another encoding says how the file is written: it is written again that way, with its mark.
+        // A content that starts with the mark itself, as a text read with it does, does not give the file a second one;
+        // in a file that had none, it is what the caller wrote.
+        CollectionAssert.AreEqual((byte[])[.. mark, .. "new\n"u8], await RunAsync("write_file", "twice.txt", [.. mark, .. "old\n"u8], new { path = "twice.txt", content = "﻿new\n" }));
+        CollectionAssert.AreEqual((byte[])[.. mark, .. "new\n"u8], await RunAsync("write_file", "asked.txt", [.. "old\n"u8], new { path = "asked.txt", content = "﻿new\n" }));
+        // The mark of another encoding says how the file is written: it is written again that way, with its mark, and
+        // with its line endings, though its bytes hold zeros as those of a binary file do.
         var utf16 = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
-        CollectionAssert.AreEqual((byte[])[.. utf16.GetPreamble(), .. utf16.GetBytes("new é\n")],
+        CollectionAssert.AreEqual((byte[])[.. utf16.GetPreamble(), .. utf16.GetBytes("new é\r\n")],
             await RunAsync("write_file", "wide.rc", [.. utf16.GetPreamble(), .. utf16.GetBytes("old\r\n")], new { path = "wide.rc", content = "new é\n" }));
+    }
+
+    [TestMethod]
+    public async Task WriteAndReplaceTools_RefuseWhatWouldDamageAFile_AndLeaveItAsItIs()
+    {
+        using var temp = TestTempDirectory.Create();
+        var tools = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path));
+
+        async Task<AgentToolResult> RunAsync(string tool, object arguments)
+        {
+            var definition = tools.Single(candidate => candidate.Spec.Name == tool);
+            using var args = JsonDocument.Parse(JsonSerializer.Serialize(arguments));
+            return await definition.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool, args.RootElement.Clone()),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+
+        // A byte that is no UTF-8, as in a file of an older encoding, would be written back as another character, also
+        // far from the edit: the edit is refused, and the file is as it was.
+        var legacy = Path.Combine(temp.Path, "legacy.txt");
+        byte[] bytes = [.. "caf"u8, 0xE9, .. "\nvalue = 1\n"u8];
+        await File.WriteAllBytesAsync(legacy, bytes).ConfigureAwait(false);
+        var edit = await RunAsync("replace_in_file", new { path = "legacy.txt", old_string = "value = 1", new_string = "value = 2" });
+        Assert.IsFalse(edit.Success);
+        StringAssert.Contains(edit.Error, "not valid UTF-8 text");
+        CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(legacy).ConfigureAwait(false));
+        // Written again whole, nothing of it is kept: that is what the caller asks.
+        Assert.IsTrue((await RunAsync("write_file", new { path = "legacy.txt", content = "value = 2\n" })).Success);
+        CollectionAssert.AreEqual((byte[])[.. "value = 2\n"u8], await File.ReadAllBytesAsync(legacy).ConfigureAwait(false));
+
+        // A file that cannot be read, though it can be written, may start with a mark: it is not written over without it.
+        var hidden = Path.Combine(temp.Path, "hidden.txt");
+        byte[] marked = [0xEF, 0xBB, 0xBF, .. "old\n"u8];
+        await File.WriteAllBytesAsync(hidden, marked).ConfigureAwait(false);
+        AgentToolResult refused;
+        if (OperatingSystem.IsWindows())
+        {
+            // Another program holds it open and lets others write, not read.
+            await using var held = new FileStream(hidden, FileMode.Open, FileAccess.Write, FileShare.Write);
+            refused = await RunAsync("write_file", new { path = "hidden.txt", content = "new\n" });
+        }
+        else
+        {
+            // The administrator reads every file: there is nothing to refuse for them.
+            if (Environment.UserName == "root") return;
+            File.SetUnixFileMode(hidden, UnixFileMode.UserWrite);
+            refused = await RunAsync("write_file", new { path = "hidden.txt", content = "new\n" });
+            File.SetUnixFileMode(hidden, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        Assert.IsFalse(refused.Success);
+        StringAssert.Contains(refused.Error, "to keep its byte order mark");
+        CollectionAssert.AreEqual(marked, await File.ReadAllBytesAsync(hidden).ConfigureAwait(false));
     }
 
     [TestMethod]

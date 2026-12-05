@@ -1195,9 +1195,19 @@ public static partial class AgentBuiltInToolFactory
             Directory.CreateDirectory(parentDirectory);
         }
 
-        var kept = existed ? await LineEndingToKeepAsync(resolution.FullPath, content, cancellationToken).ConfigureAwait(false) : null;
-        // A file written again keeps the byte order mark it had; a new one, as one that had none, gets none.
-        var encoding = existed ? EncodingToKeep(resolution.FullPath) : AgentTextFile.Unmarked;
+        // A file written again keeps the byte order mark it had; a new one, as one that had none, gets none. A file whose
+        // start cannot be read is not written over: its mark, and the encoding it says, would be lost without a word.
+        Encoding encoding;
+        try
+        {
+            encoding = existed ? AgentTextFile.EncodingOfFile(resolution.FullPath) : AgentTextFile.Unmarked;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return Failure($"write_file could not read '{resolution.DisplayPath}' to keep its byte order mark: {exception.Message}");
+        }
+
+        var kept = existed ? await LineEndingToKeepAsync(resolution.FullPath, content, encoding, cancellationToken).ConfigureAwait(false) : null;
         await File.WriteAllBytesAsync(resolution.FullPath, AgentTextFile.Encode(kept is null ? content : AgentLineEndings.With(content, kept), encoding), cancellationToken)
             .ConfigureAwait(false);
         var verb = existed ? "Wrote" : "Created";
@@ -1247,7 +1257,15 @@ public static partial class AgentBuiltInToolFactory
         }
 
         // Read with its byte order mark apart, which the file keeps when it is written again.
-        var file = await AgentTextFile.ReadAsync(resolution.FullPath, cancellationToken).ConfigureAwait(false);
+        AgentTextFile file;
+        try
+        {
+            file = await AgentTextFile.ReadAsync(resolution.FullPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidDataException exception)
+        {
+            return Failure($"replace_in_file cannot edit '{resolution.DisplayPath}': {exception.Message}.");
+        }
         // The edits apply in their order, each to the text the edits before it left; one that fails changes nothing.
         var updated = file.Text;
         var replacedCount = 0;
@@ -1687,27 +1705,13 @@ public static partial class AgentBuiltInToolFactory
         return updated.Append(text, from, text.Length - from).ToString();
     }
 
-    // The encoding an existing file is written again with: the one its byte order mark says, or UTF-8 without a mark,
-    // also for a file whose start cannot be read (the write says what is wrong with it).
-    private static Encoding EncodingToKeep(string path)
-    {
-        try
-        {
-            return AgentTextFile.EncodingOfFile(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return AgentTextFile.Unmarked;
-        }
-    }
-
     // How much of an existing file is read through to tell what it ends its lines with. A longer file is written as
     // given: its start alone would not tell, and a file is written again whatever its size.
     private const long MaximumLineEndingCharacters = 16 * 1024 * 1024;
 
     // What the existing file at a path writes its lines with, when the content given writes them all the other way: a
     // model writes `\n`, and a file it writes again whole keeps the line endings it had. Null to write the content as given.
-    private static async Task<string?> LineEndingToKeepAsync(string path, string content, CancellationToken cancellationToken)
+    private static async Task<string?> LineEndingToKeepAsync(string path, string content, Encoding encoding, CancellationToken cancellationToken)
     {
         if (AgentLineEndings.OnlyOneOf(content) is not { } given)
         {
@@ -1716,7 +1720,8 @@ public static partial class AgentBuiltInToolFactory
 
         try
         {
-            if (AgentFileTypeDetector.IsProbablyBinaryFile(path))
+            // A file whose mark says UTF-16 or UTF-32 is text, though its bytes hold zeros as those of a binary file do.
+            if (encoding is not (UnicodeEncoding or UTF32Encoding) && AgentFileTypeDetector.IsProbablyBinaryFile(path))
             {
                 return null;
             }

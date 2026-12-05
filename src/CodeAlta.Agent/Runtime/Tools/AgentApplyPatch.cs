@@ -289,7 +289,17 @@ internal static class AgentApplyPatch
         byte[]? updatedBytes = null;
         if (updateFile.Hunks.Count > 0)
         {
-            var file = SourceFile.Read(sourcePath);
+            SourceFile file;
+            try
+            {
+                file = SourceFile.Read(sourcePath);
+            }
+            catch (InvalidDataException exception)
+            {
+                error = $"Cannot update '{updateFile.Path}': {exception.Message}.";
+                return false;
+            }
+
             if (!TryApplyHunks(file, updateFile.Hunks, updateFile.Path, out error))
             {
                 return false;

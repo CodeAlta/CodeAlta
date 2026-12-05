@@ -689,6 +689,24 @@ public sealed class AgentApplyPatchTests
     }
 
     [TestMethod]
+    public void Apply_RefusesAFileThatIsNotValidText_WhoseOtherBytesItWouldChange()
+    {
+        using var temp = TestTempDirectory.Create();
+        var path = Path.Combine(temp.Path, "legacy.txt");
+        byte[] bytes = [.. "caf"u8, 0xE9, .. "\nalpha\nbeta\n"u8];
+        File.WriteAllBytes(path, bytes);
+
+        var result = AgentApplyPatch.Apply(
+            Patch("*** Begin Patch", "*** Update File: legacy.txt", "@@", " alpha", "-beta", "+gamma", "*** End Patch"),
+            temp.Path);
+
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.Error, "not valid UTF-8 text");
+        StringAssert.Contains(result.Error, "No file was changed.");
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+    }
+
+    [TestMethod]
     public void Apply_AcceptsAFirstHunkWithoutHeaderAndWhitespaceAroundTheEnvelope()
     {
         using var temp = TestTempDirectory.Create();
