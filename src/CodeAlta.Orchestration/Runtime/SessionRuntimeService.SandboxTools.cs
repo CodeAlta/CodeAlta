@@ -220,15 +220,21 @@ public sealed partial class SessionRuntimeService
 
     // The scratchpad folder the instructions of a session name its scratchpad file in, as the session is attached: its
     // own while it is sandboxed, since its sandbox reaches no other folder of the scratchpad; null for the scratchpad of
-    // every session. A session keeps the sandbox it runs with when its new model would not sandbox it (KeptSandboxAsync).
+    // every session. The choice of the session is the one its attachment takes: the one saved with it, unless it starts
+    // now. A session keeps the sandbox it runs with when its new model would not sandbox it (KeptSandboxAsync).
     // The instructions stay as they are until the session is attached again: a sandbox that changes meanwhile is told by
     // the note of its runs (SandboxNoteForAsync), which names the folder.
     private async Task<string?> InstructionScratchpadAsync(SessionViewDescriptor session, SessionExecutionOptions options, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(session.SessionId)) return null;
-        var sandboxed = (await ResolveSandboxAsync(session.Sandbox, options.ProviderKey ?? options.ProviderId.Value, options.Model, session.ProjectRef, session.SpaceId, cancellationToken)
+        bool starts;
+        lock (_identityGate) starts = _newSessionIds.Contains(session.SessionId);
+        var own = NormalizeOptionalText(starts
+            ? session.Sandbox
+            : (await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false))?.Sandbox);
+        var sandboxed = (await ResolveSandboxAsync(own, options.ProviderKey ?? options.ProviderId.Value, options.Model, session.ProjectRef, session.SpaceId, cancellationToken)
                 .ConfigureAwait(false)).IsSandboxed
-            || (NormalizeOptionalText(session.Sandbox) is null && (await GetSessionSandboxAsync(session.SessionId, cancellationToken).ConfigureAwait(false)).IsSandboxed);
+            || (!starts && own is null && (await GetSessionSandboxAsync(session.SessionId, cancellationToken).ConfigureAwait(false)).IsSandboxed);
         return sandboxed ? SandboxScratchpadOf(session.SessionId) : null;
     }
 
@@ -360,7 +366,7 @@ public sealed partial class SessionRuntimeService
             ProjectFolders = projectFolders,
             Repositories = [.. projectRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(Path.GetFullPath)],
             Scratchpad = SandboxScratchpadOf(sessionId),
-            Readable = await ToolOutputGrantAsync(sessionId, cancellationToken).ConfigureAwait(false),
+            Readable = [.. await ToolOutputGrantAsync(sessionId, cancellationToken).ConfigureAwait(false), .. EarlierScratchpadFiles(sessionId)],
             SkillFolders = await SkillFoldersOfAsync(sessionId, cancellationToken).ConfigureAwait(false),
             ProjectSecrets = await SandboxProjectSecretsAsync(sessionId, cancellationToken).ConfigureAwait(false),
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
@@ -436,6 +442,24 @@ public sealed partial class SessionRuntimeService
     // The agent is told to read the whole of a long output in the tool output of its session, which CodeAlta writes
     // outside the sandbox (exec, a command run outside it): the sandbox reads that folder, of this session alone. It is
     // made now, since a sandbox grants a folder that exists as it starts.
+    // The scratchpad files a session wrote before it was sandboxed, in the scratchpad of every session: its sandbox reads
+    // them, and does not write them, so that it goes on in its own folder with what it wrote down before. They are known
+    // by the end of their name, the mark the Session Context gives the scratchpad file of the session.
+    private IReadOnlyList<string> EarlierScratchpadFiles(string sessionId)
+    {
+        var named = _entries.TryGetValue(sessionId, out var attached) ? attached.ForkedFrom?.RootSessionId ?? sessionId : sessionId;
+        try
+        {
+            return Directory.Exists(ScratchpadRoot)
+                ? [.. Directory.EnumerateFiles(ScratchpadRoot, $"*-{SystemPrompts.SystemPromptBuilder.ScratchpadMark(named)}.md", SearchOption.TopDirectoryOnly)]
+                : [];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
     private async Task<IReadOnlyList<string>> ToolOutputGrantAsync(string sessionId, CancellationToken cancellationToken)
     {
         try

@@ -877,12 +877,23 @@ public sealed class SystemPromptBuilder
             root = string.IsNullOrWhiteSpace(profile) ? null : Path.Combine(profile, ".alta");
         }
 
-        // Six characters of a hash of the id: the same for every prompt of the session, and a name of a file whatever the id is.
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(session)), 0, 3);
         // A sandboxed session reaches its own folder of the scratchpad, and not the folder of every session.
         var folder = NormalizeOptionalRoot(request.SessionScratchpad)
             ?? NormalizeOptionalRoot(request.ScratchpadRoot) ?? (root is null ? null : Path.Combine(root, "scratchpad"));
-        return folder is null ? null : Path.Combine(folder, $"<yyyy-mm-dd>-<short-name>-{hash}.md");
+        return folder is null ? null : Path.Combine(folder, $"<yyyy-mm-dd>-<short-name>-{ScratchpadMark(session)}.md");
+    }
+
+    /// <summary>
+    /// Gets what ends the name of the scratchpad files of a session, before their extension: six characters of a hash
+    /// of its id, the same for every prompt of the session, and a name of a file whatever the id is.
+    /// </summary>
+    /// <param name="sessionId">The session, or the one a fork comes from first.</param>
+    /// <returns>The mark.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="sessionId"/> is null.</exception>
+    internal static string ScratchpadMark(string sessionId)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId.Trim())), 0, 3);
     }
 
     private static string BuildToolGuidance(SystemPromptBuildRequest request)
