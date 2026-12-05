@@ -15,6 +15,7 @@ import { activityOf, backendName, currentBuilds, formatBytes, formatSpeed, gpuSu
   serverRows, serverStateOf, stateIntent, timeLeft, updateAvailable, type MachineStatus, type ModelRow, type ServerRow } from "./modelServers";
 import type { ModelHostAction, ModelHostActionResult, ModelHostStatus, ServerDefinition } from "./types";
 import { CopyServerDialog, DownloadDialog, DownloadToDialog, ImportDialog, PolicyDialog, ServerDialog, UpdateDialog } from "./ModelServerDialogs";
+import { formatLocale } from "../localization";
 
 type TabId = "servers" | "models" | "builds";
 
@@ -410,7 +411,7 @@ function ServerDetails({ row, busy, run, read, onUse, onEdit, onCopy }: { row: S
         return <tr key={model.model}>
           <td><strong>{modelName(model.model)}</strong> <span className="muted-text">{model.model.split(":")[0]}</span>{status?.vision && <Tag minimal className="model-servers-vision">{t("vision")}</Tag>}</td>
           <td><State state={state} progress={status?.progress} /></td>
-          <td>{status?.context ? new Intl.NumberFormat(locale).format(status.context) : model.context ? new Intl.NumberFormat(locale).format(model.context) : t("fit")}</td>
+          <td>{status?.context ? new Intl.NumberFormat(formatLocale(locale)).format(status.context) : model.context ? new Intl.NumberFormat(formatLocale(locale)).format(model.context) : t("fit")}</td>
           <td>{status && status.totalSlots > 0 ? `${status.busySlots}/${status.totalSlots}` : "—"}
             {status?.waiting ? <span className="muted-text"> · {t("{count} waiting", { count: status.waiting })}</span> : null}</td>
           <td>{status?.tokensPerSecond ? t("{count} tokens/s", { count: Math.round(status.tokensPerSecond) }) : "—"}</td>
@@ -561,7 +562,7 @@ function ModelDetails({ row, busy, run, onServe }: { row: ModelRow; busy: boolea
       {model && <div><dt>{t("Frees")}</dt><dd>{formatBytes(model.freedBytes, locale)}{model.freedBytes < model.sizeBytes && <span className="muted-text"> · {t("its other parts are shared")}</span>}</dd></div>}
       {model?.modelPath && <div><dt>{t("Path")}</dt><dd><code className="model-servers-path">{model.modelPath}</code></dd></div>}
       {model?.measured && <div><dt>{t("Measured fit")}</dt><dd>{model.measured.problem ? <span className="muted-text">{model.measured.problem}</span> : <>
-        {model.measured.context ? t("Up to {count} tokens of context", { count: new Intl.NumberFormat(locale).format(model.measured.context) }) : t("Context: as the model asks")}
+        {model.measured.context ? t("Up to {count} tokens of context", { count: new Intl.NumberFormat(formatLocale(locale)).format(model.measured.context) }) : t("Context: as the model asks")}
         {" · "}{model.measured.gpuLayers === -1 || model.measured.gpuLayers === undefined ? t("all its layers on the GPUs") : t("{count} layers on the GPUs", { count: model.measured.gpuLayers })}
         <span className="muted-text"> · {model.measured.build} {backendName(model.measured.backend)}</span>
         {model.measured.devices.length > 0 && <span className="model-servers-devices">{model.measured.devices.map(device => <span key={device.device}>
@@ -599,7 +600,7 @@ function BuildsTab({ machines, view, onView, busy, run, onPolicy, onUpdate, chec
   checked: readonly string[]; onCheck: (keys: readonly string[]) => void;
 }) {
   const { t, locale } = useShellLanguage();
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
+  const time = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), [locale]);
   const rows = useMemo<BuildRow[]>(() => machines.map(entry => ({ key: entry.machine.id, entry, status: entry.status! })), [machines]);
   const shown = useMemo(() => filterRows(rows, [], {}, view.query, row => [row.entry.machine.name, gpuSummary(row.status.hardware, true), currentBuilds(row.status.builds)].join(" ")), [rows, view]);
   const checkedRows = shown.filter(row => checked.includes(row.key));

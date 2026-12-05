@@ -202,6 +202,7 @@ internal sealed class CodeAltaOwnedServices : IAsyncDisposable
                     {
                         GlobalRoot = homeRoot,
                         StateRoot = instance.StateRoot,
+                        IsDeveloper = instance.IsDeveloper,
                         StartupScratchpadCleanup = new ScratchpadStartupCleanup(instance, instanceGuard),
                         CurrentProjectPath = Environment.CurrentDirectory,
                         IsHeadless = false,

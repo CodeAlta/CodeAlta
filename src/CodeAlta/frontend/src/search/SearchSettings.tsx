@@ -9,6 +9,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { useLocalSearch } from "./localSearchContext";
 import { MeaningDialogHost } from "./MeaningDialog";
 import { durationParts, kilobytesText } from "./meaningEstimate";
+import { formatLocale } from "../localization";
 
 /** What a part of the index is called, by the name of its kind. */
 export type NamedEntry = Readonly<{ id: string; name: string }>;
@@ -22,7 +23,7 @@ export function indexSummary(status: LocalSearchStatusResponse): Readonly<{ item
 
 /** A size on disk, as the page shows it. */
 export function formatSize(kilobytes: number, locale: string): string {
-  const format = (value: number, digits: number) => value.toLocaleString(locale, { maximumFractionDigits: digits });
+  const format = (value: number, digits: number) => value.toLocaleString(formatLocale(locale), { maximumFractionDigits: digits });
   return kilobytes >= 1024 * 1024 ? `${format(kilobytes / (1024 * 1024), 1)} GB` : kilobytes >= 1024 ? `${format(kilobytes / 1024, 1)} MB` : `${format(kilobytes, 0)} KB`;
 }
 
@@ -79,7 +80,7 @@ export function SearchSettings({ projects, spaces, onOpenCanvas, onMeaningTurned
             <label>{t("Index")}</label>
             <span />
             <p className="settings-field-help" role="status">
-              {t("{count} items", { count: summary.items.toLocaleString(locale) })} · {formatSize(summary.kilobytes, locale)} · {summary.state === "indexing"
+              {t("{count} items", { count: summary.items.toLocaleString(formatLocale(locale)) })} · {formatSize(summary.kilobytes, locale)} · {summary.state === "indexing"
                 ? t("indexing {done} of {total} sessions", { done: summary.done, total: summary.total })
                 : summary.state === "ready" ? t("up to date") : t("starting")}
               {status?.lastError && <><br /><span className="search-settings-error">{status.lastError}</span></>}
@@ -124,10 +125,10 @@ export function meaningStateText(meaning: LocalSearchMeaning, t: ReturnType<type
   switch (meaning.state) {
     case "downloading": return t("Downloading — {received} of {total}", { received: kilobytesText(meaning.download.receivedKilobytes, locale), total: kilobytesText(meaning.download.totalKilobytes, locale) });
     case "loading": return t("Loading the model…");
-    case "indexing": return [t("Indexing — {done} of {total}", { done: meaning.embedded.toLocaleString(locale), total: meaning.total.toLocaleString(locale) }), remaining].filter(Boolean).join(" · ");
-    case "paused": return t("Paused — {done} of {total}", { done: meaning.embedded.toLocaleString(locale), total: meaning.total.toLocaleString(locale) });
+    case "indexing": return [t("Indexing — {done} of {total}", { done: meaning.embedded.toLocaleString(formatLocale(locale)), total: meaning.total.toLocaleString(formatLocale(locale)) }), remaining].filter(Boolean).join(" · ");
+    case "paused": return t("Paused — {done} of {total}", { done: meaning.embedded.toLocaleString(formatLocale(locale)), total: meaning.total.toLocaleString(formatLocale(locale)) });
     // No count yet in the first seconds after a start, before search by meaning reads its vectors.
-    case "ready": return meaning.total > 0 ? t("Ready — {count} chunks", { count: meaning.total.toLocaleString(locale) }) : t("Ready");
+    case "ready": return meaning.total > 0 ? t("Ready — {count} chunks", { count: meaning.total.toLocaleString(formatLocale(locale)) }) : t("Ready");
     case "failed": return t("Stopped: {reason}", { reason: meaning.error ?? meaning.download.error ?? "" });
     default: return t("Off");
   }

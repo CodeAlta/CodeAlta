@@ -3,7 +3,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MachineView, ThisComputerView } from "#neoastra";
-import { translate } from "../localization";
+import { formatLocale, translate } from "../localization";
 import { ShellLanguageContext } from "../shellLanguage";
 import { MachineDetails, MachineTable, machineReach, machineSystem } from "./MachineTable";
 import { orderedMachines, throughServer } from "./machines";
@@ -14,7 +14,7 @@ const machine = (change: Partial<MachineView> = {}): MachineView => ({ id: "m1",
   address: "mac-mini:2585", fingerprint: "ABCD EFGH", words: "apple river stone cloud amber tiger", sessions: 2, lastSeen: null, problem: null,
   permissions: ["view", "drive"], pairedAt: "2026-11-03T00:00:00Z", paired: true, channel: null, tags: [], working: null, queued: null, sessionLimit: null, serversToJoin: [], ...change });
 const shell = (element: ReturnType<typeof createElement>) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } }, element));
-const time = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
+const time = new Intl.DateTimeFormat(formatLocale("en"), { dateStyle: "medium" });
 const details = (value: MachineView) => shell(createElement(MachineDetails, { machine: value, busy: false, time, onOpen: never, onForget: never }));
 const english = (key: Parameters<typeof translate>[1]) => translate("en", key);
 

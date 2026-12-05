@@ -1,5 +1,6 @@
 import type { diskUsage, DiskUsageCheckout, DiskUsageCleanResponse, DiskUsageGitState, DiskUsageMeasurement, DiskUsageProject, DiskUsageSession } from "#neoastra";
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 import { seriesColorCount } from "../charts/palette";
 import { storageBytes, storageSize } from "../storage/storage";
 import { defaultSpaceId } from "../spaces/spaces";
@@ -271,7 +272,7 @@ export function verdictReasons(checkout: DiskUsageCheckout, t: Translate, locale
   held: (path: string) => DiskUsageCheckout | undefined = () => undefined): readonly string[] {
   const reasons: string[] = [];
   const git: DiskUsageGitState | null = checkout.git;
-  const count = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const count = (value: number) => new Intl.NumberFormat(formatLocale(locale)).format(value);
   if (checkout.missing) return [t("Git still lists this worktree, and its folder is gone.")];
   if (!checkout.measure) reasons.push(checkout.problem ? t("It could not be measured: {problem}", { problem: checkout.problem }) : t("It was not measured."));
   else if (!checkout.measure.gitKnown || !git) reasons.push(t("Git could not read this checkout."));

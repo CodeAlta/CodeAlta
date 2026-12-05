@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
 
 // Mount main.tsx itself, not a test-provided PluginButtonsContext around an extracted row: a hook in App cannot
@@ -163,6 +163,31 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     await until("settingsShellFixture.sessionArchives.length===1", "Ctrl+Shift+A in the prompt archives the selected session");
     assert.deepEqual(await evaluate("settingsShellFixture.sessionArchives.map(({ sessionId, withChildren }) => ({ sessionId, withChildren }))"), [{ sessionId: "one", withChildren: false }]);
 
+    // The remote Delete entry has no key hint, and Delete/Backspace on a focused remote row cannot open its question.
+    await openMenu("remote");
+    const deleteEntry = `${entries}.find(item=>item.querySelector('.bp6-fill')?.textContent.trim()==='Delete…')`;
+    assert.equal(await evaluate(`!!${deleteEntry} && !${deleteEntry}.matches('[aria-disabled=true], .bp6-disabled') && !${deleteEntry}.querySelector('.bp6-menu-item-label')`), true);
+    await key("Escape", 27);
+    await until("!document.querySelector('.session-tab-popup')", "the remote row menu closed");
+    await evaluate(`${row("remote")}.firstElementChild.focus()`);
+    await key("Delete", 46); await key("Backspace", 8); await frames();
+    assert.equal(await evaluate("!!document.querySelector('.confirm-form')"), false);
+    assert.equal(await evaluate(`document.activeElement===${row("remote")}.firstElementChild`), true);
+
+    await openMenu("remote");
+    await evaluate(`${deleteEntry}.click()`);
+    await until("document.querySelector('.confirm-subject')?.textContent==='Remote work'", "the remote title is shown in the question");
+    // Tell the fixture's shell to publish a new list, as the real shell does when a machine changes its sessions.
+    await evaluate("localStorage.setItem('remoteFixtureTitle','Renamed elsewhere'); projectFocusFixture.notify({kind:'sessions-changed'})");
+    await until(`${row("remote")}.querySelector('[data-full-text]').dataset.fullText==='Renamed elsewhere'`, "the Explorer receives the new title");
+    assert.equal(await evaluate("document.querySelector('.confirm-subject').textContent"), "Remote work", "the open question does not confirm the changed title");
+    await evaluate("[...document.querySelectorAll('.confirm-form button')].find(button=>button.textContent==='Delete').click()");
+    await until("selectedMenuFixture.state.remoteDeletes.length===1 && !!document.querySelector('.confirm-error')", "the node rejects the old title");
+    assert.deepEqual(await evaluate("selectedMenuFixture.state.remoteDeletes.map(({sessionId, machineId, confirmedTitle})=>({sessionId, machineId, confirmedTitle}))"),
+      [{ sessionId: "remote", machineId: "test-machine", confirmedTitle: "Remote work" }]);
+    await key("Escape", 27);
+    await until("!document.querySelector('.confirm-form')", "the rejected question closes");
+
     // Chats is now the selected scope, not ExplorerSessions' off-scope list. Its nonselected row has no project context.
     await evaluate("document.querySelector('.project-root-list button[data-scope=\"\"]').click()");
     await until(`!!${row("chat-1")}`, "Chats is the selected scope");
@@ -187,7 +212,8 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
 
     assert.deepEqual(exceptions, []);
   } finally {
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
-    socket?.close(); browser?.kill(); await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    socket?.close();
+    await endBrowser(browser);
+    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });

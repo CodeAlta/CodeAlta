@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { pressElement } from "../browserPointer";
 import { browserBaseArgs, browserCommands, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
+import { regionalFormatScript } from "../testRegion";
 import { pageWaitLimit } from "../testTime";
 
 // Runs the Statistics canvas in headless Edge, under the page's production content security policy, over the fixture API, and
@@ -110,6 +111,8 @@ export async function withCanvas(body: (page: Page) => Promise<void>, options: H
     const resize = (width: number, height: number, ratio = 1) => command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: ratio, mobile: false }).then(async () => { await evaluate(`window.dispatchEvent(new Event('resize'))`); });
     await command("Page.enable"); await command("Runtime.enable"); await command("Log.enable");
     await command("Emulation.setDeviceMetricsOverride", { width: options.width ?? 1280, height: options.height ?? 800, deviceScaleFactor: options.ratio ?? 1, mobile: false });
+    // The system may be set to a regional format of its own (English of Europe): the pages are checked in the one of the United States.
+    await command("Page.addScriptToEvaluateOnNewDocument", { source: regionalFormatScript("en-US") });
     if (options.reducedMotion) await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await command("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
     await command("Page.navigate", { url: pageUrl });

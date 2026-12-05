@@ -638,6 +638,8 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
 
         Assert.AreEqual("ok", await Delete());
         Assert.IsNull(await f.Wait(store.GetSessionAsync(f.Session.SessionId)));
+        using var retired = f.Runtime.TryHoldForScript(f.Session.SessionId);
+        Assert.IsNull(retired, "A new operation cannot acquire the deleted session as its source.");
     });
 
     [TestMethod]

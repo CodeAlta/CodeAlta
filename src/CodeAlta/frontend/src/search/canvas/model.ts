@@ -1,6 +1,7 @@
 import type { LocalSearchHit, LocalSearchMark } from "#neoastra";
 import type { DayValue } from "../../charts";
 import type { MessageKey } from "../../localization";
+import { formatLocale } from "../../localization";
 
 // What the Search canvas computes from the answers of the host, as pure functions: the kinds and their names, the tiles, the history,
 // the treemap of the projects, the rank of a hit, its snippet and where it leads. The canvas (SearchCanvas.tsx) only draws them.
@@ -36,7 +37,7 @@ export const totalItems = (items: Readonly<Record<string, number>>): number => O
 /** A size in kilobytes as it reads: `512 KB`, `3.4 MB`, `1.2 GB`. */
 export function formatSize(kilobytes: number, locale: string): string {
   const [value, unit] = kilobytes >= 1024 * 1024 ? [kilobytes / (1024 * 1024), "gigabyte"] : kilobytes >= 1024 ? [kilobytes / 1024, "megabyte"] : [Math.max(0, kilobytes), "kilobyte"];
-  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: value < 10 && unit !== "kilobyte" ? 1 : 0 }).format(value);
+  return new Intl.NumberFormat(formatLocale(locale), { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: value < 10 && unit !== "kilobyte" ? 1 : 0 }).format(value);
 }
 
 /** The local day of a date, `YYYY-MM-DD`. */

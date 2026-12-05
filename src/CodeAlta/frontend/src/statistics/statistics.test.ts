@@ -17,6 +17,9 @@ import { QueryStore, joinRanges } from "./queryStore";
 import { binSteps, boxStatsOfSteps, mergeSteps, percentileOfSteps, stepsCount } from "./steps";
 import type { DistributionStep, SeriesResult, StatisticsStatus } from "./types";
 import { mcpParts, combineSeries, depthLabel, mergeRankedTools, mergeToolRows, modelNames, toolName, toolParts } from "./pages/shared";
+import { pinRegionalFormat } from "../testRegion";
+
+pinRegionalFormat();
 
 const today = "2026-10-09";
 const fmt = createFormatter("en", { credits: amount => `${amount} AI credits`, none: "–" });
@@ -152,13 +155,16 @@ test("numbers, durations, costs and dates are written as the locale writes them"
   assert.equal(fmt.day("2026-04-20"), "Apr 20");
   assert.equal(fmt.range("2026-09-10", "2026-10-09"), "Sep 10 – Oct 9, 2026");
   assert.equal(fmt.range("2025-12-30", "2026-01-02"), "Dec 30, 2025 – Jan 2, 2026");
-  assert.equal(fmt.bucket({ index: 0, start: "2026-10-09T14:00", label: "" }, "hour"), "14:00");
+  const afternoon = { index: 0, start: "2026-10-09T14:00", label: "" };
+  assert.equal(fmt.bucket(afternoon, "hour"), "2:00 PM");
+  assert.equal(fmt.bucketLong(afternoon, "hour"), "Oct 9, 2026 2:00 PM");
   assert.equal(fmt.bucket({ index: 0, start: "2026-10-01T00:00", label: "" }, "month"), "Oct");
   assert.equal(fmt.value("ratio", 0.5), "50%");
   assert.equal(fmt.value("tokens", 2_100_000_000), "2.1B");
   const french = createFormatter("fr", { credits: amount => `${amount} crédits`, none: "–" });
   assert.equal(french.number(1204).replace(/\s/g, " "), "1 204");
   assert.equal(french.dayLong("2026-04-20"), "20 avr. 2026");
+  assert.equal(french.bucket(afternoon, "hour"), "14:00");
   assert.equal(dayOfNumber(20260714), "2026-07-14");
   assert.equal(sentenceCase("about 40 seconds left.", "en"), "About 40 seconds left.");
   assert.equal(sentenceCase("", "en"), "");

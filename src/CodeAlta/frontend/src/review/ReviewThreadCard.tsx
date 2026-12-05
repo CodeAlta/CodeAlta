@@ -5,6 +5,7 @@ import { MarkdownContent } from "../MarkdownContent";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { suggestionDiff, threadChip, wholeFile, type ReviewChip, type ReviewThread } from "./reviewThreads";
+import { formatLocale } from "../localization";
 
 /** The longest comment, reply or suggestion the host keeps, in UTF-16 units. */
 export const maximumReviewText = 16384;
@@ -158,7 +159,7 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
     setBusy(false);
     if (!done) setFailed(true); else if (after) setMode(after);
   }
-  const at = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }); };
+  const at = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }); };
   return <article className="review-thread" data-state={thread.state} data-chip={chip} tabIndex={0} ref={cardRef} data-thread-id={thread.id}
     aria-label={`${threadLabel(t, lines, thread.path)} · ${t(chipLabels[chip])}`}
     onKeyDown={event => {

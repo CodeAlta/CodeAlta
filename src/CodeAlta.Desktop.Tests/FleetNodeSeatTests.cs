@@ -56,6 +56,38 @@ public sealed class FleetNodeSeatTests
     }
 
     [TestMethod]
+    public async Task DeletingASession_RefusesARunningSessionAndOneThatWaitsForASeat()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartAsync(token);
+        FleetMachineLimits.WriteSessions(fixture.Host.CatalogOptions.FleetRoot, 1);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(release.Task, "First done.", started));
+        fixture.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(Task.CompletedTask, "Second done.", ran));
+        await using var client = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+
+        try
+        {
+            var first = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "First", Prompt: "The first work."), "create-first", token);
+            await started.Task.WithinAsync(Patience, token);
+            var second = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Second", Prompt: "The second work."), "create-second", token);
+            Assert.AreEqual(FleetSeatStatuses.Queued, second.Send?.Status);
+
+            var running = await client.DeleteSessionAsync(new(first.SessionId, "First"), "delete-first", token);
+            Assert.IsTrue(running.Status is "busy" or "run_active" or "session_in_use", running.Status);
+            var queued = await client.DeleteSessionAsync(new(second.SessionId, "Second"), "delete-second", token);
+            Assert.AreEqual("queue_pending", queued.Status);
+            Assert.IsNotNull(await fixture.Host.RuntimeService.TryGetRecoverableSessionAsync(second.SessionId, token));
+        }
+        finally { release.TrySetResult(); }
+
+        await ran.Task.WithinAsync(Patience, token);
+        Assert.IsTrue(fixture.Provider.Prompts.Any(static prompt => prompt.Contains("The second work.", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public async Task AQueuedPrompt_SurvivesARestart_AndIsSentOnce()
     {
         var token = TestContext.CancellationToken;

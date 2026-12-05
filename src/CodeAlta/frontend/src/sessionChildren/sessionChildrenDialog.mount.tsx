@@ -61,7 +61,7 @@ function Fixture() {
       onDelete={async (value, worktrees) => {
         state.deletes.push([...value.descendantIds]);
         state.worktrees.push(worktrees.map(item => item.path));
-        return (answer ? { kind: "error", code: answer, deleted: [], blocking: null } : { kind: "deleted", deleted: [...value.descendantIds, value.root.id] }) satisfies SessionTreeDeletion;
+        return (answer ? { kind: "error", code: answer, deleted: [], blocking: null } : { kind: "deleted", deleted: [...value.descendantIds, value.root.id], kept: [] }) satisfies SessionTreeDeletion;
       }}
       onClose={() => { state.closed++; setShown(null); }} />}
   </div>;

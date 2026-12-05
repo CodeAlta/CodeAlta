@@ -39,6 +39,8 @@ public sealed class TeamMachineSessionsTests
         Assert.AreEqual(0, (await mia.ListSessionsAsync(null, token)).Sessions.Count, "another member does not see it");
         var hidden = await Assert.ThrowsExactlyAsync<FleetException>(() => mia.GetSessionStateAsync(created.SessionId, token));
         Assert.AreEqual(FleetNodeErrorCodes.SessionNotFound, hidden.Error.Code, "nor reaches it by its id");
+        var delete = await Assert.ThrowsExactlyAsync<FleetException>(() => mia.DeleteSessionAsync(new(created.SessionId, "Max's work"), "delete-max", token));
+        Assert.AreEqual(FleetNodeErrorCodes.SessionNotFound, delete.Error.Code, "nor deletes a session that belongs to another person");
         Assert.AreEqual(created.SessionId, (await max.GetSessionStateAsync(created.SessionId, token)).SessionId);
         await Assert.ThrowsExactlyAsync<FleetException>(() => mia.ListMovesAsync(token), "the moves of a team machine are not a member's");
 

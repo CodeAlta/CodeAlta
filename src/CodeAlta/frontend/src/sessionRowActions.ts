@@ -26,8 +26,9 @@ export function sessionActionAccess(row: WorkspaceSession, target: SessionMenuTa
   // while the session works, and copies all the same: the session of an owned window is enough.
   const read = open && exactScope && owned && !!hostEpoch;
   // A session of a paired machine is opened and driven from its tab; what changes it in the catalog (a rename, a fork,
-  // an archive, a move, a deletion) is done on its machine.
-  if (row.machineId) return { open, rename: false, fork: false, delete: false, archive: false, "remote-control": false, move: false, space: false,
+  // an archive, a move) is done on its machine. The machine deletes it when asked, as it starts one when asked: its
+  // catalog is not this computer's, so no scope of this window and no right to change this catalog is needed.
+  if (row.machineId) return { open, rename: false, fork: false, delete: open && owned && !!hostEpoch && !busy && !uncertain, archive: false, "remote-control": false, move: false, space: false,
     "open-vs-code": false, "copy-resume-command": false, "run-in-terminal": false };
   // A session that runs in the cloud has no conversation here yet: what acts on it (a fork, Remote Control, a move of
   // its folder) waits until it is continued here.
@@ -50,9 +51,11 @@ export function isSessionContextKey(key: string, shiftKey: boolean, composing: b
   return !composing && !editing && (key === "ContextMenu" || key === "F10" && shiftKey);
 }
 
-/** Whether a key pressed on the row of a session asks to delete it: Delete or Backspace (the delete key of a Mac) alone, pressed once. */
-export function isSessionDeleteKey(event: Readonly<{ key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; repeat: boolean }>, composing: boolean) {
-  return (event.key === "Delete" || event.key === "Backspace") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && !composing;
+/** Delete or Backspace (the delete key of a Mac) alone, pressed once on a local session row. Remote deletion is menu-only. */
+export function isSessionDeleteKey(event: Readonly<{ key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; repeat: boolean }>,
+  composing: boolean, session: Pick<WorkspaceSession, "machineId">) {
+  return !session.machineId && (event.key === "Delete" || event.key === "Backspace")
+    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && !composing;
 }
 
 /**

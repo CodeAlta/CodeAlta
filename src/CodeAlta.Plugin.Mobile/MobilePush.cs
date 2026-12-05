@@ -35,7 +35,7 @@ internal sealed class MobilePush : IDisposable
 
     internal static async Task<MobilePush> LoadAsync(IPluginStateStore state, MobileAccess access, CancellationToken cancellationToken, HttpMessageHandler? handler = null)
     {
-        var saved = await state.ReadJsonAsync<MobilePushFile>(PluginStateScope.User, FileName, cancellationToken).ConfigureAwait(false);
+        var saved = await state.ReadJsonAsync<MobilePushFile>(access.StateScope, FileName, cancellationToken).ConfigureAwait(false);
         if (saved is null)
         {
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -45,7 +45,7 @@ internal sealed class MobilePush : IDisposable
                 PublicKey = Base64Url.EncodeToString([4, .. parameters.Q.X!, .. parameters.Q.Y!]),
                 PrivateKey = Base64Url.EncodeToString(parameters.D!),
             };
-            await state.WriteJsonAsync(PluginStateScope.User, FileName, saved, cancellationToken).ConfigureAwait(false);
+            await state.WriteJsonAsync(access.StateScope, FileName, saved, cancellationToken).ConfigureAwait(false);
         }
 
         saved = saved with { Phones = [.. saved.Phones.Where(phone => access.IsPhoneHash(phone.Phone) && ValidEndpoint(phone.Endpoint)
@@ -141,7 +141,7 @@ internal sealed class MobilePush : IDisposable
         {
             MobilePushFile snapshot;
             lock (_gate) snapshot = _file with { Phones = [.. _file.Phones] };
-            await _state.WriteJsonAsync(PluginStateScope.User, FileName, snapshot, CancellationToken.None).ConfigureAwait(false);
+            await _state.WriteJsonAsync(_access.StateScope, FileName, snapshot, CancellationToken.None).ConfigureAwait(false);
         }
         finally { _saving.Release(); }
     }

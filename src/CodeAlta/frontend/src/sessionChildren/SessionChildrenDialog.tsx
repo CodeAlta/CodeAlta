@@ -12,7 +12,7 @@ import { SpaceIcon } from "../spaces/SpaceViews";
 import { sessionHome, type Space } from "../spaces/spaces";
 import { DeletedWorktreesChoice } from "../worktrees/DeletedWorktreesChoice";
 import { deletedSessionsWorktrees, type DeletedWorktree } from "../worktrees/worktrees";
-import { sessionsAtWork, sessionTreeMessage, treeDeletable, treeSessions, type SessionChildren, type SessionChildrenRead, type SessionTreeDeletion } from "./sessionChildren";
+import { remoteChildren, sessionsAtWork, sessionTreeFailureMessages, treeDeletable, treeSessions, type SessionChildren, type SessionChildrenRead, type SessionTreeDeletion } from "./sessionChildren";
 
 /**
  * The sessions below a session, wherever they are: in other projects, in the chats, in other spaces. A row opens its
@@ -95,8 +95,10 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
     setBusy(false);
     setConfirming(false);
     if (result.kind === "deleted") { onClose(); return; }
-    setMessage(t(sessionTreeMessage(result.code)));
-    if (result.code !== "busy" && result.code !== "stale_epoch") void load();
+    const name = result.remote ? titles.get(result.blocking ?? "") : undefined;
+    setMessage(sessionTreeFailureMessages(result).map((key, index, messages) =>
+      name && index === messages.length - 1 ? `${name}: ${t(key)}` : t(key)).join(" "));
+    if (result.code !== "stale_epoch" && (result.code !== "busy" || result.deleted.length > 0)) void load();
   }
 
   const root = tree?.root;
@@ -156,8 +158,9 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
           disabled={!deletable} onClick={() => void ask()} />
         {confirming && <ConfirmPopover always intent="danger" busy={busy} title={t("Delete {count} sessions?", { count: tree.total + 1 })}
           subject={plainTitle(tree.root.title)} confirmLabel={t("Delete all")}
-          detail={tree.total === 1 ? t("This session and the session below it are deleted with their history. Projects and their files are kept.")
-            : t("This session and the {count} sessions below it are deleted with their history. Projects and their files are kept.", { count: tree.total })}
+          detail={(tree.total === 1 ? t("This session and the session below it are deleted with their history. Projects and their files are kept.")
+            : t("This session and the {count} sessions below it are deleted with their history. Projects and their files are kept.", { count: tree.total }))
+            + (remoteChildren(tree).length > 0 ? " " + t("Other machines are asked first. Older versions keep their sessions. A refusal does not restore sessions already deleted.") : "")}
           onConfirm={() => void remove()} onCancel={() => { checks.current++; setChecking(false); setConfirming(false); }}>
           <DeletedWorktreesChoice worktrees={worktrees} checking={checking} removing={removingWorktrees} setRemoving={setRemovingWorktrees}
             busy={busy} projectName={projectName} />

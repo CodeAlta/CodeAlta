@@ -7,6 +7,7 @@ import { useShellLanguage } from "../../shellLanguage";
 import { watchIndex } from "../../search/canvas/canvasWatch";
 import { loadParts } from "../../machines/seats";
 import { fleetGroups, fleetSummary, serverConnection, serverConnectionIntent, serverConnectionLabel, sessionModel, sessionState, sessionStateLabel } from "../fleetServer";
+import { formatLocale } from "../../localization";
 
 /** What the Fleet canvas asks of the host. Each may throw when the host is gone; the canvas then keeps what it shows. */
 export type FleetCanvasApi = Readonly<{
@@ -65,7 +66,7 @@ export function FleetDirectoryView({ directory, actions }: { directory: FleetDir
   const [archived, setArchived] = useState(false);
   const groups = useMemo(() => fleetGroups(directory.machines, directory.sessions, archived), [directory, archived]);
   const summary = useMemo(() => fleetSummary(directory.machines, directory.sessions), [directory]);
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" }), [locale]);
+  const time = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "short", timeStyle: "short" }), [locale]);
   const paired = directory.status === "paired";
   if (directory.status !== "ok" && !paired) {
     return <div className="fleet-canvas"><NonIdealState icon={<AppIcon name="server" size={36} />} title={t("Not linked to a server.")}

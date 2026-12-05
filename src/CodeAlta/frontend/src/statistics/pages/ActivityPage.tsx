@@ -52,7 +52,7 @@ export function ActivityPage() {
     </Block>
     <Block title={t("When in the week")} span={6} minHeight={240} query={week} empty={week.data !== undefined && matrix.every(row => row.every(value => value === 0))}>
       {week.data && <div className="stats-calendar"><WeekdayHourHeatmap matrix={matrix} weekStart={weekStart} ariaLabel={t("Active time by day of the week and hour")}
-        describe={(row, hour, value) => `${week.data!.weekdays[row] ?? ""} ${String(hour).padStart(2, "0")}:00: ${value ? fmt.duration(value) : t("no activity")}`}
+        describe={(row, hour, value) => `${week.data!.weekdays[row] ?? ""} ${fmt.hour(hour)}: ${value ? fmt.duration(value) : t("no activity")}`}
  /></div>}
     </Block>
     <Block title={t("Sessions at once")} caption={atOnce.data?.query.notes.includes("runs-of-unknown-time-left-out") ? t("Runs with unknown timing are left out.") : undefined}

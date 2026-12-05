@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionResumeActionRequest, SessionResumeResult, SessionResumeState } from "#neoastra";
+import { pinRegionalFormat } from "../testRegion";
 import { createResumeHub, readPendingResume, readResumeOffer, resumeLine, type ResumeApi, type ResumeTimers } from "./resumeHub";
+
+pinRegionalFormat("en-GB");
 
 const id = "0123456789abcdef0123456789abcdef";
 const other = "fedcba9876543210fedcba9876543210";
@@ -55,10 +58,10 @@ test("the details of a card give the resume it scheduled; any other card gives n
 
 test("the line of the card says the time, with the day when it is not today", () => {
   const now = new Date(2026, 9, 27, 9, 0);
-  const today = resumeLine({ id, at: new Date(2026, 9, 27, 14, 5).toISOString(), providerName: "Claude Code" }, now, "en-GB");
+  const today = resumeLine({ id, at: new Date(2026, 9, 27, 14, 5).toISOString(), providerName: "Claude Code" }, now, "en");
   assert.equal(today.key, "Resumes at {time} with {provider}");
   assert.deepEqual(today.values, { time: "14:05", provider: "Claude Code" });
-  const later = resumeLine({ id, at: new Date(2026, 9, 29, 8, 30).toISOString(), providerName: "" }, now, "en-GB");
+  const later = resumeLine({ id, at: new Date(2026, 9, 29, 8, 30).toISOString(), providerName: "" }, now, "en");
   assert.equal(later.key, "Resumes on {date} at {time}");
   assert.equal(later.values.time, "08:30");
   assert.match(later.values.date, /29/);

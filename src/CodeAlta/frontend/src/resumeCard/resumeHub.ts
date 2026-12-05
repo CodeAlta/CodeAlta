@@ -1,5 +1,6 @@
 import type { NeoRpcCallOptions } from "@neoastra/client";
 import type { SessionResumeActionRequest, SessionResumeRequest, SessionResumeResult, SessionResumeState } from "#neoastra";
+import { formatLocale } from "../localization";
 
 // The resume after a limit: when no model of the tier of a session can take over from a run that stopped on a limit,
 // the host can resume the session by itself at the earliest reset. The warning card of the timeline says when, and
@@ -77,9 +78,9 @@ export function readPendingResume(reply: SessionResumeState | null | undefined):
 export function resumeLine(offer: ResumeOffer, now: Date, locale?: string): Readonly<{ key: "Resumes at {time} with {provider}" | "Resumes on {date} at {time} with {provider}"
   | "Resumes at {time}" | "Resumes on {date} at {time}"; values: Readonly<Record<string, string>> }> {
   const at = new Date(offer.at);
-  const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(at);
+  const time = new Intl.DateTimeFormat(formatLocale(locale), { hour: "2-digit", minute: "2-digit" }).format(at);
   const sameDay = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
-  const date = new Intl.DateTimeFormat(locale, { weekday: "short", month: "short", day: "numeric" }).format(at);
+  const date = new Intl.DateTimeFormat(formatLocale(locale), { weekday: "short", month: "short", day: "numeric" }).format(at);
   const provider = offer.providerName;
   if (sameDay) return provider ? { key: "Resumes at {time} with {provider}", values: { time, provider } } : { key: "Resumes at {time}", values: { time } };
   return provider ? { key: "Resumes on {date} at {time} with {provider}", values: { date, time, provider } } : { key: "Resumes on {date} at {time}", values: { date, time } };

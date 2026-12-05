@@ -18,7 +18,7 @@ internal sealed partial class WorkspaceService
     private Func<IReadOnlyList<CodeAlta.Desktop.Fleet.RemoteSessionHost>>? _remoteHosts;
 
     // The sessions machines list as children of a session of the tree (agents of this computer started them there),
-    // with their machine, one level below their parent; never deleted with the tree, which is of this computer.
+    // with their machine, one level below their parent. Their owning machines, not the local tree RPC, delete them.
     private IEnumerable<WorkspaceSessionChild> RemoteChildren(string rootId, IEnumerable<(string SessionId, int Depth)> descendants)
     {
         if (_remoteHosts?.Invoke() is not { Count: > 0 } remotes) return [];

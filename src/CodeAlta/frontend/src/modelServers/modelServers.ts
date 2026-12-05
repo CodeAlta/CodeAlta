@@ -1,3 +1,4 @@
+import { formatLocale } from "../localization";
 import type { DownloadInfo, GpuInfo, HardwareInventory, HostTask, InstalledBuild, ModelHostStatus, ModelServersMachine, ServerDefinition, ServerModel, ServerState, ServerView,
   StoredModel } from "./types";
 
@@ -15,7 +16,7 @@ export function formatBytes(bytes: number | undefined | null, locale = "en"): st
     unit++;
   }
   const digits = unit === 0 ? 0 : value >= 100 ? 0 : 1;
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(value)} ${units[unit]}`;
+  return `${new Intl.NumberFormat(formatLocale(locale), { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(value)} ${units[unit]}`;
 }
 
 /** A speed: `92 MB/s`. */

@@ -3,7 +3,7 @@ import { showToast } from "./appToaster";
 import { DiagramViewer, type ExpandedDiagram } from "./DiagramViewer";
 import { diagramAppearance, diagramColors, diagramPicture, diagrams } from "./diagrams";
 import { takeKeyContextMenu } from "./keyContextMenu";
-import { translate } from "./localization";
+import { translate, formatLocale } from "./localization";
 import { MarkdownLinkMenu, type LinkMenu } from "./MarkdownLinkMenu";
 import { createMarkdownRenderer, equationCopy, expandableDiagram, followFootnote, localImageClass, markdownPending, toggleRenderedSource } from "./markdownBoundary";
 import { loadMath } from "./math";
@@ -183,7 +183,7 @@ export function MarkdownContent({ source, timelineCodeBlocks = false, document: 
     const state = (info: SessionLinkInfo) => translate(locale, info.state === "running" ? "Running" : info.state === "archived" ? "Archived" : "Idle");
     const time = (value: string | null) => {
       const date = value ? new Date(value) : null;
-      return date && !Number.isNaN(date.getTime()) ? date.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }) : "—";
+      return date && !Number.isNaN(date.getTime()) ? date.toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }) : "—";
     };
     dressSessionLinks(element, sessions && (id => sessions.describe(id)), (target, info) => !info
       ? translate(locale, "Unknown session {id}", { id: target.sessionId })

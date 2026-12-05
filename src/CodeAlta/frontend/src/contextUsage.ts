@@ -5,23 +5,24 @@ import { formatDuration } from "./toolCall";
 export type ContextUsage = Readonly<{ used: string; limit: string | null; percent: number | null }>;
 
 /** "1234567" -> "1.2M", "125000" -> "125k", "999" -> "999". Malformed input is returned unchanged. */
-export function compactTokens(value: string): string {
+export function compactTokens(value: string, locale = "en-US"): string {
   if (!/^\d+$/.test(value)) return value;
   const count = BigInt(value);
+  const options = { maximumFractionDigits: 1, useGrouping: false } as const;
   const scaled = (unit: bigint, suffix: string) => {
     // Three significant digits at most: one rounded decimal below 100 units, a rounded whole number above.
-    if (count >= unit * 100n) return `${(count + unit / 2n) / unit}${suffix}`;
+    if (count >= unit * 100n) return `${((count + unit / 2n) / unit).toLocaleString(locale, options)}${suffix}`;
     const tenths = (count * 10n + unit / 2n) / unit;
-    return `${tenths / 10n}${tenths % 10n !== 0n ? `.${tenths % 10n}` : ""}${suffix}`;
+    return `${(Number(tenths) / 10).toLocaleString(locale, options)}${suffix}`;
   };
   return count >= 1_000_000_000n ? scaled(1_000_000_000n, "B") : count >= 1_000_000n ? scaled(1_000_000n, "M")
-    : count >= 1_000n ? scaled(1_000n, "k") : value;
+    : count >= 1_000n ? scaled(1_000n, "k") : count.toLocaleString(locale, options);
 }
 
 /** "1234567" -> "1,234,567" without going through Number. Unknown is a dash; malformed input is returned unchanged. */
-export function groupedTokens(value: string | null | undefined): string {
+export function groupedTokens(value: string | null | undefined, locale = "en-US"): string {
   if (value === null || value === undefined) return "—";
-  return /^\d+$/.test(value) ? value.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : value;
+  return /^\d+$/.test(value) ? BigInt(value).toLocaleString(locale) : value;
 }
 
 /** Occupancy from a reported window; a missing or zero limit leaves the percentage unknown. */
@@ -120,11 +121,11 @@ export function mergeUsageObservation(current: SessionUsageObservation | null, i
  * The cost of an operation with its unit when the provider names one ("0.0614 AI credits"), the number alone otherwise,
  * without what the arithmetic of doubles leaves behind (0.021697300000000003 is shown as 0.021697).
  */
-export function costText(operation: Pick<SessionUsageOperation, "cost" | "costUnit"> | null | undefined): string | null {
+export function costText(operation: Pick<SessionUsageOperation, "cost" | "costUnit"> | null | undefined, locale = "en-US"): string | null {
   if (!operation?.cost) return null;
   const value = Number(operation.cost);
-  if (!operation.costUnit) return Number.isFinite(value) ? String(Number(value.toFixed(6))) : operation.cost;
-  return `${Number.isFinite(value) ? String(Number(value.toFixed(4))) : operation.cost} ${operation.costUnit}`;
+  const amount = Number.isFinite(value) ? value.toLocaleString(locale, { maximumFractionDigits: operation.costUnit ? 4 : 6, useGrouping: false }) : operation.cost;
+  return operation.costUnit ? `${amount} ${operation.costUnit}` : amount;
 }
 
 /** A proportional slice of a breakdown bar. */

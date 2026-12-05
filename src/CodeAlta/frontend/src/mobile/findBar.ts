@@ -26,8 +26,10 @@ export type FindBarOptions = Readonly<{
   scroller: () => HTMLElement;
   /** The part of the window where a place is seen: under the bar, above the keyboard. */
   seen: (bar: HTMLElement) => SeenBand;
-  /** What a place can be in, and what is not looked at. */
-  scope?: FindScope;
+  /** What a place can be in, and what is not looked at; asked at each search, as it can depend on `extra`. */
+  scope?: () => FindScope;
+  /** A choice of the search that is not a way of reading the text, after the options of the menu, off at first. The page is searched again once it changed. */
+  extra?: Readonly<{ label: string; changed: (on: boolean) => void }>;
   /** With no place after the reader, the nearest one before them is shown, not the first: a timeline is read from its end. */
   endFirst?: boolean;
   /** How long a page that keeps changing is left alone, in milliseconds, before it is searched again. */
@@ -90,7 +92,7 @@ export function createFindBar(options: FindBarOptions) {
   menu.setAttribute("aria-label", "Search options");
   menu.hidden = true;
   const toggles: readonly (readonly [keyof FindOptions, string])[] = [["matchCase", "Match case"], ["wholeWord", "Match whole word"], ["regex", "Use regular expression"]];
-  const items = toggles.map(([option, label]) => {
+  const toggleItem = (option: string, label: string) => {
     const item = el(document, "button", "find-bar-toggle");
     item.type = "button";
     item.setAttribute("role", "menuitemcheckbox");
@@ -99,14 +101,16 @@ export function createFindBar(options: FindBarOptions) {
     item.append(timelineIcon(document, "check"), el(document, "span", null, label));
     menu.append(item);
     return item;
-  });
+  };
+  const items = toggles.map(([option, label]) => toggleItem(option, label));
+  const extraItem = options.extra ? toggleItem("extra", options.extra.label) : null;
   row.append(input, count, optionsButton, previous, next, close, menu);
   const more = el(document, "button", "find-bar-more");
   more.type = "button";
   more.hidden = true;
   bar.append(row, more);
 
-  let open = false, text = "", findOptions: FindOptions = defaultFindOptions, composing = false, reading = false;
+  let open = false, text = "", findOptions: FindOptions = defaultFindOptions, extraOn = false, composing = false, reading = false;
   let ranges: Range[] = [], shown = -1, looked: string | null = null;
   let typingTimer = 0, refreshTimer = 0, frame = 0, revealing = 0;
   let watched: HTMLElement | null = null;
@@ -141,7 +145,7 @@ export function createFindBar(options: FindBarOptions) {
       if (page) observer.observe(page, { childList: true, subtree: true, characterData: true });
     }
     const before = ranges[shown];
-    const found = page && pattern ? findRanges(page, text, findOptions, options.scope) : [];
+    const found = page && pattern ? findRanges(page, text, findOptions, options.scope?.()) : [];
     // A page that had nothing and now has a place (older messages read, a fold that opened) goes to it too.
     const go = found.length > 0 && (going || !before);
     const index = go ? nearestPlace(found, options.seen(bar).top, !!options.endFirst, bottomOf) : placeKept(found, before, shown, samePlace);
@@ -218,11 +222,21 @@ export function createFindBar(options: FindBarOptions) {
     else document.removeEventListener("pointerdown", outside, true);
   };
   optionsButton.addEventListener("click", () => showMenu(menu.hidden !== false));
+  const marked = () => {
+    if (extraOn || toggles.some(([key]) => findOptions[key])) optionsButton.dataset.on = "true"; else delete optionsButton.dataset.on;
+  };
   for (const item of items) item.addEventListener("click", () => {
     const option = item.dataset.option as keyof FindOptions;
     findOptions = { ...findOptions, [option]: !findOptions[option] };
     item.setAttribute("aria-checked", String(findOptions[option]));
-    if (toggles.some(([key]) => findOptions[key])) optionsButton.dataset.on = "true"; else delete optionsButton.dataset.on;
+    marked();
+    if (!take()) search(true);
+  });
+  extraItem?.addEventListener("click", () => {
+    extraOn = !extraOn;
+    extraItem.setAttribute("aria-checked", String(extraOn));
+    marked();
+    options.extra!.changed(extraOn);
     if (!take()) search(true);
   });
   bar.addEventListener("keydown", event => {

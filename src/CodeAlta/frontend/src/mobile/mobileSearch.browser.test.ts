@@ -16,6 +16,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
   // Thirty turns: the words are in an answer of the third, pages before the latest one.
   for (let turn = 0; turn < 30; turn++) {
     events.push({ seq: ++seq, at: now, kind: "user.message", text: `Prompt ${turn}.`, activityId: null });
+    if (turn === 28) events.push({ seq: ++seq, at: now, kind: "assistant.reasoning", text: "Think about the parser.", activityId: null });
     const text = turn === 2 ? "Found it: the parser of the header runs twice." : turn === 28 ? "The parser also runs here." : `Answer ${turn}.`;
     events.push({ seq: ++seq, at: now, kind: "assistant.message", text, activityId: null, contentId: `answer-${turn}` });
   }
@@ -98,6 +99,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
     await waitFor(`!document.querySelector(".session-find").hidden && document.querySelector(".session-find .find-bar-query").value === "parser"`, "the find bar on the words");
     await waitFor(`CSS.highlights.get("find-in-page-current")?.values().next().value?.startContainer.parentElement.closest("li")?.textContent.includes("the parser of the header")`,
       "the selected older message, not the newer message with the same word");
+    assert.equal(await evaluate('document.querySelectorAll("#timeline li.activity[data-expanded=true]").length'), 0, "opening a result does not expand reasoning that also matched");
     assert.notEqual(await evaluate("document.activeElement?.className"), "find-bar-query", "no keyboard: the place is shown");
     assert.equal(await evaluate(`document.querySelector("${bar}").hidden`), true, "the search waits");
     await shot("search-opened.png");
