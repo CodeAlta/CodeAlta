@@ -103,7 +103,8 @@ import { createShellCommands, type ShellCommands } from "./shellCommands/shellCo
 import { ReadOnlyComposer } from "./ReadOnlyComposer";
 import { useLocalDraftImages } from "./useLocalDraftImages";
 import { attachmentLimits, imageLimits } from "./promptImages";
-import { ModelCatalogPanel } from "./ModelCatalogPanel";
+import { ModelCatalogPanel, type ModelsTabFocus } from "./ModelCatalogPanel";
+import { modelsTabs, readModelsPageLink } from "./modelCatalog/modelsTabs";
 import { ProvidersPanel } from "./ProvidersPanel";
 import { AgentPromptSettings } from "./AgentPromptSettings";
 import { McpServerSettings } from "./McpServerSettings";
@@ -457,6 +458,7 @@ import "./mcpHost/mcpHost.css";
 import "./network/network.css";
 import "./machines/machines.css";
 import "./secrets/secrets.css";
+import "./modelCatalog/modelCatalog.css";
 import "./fleet/fleet.css";
 import "./fleet/fleetSecrets.css";
 import "./fleet/fleetBudgets.css";
@@ -887,6 +889,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The tab Settings > Secrets and environment opens on, from a link or `alta settings open`; each request is a new ticket.
   const [secretsFocus, setSecretsFocus] = useState<SecretsTabFocus | null>(null);
   const secretsTicket = useRef(0);
+  // The tab Settings > Models opens on: its first one, or the one a link, the search of Settings or `alta settings open` asks for.
+  const [modelsFocus, setModelsFocus] = useState<ModelsTabFocus | null>(null);
+  const modelsTicket = useRef(0);
   const currentSettingsSection = useRef<SettingsSection>(settingsSection);
   currentSettingsSection.current = settingsSection;
   const settingsOrigin = useRef<HTMLElement | null>(null);
@@ -910,6 +915,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setProviderFocus(null);
     setMachineFocus(null);
     setSecretsFocus(null);
+    // Whatever opens Settings > Models without naming a tab shows the list of the models, also when the page is on another tab.
+    setModelsFocus(next === "models" ? { tab: modelsTabs[0], ticket: ++modelsTicket.current } : null);
     if (next === "workspace") {
       settingsVisible.current = false;
       setSettingsOpen(false);
@@ -949,6 +956,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (secretsTab !== undefined) {
       navigate("secrets");
       if (secretsTab) setSecretsFocus({ tab: secretsTab, ticket: ++secretsTicket.current });
+    } else if (readModelsPageLink(page, setting) !== undefined) {
+      // `models/<tab>`, or `models` with a setting of a tab, opens Models on that tab.
+      navigate("models");
+      setModelsFocus({ tab: readModelsPageLink(page, setting)!, ticket: ++modelsTicket.current });
     } else if (settingsPageOf(page)) navigate(page as SettingsSection);
     else if (page.startsWith("plugin/")) {
       // `plugin/<key>/<canvas>` opens the settings page of a plugin, while the plugin runs in the space the window shows.
@@ -7532,7 +7543,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           holds={providerProbeHolds} onOpenModels={() => navigate("models")} />
       : <ModelCatalogPanel epoch={owned ? status!.hostEpoch : null}
         readProviders={modelCatalog.providers} readModels={modelCatalog.models} refreshModels={modelCatalog.probe} readChoices={sessionOperations.choices}
-        providerSpaces={tierProviderSpaces}
+        providerSpaces={tierProviderSpaces} focus={modelsFocus}
         target={owned && currentProjectWritable() && selectedSession?.id === selectedSessionId.current && selectedScope.current === projectId
           ? { sessionId: selectedSession.id, epoch: status!.hostEpoch! } : null}
         selections={nextSendSelections} pendingSend={!!(selectedSession && submissions.pending(selectedSession.id))}

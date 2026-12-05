@@ -6,11 +6,10 @@ import { matchingModels } from "./modelPicker";
 import { addTierTarget, emptyTiers, maximumMaxResumes, moveEffort, moveTierTarget, readTierState, removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierLabels,
   tierLists, tierNames, tierStore, useTiers, type TierName, type TierState, type TierStore, type TierTarget } from "./modelTiers";
 import { ProviderIcon } from "./ProviderIcon";
-import { AdaptiveSettings } from "./AdaptiveSettings";
 import { useShellLanguage } from "./shellLanguage";
 import { inSpace } from "./spaces/spaces";
 
-type Save = Pick<typeof globalConfig, "saveModelTiers"> & Partial<Pick<typeof globalConfig, "saveAdaptive">>;
+type Save = Pick<typeof globalConfig, "saveModelTiers">;
 type Drag = Readonly<{ tier: TierName; index: number }>;
 const dragType = "application/x-codealta-model-tier";
 
@@ -18,11 +17,11 @@ const dragType = "application/x-codealta-model-tier";
 export type TierProviderSpaces = Readonly<{ of: (providerKey: string) => readonly string[]; name: (spaceId: string) => string }>;
 
 /**
- * The tiers of models on Settings > Models and on the page of a space: three ordered lists, a row for each model of a
- * configured provider with its reasoning efforts in order, and the fallback. A change is saved at once; rows move by drag
- * or with Alt+Arrow keys on their handle, and change their model in place from the button of their name. The tiers of a
- * space offer the providers it has; the global tiers, the usual settings of every space, offer every provider and name
- * the spaces of one that is not in all of them.
+ * The tiers of models on the Tiers tab of Settings > Models and on the page of a space: three ordered lists, a row for
+ * each model of a configured provider with its reasoning efforts in order, and the fallback. A change is saved at once;
+ * rows move by drag or with Alt+Arrow keys on their handle, and change their model in place from the button of their
+ * name. The tiers of a space offer the providers it has; the global tiers, the usual settings of every space, offer
+ * every provider and name the spaces of one that is not in all of them.
  */
 export function ModelTierSettings({ epoch, providers, models, spaceId = null, spaces = null, api = globalConfig, store = tierStore }: {
   epoch: string; providers: readonly ModelCatalogProvider[]; models: ReadonlyMap<string, readonly ModelCatalogModel[]>;
@@ -208,9 +207,6 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
         </section>;
       })}
     </div>
-    {/* Adaptive is set up once for every space: its levels name their models, of any provider. */}
-    {!spaceId && api.saveAdaptive && <AdaptiveSettings epoch={epoch} state={state} api={{ saveAdaptive: api.saveAdaptive }} store={store} onSaved={setShown}
-      providers={providers} models={models} />}
   </section>;
 }
 

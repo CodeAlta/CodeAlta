@@ -14,6 +14,7 @@ import { sessionArchiveMessages } from "./sessionArchive/messages";
 import { speechMessages } from "./speech/messages";
 import { modelTierMessages } from "./modelTierMessages";
 import { adaptiveMessages } from "./adaptiveMessages";
+import { modelCatalogMessages } from "./modelCatalog/messages";
 import { sandboxMessages } from "./sandbox/messages";
 import { projectSecurityMessages } from "./explorer/projectSecurityMessages";
 import { seatMessages } from "./machines/seatMessages";
@@ -509,8 +510,6 @@ export const messages = dictionary({
   "Draft kept locally. Start a session to send it.": ["Borrador guardado localmente. Inicia una sesión para enviarlo.", "Brouillon conservé localement. Démarrez une session pour l'envoyer.", "Entwurf lokal gespeichert. Sitzung starten, um ihn zu senden.", "下書きはローカルに保存されています。送信するにはセッションを開始してください。", "草稿保存在本地。启动会话后即可发送。"],
   "Messages captured in memory by this app since it started.": ["Mensajes capturados en memoria por esta aplicación desde que se inició.", "Messages capturés en mémoire par cette application depuis son démarrage.", "Seit dem Start von dieser App im Arbeitsspeicher erfasste Meldungen.", "このアプリが起動してからメモリ内に記録したメッセージ。", "此应用自启动以来在内存中捕获的消息。"],
   "Clear {rows} captured message(s) from memory? Log files are not changed.": ["¿Borrar {rows} mensaje(s) capturado(s) de la memoria? Los archivos de registro no cambian.", "Effacer {rows} message(s) capturé(s) de la mémoire ? Les fichiers journaux ne sont pas modifiés.", "{rows} erfasste Meldung(en) aus dem Arbeitsspeicher löschen? Protokolldateien bleiben unverändert.", "メモリ内の記録済みメッセージ {rows} 件を消去しますか？ログファイルは変更されません。", "从内存中清除 {rows} 条已捕获的消息？日志文件不会更改。"],
-  "Models reported by your providers.": ["Modelos informados por tus proveedores.", "Modèles signalés par vos fournisseurs.", "Von Ihren Anbietern gemeldete Modelle.", "プロバイダーが報告したモデル。", "由你的提供方报告的模型。"],
-  "Refresh provider": ["Actualizar proveedor", "Fournisseur à actualiser", "Anbieter aktualisieren", "更新するプロバイダー", "刷新提供方"],
   "Refresh models": ["Actualizar modelos", "Actualiser les modèles", "Modelle aktualisieren", "モデルを更新", "刷新模型"],
   "Models refreshed.": ["Modelos actualizados.", "Modèles actualisés.", "Modelle aktualisiert.", "モデルを更新しました。", "模型已刷新。"],
   "Model refresh could not be completed.": ["No se pudieron actualizar los modelos.", "L’actualisation des modèles a échoué.", "Die Modelle konnten nicht aktualisiert werden.", "モデルを更新できませんでした。", "无法完成模型刷新。"],
@@ -1450,7 +1449,6 @@ export const messages = dictionary({
   "Models shown in the model list of the prompt": ["Modelos visibles en la lista de modelos del prompt", "Modèles affichés dans la liste des modèles du prompt", "Angezeigte Modelle in der Modellliste des Prompts", "プロンプトのモデル一覧に表示するモデル数", "提示词模型列表中显示的模型数"],
   "Choose a model": ["Elegir un modelo", "Choisir un modèle", "Modell auswählen", "モデルを選択", "选择模型"],
   "Save provider connection changes before listing models.": ["Guarda los cambios de conexión del proveedor antes de listar modelos.", "Enregistrez les changements de connexion du fournisseur avant de lister les modèles.", "Speichern Sie die Verbindungsänderungen des Anbieters, bevor Sie Modelle auflisten.", "モデルを一覧表示する前にプロバイダーの接続設定の変更を保存してください。", "列出模型前请保存提供程序连接设置的更改。"],
-  "Name, ID or description": ["Nombre, ID o descripción", "Nom, ID ou description", "Name, ID oder Beschreibung", "名前、ID、説明", "名称、ID 或描述"],
   "Details for {name}": ["Detalles de {name}", "Détails de {name}", "Details zu {name}", "{name} の詳細", "{name} 的详情"],
   "No description reported.": ["No se informó descripción.", "Aucune description signalée.", "Keine Beschreibung gemeldet.", "説明は報告されていません。", "未报告描述。"],
   "Context tokens": ["Tokens de contexto", "Jetons de contexte", "Kontext-Token", "コンテキストトークン", "上下文令牌"],
@@ -3141,6 +3139,7 @@ export const messages = dictionary({
   ...speechMessages,
   ...modelTierMessages,
   ...adaptiveMessages,
+  ...modelCatalogMessages,
   ...sandboxMessages,
   ...projectSecurityMessages,
   ...seatMessages,

@@ -1,58 +1,55 @@
-import { Button, HTMLSelect } from "@blueprintjs/core";
-import { ModelIcon, ProviderIcon } from "./ProviderIcon";
-import { Cell, Column, Regions, SelectionModes, Table2 } from "@blueprintjs/table";
-import "@blueprintjs/table/lib/css/table.css";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ModelCatalogModel, ModelCatalogModelsRequest, ModelCatalogModelsResponse, ModelCatalogProbeRequest, ModelCatalogProbeResponse, ModelCatalogProvidersRequest, ModelCatalogProvidersResponse, SessionChoicesRequest, SessionChoicesResponse, SessionSelection } from "#neoastra";
-import type { CatalogNextSendTarget, NextSendResult, createNextSendSelectionStore } from "./nextSendSelection";
+import { Button } from "@blueprintjs/core";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { globalConfig, type ModelCatalogModelsRequest, type ModelCatalogModelsResponse, type ModelCatalogProbeRequest, type ModelCatalogProbeResponse, type ModelCatalogProvidersRequest, type ModelCatalogProvidersResponse } from "#neoastra";
+import { AdaptiveSettings } from "./AdaptiveSettings";
 import { useShellLanguage } from "./shellLanguage";
-import { inventoryNotice, type InventoryNotice } from "./inventoryNotice";
+import type { InventoryNotice } from "./inventoryNotice";
 import { isSignedOut } from "./providerForm";
 import { maximumProviderModels } from "./providerModels";
+import type { ModelNextSend } from "./modelCatalog/ModelDetails";
+import { ModelList, type ModelRefreshNotice } from "./modelCatalog/ModelList";
+import { modelsTabs, modelsTabStatus, modelsTabTitles, type ModelsTab } from "./modelCatalog/modelsTabs";
 import { ModelPickerSettings } from "./ModelPickerSettings";
 import { ModelTierSettings, type TierProviderSpaces } from "./ModelTierSettings";
-import { formatLocale } from "./localization";
-
-// As many agent prompts as the host sends (OwnedSessionCommandService.MaximumPromptChoices).
-const maximumAgentPrompts = 1024;
+import { emptyTiers, tierStore, useTiers, type TierStore } from "./modelTiers";
 
 type ProvidersRead = (request: ModelCatalogProvidersRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogProvidersResponse>;
 type ModelsRead = (request: ModelCatalogModelsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogModelsResponse>;
 type ModelsRefresh = (request: ModelCatalogProbeRequest, options: { signal: AbortSignal }) => Promise<ModelCatalogProbeResponse>;
-type ChoicesRead = (request: SessionChoicesRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<SessionChoicesResponse>;
+type TierApi = Pick<typeof globalConfig, "saveModelTiers" | "saveAdaptive">;
 
-export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshModels, target, readChoices, selections, pendingSend, pendingSelection, onApply, providerSpaces = null }: {
+/** The tab the page is asked to open on; each request is a new ticket, so that the same tab can be asked for twice. */
+export type ModelsTabFocus = Readonly<{ tab: ModelsTab; ticket: number }>;
+
+/**
+ * Settings > Models, in tabs: Models (the models of every provider, in a list that fills the tab), Tiers (the model
+ * tiers and the fallback) and Adaptive (its levels and their critics). The page reads the providers and their models
+ * once for its three tabs.
+ */
+export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshModels, target, readChoices, selections, pendingSend, pendingSelection, onApply, providerSpaces = null,
+  focus = null, tierApi = globalConfig, store = tierStore }: ModelNextSend & {
   epoch: string | null; readProviders: ProvidersRead; readModels: ModelsRead; refreshModels: ModelsRefresh;
   /** The spaces of the providers, which the model tiers name; null when the host keeps no spaces. */
   providerSpaces?: TierProviderSpaces | null;
-  target: { epoch: string; sessionId: string } | null; readChoices: ChoicesRead;
-  selections: ReturnType<typeof createNextSendSelectionStore>; pendingSend: boolean; pendingSelection: SessionSelection | null;
-  onApply: (target: CatalogNextSendTarget, signal: AbortSignal) => Promise<NextSendResult>;
+  /** The tab a link, the search of Settings or `alta settings open` asks for; without one, the page opens on Models. */
+  focus?: ModelsTabFocus | null;
+  tierApi?: TierApi; store?: TierStore;
 }) {
-  const { t, locale } = useShellLanguage();
+  const { t } = useShellLanguage();
+  const [tab, setTab] = useState<ModelsTab>(() => focus?.tab ?? modelsTabs[0]);
+  const tabs = useRef<HTMLDivElement>(null);
   const [providers, setProviders] = useState<ModelCatalogProvidersResponse>();
   const [providersError, setProvidersError] = useState<InventoryNotice>("");
-  const [providerId, setProviderId] = useState<string | null>(null);
   const [pages, setPages] = useState<ReadonlyMap<string, ModelCatalogModelsResponse>>(new Map());
   const [modelErrors, setModelErrors] = useState<ReadonlyMap<string, InventoryNotice>>(new Map());
   const [loadingModels, setLoadingModels] = useState(false);
-  const [refreshProvider, setRefreshProvider] = useState("");
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshNotice, setRefreshNotice] = useState<InventoryNotice>("");
-  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(new Set());
+  const [refreshNotices, setRefreshNotices] = useState<readonly ModelRefreshNotice[]>([]);
   const refreshController = useRef<AbortController | null>(null);
-  const [query, setQuery] = useState("");
-  const [modelId, setModelId] = useState<string | null>(null);
-  const [choices, setChoices] = useState<SessionChoicesResponse>();
-  const [choicesError, setChoicesError] = useState<InventoryNotice>("");
-  const [effort, setEffort] = useState("");
-  const [applyError, setApplyError] = useState<InventoryNotice>("");
-  const [applying, setApplying] = useState(false);
-  const actionRef = useRef(0);
-  const applyingRef = useRef(false);
-  const applyController = useRef<AbortController | null>(null);
+  const tiers = useTiers(epoch, null, store);
+  useEffect(() => { if (focus) setTab(focus.tab); }, [focus?.tab, focus?.ticket]);
   useEffect(() => {
-    setProviders(undefined); setProvidersError(""); setProviderId(null); setPages(new Map()); setModelErrors(new Map()); setModelId(null);
+    setProviders(undefined); setProvidersError(""); setPages(new Map()); setModelErrors(new Map());
     if (!epoch) return;
     const controller = new AbortController();
     void readProviders({ expectedEpoch: epoch }, { signal: controller.signal, timeoutMilliseconds: 15000 }).then(value => {
@@ -95,11 +92,10 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
     return false;
   }, [epoch, readModels]);
   useEffect(() => {
-    setPages(new Map()); setModelErrors(new Map()); setProviderId(null); setModelId(null);
-    setLoadingModels(false); setRefreshing(false); setRefreshNotice(""); setRefreshProvider("");
+    setPages(new Map()); setModelErrors(new Map());
+    setLoadingModels(false); setRefreshing(new Set()); setRefreshNotices([]);
     if (!epoch || providers?.epoch !== epoch) return;
     const enabled = providers.providers.filter(provider => provider.enabled);
-    setRefreshProvider(enabled[0]?.id ?? "");
     if (!enabled.length) return;
     const controller = new AbortController();
     setLoadingModels(true);
@@ -109,187 +105,75 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
     return () => { controller.abort(); refreshController.current?.abort(); refreshController.current = null; };
   }, [epoch, providers, loadModels]);
   const activeProviders = providers?.epoch === epoch ? providers : undefined;
-  async function refresh() {
-    if (!epoch || loadingModels || refreshController.current || !activeProviders?.providers.some(provider => provider.id === refreshProvider && provider.enabled)) return;
+  /**
+   * Reads again the models of the providers given, one after the other: the host runs one provider test at a time. A
+   * provider that fails is said and the next one is read; a host that is busy or changed ends the run.
+   */
+  async function refresh(providerIds: readonly string[]) {
+    const wanted = providerIds.filter(id => activeProviders?.providers.some(provider => provider.id === id && provider.enabled));
+    if (!epoch || loadingModels || refreshController.current || wanted.length === 0) return;
     const controller = new AbortController(); refreshController.current = controller;
-    setRefreshing(true); setRefreshNotice(""); setRefreshFailed(false);
+    setRefreshing(new Set(wanted)); setRefreshNotices([]);
+    const failures: ModelRefreshNotice[] = [];
+    const failed = (providerId: string, notice: InventoryNotice) => { failures.push({ providerId, notice, failed: true }); setRefreshNotices([...failures]); };
     try {
-      // The host owns the refresh even if this page closes. No page timer abandons a slow provider.
-      const reply = await refreshModels({ expectedEpoch: epoch, providerId: refreshProvider }, { signal: controller.signal });
-      if (controller.signal.aborted) return;
-      if (reply.epoch !== epoch || reply.status === "stale_epoch" || (reply.status === "ok" && reply.providerId !== refreshProvider)) {
-        setRefreshFailed(true); setRefreshNotice("Host or provider identity changed. Reload required."); return;
+      for (const id of wanted) {
+        try {
+          // The host owns the refresh even if this page closes. No page timer abandons a slow provider.
+          const reply = await refreshModels({ expectedEpoch: epoch, providerId: id }, { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          if (reply.epoch !== epoch || reply.status === "stale_epoch" || (reply.status === "ok" && reply.providerId !== id)) {
+            failed(id, "Host or provider identity changed. Reload required."); return;
+          }
+          if (reply.status === "busy") { failed(id, "A provider test is already running. Try again after it settles."); return; }
+          if (reply.status !== "ok") failed(id, "Model refresh could not be completed.");
+          else await loadModels(id, controller);
+        } catch { if (!controller.signal.aborted) failed(id, "Model refresh could not be completed."); }
+        if (controller.signal.aborted) return;
+        setRefreshing(current => { const next = new Set(current); next.delete(id); return next; });
       }
-      if (reply.status !== "ok") {
-        setRefreshFailed(true); setRefreshNotice(reply.status === "busy" ? "A provider test is already running. Try again after it settles." : "Model refresh could not be completed."); return;
-      }
-      if (await loadModels(refreshProvider, controller) && !controller.signal.aborted) setRefreshNotice("Models refreshed.");
-    } catch { if (!controller.signal.aborted) { setRefreshFailed(true); setRefreshNotice("Model refresh could not be completed."); } }
-    finally { if (refreshController.current === controller) { refreshController.current = null; setRefreshing(false); } }
+      if (failures.length === 0) setRefreshNotices([{ providerId: null, notice: "Models refreshed.", failed: false }]);
+    } finally { if (refreshController.current === controller) { refreshController.current = null; setRefreshing(new Set()); } }
   }
-  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  // Every provider's models in one list, provider order first, each provider's reported order kept.
-  const rows = (activeProviders?.providers ?? []).flatMap(provider => (pages.get(provider.id)?.models ?? []).map(model => ({ provider, model })));
-  const visible = rows.filter(({ provider, model }) => terms.every(term => `${provider.id} ${provider.name} ${model.id} ${model.name} ${model.description ?? ""}`.toLocaleLowerCase().includes(term)));
-  const selectedRow = visible.findIndex(row => row.provider.id === providerId && row.model.id === modelId);
-  const selected = selectedRow >= 0 ? visible[selectedRow].model : undefined;
+  const models = useMemo(() => new Map([...pages].map(([id, page]) => [id, page.models])), [pages]);
+  const modelCount = useMemo(() => [...pages.values()].reduce((sum, page) => sum + page.models.length, 0), [pages]);
   const truncated = [...pages.values()].some(value => value.truncated);
-
-  useEffect(() => {
-    actionRef.current++; applyController.current?.abort(); applyingRef.current = false; setApplying(false);
-    return () => applyController.current?.abort();
-  }, [epoch, target?.sessionId, providerId, selected?.id]);
-  useEffect(() => {
-    setChoices(undefined); setChoicesError(""); setEffort(""); setApplyError("");
-    if (!target || target.epoch !== epoch || !selected) return;
-    const controller = new AbortController();
-    void readChoices({ expectedEpoch: target.epoch, sessionId: target.sessionId },
-      { signal: controller.signal, timeoutMilliseconds: 15000 }).then(value => {
-      if (controller.signal.aborted) return;
-      if (value.epoch !== target.epoch || value.status !== "ok" || value.sessionId !== target.sessionId || !value.current) {
-        setChoicesError(value.status === "stale_epoch" || value.epoch !== target.epoch ? "Host identity changed. Reload required."
-          : { key: "Session choices unavailable ({status}).", status: value.status }); return;
-      }
-      if (typeof value.current.providerKey !== "string" || typeof value.current.agentPromptId !== "string"
-        || !Array.isArray(value.prompts) || value.prompts.length > maximumAgentPrompts || !Array.isArray(value.models) || value.models.length > maximumProviderModels
-        || value.models.some(model => typeof model.id !== "string" || model.id.length > 256 || !Array.isArray(model.efforts)
-          || model.efforts.length > 8 || model.efforts.some((effort: unknown) => typeof effort !== "string"))) {
-        setChoicesError("Invalid session choices. No selection was applied."); return;
-      }
-      setChoices(value);
-    }).catch(() => { if (!controller.signal.aborted) setChoicesError("Session choices could not be read."); });
-    return () => controller.abort();
-  }, [epoch, target?.epoch, target?.sessionId, selected?.id, readChoices]);
-  const activeChoices = choices?.epoch === target?.epoch && choices?.sessionId === target?.sessionId && choices?.status === "ok" ? choices : undefined;
-  const nextSend = activeChoices && target ? selections.get(target.epoch, target.sessionId, activeChoices) ?? activeChoices.current : null;
-  const modelChoice = activeChoices?.models.find(value => value.id === selected?.id);
-  const sameProvider = !!(activeChoices?.current && providerId === activeChoices.current.providerKey);
-  async function applySelection() {
-    if (!target || !selected || !sameProvider || !modelChoice || applyingRef.current || pendingSend) return;
-    applyingRef.current = true; setApplying(true); setApplyError("");
-    const action = ++actionRef.current;
-    const controller = new AbortController();
-    applyController.current = controller;
-    try {
-      const outcome = await onApply({ epoch: target.epoch, sessionId: target.sessionId, providerKey: providerId!, modelId: selected.id, reasoningEffort: effort || null }, controller.signal);
-      if (action !== actionRef.current) return;
-      if (outcome !== "applied") setApplyError(outcome === "pending" ? "An exact Send request is retained; its selection cannot be replaced."
-        : outcome === "selection_changed" ? "Selected session changed. Choose a model for the current session instead."
-        : outcome === "different_provider" ? "This model belongs to a different provider than the session."
-        : outcome === "stale_epoch" ? "Host identity changed. Reload required."
-        : "Model, effort or session prompt is unavailable for the next Send. Reopen the catalog to refresh choices.");
-    } catch {
-      if (action === actionRef.current) setApplyError("Next Send selection could not be validated. No change was applied.");
-    } finally { if (action === actionRef.current) { applyController.current = null; applyingRef.current = false; setApplying(false); } }
+  // Left and Right move between the tabs, as in a list of tabs.
+  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    const at = modelsTabs.indexOf(tab);
+    const next = event.key === "ArrowRight" ? at + 1 : event.key === "ArrowLeft" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? modelsTabs.length - 1 : null;
+    if (next === null) return;
+    event.preventDefault();
+    const target = modelsTabs[(next + modelsTabs.length) % modelsTabs.length];
+    setTab(target);
+    tabs.current?.querySelector<HTMLElement>(`[data-models-tab="${target}"]`)?.focus();
   }
-  const present = (value: number | string | null) => value == null ? t("Unknown") : String(value);
-  const flag = (value: boolean | null) => t(value == null ? "Unknown" : value ? "Yes" : "No");
-  const count = (value: number | string | null) => value == null ? "" : typeof value === "number" ? value.toLocaleString(formatLocale(locale)) : String(value);
-  const mark = (value: boolean | null) => value == null ? "" : value ? "✓" : "–";
-  // A price per million tokens, in US dollars as models.dev gives it.
-  const dollars = (value: number | null | undefined) => value == null ? "" : value.toLocaleString(formatLocale(locale), { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 4 });
-  const price = (model: ModelCatalogModel) => {
-    const value = model.price;
-    if (!value) return t("Unknown");
-    const parts = [
-      value.input != null && t("Input {price}", { price: dollars(value.input) }),
-      value.output != null && t("Output {price}", { price: dollars(value.output) }),
-      value.cacheRead != null && t("Cache read {price}", { price: dollars(value.cacheRead) }),
-      value.cacheWrite != null && t("Cache write {price}", { price: dollars(value.cacheWrite) }),
-    ].filter(Boolean).join(" · ");
-    return `${t("{prices} per million tokens", { prices: parts })}${value.source ? ` (${t("price of {provider}", { provider: value.source })})` : ""}`;
-  };
-  return <main className="configuration-page model-catalog-page" aria-label={t("Models")}>
-    <header className="page-heading"><span className="eyebrow">{t("Agent & models")}</span><h1>{t("Models")}</h1>
-      <p>{t("Models reported by your providers.")}</p></header>
-    <ModelPickerSettings />
-    {epoch && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces}
-      models={new Map([...pages].map(([id, page]) => [id, page.models]))} />}
-    {!epoch?<p role="status">{t("Catalog-only mode has no owned model inventory. Configured default model names are not a model list.")}</p>
-      : <div className="model-catalog-all">
-        <section className="model-catalog-results" aria-label={t("Provider models")}>
-          {!activeProviders && !providersError && <p role="status">{t("Loading providers…")}</p>}
-          {providersError && <p role="alert" className="error-text">{inventoryNotice(locale, providersError)}</p>}
-          {activeProviders?.providers.length === 0 && <p role="status">{t("No providers are registered with this host.")}</p>}
-          {activeProviders && <>
-            <div className="model-catalog-refresh">
-              <HTMLSelect aria-label={t("Refresh provider")} value={refreshProvider} disabled={loadingModels || refreshing || !refreshProvider}
-                onChange={event => { setRefreshProvider(event.currentTarget.value); setRefreshNotice(""); }}>
-                {activeProviders.providers.filter(provider => provider.enabled).map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-              </HTMLSelect>
-              <Button loading={refreshing} disabled={loadingModels || refreshing || !refreshProvider} onClick={() => void refresh()}>{t("Refresh models")}</Button>
-            </div>
-            {refreshNotice && <p className="model-catalog-refresh-notice" role={refreshFailed ? "alert" : "status"}>{inventoryNotice(locale, refreshNotice)}</p>}
-            <label>{t("Search models")}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t("Name, ID or description")} /></label>
-            {[...modelErrors].map(([id, notice]) => <p key={id} role="alert" className="error-text"><strong>{activeProviders.providers.find(provider => provider.id === id)?.name ?? id}</strong>: {inventoryNotice(locale, notice)}</p>)}
-            {loadingModels && rows.length === 0 && <p role="status">{t("Loading models…")}</p>}
-            {!loadingModels && rows.length === 0 && modelErrors.size === 0 && <p role="status">{t("This provider reported no models. A configured default is not inventory.")}</p>}
-            {rows.length > 0 && visible.length === 0 && <p role="status">{t("No models match this search.")}</p>}
-            {visible.length > 0 && <div className="model-catalog-grid">
-              <Table2 numRows={visible.length} cellRendererDependencies={[pages, query, activeProviders, locale]} enableRowHeader={false} enableMultipleSelection={false} defaultRowHeight={28}
-                columnWidths={[130, 230, 230, 112, 100, 108, 96, 96, 88, 64, 92, 104]} selectionModes={SelectionModes.ROWS_AND_CELLS}
-                selectedRegionTransform={region => region.rows ? Regions.row(region.rows[0]) : region}
-                selectedRegions={selectedRow >= 0 ? [Regions.row(selectedRow)] : []}
-                onSelection={regions => { const row = regions[0]?.rows?.[0]; if (row !== undefined && visible[row]) { setProviderId(visible[row].provider.id); setModelId(visible[row].model.id); } }}>
-                <Column name={t("Provider")} cellRenderer={row => <Cell><span className="with-logo"><ProviderIcon providerKey={visible[row].provider.id} known={{ type: visible[row].provider.type, name: visible[row].provider.name }} size={14} />{visible[row].provider.name}</span></Cell>} />
-                <Column name={t("Model")} cellRenderer={row => <Cell><span className="with-logo"><ModelIcon modelId={visible[row].model.id} providerKey={visible[row].provider.id} size={14} /><strong>{visible[row].model.name}</strong>{visible[row].model.deprecated && <span className="bp6-text-muted"> · {t("Deprecated")}</span>}</span></Cell>} />
-                <Column name={t("ID")} cellRenderer={row => <Cell className="bp6-monospace-text">{visible[row].model.id}</Cell>} />
-                <Column name={t("Context tokens")} cellRenderer={row => <Cell>{count(visible[row].model.contextTokens)}</Cell>} />
-                <Column name={t("Input tokens")} cellRenderer={row => <Cell>{count(visible[row].model.inputTokens)}</Cell>} />
-                <Column name={t("Output tokens")} cellRenderer={row => <Cell>{count(visible[row].model.outputTokens)}</Cell>} />
-                <Column name={t("Input $/M")} cellRenderer={row => <Cell>{dollars(visible[row].model.price?.input)}</Cell>} />
-                <Column name={t("Output $/M")} cellRenderer={row => <Cell>{dollars(visible[row].model.price?.output)}</Cell>} />
-                <Column name={t("Reasoning")} cellRenderer={row => <Cell>{mark(visible[row].model.reasoning)}</Cell>} />
-                <Column name={t("Tools")} cellRenderer={row => <Cell>{mark(visible[row].model.tools)}</Cell>} />
-                <Column name={t("Image input")} cellRenderer={row => <Cell>{mark(visible[row].model.imageInput)}</Cell>} />
-                <Column name={t("Default effort")} cellRenderer={row => <Cell>{visible[row].model.defaultEffort ?? ""}</Cell>} />
-              </Table2>
-            </div>}
-            {rows.length > 0 && <p role="status" className="bp6-text-muted">{t("{count} models", { count: visible.length })}{truncated ? ` · ${t("Some provider inventories are bounded; more models may exist.")}` : ""}</p>}
-            {selected && <article className="model-catalog-detail" aria-label={t("Details for {name}", { name: selected.name })}><h3 className="with-logo"><ModelIcon modelId={selected.id} providerKey={providerId} size={18} />{selected.name}</h3><p><code>{providerId} / {selected.id}</code></p>
-              <p>{selected.description ?? t("No description reported.")}</p>
-              {selected.deprecated && <p role="status">{selected.retiresAt
-                ? t("Deprecated, retires on {date}", { date: new Date(selected.retiresAt).toLocaleDateString(formatLocale(locale)) })
-                : t("Deprecated")}</p>}<dl>
-                <dt>{t("Context tokens")}</dt><dd>{present(selected.contextTokens)}</dd>
-                <dt>{t("Input tokens")}</dt><dd>{present(selected.inputTokens)}</dd>
-                <dt>{t("Output tokens")}</dt><dd>{present(selected.outputTokens)}</dd>
-                <dt>{t("Reasoning")}</dt><dd>{flag(selected.reasoning)}</dd>
-                <dt>{t("Tools")}</dt><dd>{flag(selected.tools)}</dd>
-                <dt>{t("Structured output")}</dt><dd>{flag(selected.structuredOutput)}</dd>
-                <dt>{t("Image input")}</dt><dd>{flag(selected.imageInput)}</dd>
-                <dt>{t("Supported efforts")}</dt><dd>{selected.efforts.length ? selected.efforts.join(", ") : t("Unknown")}</dd>
-                <dt>{t("Default effort")}</dt><dd>{present(selected.defaultEffort)}</dd>
-                <dt>{t("Pricing")}</dt><dd>{price(selected)}</dd>
-                <dt>{t("Input types")}</dt><dd>{selected.inputModalities?.length ? selected.inputModalities.join(", ") : t("Unknown")}</dd>
-                <dt>{t("Knowledge cutoff")}</dt><dd>{present(selected.knowledge ?? null)}</dd>
-                <dt>{t("Release date")}</dt><dd>{present(selected.releaseDate ?? null)}</dd>
-                <dt>{t("Open weights")}</dt><dd>{flag(selected.openWeights ?? null)}</dd>
-                <dt>{t("Described by")}</dt><dd>{selected.source ? t("models.dev, {provider}", { provider: selected.source }) : t("Its provider only")}</dd>
-              </dl>
-              <section className="model-catalog-next" aria-label={t("Next Send model selection")}><h4>{t("Next Send for selected session")}</h4>
-                {!target ? <p>{t("Unavailable without an exact selected owned session.")}</p> : <>
-                  <p>{t("Session:")} <code>{target.sessionId}</code>. {t("Model changes affect its next Send only, not a running or queued turn.")}</p>
-                  {!activeChoices && !choicesError && <p role="status">{t("Loading session choices…")}</p>}
-                  {choicesError && <p role="alert" className="error-text">{inventoryNotice(locale, choicesError)}</p>}
-                  {activeChoices && <>
-                    <p>{t("Session-recorded model: {model} · provider: {provider}.", { model: activeChoices.current?.modelId ?? t("Unknown"), provider: activeChoices.current?.providerKey ?? t("Unknown") })}</p>
-                    <p>{t("Next Send:")} {pendingSend ? t("Retained exact request ({selection})", { selection: pendingSelection?.modelId ?? t("host-selected model") })
-                      : t("{model} · effort {effort} · prompt {prompt}", { model: nextSend?.modelId ?? t("Unknown"), effort: nextSend?.reasoningEffort ?? t("None"), prompt: nextSend?.agentPromptId ?? t("Unknown") })}.</p>
-                    {!sameProvider && <p role="status">{t("This provider is not the selected session's provider. Changing provider is not supported here.")}</p>}
-                    {sameProvider && !modelChoice && <p role="status">{t("This model is unavailable for this session's next Send.")}</p>}
-                    {modelChoice && modelChoice.efforts.length > 0 && <label>{t("Reasoning effort for next Send")}<HTMLSelect value={effort || modelChoice.startEffort || ""} onChange={event => setEffort(event.target.value)}>
-                      {modelChoice.efforts.map(value => <option key={value} value={value}>{value}</option>)}
-                    </HTMLSelect></label>}
-                    {pendingSend && <p role="status">{t("Finish or reconcile the exact pending Send before changing its next selection.")}</p>}
-                    <button type="button" disabled={!sameProvider || !modelChoice || pendingSend || applying || !nextSend}
-                      onClick={() => void applySelection()}>{t(applying ? "Validating next Send…" : "Use model for next Send")}</button>
-                  </>}
-                  {applyError && <p role="alert" className="error-text">{inventoryNotice(locale, applyError)}</p>}
-                </>}
-              </section></article>}
-          </>}
-        </section>
-      </div>}
+  return <main className="configuration-page model-catalog-page models-settings" aria-label={t("Models")}>
+    <header className="page-heading"><span className="eyebrow">{t("Agent & models")}</span><h1>{t("Models")}</h1></header>
+    {!epoch ? <>
+      <ModelPickerSettings />
+      <p role="status">{t("Catalog-only mode has no owned model inventory. Configured default model names are not a model list.")}</p>
+    </> : <>
+      <div className="models-tabs-frame">
+        <div className="space-section-nav models-tabs" role="tablist" aria-label={t("Models")} ref={tabs} onKeyDown={moveTab}>
+          {modelsTabs.map(item => {
+            const status = modelsTabStatus(item, activeProviders && !(loadingModels && modelCount === 0) ? modelCount : null, tiers, t);
+            return <Button key={item} variant="minimal" className="space-section-tab" role="tab" id={`models-tab-${item}`} data-models-tab={item}
+              aria-selected={item === tab} aria-controls="models-panel" tabIndex={item === tab ? 0 : -1} active={item === tab}
+              title={status ? `${t(modelsTabTitles[item])}: ${status}` : undefined} onClick={() => setTab(item)}>
+              <span className="space-section-tab-title">{t(modelsTabTitles[item])}</span>
+              {status && <span className="space-section-tab-status">{status}</span>}
+            </Button>;
+          })}
+        </div>
+      </div>
+      <div className="models-panel" role="tabpanel" id="models-panel" aria-labelledby={`models-tab-${tab}`} data-models-panel={tab}>
+        {tab === "models" && <ModelList epoch={epoch} providers={activeProviders?.providers} providersError={providersError} models={models} errors={modelErrors} truncated={truncated}
+          loading={loadingModels} tiers={tiers} refreshing={refreshing} refreshNotices={refreshNotices} onRefresh={ids => void refresh(ids)} onOpenTab={setTab}
+          nextSend={{ target, readChoices, selections, pendingSend, pendingSelection, onApply }} />}
+        {tab === "tiers" && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces} models={models} api={tierApi} store={store} />}
+        {tab === "adaptive" && <AdaptiveSettings epoch={epoch} state={tiers ?? emptyTiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />}
+      </div>
+    </>}
   </main>;
 }

@@ -1,20 +1,35 @@
+// Disposable page: Settings > Models with its three tabs, over two enabled providers and a disabled one, tiers and
+// Adaptive that use some of their models, and a refresh the test holds, fails or lets through. Driven by
+// modelCatalog.browser.test.ts through `catalogFixture`.
 import { StrictMode, useState } from "react";
 import { HotkeysProvider } from "@blueprintjs/core";
 import { createRoot } from "react-dom/client";
-import type { ModelCatalogModelsRequest, ModelCatalogProbeRequest } from "#neoastra";
-import { ModelCatalogPanel } from "./ModelCatalogPanel";
+import type { GlobalConfigModelTiersResponse, ModelCatalogModel, ModelCatalogModelsRequest, ModelCatalogProbeRequest } from "#neoastra";
+import { ModelCatalogPanel, type ModelsTabFocus } from "./ModelCatalogPanel";
+import type { ModelsTab } from "./modelCatalog/modelsTabs";
+import { createTierStore, readTierState } from "./modelTiers";
 import { createNextSendSelectionStore } from "./nextSendSelection";
 
 const state = { reads: [] as string[], probes: [] as string[], listed: "retired", hold: false, pending: [] as (() => void)[],
-  status: "ok", replyEpoch: "epoch", replyProvider: null as string | null, reject: false };
+  status: "ok", replyEpoch: "epoch", replyProvider: null as string | null, reject: false, saved: [] as string[] };
 const selections = createNextSendSelectionStore(() => null, () => {});
 const readProviders = async () => ({ status: "ok", epoch: "epoch", truncated: false,
   providers: ["first", "second", "disabled"].map(id => ({ id, name: id, type: "openai-chat", enabled: id !== "disabled", availability: "Ready", isDefault: false, defaultModel: null, observedAt: null })) });
+const model = (id: string, more: Partial<ModelCatalogModel> = {}): ModelCatalogModel => ({ id, name: id, description: null, efforts: [], defaultEffort: null,
+  contextTokens: null, inputTokens: null, outputTokens: null, reasoning: null, tools: null, structuredOutput: null, imageInput: null, ...more });
+const price = (input: number, output: number) => ({ input, output, cacheRead: null, cacheWrite: null, source: "fixture" });
+// Each provider lists the model the test retires and replaces, then models that differ in what the list filters and sorts by.
+const listed = (provider: string): ModelCatalogModel[] => provider === "first" ? [
+  model(`first-${state.listed}`, { contextTokens: 400_000, outputTokens: 64_000, reasoning: true, tools: true, imageInput: true, price: price(5, 25), releaseDate: "2026-05-22", knowledge: "2026-01" }),
+  model("first-mini", { contextTokens: 128_000, outputTokens: 16_000, tools: true, price: price(0.5, 2), releaseDate: "2026-10-01" }),
+  model("first-old", { contextTokens: 32_000, deprecated: true }),
+] : [
+  model(`second-${state.listed}`, { contextTokens: 200_000, tools: true, structuredOutput: true, openWeights: true }),
+  model("second-mini", { contextTokens: 1_000_000, reasoning: true, tools: true, imageInput: true, price: price(1, 4) }),
+];
 const readModels = async (request: ModelCatalogModelsRequest) => {
   state.reads.push(request.providerId);
-  return { status: "ok", epoch: "epoch", providerId: request.providerId, availability: "Ready", truncated: false,
-    models: [{ id: `${request.providerId}-${state.listed}`, name: `${request.providerId}-${state.listed}`, description: null, efforts: [], defaultEffort: null,
-      contextTokens: null, inputTokens: null, outputTokens: null, reasoning: null, tools: null, structuredOutput: null, imageInput: null }] };
+  return { status: "ok", epoch: "epoch", providerId: request.providerId, availability: "Ready", truncated: false, models: listed(request.providerId) };
 };
 const refreshModels = async (request: ModelCatalogProbeRequest) => {
   state.probes.push(request.providerId);
@@ -22,11 +37,27 @@ const refreshModels = async (request: ModelCatalogProbeRequest) => {
   if (state.reject) throw new Error("private diagnostic");
   return { status: state.status, epoch: state.replyEpoch, providerId: state.replyProvider ?? request.providerId, availability: "Ready", reason: null };
 };
+// The Complex tier has first-mini; the Medium level of Adaptive runs on second-mini, with first-mini as its critic.
+const target = (providerKey: string, modelId: string) => ({ providerKey, modelId, reasoning: [] });
+const tiers: GlobalConfigModelTiersResponse = { status: "ok", message: null, source: "global", spaceId: null, pending: false,
+  fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
+  tiers: [{ tier: "complex", targets: [target("first", "first-mini")], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }],
+  adaptive: { level: "medium", levels: [{ level: "medium", model: target("second", "second-mini"), critics: [target("first", "first-mini")], choice: null, criticNames: null }] },
+  adaptiveReady: true, adaptiveProposal: null };
+const store = createTierStore(async () => tiers);
+store.set("epoch", readTierState(tiers)!);
+const tierApi = {
+  saveModelTiers: async () => { state.saved.push("tiers"); return tiers; },
+  saveAdaptive: async () => { state.saved.push("adaptive"); return tiers; },
+};
 function Fixture() {
   const [mounted, setMounted] = useState(true);
-  Object.assign(state, { unmount: () => setMounted(false) });
-  return <div className="settings-dialog-content" style={{ height: "100%" }}>{mounted && <ModelCatalogPanel epoch="epoch" readProviders={readProviders} readModels={readModels}
-    refreshModels={refreshModels} readChoices={async () => { throw new Error("no session selected"); }} target={null}
+  const [generation, setGeneration] = useState(0);
+  const [focus, setFocus] = useState<ModelsTabFocus | null>(null);
+  Object.assign(state, { unmount: () => setMounted(false), remount: () => setGeneration(value => value + 1),
+    open: (tab: ModelsTab) => setFocus(current => ({ tab, ticket: (current?.ticket ?? 0) + 1 })) });
+  return <div className="settings-dialog-content" style={{ height: "100%" }}>{mounted && <ModelCatalogPanel key={generation} epoch="epoch" readProviders={readProviders} readModels={readModels}
+    refreshModels={refreshModels} readChoices={async () => { throw new Error("no session selected"); }} target={null} focus={focus} tierApi={tierApi} store={store}
     selections={selections} pendingSend={false} pendingSelection={null} onApply={async () => "applied"} />}</div>;
 }
 Object.assign(window, { catalogFixture: state });

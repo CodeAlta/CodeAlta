@@ -1,4 +1,5 @@
 import { Alert } from "@blueprintjs/core";
+import { modelsPageLink } from "./modelCatalog/modelsTabs";
 import { settingsNavigation } from "./settingsNavigation";
 import { useShellLanguage } from "./shellLanguage";
 
@@ -6,7 +7,7 @@ import { useShellLanguage } from "./shellLanguage";
  * Says that Adaptive is not set up when it is chosen in the model list, and offers its settings: a session is never put
  * on Adaptive before the user chose the models of its levels.
  */
-export function AdaptiveSetupDialog({ isOpen, onClose, openSettings = () => settingsNavigation.open("models") }: {
+export function AdaptiveSetupDialog({ isOpen, onClose, openSettings = () => settingsNavigation.open(modelsPageLink("adaptive")) }: {
   isOpen: boolean; onClose: () => void; openSettings?: () => void;
 }) {
   const { t } = useShellLanguage();

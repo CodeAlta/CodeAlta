@@ -30,12 +30,13 @@ const sameLevels = (left: readonly AdaptiveLevel[], right: readonly AdaptiveLeve
     && level.critics.length === right[index].critics.length && level.critics.every((critic, at) => sameTarget(critic, right[index].critics[at])));
 
 /**
- * Adaptive on Settings > Models, under the tiers: whether it is set up, the levels CodeAlta recommends for the providers
- * that are ready, and a grid of the four levels, each with the model of its turns and its effort, the critics that review
- * its changes of code, and whether new sessions start at it. Saved at once.
+ * The Adaptive tab of Settings > Models: whether it is set up, the levels CodeAlta recommends for the providers that are
+ * ready, and a grid of the four levels, each with the model of its turns and its effort, the critics that review its
+ * changes of code, and whether new sessions start at it. Saved at once, into the store of the tiers, which gives its state.
+ * Adaptive is set up once for every space: its levels name their models, of any provider.
  */
-export function AdaptiveSettings({ epoch, state, api, store, onSaved, providers, models }: {
-  epoch: string; state: TierState; api: SaveAdaptive; store: TierStore; onSaved: (state: TierState) => void;
+export function AdaptiveSettings({ epoch, state, api, store, providers, models }: {
+  epoch: string; state: TierState; api: SaveAdaptive; store: TierStore;
   providers: readonly ModelCatalogProvider[]; models: ReadonlyMap<string, readonly ModelCatalogModel[]>;
 }) {
   const { t } = useShellLanguage();
@@ -50,7 +51,7 @@ export function AdaptiveSettings({ epoch, state, api, store, onSaved, providers,
       const reply = await api.saveAdaptive({ expectedEpoch: epoch, adaptive: next ? { level: next.level, levels: next.levels.map(toSetting) } : null },
         { timeoutMilliseconds: 30_000 });
       const saved = reply.status === "ok" ? readTierState(reply) : null;
-      if (saved) { store.set(epoch, saved); onSaved(saved); setShown(undefined); return; }
+      if (saved) { store.set(epoch, saved); setShown(undefined); return; }
       setShown(undefined);
       setNotice(reply.message ?? t("Adaptive was not saved ({status}).", { status: reply.status }));
     } catch {

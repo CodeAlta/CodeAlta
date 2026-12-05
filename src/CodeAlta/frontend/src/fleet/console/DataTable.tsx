@@ -28,13 +28,18 @@ export const tablePageSize = 100;
  * matters of it, and the details of the selected row opened right under it. The arrow keys move the selection, Enter and
  * Space open or close the details of a row, Escape closes them.
  */
-export function DataTable<T>({ label, rows, columns, rowKey, sort, onSort, selected, onSelect, details, empty, rowState, rowProps, group, pageSize = tablePageSize, focus = null }: {
+export function DataTable<T>({ label, rows, columns, rowKey, sort, onSort, ordered = false, selected, onSelect, details, empty, rowState, rowProps, group, pageSize = tablePageSize, focus = null }: {
   label: string;
   rows: readonly T[];
   columns: readonly DataColumn<T>[];
   rowKey: (row: T) => string;
   sort: TableSort | null;
   onSort: (sort: TableSort) => void;
+  /**
+   * The rows come in the order to show: the table sorts nothing, and its headers only say the sort and ask for another.
+   * For a table whose order is more than a column, such as one that keeps the rows of a group together under any sort.
+   */
+  ordered?: boolean;
   /** The key of the row whose details are open; null for none. */
   selected: string | null;
   onSelect: (key: string | null) => void;
@@ -58,9 +63,9 @@ export function DataTable<T>({ label, rows, columns, rowKey, sort, onSort, selec
 }) {
   const { t, locale } = useShellLanguage();
   const sorted = useMemo(() => {
-    const column = sort ? columns.find(value => value.id === sort.column) : undefined;
+    const column = sort && !ordered ? columns.find(value => value.id === sort.column) : undefined;
     return sortRows(rows, column?.sort ?? null, sort?.direction ?? "asc", locale);
-  }, [rows, columns, sort, locale]);
+  }, [rows, columns, sort, ordered, locale]);
   const keys = sorted.map(rowKey);
   // The rows past the pages shown are not drawn; the selected row always is, with what comes before it.
   const [pages, setPages] = useState(1);

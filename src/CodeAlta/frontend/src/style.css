@@ -623,20 +623,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .model-catalog-providers button strong, .model-catalog-providers button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-catalog-providers button small { color: var(--muted); }
 .model-catalog-results label { display: grid; gap: 6px; margin-bottom: 14px; }
-.model-catalog-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.model-catalog-refresh .bp6-html-select { min-width: 0; max-width: 100%; }
-.model-catalog-refresh select { max-width: 100%; }
 .model-catalog-results input { min-width: 0; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); }
 .model-catalog-detail { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
 .model-catalog-detail dl { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr); gap: 10px; margin-top: 16px; }
 .model-catalog-detail dt { color: var(--muted); }
 .model-catalog-detail dd { margin: 0; overflow-wrap: anywhere; }
-.model-catalog-next { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
-.model-catalog-next h4, .model-catalog-next p { margin-bottom: 10px; }
-.model-catalog-next code { overflow-wrap: anywhere; }
-.model-catalog-next select { max-width: 100%; }
-.model-catalog-next button { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--panel-2); cursor: pointer; }
-.model-catalog-next button:disabled { opacity: .55; cursor: not-allowed; }
 .model-catalog-page p[role="alert"] { color: var(--red); }
 .reminder-page .model-catalog-results label { margin: 14px 0 5px; }
 .reminder-page .model-catalog-results textarea, .reminder-page .model-catalog-results input { display: block; width: 100%; padding: 9px; }
@@ -1203,8 +1194,8 @@ input.scheme-color-well:disabled { cursor: not-allowed; opacity: .6; }
 .composer-adaptive-name { padding: 0 4px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
 .composer-adaptive[data-ready="false"] .composer-tier-model { font-style: italic; }
 .adaptive-setup-title { margin: 0 0 6px; font-size: 14px; }
-/* Adaptive on Settings > Models, under the tiers: the recommendation, then a grid of the four levels whose columns line up. */
-.adaptive-settings { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); container-type: inline-size; }
+/* The Adaptive tab of Settings > Models: the recommendation, then a grid of the four levels whose columns line up. */
+.adaptive-settings { display: grid; gap: 10px; container-type: inline-size; }
 .adaptive-settings h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
 .adaptive-settings .settings-field-help { max-width: 90ch; margin: 2px 0 0; }
 .adaptive-settings .bp6-switch { justify-self: start; margin: 0; }
@@ -1268,12 +1259,11 @@ input.scheme-color-well:disabled { cursor: not-allowed; opacity: .6; }
   .adaptive-critics > .adaptive-critic > :first-child { grid-column: 2; justify-self: stretch; }
   .adaptive-critics > .adaptive-recheck, .adaptive-critics > .adaptive-picker { grid-column: 2 / -1; }
 }
-.model-picker-settings { flex: none; margin-bottom: 12px; }
-.model-picker-settings .settings-field { border-bottom: 1px solid var(--line); }
+.model-picker-settings { flex: none; }
 .model-picker-rows .bp6-input { width: 58px; text-align: right; }
-/* The tiers of models on Settings > Models: three ordered lists side by side, one under the other in a narrow window. */
-.model-tier-settings { flex: none; display: grid; gap: 8px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); container-type: inline-size; }
-.model-tier-settings[data-space="true"] { margin: 8px 0 0; padding-bottom: 0; border-bottom: none; }
+/* The tiers of models, on the Tiers tab of Settings > Models and on the page of a space: three ordered lists side by side, one under the other in a narrow window. */
+.model-tier-settings { flex: none; display: grid; gap: 8px; container-type: inline-size; }
+.model-tier-settings[data-space="true"] { margin: 8px 0 0; }
 .space-model-tiers .settings-field-help { overflow-wrap: anywhere; }
 .model-tier-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 16px; }
 .model-tier-header h2 { margin: 0; font-size: 14px; }
@@ -1529,20 +1519,8 @@ dialog.app-window-layer { position: fixed; inset: 0; width: 100vw; height: 100dv
 .settings-dialog-content :is(.model-catalog-page, .configuration-page) button:not(.bp6-button):not(.bp6-tag-remove):not([aria-pressed]):not(.icon-button):not(.settings-own-button):hover:not(:disabled) { background: var(--panel-3); }
 .settings-dialog-content :is(.model-catalog-page, .configuration-page) button:not(.bp6-button):not(.settings-own-button):disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 900px) { .settings-dialog-content .model-catalog-layout { grid-template-columns: minmax(0, 1fr); } }
-.settings-dialog-content .model-catalog-results > .model-catalog-grid { max-width: calc(100% - 28px); overflow: hidden; border: 1px solid var(--line); border-radius: 4px; }
-.model-catalog-grid .bp6-table-container { box-shadow: none; }
-/* Model catalog: one grid for every provider's models, with details below it. */
-/* The model table takes the height the page has left; the selected model's details stay below it. */
+/* Settings > Models, and Settings > Providers without an owned host, take the height of Settings. */
 .settings-dialog-content > .model-catalog-page { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; }
-.settings-dialog-content .model-catalog-all, .settings-dialog-content .model-catalog-all > .model-catalog-results { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-.settings-dialog-content .model-catalog-all .model-catalog-results > * { flex: none; }
-.settings-dialog-content .model-catalog-all .model-catalog-results > .model-catalog-grid { flex: 1 1 0; min-height: 160px; }
-.settings-dialog-content .model-catalog-all .model-catalog-detail { max-height: 34%; overflow: auto; }
-.settings-dialog-content .model-catalog-all > .model-catalog-results { padding: 0; border: 0; }
-.settings-dialog-content .model-catalog-all > .model-catalog-results > * { margin: 0 0 12px; }
-.settings-dialog-content .model-catalog-all .model-catalog-grid { max-width: 100%; overflow: hidden; border: 1px solid var(--line); border-radius: 4px; }
-.settings-dialog-content .model-catalog-all .model-catalog-results input[type="search"] { width: 100%; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--panel-2); color: var(--text); }
-.settings-dialog-content .model-catalog-all .model-catalog-detail { padding: 14px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 
 /* Native dialogs that host a window surface are a transparent full-viewport layer: the surface
    (react-rnd) is the visible window, so the dialog's own box, padding and scrolling are dropped. */

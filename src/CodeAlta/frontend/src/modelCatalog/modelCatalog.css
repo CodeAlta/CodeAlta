@@ -1,0 +1,48 @@
+/* Settings > Models: its tabs, and the Models tab, whose list fills the height the page has left. */
+.settings-dialog-content > .models-settings.configuration-page { overflow: hidden; }
+.models-settings > .page-heading { flex: none; margin-bottom: 8px; }
+.models-tabs-frame { flex: none; container-type: inline-size; }
+.space-section-nav.models-tabs { grid-template-columns: repeat(3, minmax(0, 220px)); margin-bottom: 12px; }
+.models-panel { flex: 1 1 0; min-width: 0; min-height: 0; overflow: auto; }
+.models-panel[data-models-panel="models"] { display: flex; flex-direction: column; overflow: hidden; }
+
+.fleet-table-section.model-list { display: flex; flex-direction: column; flex: 1 1 0; gap: 8px; min-height: 0; }
+.model-list > * { flex: none; }
+.model-list > p { margin: 0; }
+.model-list .fleet-filters-actions { flex-wrap: wrap; }
+.model-list-notice { font-size: 12.5px; }
+
+/* The table, and the details of the selected model beside it; under it in a narrow window. */
+.model-list > .model-list-split { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; flex: 1 1 0; min-height: 0; }
+.model-list-split[data-details] { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); }
+.model-list-split > .fleet-table-frame { max-height: none; min-height: 0; }
+@container (max-width: 760px) {
+  .model-list-split[data-details] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+}
+.model-list .fleet-table td[data-column="model"] { max-width: 22rem; }
+.model-list .fleet-table td[data-column="id"] { max-width: 18rem; }
+.model-list-name { display: inline-flex; max-width: 100%; }
+.model-list-name > strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; }
+.model-list-deprecated.bp6-tag { flex: none; margin-left: 4px; }
+.model-list-group { display: flex; align-items: center; gap: 7px; }
+.model-list-group > .muted-text { font-weight: 400; }
+
+.model-details { min-width: 0; min-height: 0; padding: 12px 14px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.model-details-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.model-details-header h3 { min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.model-details p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.model-details-uses { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.model-details dl { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr); gap: 8px 10px; margin: 14px 0 0; }
+.model-details dt { color: var(--muted); }
+.model-details dd { margin: 0; overflow-wrap: anywhere; }
+.model-details-next { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.model-details-next h4 { margin: 0; }
+.model-details-next label { display: grid; gap: 6px; margin-top: 8px; }
+.model-details-next select { max-width: 100%; }
+.model-details-next .bp6-button { margin-top: 10px; }
+
+/* Under the list: what it does not show, and how many models the model list of the prompt shows. */
+.model-list-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
+.model-list-footer .model-picker-settings { margin-left: auto; }
+.model-list-footer .settings-field { display: flex; align-items: center; gap: 10px; padding: 0; border: 0; color: var(--muted); font-size: 12.5px; }
+.model-list-footer .settings-field > label { max-width: none; color: inherit; }
