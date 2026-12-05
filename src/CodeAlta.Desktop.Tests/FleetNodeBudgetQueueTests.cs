@@ -61,6 +61,61 @@ public sealed class FleetNodeBudgetQueueTests
         }
     }
 
+    // A power loss cut the last record of the journal, which may be the prompt of the held send: too large for a page, it
+    // is left out by the page that meets it, and that page has older ones. The search does not know that the prompt was
+    // not sent, and the send stays held rather than be made twice (#533).
+    [TestMethod]
+    public async Task ARestart_KeepsAHeldPromptHeld_WhenTheLastRecordOfTheJournalIsCutAndTooLargeForAPage()
+    {
+        var token = TestContext.CancellationToken;
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await FleetNodeFixture.StartAsync(token, null, async (run, held, cancellation) =>
+        {
+            held();
+            await never.Task.WaitAsync(cancellation).ConfigureAwait(false);
+            return FleetBudgetAdmission.Admitted;
+        });
+        await using var client = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+        var created = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Report"), "create-cut", token);
+        Assert.AreEqual(FleetBudgetCommandStatuses.Held, (await client.SendAsync(created.SessionId, "The held work.", retryKey: "send-cut", cancellationToken: token)).Status);
+
+        // More whole records than a page holds, then a record without its line end, larger than a page reads.
+        var journal = Directory.EnumerateFiles(fixture.Root, "*.jsonl", SearchOption.AllDirectories)
+            .Single(path => Path.GetFileName(path).Contains(created.SessionId, StringComparison.Ordinal));
+        var provider = new CodeAlta.Agent.ModelProviderId("provider");
+        var records = new System.Text.StringBuilder();
+        for (var index = 0; index < 250; index++)
+        {
+            records.Append(CodeAlta.Agent.AgentJsonExtensions.ToJson(new CodeAlta.Agent.AgentContentCompletedEvent(provider, created.SessionId, DateTimeOffset.UtcNow,
+                new("run-filler"), CodeAlta.Agent.AgentContentKind.Assistant, "filler:" + index, null, "Filler " + index))).Append('\n');
+        }
+
+        var prompt = CodeAlta.Agent.AgentJsonExtensions.ToJson(new CodeAlta.Agent.AgentContentCompletedEvent(provider, created.SessionId, DateTimeOffset.UtcNow,
+            new("run-cut"), CodeAlta.Agent.AgentContentKind.User, "user:run-cut", null, new string('x', 400 * 1024)));
+        await File.AppendAllTextAsync(journal, records + prompt[..^8], token);
+        var page = await fixture.Host.WorkspaceReads.ReadHistoryTailPageAsync(created.SessionId, null, token);
+        Assert.IsTrue(page.TailOmitted, "the cut record is left out");
+        Assert.IsNotNull(page.Next, "and the page has older ones");
+
+        var restarted = new FleetNodeService(new FleetNodeServiceOptions
+        {
+            Host = fixture.Host, Identity = fixture.NodeIdentity, TrustedDevices = new CodeAlta.Fleet.Identity.TrustedDeviceStore(Path.Combine(fixture.Root, "restarted"),
+                TimeProvider.System), Name = "test-node", Version = "1.0.0",
+            AdmitBudget = (_, _, _) => Task.FromResult(FleetBudgetAdmission.Admitted),
+        });
+        restarted.ResumeHeldSends();
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), token);
+            Assert.IsFalse(fixture.Provider.Prompts.Any(static prompt => prompt.Contains("The held work.", StringComparison.Ordinal)), "a send that may have been made is not made again");
+            CollectionAssert.Contains((await fixture.Host.ListSessionsWaitingForPersonAsync()).ToList(), created.SessionId, "it stays held");
+        }
+        finally
+        {
+            await restarted.DisposeAsync();
+        }
+    }
+
     [TestMethod]
     public async Task TheHeldFirstPromptOfANewSession_AsksTheSameHoldAfterARestart()
     {
