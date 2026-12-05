@@ -125,6 +125,31 @@ internal static class McpRedactor
         return prefix + string.Join('&', parts) + fragment;
     }
 
+    /// <summary>
+    /// Puts the reference back in the place of each value a server was given, in what a failure says: an address, an argument or
+    /// a header that a secret or a variable is part of is then quoted as its file writes it (<c>${secret:NAME}</c>), never with
+    /// the value, wherever the value is in it: the path or the query of an address, as it is or percent-encoded.
+    /// </summary>
+    /// <param name="text">What the failure says.</param>
+    /// <param name="given">The references that were read, by their key (<c>NAME</c>, <c>secret:NAME</c>, <c>var:NAME</c>), with the value each gave.</param>
+    /// <returns>The text without the values. A value shorter than the masking of the host hides stays: replacing it would rewrite ordinary words.</returns>
+    public static string RestoreReferences(string text, IEnumerable<KeyValuePair<string, string?>> given)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+        if (string.IsNullOrEmpty(text)) return text;
+        // The longest first: a value that holds another one is replaced whole.
+        foreach (var (key, value) in given.Where(static pair => pair.Value is { Length: >= CodeAlta.Agent.Runtime.AgentSecretMasker.MinimumLength })
+                     .OrderByDescending(static pair => pair.Value!.Length))
+        {
+            var reference = "${" + key + "}";
+            text = text.Replace(value!, reference, StringComparison.Ordinal);
+            var encoded = Uri.EscapeDataString(value!);
+            if (!string.Equals(encoded, value, StringComparison.Ordinal)) text = text.Replace(encoded, reference, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return text;
+    }
+
     public static string RedactValue(string? key, string? value)
     {
         if (string.IsNullOrEmpty(value))

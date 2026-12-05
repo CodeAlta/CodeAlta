@@ -693,7 +693,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             {
                 Code = "resource_read_failed",
                 Server = key,
-                Message = McpRedactor.RedactValue(null, ex.GetBaseException().Message),
+                Message = McpRedactor.RedactValue(null, state.Redact(ex.GetBaseException().Message)),
             });
             return null;
         }
@@ -733,7 +733,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 Code = "tool_call_failed",
                 Server = serverKey,
                 Tool = toolName,
-                Message = McpRedactor.RedactValue(null, ex.GetBaseException().Message),
+                Message = McpRedactor.RedactValue(null, resolved.State.Redact(ex.GetBaseException().Message)),
             });
             return null;
         }
@@ -1020,6 +1020,8 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var validation = ValidateRuntimeDefinition(definition, secrets.Read);
         if (validation is not null)
         {
+            // What is wrong is said of the definition as it was given to the server: without the values it was given.
+            validation = validation with { Message = secrets.Redact(validation.Message) };
             // A secret or a variable of the store that gave nothing (not set, locked in its vault, waiting for a confirmation) is
             // read again at the next request; a definition that is wrong stays failed.
             return secrets.StoreValueMissing ? ServerRuntimeState.Failed(validation) : Cache(cacheKey, ServerRuntimeState.Failed(validation));
@@ -1050,7 +1052,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             var skills = LoadsSkills ? await ListServerSkillsAsync(context, effective.Definition, client, variant, timeout.Token, cancellationToken).ConfigureAwait(false) : null;
             var connectedClient = client;
             client = null;
-            return Cache(cacheKey, ServerRuntimeState.Connected(connectedClient, tools, variant, skills, instructions));
+            return Cache(cacheKey, ServerRuntimeState.Connected(connectedClient, tools, variant, skills, instructions, secrets.Redact));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -1082,7 +1084,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsRuntimeException(ex))
         {
             await DisposeFailedStartupAsync(client, transport).ConfigureAwait(false);
-            return Cache(cacheKey, ServerRuntimeState.Failed(CreateUnavailableDiagnostic(effective.Definition, ex)));
+            return Cache(cacheKey, ServerRuntimeState.Failed(CreateUnavailableDiagnostic(effective.Definition, ex, secrets.Redact)));
         }
     }
 
@@ -1651,6 +1653,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     // so that the failure it causes is not kept: the next request reads it again.
     private sealed class ServerSecrets(SecretReferenceResolver resolver, string root)
     {
+        private readonly Lock _gate = new();
         private readonly Dictionary<string, string?> _values = new(StringComparer.Ordinal);
         private SecretBindings? _bindings;
 
@@ -1658,11 +1661,22 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
         public string? Read(string key)
         {
-            if (_values.TryGetValue(key, out var value)) return value;
-            value = resolver.Read(key);
-            _values[key] = value;
-            if (value is null && (key.StartsWith("secret:", StringComparison.Ordinal) || key.StartsWith("var:", StringComparison.Ordinal))) StoreValueMissing = true;
-            return value;
+            lock (_gate)
+            {
+                if (_values.TryGetValue(key, out var value)) return value;
+                value = resolver.Read(key);
+                _values[key] = value;
+                if (value is null && (key.StartsWith("secret:", StringComparison.Ordinal) || key.StartsWith("var:", StringComparison.Ordinal))) StoreValueMissing = true;
+                return value;
+            }
+        }
+
+        // What a failure says, with the reference back in the place of each value this start was given (McpRedactor.RestoreReferences).
+        public string Redact(string text)
+        {
+            KeyValuePair<string, string?>[] given;
+            lock (_gate) given = [.. _values];
+            return McpRedactor.RestoreReferences(text, given);
         }
 
         // Whether a key names a secret kept in a vault; a file of bindings that cannot be read says yes, so that nothing is given.
@@ -2212,7 +2226,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     private static string FormatTransport(McpTransportKind transport)
         => transport == McpTransportKind.Stdio ? "stdio" : "http";
 
-    private static McpRuntimeDiagnostic CreateUnavailableDiagnostic(McpServerDefinition definition, Exception exception)
+    private static McpRuntimeDiagnostic CreateUnavailableDiagnostic(McpServerDefinition definition, Exception exception, Func<string, string> redact)
     {
         var httpException = FindAuthenticationFailure(exception);
         if (definition.Transport == McpTransportKind.Http && httpException?.StatusCode is { } statusCode)
@@ -2231,7 +2245,8 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             Code = "server_unavailable",
             Server = definition.Key,
             Transport = FormatTransport(definition.Transport),
-            Message = $"MCP {FormatTransport(definition.Transport)} server '{definition.Key}' is unavailable: {RedactRuntimeMessage(definition, exception.GetBaseException().Message)}",
+            // The connection was made with the values of the references: what refused it may quote them.
+            Message = $"MCP {FormatTransport(definition.Transport)} server '{definition.Key}' is unavailable: {RedactRuntimeMessage(definition, redact(exception.GetBaseException().Message))}",
         };
     }
 
@@ -2288,8 +2303,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     private sealed class ServerRuntimeState
     {
-        private ServerRuntimeState(McpClient? client, IReadOnlyList<McpRuntimeTool> tools, McpRuntimeDiagnostic? diagnostic, string? variant, McpCachedSkillList? skills, string? instructions)
+        private ServerRuntimeState(McpClient? client, IReadOnlyList<McpRuntimeTool> tools, McpRuntimeDiagnostic? diagnostic, string? variant, McpCachedSkillList? skills, string? instructions,
+            Func<string, string>? redact = null)
         {
+            Redact = redact ?? (static text => text);
             Client = client;
             Tools = tools;
             Diagnostic = diagnostic;
@@ -2299,6 +2316,9 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
 
         public McpClient? Client { get; }
+
+        // Puts back, in what a failure of the connection says, the references in the place of the values the server was started with.
+        public Func<string, string> Redact { get; }
 
         public IReadOnlyList<McpRuntimeTool> Tools { get; }
 
@@ -2313,8 +2333,9 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         // What the server said of its tools to the model at the connection (McpServerInstructions); null when it said nothing.
         public string? Instructions { get; }
 
-        public static ServerRuntimeState Connected(McpClient client, IReadOnlyList<McpRuntimeTool> tools, string? variant, McpCachedSkillList? skills = null, string? instructions = null)
-            => new(client, tools, null, variant, skills, instructions);
+        public static ServerRuntimeState Connected(McpClient client, IReadOnlyList<McpRuntimeTool> tools, string? variant, McpCachedSkillList? skills = null, string? instructions = null,
+            Func<string, string>? redact = null)
+            => new(client, tools, null, variant, skills, instructions, redact);
 
         public static ServerRuntimeState Failed(McpRuntimeDiagnostic diagnostic)
             => new(null, [], diagnostic, null, null, null);
