@@ -74,7 +74,7 @@ import { isTabSwitcherKey, TabSwitcher, type TabSwitcherHandle, type TabSwitcher
 import { FileTabIcon } from "./fileTabLook";
 import { recentOrder, rememberRecent } from "./tabSwitcher/recentTabs";
 import { ActivityRail } from "./ActivityRail";
-import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, dockNodeName, draftNodeId, frontDockNodeIds, hasTransientDraft, paneNodeIds, sessionDraftNodeId, sessionNodeId, sessionTabPresentation, type SessionTabView } from "./sessionTabLayout";
+import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, dockNodeName, draftNodeId, frontDockNodeIds, hasTransientDraft, paneNodeIds, revealBesideTab, sessionDraftNodeId, sessionNodeId, sessionTabPresentation, type SessionTabView } from "./sessionTabLayout";
 import { createReferencePopupLifetime } from "./referencePopup";
 import { SessionBrowser, type ArchivedSessionControls, type CheckedSessionControls } from "./SavedSessionBrowser";
 import { createRuntimeObservations, maximumRuntimeRows, runtimeTarget } from "./runtimeObservations";
@@ -1989,7 +1989,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (!owned || !project?.artifact) return;
     const tab = artifactTab({ folder: project.path, title: project.name, project: { id: project.id, path: project.path }, beside: true });
     if (heldElsewhere(tab)) return;
+    const alreadyOpen = fileTabs.open.some(value => sameFileTab(value, tab));
     setFileTabs(state => openArtifactBeside(state, tab, value => fileEditors.dirty(fileTabKey(value))));
+    if (alreadyOpen) revealBesideTab(shownDockLayout(), fileNodeId(tab));
   }
   function showArtifactOf(session: WorkspaceSession) {
     if (session.scopeKind !== "project" || session.archived) return;

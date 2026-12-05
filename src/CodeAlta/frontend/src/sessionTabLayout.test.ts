@@ -4,7 +4,7 @@ import { Actions, DockLocation, RowNode, TabNode, TabSetNode } from "flexlayout-
 import { sessionTabDrop } from "./sessionTabDrag";
 import type { WorkspaceSnapshot } from "#neoastra";
 import { closeDraftTab, closePreviewTab, closeSessionTab, emptySessionTabs, openDraftTab, openSessionTab, pinSessionTab, sessionTabLimit, type DraftTab, type SessionTab, type SessionTabs } from "./sessionTabs";
-import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, draftNodeId, draftTabAction, fileTabAction, frontDockNodeIds, ownsSessionTabContent, paneNodeIds, reconcileSessionTabModel, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, sessionTabPresentation, shownDraftNodeId, tabMiddleClickAction, type BrowserPlace } from "./sessionTabLayout";
+import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, draftNodeId, draftTabAction, fileTabAction, frontDockNodeIds, ownsSessionTabContent, paneNodeIds, reconcileSessionTabModel, revealBesideTab, sessionDraftNodeId, sessionLayoutActionAllowed, sessionNodeId, sessionTabAction, sessionTabPresentation, shownDraftNodeId, tabMiddleClickAction, type BrowserPlace } from "./sessionTabLayout";
 import { activateFileTab, artifactTab, canvasTab, changesTab, claudeCodeTab, closeFileTab, dropClaudeCodeTab, openClaudeCodeTab, documentationTab, editorTab, emptyFileTabs, fileNodeId, isChangesTab, openFileTab, terminalTab, type FileTab, browserTab } from "./fileTabs";
 
 const tab = (id: string) => ({ projectId: "p", sessionId: id, path: "/p" });
@@ -47,14 +47,16 @@ test("pointer drop geometry splits in all four directions, merges and reorders t
   assert.equal(model.getRootRow()!.getChildren().length, 1);
 });
 
-test("pointer drops refuse outside/zero geometry, temporary tabs, lone self splits and disabled targets", () => {
+test("pointer drops refuse outside/zero geometry, lone self splits and disabled targets, while allowing draggable draft tabs", () => {
   const model = createSessionTabModel();
   reconcileSessionTabModel(model, { ...both(), active: null }, label);
   const source = model.getNodeById(sessionNodeId(tab("one"))) as TabNode;
   const target = source.getParent() as TabSetNode;
   const draft = model.getNodeById(sessionDraftNodeId) as TabNode;
   const rect = { x: 0, y: 0, width: 600, height: 400 };
-  assert.equal(sessionTabDrop(draft, target, rect, { x: 590, y: 200 }), null);
+  // A transient new-session tab sharing a pane can be dragged/split just like any other session tab.
+  const draftDrop = sessionTabDrop(draft, target, rect, { x: 590, y: 200 });
+  assert.equal(draftDrop?.location, DockLocation.RIGHT);
   for (const point of [{ x: -1, y: 200 }, { x: 601, y: 200 }, { x: 300, y: 401 }])
     assert.equal(sessionTabDrop(source, target, rect, point), null);
   assert.equal(sessionTabDrop(source, target, { ...rect, width: 0 }, { x: 0, y: 0 }), null);
@@ -66,6 +68,11 @@ test("pointer drops refuse outside/zero geometry, temporary tabs, lone self spli
   reconcileSessionTabModel(lone, openSessionTab(emptySessionTabs(), tab("one")), label);
   const only = lone.getNodeById(sessionNodeId(tab("one"))) as TabNode;
   assert.equal(sessionTabDrop(only, only.getParent() as TabSetNode, rect, { x: 590, y: 200 }), null);
+  // A transient new-session tab alone in its pane still refuses lone self-splits.
+  const loneDraft = createSessionTabModel();
+  reconcileSessionTabModel(loneDraft, emptySessionTabs(), label);
+  const onlyDraft = loneDraft.getNodeById(sessionDraftNodeId) as TabNode;
+  assert.equal(sessionTabDrop(onlyDraft, onlyDraft.getParent() as TabSetNode, rect, { x: 590, y: 200 }), null);
 });
 
 test("projects reuse one temporary new-session tab without replacing real panes or split geometry", () => {
@@ -90,7 +97,7 @@ test("projects reuse one temporary new-session tab without replacing real panes 
     draft ??= current;
     assert.equal(current, draft);
     assert.equal(model.getActiveTabset()?.getSelectedNode(), current);
-    assert.equal(current.isEnableDrag(), false);
+    assert.equal(current.isEnableDrag(), true);
     assert.equal(model.getNodeById(one.getId()), one);
     assert.equal(model.getNodeById(otherNode.getId()), otherNode);
     assert.deepEqual([one.getParent(), otherNode.getParent()], parents);
@@ -965,4 +972,64 @@ test("in Artifact Mode, opening the built-in browser docks into the artifact pan
   state = openSessionTab(state, tab("one"), "permanent");
   reconcileSessionTabModel(model, state, label, files);
   assert.equal(model.getNodeById(browserId)?.getParent()?.getId(), artPane.getId(), "returns to the same right-hand artifact pane");
+});
+
+test("clicking an artifact project while a session is open places its draft prompt on the left and its artifact side-by-side on the right", () => {
+  const model = createSessionTabModel();
+  // User starts with a real session open in the left pane.
+  let state: SessionTabs = openSessionTab(emptySessionTabs(), tab("one"), "permanent");
+  let files = emptyFileTabs();
+  reconcileSessionTabModel(model, state, label, files);
+  const sessionPaneId = model.getNodeById(sessionNodeId(tab("one")))!.getParent()!.getId();
+
+  // Clicking an artifact project opens the transient new-session prompt AND the artifact (`beside: true`) in the same update.
+  const deckA = artifactTab({ folder: "/p/artifacts/deck-a", title: "Deck A", project: { id: "p", path: "/p" }, beside: true });
+  state = { ...state, active: null };
+  files = activateFileTab(openFileTab(files, deckA), null);
+  reconcileSessionTabModel(model, state, label, files);
+
+  const draftNode = model.getNodeById(sessionDraftNodeId) as TabNode;
+  const deckANode = model.getNodeById(fileNodeId(deckA)) as TabNode;
+  assert.ok(draftNode && deckANode);
+  assert.equal(draftNode.getParent()!.getId(), sessionPaneId, "draft prompt must stay in the session pane on the left, not inside the new right artifact pane");
+  assert.notEqual(deckANode.getParent()!.getId(), sessionPaneId, "artifact must open in its own right-hand pane beside the draft prompt");
+  assert.equal(draftNode.isSelected(), true, "draft prompt is visible on the left");
+  assert.equal(deckANode.isSelected(), true, "artifact is visible side-by-side on the right");
+  assert.equal(draftNode.isEnableDrag(), true, "draft prompt can be dragged between panes");
+
+  // Even if the user clicks inside the right-hand artifact pane (making it the active tabset) and then picks another
+  // artifact project from the Explorer, the prompt stays in the left session pane and the second artifact shares the right pane.
+  const artPaneId = deckANode.getParent()!.getId();
+  model.doAction(Actions.setActiveTabset(artPaneId));
+  const deckB = artifactTab({ folder: "/p/artifacts/deck-b", title: "Deck B", project: { id: "p", path: "/p" }, beside: true });
+  files = activateFileTab(openFileTab(files, deckB), null);
+  reconcileSessionTabModel(model, state, label, files);
+
+  const deckBNode = model.getNodeById(fileNodeId(deckB)) as TabNode;
+  assert.equal(model.getNodeById(sessionDraftNodeId)!.getParent()!.getId(), sessionPaneId, "draft prompt stays in session pane");
+  assert.equal(deckBNode.getParent()!.getId(), artPaneId, "second artifact reuses the right-hand artifact pane");
+  assert.equal(deckBNode.isSelected(), true, "second artifact is shown on the right");
+
+  // Re-selecting the first artifact project brings Deck A back to the front of the right pane without stealing focus from the left pane.
+  revealBesideTab(model, fileNodeId(deckA));
+  assert.equal(deckANode.isSelected(), true, "Deck A is brought back to the front of the artifact pane");
+  assert.equal(model.getActiveTabset()?.getId(), sessionPaneId, "left session pane remains active");
+
+  // Even when a changes tab shares the right pane and is focused, opening a new-session prompt still lands on the left.
+  const changes = changesTab({ id: "p", path: "/p" });
+  files = openFileTab(files, changes);
+  reconcileSessionTabModel(model, { ...state, active: tab("one") }, label, files);
+  const changesNode = model.getNodeById(fileNodeId(changes)) as TabNode;
+  model.doAction(Actions.setActiveTabset(changesNode.getParent()!.getId()));
+  files = activateFileTab(files, null);
+  reconcileSessionTabModel(model, { ...state, active: null }, label, files);
+  assert.equal(model.getNodeById(sessionDraftNodeId)!.getParent()!.getId(), sessionPaneId, "draft prompt skips a focused side-only pane");
+
+  // Dragging the transient new-session draft tab onto the artifact pane is allowed and persists across reconciles.
+  const move = sessionTabDrop(model.getNodeById(sessionDraftNodeId) as TabNode, model.getNodeById(artPaneId) as TabSetNode, { x: 0, y: 0, width: 600, height: 400 }, { x: 300, y: 200 });
+  assert.ok(move, "draft tab produces a valid cross-pane drop action");
+  assert.equal(sessionLayoutActionAllowed(model, move!.action, state, snapshot, () => true, files), true, "moving draft tab is allowed");
+  model.doAction(move!.action);
+  reconcileSessionTabModel(model, state, label, files);
+  assert.equal(model.getNodeById(sessionDraftNodeId)!.getParent()!.getId(), artPaneId, "dragged draft tab stays in the target pane");
 });

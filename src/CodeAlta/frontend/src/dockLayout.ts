@@ -41,7 +41,7 @@ function keep(value: unknown, valid: ReadonlySet<string> | undefined, seen = new
       seen.add(id);
       if (valid && !valid.has(id)) continue;
       if (index === front) nextSelected = tabs.length;
-      tabs.push(id === sessionDraftNodeId ? { type, id, component: tabComponent, enableDrag: false, config: { preview: true } }
+      tabs.push(id === sessionDraftNodeId ? { type, id, component: tabComponent, config: { preview: true } }
         : { type, id, component: tabComponent, config: flags(config) });
     }
     return tabs.length ? { type, weight, children: tabs, selected: nextSelected, active: active === true ? true : undefined } : null;

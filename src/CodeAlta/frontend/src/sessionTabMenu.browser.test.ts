@@ -67,7 +67,7 @@ test("the menu of a tab and the menu of its pane close the other tabs, the ones 
     await keep(["chat-1"]);
     await press(scope("other"));
     await shown(["one - Project", "two - Project", "chat-1 - Chat", "~New session — Other project*"], "the prompt of a project, in the transient tab");
-    await menu(title("New session — Other project"), "right", ["Close", "Close others", "Close to the right (off)", "Close all", "Keep open"], "the transient prompt");
+    await menu(title("New session — Other project"), "right", ["Close", "Close others", "Close to the right (off)", "Close all", "Keep open", "Split right", "Split below"], "the transient prompt");
     await choose("Keep open");
     await shown(["one - Project", "two - Project", "chat-1 - Chat", "New session — Other project*"], "the prompt, kept");
     await press(session("chat-2"));
@@ -85,7 +85,7 @@ test("the menu of a tab and the menu of its pane close the other tabs, the ones 
     // Close closes the tab the menu was asked from; the prompt of a new session is what is left.
     await choose("Close");
     await shown(["~New session — Project*"], "no tab left but the transient prompt");
-    await menu(title("New session — Project"), "right", ["Close (off)", "Close others (off)", "Close to the right (off)", "Close all (off)", "Keep open"], "the transient prompt alone");
+    await menu(title("New session — Project"), "right", ["Close (off)", "Close others (off)", "Close to the right (off)", "Close all (off)", "Keep open", "Split right (off)", "Split below (off)"], "the transient prompt alone");
     await press(`document.querySelector('.session-dock .flexlayout__tab')`);
     await until(`!document.querySelector('.session-tab-popup')`, "the menu closed by a click outside");
 

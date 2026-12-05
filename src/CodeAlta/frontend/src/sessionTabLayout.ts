@@ -93,21 +93,32 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
   model.visitNodes(node => { if (node instanceof TabNode) existing.push(node); });
   const changeIds = new Set(openFiles.filter(isChangesTab).map(fileNodeId));
   const artifactIds = new Set(openFiles.filter(isArtifactTab).map(fileNodeId));
+  const browserIds = new Set(openFiles.filter(isBrowserTab).map(fileNodeId));
   const terminalIds = new Set(openFiles.filter(isTerminalTab).map(fileNodeId));
   // The pane a new tab opens in: the active one, unless it holds nothing but terminals; then one that holds something else.
+  const terminalsOnly = (pane: TabSetNode) => pane.getChildren().length > 0 && pane.getChildren().every(child => terminalIds.has(child.getId()));
+  // A pane holding only side tabs (terminals, artifacts, browsers or changes) stays theirs when a session or new-session prompt opens.
+  const sideOnly = (pane: TabSetNode) => pane.getChildren().length > 0
+    && pane.getChildren().every(child => terminalIds.has(child.getId()) || artifactIds.has(child.getId()) || browserIds.has(child.getId()) || changeIds.has(child.getId()));
   const home = () => {
-    const terminalsOnly = (pane: TabSetNode) => pane.getChildren().length > 0 && pane.getChildren().every(child => terminalIds.has(child.getId()));
     const active = model.getActiveTabset();
     if (active && !terminalsOnly(active)) return active.getId();
     let other: string | undefined;
     model.visitNodes(node => { if (node instanceof TabSetNode && !terminalsOnly(node)) other ??= node.getId(); });
     return other ?? active?.getId() ?? panelId;
   };
+  const sessionHome = () => {
+    const active = model.getActiveTabset();
+    if (active && !sideOnly(active)) return active.getId();
+    let other: string | undefined;
+    model.visitNodes(node => { if (node instanceof TabSetNode && !sideOnly(node)) other ??= node.getId(); });
+    return other ?? home();
+  };
   // Where the transient tab that leaves is: what takes its place is added there, once.
   let left = existing.find(node => !ids.has(node.getId()) && node.getConfig()?.preview === true);
   const place = () => {
     const pane = left?.getParent();
-    const at = pane instanceof TabSetNode ? { pane: pane.getId(), index: pane.getChildren().indexOf(left!) } : { pane: home(), index: -1 };
+    const at = pane instanceof TabSetNode ? { pane: pane.getId(), index: pane.getChildren().indexOf(left!) } : { pane: sessionHome(), index: -1 };
     left = undefined;
     return at;
   };
@@ -116,7 +127,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
   let leftConversation = existing.find(node => !ids.has(node.getId()) && node.getConfig()?.claudeCodePreview === true);
   const conversationPlace = () => {
     const pane = leftConversation?.getParent();
-    const at = pane instanceof TabSetNode ? { pane: pane.getId(), index: pane.getChildren().indexOf(leftConversation!) } : { pane: home(), index: -1 };
+    const at = pane instanceof TabSetNode ? { pane: pane.getId(), index: pane.getChildren().indexOf(leftConversation!) } : { pane: sessionHome(), index: -1 };
     leftConversation = undefined;
     return at;
   };
@@ -126,7 +137,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
     const preview = !!state.single || isPreviewTab(state, tab);
     const node = model.getNodeById(id);
     if (!node) {
-      const at = preview ? place() : leftConversation ? conversationPlace() : { pane: home(), index: -1 };
+      const at = preview ? place() : leftConversation ? conversationPlace() : { pane: sessionHome(), index: -1 };
       model.doAction(Actions.addTab({ type: "tab", id, name, component: "session", config: { preview } }, at.pane, DockLocation.CENTER, at.index, false));
     } else if (node instanceof TabNode) {
       if (node.getName() !== name) model.doAction(Actions.renameTab(id, name));
@@ -146,7 +157,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
     // The prompt that was in the transient tab keeps its place when it is given a tab of its own.
     const beside = replaced?.getParent();
     const at = !state.active && id === shownDraft ? place()
-      : beside instanceof TabSetNode ? { pane: beside.getId(), index: beside.getChildren().indexOf(replaced!) } : { pane: home(), index: -1 };
+      : beside instanceof TabSetNode ? { pane: beside.getId(), index: beside.getChildren().indexOf(replaced!) } : { pane: sessionHome(), index: -1 };
     model.doAction(Actions.addTab({ type: "tab", id, name, component: "new-session", config: { preview: false } }, at.pane, DockLocation.CENTER, at.index, false));
   }
   parkBrowsers(model, open, openFiles, existing, files.active, parked);
@@ -161,7 +172,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
     // The browser of a session that left this window waits for its session, out of the layout.
     if (isBrowserTab(file) && parked.has(file.sessionId ?? "")) continue;
     if (isClaudeCodeTab(file)) {
-      const at = leftConversation ? conversationPlace() : { pane: home(), index: -1 };
+      const at = leftConversation ? conversationPlace() : { pane: sessionHome(), index: -1 };
       model.doAction(Actions.addTab({ type: "tab", id, name, component: "claude-code-preview", config: { claudeCodePreview: true } }, at.pane, DockLocation.CENTER, at.index, false));
       continue;
     }
@@ -175,19 +186,19 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
       continue;
     }
     if (isArtifactTab(file)) {
-      // In Artifact Mode (`origin === "beside"`), or when a session is in front of the target pane, place the artifact
-      // side-by-side on the right (reusing an existing artifact pane when one is already open).
-      let artifactPane: string | undefined;
-      model.visitNodes(other => { if (other instanceof TabNode && other.getId() !== id && artifactIds.has(other.getId())) artifactPane ??= other.getParent()?.getId(); });
-      const targetNode = model.getNodeById(target);
+      // In Artifact Mode (`origin === "beside"`), or when a session/prompt is in front of the session pane, place the
+      // artifact side-by-side on the right (reusing an existing separate artifact pane when one is already open).
+      const sessionTarget = sessionHome();
+      const targetNode = model.getNodeById(sessionTarget);
+      const artifactPane = findArtifactPane(model, artifactIds, targetNode);
       const targetSelected = targetNode instanceof TabSetNode ? targetNode.getSelectedNode() : undefined;
       const sessionInFront = targetSelected instanceof TabNode && (targetSelected.getComponent() === "session" || targetSelected.getComponent() === "new-session");
       const splitBeside = file.origin === "beside" || sessionInFront;
       if (artifactPane) {
-        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, artifactPane, DockLocation.CENTER, -1, false));
+        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, artifactPane.getId(), DockLocation.CENTER, -1, false));
         if (file.origin === "beside") model.doAction(Actions.selectTab(id));
       } else if (splitBeside) {
-        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, target, DockLocation.RIGHT, -1, false));
+        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, sessionTarget, DockLocation.RIGHT, -1, false));
         const pane = model.getNodeById(id)?.getParent();
         const row = pane?.getParent();
         if (pane instanceof TabSetNode && row instanceof RowNode && row.getChildren().length === 2) {
@@ -223,10 +234,11 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
     if (!draft) {
       const at = place();
       model.doAction(Actions.addTab({ type: "tab", id: sessionDraftNodeId, name, component: "new-session", config: { preview: true },
-        enableDrag: false, enableClose: closable }, at.pane, DockLocation.CENTER, at.index, true));
+        enableClose: closable }, at.pane, DockLocation.CENTER, at.index, true));
     } else if (draft instanceof TabNode) {
       if (draft.getName() !== name) model.doAction(Actions.renameTab(sessionDraftNodeId, name));
       if (draft.isEnableClose() !== closable) model.doAction(Actions.updateNodeAttributes(sessionDraftNodeId, { enableClose: closable }));
+      if (!draft.isEnableDrag()) model.doAction(Actions.updateNodeAttributes(sessionDraftNodeId, { enableDrag: true }));
     }
   }
   // Add the replacement before removing the last tab of a tabset: FlexLayout may
@@ -339,6 +351,22 @@ function sessionOfNode(node: TabNode): string | null {
     const key = JSON.parse(node.getId().slice("session:".length)) as unknown;
     return Array.isArray(key) && typeof key[1] === "string" ? key[1] : null;
   } catch { return null; }
+}
+
+/**
+ * Brings an already-open side tab (such as an artifact) to the front of its own pane when that pane is separate from
+ * session/prompt tabs, leaving the active tabset unchanged so the session or prompt stays focused beside it.
+ */
+export function revealBesideTab(model: Model, id: string) {
+  const node = model.getNodeById(id);
+  const pane = node?.getParent();
+  if (!(node instanceof TabNode) || !(pane instanceof TabSetNode) || node.isSelected()) return;
+  const hasSessionOrDraft = pane.getChildren().some(child =>
+    child instanceof TabNode && (child.getComponent() === "session" || child.getComponent() === "new-session"));
+  if (hasSessionOrDraft) return;
+  const previousActive = model.getActiveTabset();
+  model.doAction(Actions.selectTab(node.getId()));
+  if (previousActive && previousActive !== pane) model.doAction(Actions.setActiveTabset(previousActive.getId()));
 }
 
 /** Where a pane of the browser is beside the pane of its session, by their boxes: a pane laid out nowhere yet is on the right. */
@@ -460,7 +488,7 @@ export function sessionLayoutActionAllowed(model: Model, action: Action, state: 
   const source = model.getNodeById(action.data.fromNode);
   const target = model.getNodeById(action.data.toNode);
   if (!(target instanceof RowNode || target instanceof TabSetNode)) return false;
-  const movable = (node: TabNode) => node.getId() !== sessionDraftNodeId && valid(node);
+  const movable = (node: TabNode) => valid(node);
   return source instanceof TabNode ? movable(source)
     : source instanceof TabSetNode && source.getTabNodes().length > 0 && source.getTabNodes().every(movable);
 }

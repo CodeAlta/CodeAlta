@@ -1,5 +1,4 @@
 import { Actions, DockLocation, TabNode, TabSetNode, type Action } from "flexlayout-react";
-import { sessionDraftNodeId } from "./sessionTabLayout";
 
 export type SessionDropRect = { x: number; y: number; width: number; height: number };
 export type SessionTabDrop = { action: Action; location: DockLocation; rect: SessionDropRect };
@@ -8,7 +7,7 @@ export type SessionTabDrop = { action: Action; location: DockLocation; rect: Ses
 // at release; no model mutation or private FlexLayout drag/controller APIs here.
 export function sessionTabDrop(source: TabNode, target: TabSetNode, rect: SessionDropRect,
   point: { x: number; y: number }, strip?: { index: number; rect: SessionDropRect }): SessionTabDrop | null {
-  if (!source.isEnableDrag() || source.getId() === sessionDraftNodeId || source.getModel() !== target.getModel()
+  if (!source.isEnableDrag() || source.getModel() !== target.getModel()
     || rect.width <= 0 || rect.height <= 0 || point.x < rect.x || point.x >= rect.x + rect.width
     || point.y < rect.y || point.y >= rect.y + rect.height) return null;
   const x = (point.x - rect.x) / rect.width, y = (point.y - rect.y) / rect.height;
